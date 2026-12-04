@@ -396,7 +396,7 @@ end 'main'
 ```
 
 <!-- test: an-iterated-container-rebound-through-the-base-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 **A `for` over a container reached through a materialized base holds its own reference to the
 record it started on**, so rebinding that container through the same base in the body leaves the
 loop walking the old record to its end. Every case in `for-iterated-self-field` uses a BARE self

@@ -110,7 +110,7 @@ nothing, while a bracket count of 0 says there was nothing it could have taken.
 ## Tests
 
 <!-- test: more-blocking-file-reads-than-processors-still-finish -->
-<!-- skip: language difference: a type is written from a string literal with no interpolation, which its init takes as valid, where maxon builds the interpolated text at run time (README, Where it differs from Maxon: A type is written from a string literal with no interpolation) -->
+<!-- skip: language difference: a type is written from a string literal with no interpolation, which its init takes as valid, where maxon builds the interpolated text at run time (docs/DIFFERENCES.md: A type is written from a string literal with no interpolation) -->
 <!-- procs: 2 -->
 **EIGHT CONCURRENT FILE ROUND-TRIPS ON TWO PROCESSORS.** Every send is posted before any reply is awaited,
 so all eight reads are outstanding at once and there are four times as many of them as there are Ms to
@@ -211,7 +211,7 @@ aggregate=80 last=1
 ```
 
 <!-- test: a-blocking-subprocess-wait-does-not-stall-a-sibling -->
-<!-- skip: language difference: a promise has one owner, which awaits it, so one that a read of a collection only lends is not awaited, where maxon's read hands back the shared promise (README, Coroutines: async and await) -->
+<!-- skip: language difference: a promise has one owner, which awaits it, so one that a read of a collection only lends is not awaited, where maxon's read hands back the shared promise (docs/SUBSET.md, Coroutines: async and await) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 <!-- procs: 2 -->
 **THE SAME SHAPE ON THE WAIT THAT COSTS THE MOST.** `Subprocess.run` is the surface the timing paragraph at
@@ -765,7 +765,7 @@ done exited=true
 ```
 
 <!-- test: a-handed-off-processor-leaves-the-wake-gate-working -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 2 -->
 <!-- stdin: after "S: sentinel ran" -->
 ⭐⭐ **A HANDOFF STARTS ITS MACHINE WITHOUT A SPINNING CREDIT, BECAUSE IT RESERVED NONE — Go's
@@ -801,7 +801,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias FlagCell = SharedValue with bool
 
 service Reader
@@ -965,7 +965,7 @@ done sibling=1 read=5
 ```
 
 <!-- test: a-busy-processor-serves-a-machine-regaining-one -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 `reader` blocks in a `stdin` read, the monitor takes its processor, and the read returns while `main` holds the one
@@ -976,7 +976,7 @@ scheduler hands the processor to the waiting machine on its own, at a schedule; 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias StageCell = SharedValue with Integer
 
 let reading = 1 as Integer

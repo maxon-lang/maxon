@@ -184,7 +184,7 @@ end 'main'
 ```
 
 <!-- test: error.a-writable-element-read-through-a-method-is-refused-by-a-immutable-container -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The twin of the case above with elements that are not `immutable`: `Table.nameOf` hands back a mutable
 element, so storing the result into a `immutable` container is refused until it is frozen.
@@ -388,7 +388,7 @@ end 'main'
 ```
 
 <!-- test: a-lookup-or-the-argument-is-read-only-when-the-argument-is -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
 `spell` returns a read-only lookup on one path and its own parameter on the other. Its result is read-only when
 the argument is, here an element of a `immutable` array, so the `let` field of the label keeps it and the label is
 read-only too.
@@ -437,7 +437,7 @@ end 'main'
 ```
 
 <!-- test: error.a-lookup-or-the-argument-is-refused-when-the-argument-may-be-written -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The same `spell` handed a mutable `var` that is read again is refused: `spell` takes an `immutable` name, and
 `scratch` is still writable.

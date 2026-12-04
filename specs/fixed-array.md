@@ -683,7 +683,7 @@ A `FixedArray with 3 Int` and a `FixedArray with 4 Int` are two types, wherever 
 declared alias, a field of a generic type, or a synthesized instance nothing has named.
 
 <!-- test: capacity-is-part-of-instance-identity -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The size is part of the type, so a generic type's capacity-4 field must keep that capacity
 rather than adopting a declared `FixedArray with 3` alias that happens to share its element type.
 ```maxon
@@ -717,7 +717,7 @@ end 'main'
 ```
 
 <!-- test: distinct-capacities-are-distinct-instances -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 Two generic types whose fields differ only in capacity must not collapse onto one instance,
 even when nothing in the project declares a name for either.
 ```maxon
@@ -973,7 +973,7 @@ error E3004: <fragment>:7:3: call to undefined function 'push'
 ```
 
 <!-- test: error.the-buffer-under-a-fixed-array-is-still-the-buffer -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE THIRD ENTRANCE.** `bufferSurfaceOfDeclaredRecord` deliberately RETYPES a sized container's
@@ -1099,7 +1099,7 @@ end 'main'
 ```
 
 <!-- test: error.a-write-through-a-let-fixed-array-literal-is-refused-off-the-declaration -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1146,7 +1146,7 @@ carries the identical guard for the identical reason, and its header says so.
 them would pass on the other's arithmetic.
 
 <!-- test: a-write-past-the-fixed-size-is-refused-however-the-fixed-array-was-built -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 Both fixed arrays hold three elements and both refuse index 3. The index is laundered through a call so no
 constant is in the compiler's hands at the write — what is under test is the RUNTIME bound, and a folded
 index would be answering a different question.
@@ -1194,7 +1194,7 @@ starts its fixed array with `create(value: v)` writes every slot, so it is admit
 instantiation (`a-generic-body-fills-a-fixed-array-with-a-managed-instantiation`).
 
 <!-- test: a-fixed-array-field-in-a-generic-body-round-trips-its-elements -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The CAPABILITY itself, which the two cases above do not reach. Both of them only call `count()`, and a fixed array's count folds to a literal off the instance's
 own size, so **they would both still pass if every slot read and wrote the wrong address.** This one
 drives `set` and `get` through the shared generic body: a written slot reads back, an UNWRITTEN slot
@@ -1340,7 +1340,7 @@ error E3106: <fragment>:11:21: 'FixedArray.create' cannot publish slots of a typ
 ```
 
 <!-- test: an-enum-instantiation-with-a-zero-case-keeps-a-fixed-array-field -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1674,7 +1674,7 @@ error E3106: <fragment>:19:21: 'FixedArray.create' cannot publish slots of a typ
 ```
 
 <!-- test: a-fixed-array-in-an-extension-body-over-an-associated-type -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The construct reached from its third position, which sources its layout
 descriptor differently from the other two: an `extension` body has no `uses` clause of its own and is
 scanned in its target's scope, so the descriptor a `Slot.create()` reads there is reserved through the
@@ -1764,7 +1764,7 @@ error E3106: <fragment>:18:14: 'FixedArray.create' cannot publish slots of 'Work
 ```
 
 <!-- test: a-service-handle-fixed-array-starts-from-a-value -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 Every slot starts as the one handle, so a send through any slot reaches the service.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -1821,7 +1821,7 @@ error E3011: <fragment>:14:37: Unknown type 'Worker.handle'
 ```
 
 <!-- test: error.an-element-that-is-neither-scalar-nor-managed-is-refused -->
-<!-- skip: language difference: a fixed array holds an element of any type that has a zero value, and its create() refuses one that has none (E3106), where maxon refuses at the alias an element that is neither scalar nor managed (E2015) (README, Where it differs from Maxon: FixedArray) -->
+<!-- skip: language difference: a fixed array holds an element of any type that has a zero value, and its create() refuses one that has none (E3106), where maxon refuses at the alias an element that is neither scalar nor managed (E2015) (docs/DIFFERENCES.md: FixedArray) -->
 <!-- positions: moved -->
 An element must be an integer, a bool, a float or a managed value. A `Promise` is none of them, so the alias over it is E2015, before any slot is published.
 ```maxon
@@ -2996,7 +2996,7 @@ cannot produce; this refusal costs nothing at runtime and closes the seam one le
 `push` is already refused on this surface.
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-cleared -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE A — the bare `managed` read inside an `extension FixedArray`**, the primary shape. `managed` is
@@ -3023,7 +3023,7 @@ error E2015: <fragment>:7:11: Unsupported: `__ManagedMemory` member 'clear' — 
 ```
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-relengthened -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` is the member the measurement caught moving the length furthest — `grow(64)` then
@@ -3050,7 +3050,7 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'setLength' 
 ```
 
 <!-- test: error.a-sized-containers-buffer-may-not-lose-an-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 `remove` shrinks by one and slides the tail — 5 to 4.
@@ -3076,7 +3076,7 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'remove' —
 ```
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-appended-to -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐ **THIS CASE ALSO PRE-EMPTS A COMPILER PANIC, AND THAT IS A CONSEQUENCE OF THE REFUSAL RATHER THAN ITS
@@ -3118,7 +3118,7 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'append' —
 ```
 
 <!-- test: error.the-chained-self-managed-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE B — `self.managed`, which mints NO value to mark** and passes the surface along the dispatch
@@ -3146,7 +3146,7 @@ error E2015: <fragment>:7:16: Unsupported: `__ManagedMemory` member 'clear' — 
 ```
 
 <!-- test: error.a-local-bound-to-the-buffer-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE C — the buffer bound to a local first.** The compiler has no stack slots, so `m` binds to the
@@ -3176,7 +3176,7 @@ error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — t
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-return-it -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 ⛔⛔ **ENTRANCE D — THE RECORD LEAVING BY `return`, FROM A USER FILE.** A user extension cannot reach a
 fixed array's record at all, so it cannot hand it out either. The first raw door in this program is the
@@ -3203,7 +3203,7 @@ error E3185: <fragment>:6:25: 'ElementMemory' named outside the library tiers: t
 ```
 
 <!-- test: the-length-preserving-buffer-members-are-still-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE OVER-REFUSAL CONTROL, AND IT IS THE HALF A REFUSAL USUALLY FORGETS.** Everything on the
 buffer surface that does NOT write the length word is still served on a sized container's buffer. Each
@@ -3265,7 +3265,7 @@ end 'main'
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-pass-it-to-a-helper -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 ⛔⛔ **ENTRANCE E — THE ARGUMENT DIRECTION OF D.** An `extension FixedArray` whose `bust()` is `wipe(managed)`
 and whose `wipe(m ElementMemory)` is `m.clear()` would leave the type saying 3 while the walk finds nothing
@@ -3298,7 +3298,7 @@ error E3185: <fragment>:10:18: 'ElementMemory' named outside the library tiers: 
 ```
 
 <!-- test: the-slice-a-member-hands-to-a-helper-is-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **A SLICE IS A VIEW WITH A LENGTH OF ITS OWN.** `managed.slice(0, 2)` is not the fixed array's record —
 `__managed_slice` mints a fresh view whose `length@8` is its own — so a helper that takes it as an
@@ -3332,7 +3332,7 @@ end 'main'
 ```
 
 <!-- test: the-slice-a-member-returns-is-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **… AND A MEMBER MAY RETURN A SLICE, WHICH ITS CALLER MAY CHANGE FREELY.** The caller clears the view
 it was handed (0); the fixed array's own record keeps its three elements (3).
@@ -3369,7 +3369,7 @@ tiers. A user extension cannot read `managed` or name the raw buffer type, so ea
 at its first raw door by **E3185**, before any value of the record exists to carry.
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-push-it-into-a-container -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 **ROUTE F — THE RECORD AS A CONTAINER'S ELEMENT.** `Array with ElementMemory` would hold the record, and
 `get` would hand it back with no mark. The first raw door is the element type in the extension's
@@ -3401,7 +3401,7 @@ error E3185: <fragment>:6:30: 'ElementMemory' named outside the library tiers: t
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-put-it-in-a-tuple -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 **ROUTE G — THE RECORD AS A TUPLE SLOT**, which needs no container type spelled anywhere: two tokens of
 punctuation would launder the mark. The only raw door is the bare `managed` inside the tuple, and it is
@@ -3459,7 +3459,7 @@ error E3185: <fragment>:10:5: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-hand-it-to-a-generic -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 ⛔⛔ **ROUTE I — THE RECORD THROUGH A USER'S OWN GENERIC.** A nine-line `Box uses T` would take the record
 in and hand it straight back out with no mark on it. From a user file the extension cannot spell the
@@ -3502,7 +3502,7 @@ error E3185: <fragment>:18:30: 'ElementMemory' named outside the library tiers: 
 ```
 
 <!-- test: a-slice-may-be-stored-passed-and-returned-freely -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **EVERY ROUTE ABOVE IS LEGAL ON A `slice`, IN THE LIBRARY TIER.** A view's `length@8` is its own, so no
 answer about it can contradict the fixed array's type. The slice here is stored into a container, put in a
@@ -3568,7 +3568,7 @@ facts:
   third case here pins it.
 
 <!-- test: error.a-buffer-through-a-ternary-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 **ROUTE J — THE TERNARY MERGE.** The degenerate `x if c else x` is deliberate: both edges are the same
@@ -3596,7 +3596,7 @@ error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — t
 ```
 
 <!-- test: error.a-buffer-through-a-try-fallback-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 **ROUTE K — THE `try … otherwise` MERGE**, which needs no second spelling of the record at all: the ok
@@ -3625,7 +3625,7 @@ error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — t
 ```
 
 <!-- test: a-growable-buffer-keeps-its-own-roster-through-a-merge -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE OTHER HALF OF THE CARRY, AND IT IS A REPAIR RATHER THAN A REFUSAL.** The merged value here is
 an ordinary growable buffer: it must come out on the BUFFER roster, which is the roster a value
@@ -3652,7 +3652,7 @@ end 'main'
 ```
 
 <!-- test: an-extension-still-walks-its-own-fixed-array -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- tier: stdlib -->
 ⭐ **AN EXTENSION WALKS ITS OWN FIXED ARRAY BOTH WAYS:** `for e in self`, which goes through the declaration's
 own `createIterator`, and a `for` over a `slice` of its record. The exit code is the two walks side by
@@ -3932,7 +3932,7 @@ error E3005: <fragment>:11:10: Value 2000 is outside the range of 'Small' (int(0
 ```
 
 <!-- test: error.a-let-fixed-array-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` fixed array literal is immutable, so a write through it is refused as a `let` array's is.
 ```maxon
 function main() returns ExitCode
@@ -4048,7 +4048,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-fixed-array-slot-write-keeps-the-element-it-replaced -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 A fixed array over a type parameter has elements the generic body cannot name, so the body is compiled for any element: the slot's old value is read, the slot is overwritten with the replacement, and the old value is returned. At `Int` the swaps answer `0 5`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4359,7 +4359,7 @@ end 'main'
 ```
 
 <!-- test: runtime-sized-in-a-generic-body -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The generic body is compiled once for every element. It builds the array over its own type parameter at a length the caller chose, and the length comes back through `count()`: `4 7`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4545,7 +4545,7 @@ error E3106: <fragment>:10:12: 'FixedArray.create' cannot publish slots of 'Leve
 ```
 
 <!-- test: an-enum-element-with-a-zero-case-under-create-n -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ```maxon
 enum Gauge
 	idle = 0
@@ -4704,7 +4704,7 @@ end 'main'
 ```
 
 <!-- test: error.try-on-a-proven-index-of-a-constant-length-create -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 The array is a `FixedArray with 4 Int`, so slot 0 is proven and the `try` is E3055, exactly as on a `Vec4`.
 ```maxon
@@ -4852,7 +4852,7 @@ error E3005: <fragment>:17:9: argument type mismatch for 'v': expected 'Vec3', g
 ```
 
 <!-- test: error.fixed-array-with-a-constant-name-as-count -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The count of a `FixedArray with` spelling is an integer literal. A name before the element type is refused for that, and the element type after it is read as written.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4884,7 +4884,7 @@ error E2069: <fragment>:4:33: A `FixedArray` element count runs from 1 to 429496
 ```
 
 <!-- test: error.fixed-array-with-a-float-count -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -5237,7 +5237,7 @@ error E2069: <fragment>:6:23: A `FixedArray` element count runs from 1 to 429496
 ```
 
 <!-- test: a-negative-runtime-length-panics-at-the-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A length that is negative at run time is not an `ElementIndex`: the cast that proves it panics where it is written.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
@@ -5424,7 +5424,7 @@ end 'main'
 ## A Sized Fixed Array Strides By Its Element, Not By The Machine Word
 
 <!-- test: a-sized-fixed-array-strides-by-its-element-and-reads-back-every-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A fixed array whose type states its length lays its elements out at the element's own width, exactly as the runtime-sized form does: one byte for a `Byte` or a `bits(8)`, two for a 16-bit element, four for a 32-bit one, and a packed 1, 2 or 4 bits for a `bool`, an `int(0 to 3)` and an `int(0 to 15)`. Every element written through `set` reads back through `get`, through `for` and through a `clone`.
 ```maxon
@@ -5663,7 +5663,7 @@ nibble -4 -4 2238 2238 2238
 ```
 
 <!-- test: a-second-type-parameter-strides-by-its-own-instantiation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A generic type holding a fixed array over its SECOND parameter lays the elements out at that parameter's instantiation, whatever the first parameter is: one byte for `Byte` beside an `Integer`, a packed bit for `bool` beside a `String`. Every element reads back through `get` and through `for`.
 ```maxon
@@ -5738,7 +5738,7 @@ flag -1 3 8
 ```
 
 <!-- test: a-nested-generic-passes-its-instantiation-to-the-fixed-array-it-holds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A generic `Outer uses T` holding an `Inner with T`, whose `create` builds a `FixedArray with 6 T`, reaches that array through the descriptor table: the elements still stride at `T`'s own width, one byte for `Byte` and a packed bit for `bool`.
 ```maxon
@@ -5823,7 +5823,7 @@ flag -1 3
 ```
 
 <!-- test: a-user-generic-over-a-packed-element-strides-by-its-bits -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A user generic over a packed element passes a negative stride through its own body: forty `bool` elements pack into five bytes, and 40 `int(0 to 3)` elements into ten, and every element written through the body reads back.
 ```maxon

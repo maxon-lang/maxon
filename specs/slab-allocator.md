@@ -308,7 +308,7 @@ end 'main'
 ```
 
 <!-- test: slab-allocator.a-fresh-slot-reads-zero -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 **THE ZEROING CONTRACT.** The allocator hands back memory that is always zero, and the bump region is
 what makes that free: a slot that has never been handed out still holds the zeroes the OS gave the
@@ -432,7 +432,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: slab-allocator.empty-buffers-go-back-to-their-span -->
-<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (docs/DIFFERENCES.md: ByteArray is a built-in typealias) -->
 **THE SPAN FREE LIST, AT THE SMALLEST BOX THERE IS.** An EMPTY element buffer is a box with a ZERO
 payload — 16 bytes of header and nothing else — so it lands in the smallest class a box reaches, and its
 death pushes that slot back onto its span's free list. Two thousand of them are built and dropped

@@ -131,7 +131,7 @@ third heap string long enough to require an allocation
 ```
 
 <!-- test: shift-right-opens-a-hole-and-zeroes-it -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `shiftRight` is bounded by LENGTH, so a caller grows the length first and shifts inside it —
 which is exactly what `Array.insert` does. Slot 3 is the top slot written: `1 + 2 < 4`.
@@ -160,7 +160,7 @@ end 'main'
 ```
 
 <!-- test: shift-left-closes-the-hole -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `shiftLeft` zeroes the slot its slide vacated, and the caller republishes the length over it.
 ```maxon
@@ -187,7 +187,7 @@ end 'main'
 ```
 
 <!-- test: shift-right-into-reserved-capacity-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `index + count >= length` is refused even with capacity to spare, and the complaint is
 `shiftOutOfBounds` rather than `indexOutOfBounds`: a shift blames the RANGE it was handed, not one
@@ -218,7 +218,7 @@ shiftOutOfBounds
 ```
 
 <!-- test: shift-left-at-index-zero-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `shiftLeft` needs `index >= 1`, because `index - 1` is where the first element lands.
 ```maxon
@@ -239,7 +239,7 @@ end 'main'
 ```
 
 <!-- test: shift-right-over-strings-does-not-double-free -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE SLIDE LEAVES A DUPLICATE POINTER AT `index`, AND ZEROING IT IS THE WHOLE OF WHY
 THIS IS NOT A DOUBLE FREE.** The length is published first, exposing an empty slot 2 for the
@@ -282,7 +282,7 @@ beta heap string long enough to require an allocation
 ```
 
 <!-- test: shift-right-whose-range-end-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE RANGE CHECK CANNOT BE WRAPPED.** `index + count` here is past `i64.max`, so a check that adds
 the two in signed arithmetic sees a negative end, passes it, and slides memory far outside the buffer. The
@@ -318,7 +318,7 @@ shiftOutOfBounds
 ```
 
 <!-- test: shift-left-over-strings-releases-the-overwritten-slot-and-zeroes-the-tail -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **A LEFT SLIDE OVERWRITES ONE OCCUPANT AND DUPLICATES ANOTHER, AND THE MEMBER OWNS BOTH.**
 `shiftLeft(1, 2)` slides `[1, 3)` down onto `[0, 2)`: slot 0's `alpha` is released before it is
@@ -350,7 +350,7 @@ the tail is empty
 ```
 
 <!-- test: shift-right-to-the-live-end-over-strings-does-not-leak -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `index + count == length` would slide the last live element into the first slot past the live range,
 where no length owns it. It is refused with `shiftOutOfBounds` even with capacity reserved, and the
@@ -393,7 +393,7 @@ gamma 42 heap string three
 ```
 
 <!-- test: shift-right-whose-count-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The overflow on the COUNT side: `1 + i64.max` wraps just as `(i64.max - 3) + 4` does above, and the check
 refuses it without forming the sum. The refusal moves nothing.
@@ -429,7 +429,7 @@ shiftOutOfBounds
 ```
 
 <!-- test: shift-right-with-a-negative-argument-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A negative `index` or `count` read as unsigned is past every length, so both are `shiftOutOfBounds`. Read as
 signed, `-1 + 1` is 0 and `0 + -1` is -1, both below the length, and the slide would read the word before the
@@ -468,7 +468,7 @@ count: shiftOutOfBounds
 ```
 
 <!-- test: shift-left-with-a-negative-argument-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same unsigned reading on the left slide: `-1` as an index is past every length, not one below slot 0, and
 `-1` as a count is past every length too.
@@ -506,7 +506,7 @@ count: shiftOutOfBounds
 ```
 
 <!-- test: shift-left-past-the-live-length-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **`shiftLeft` IS BOUNDED BY LENGTH, NOT CAPACITY.** `shiftLeft(1, 3)` over three live bytes asks to slide
 slot 3 — a reserved slot past the live length — down into slot 2. Bounded by capacity it would pass and pull
@@ -549,7 +549,7 @@ the whole capacity: shiftOutOfBounds
 ```
 
 <!-- test: shift-left-whose-range-end-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `i64.max + 2` wraps negative, below every length; the check refuses it without forming the sum.
 ```maxon
@@ -582,7 +582,7 @@ shiftOutOfBounds
 ```
 
 <!-- test: shift-right-releases-the-live-occupant-at-the-top-of-its-range -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE SLOT THE SLIDE LANDS ON MAY HOLD A LIVE ELEMENT, AND THE MEMBER RELEASES IT.** `shiftRight(0, 2)`
 over three live strings writes `alpha` and `beta` onto slots 1 and 2, so `gamma` in slot 2 is overwritten —
@@ -616,7 +616,7 @@ beta 42 heap string two
 ```
 
 <!-- test: shift-right-of-no-elements-moves-nothing -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⛔ **A COUNT OF 0 TOUCHES NO SLOT.** The occupant of `index + count` is the one a slide overwrites, and with
 `count` 0 that is the element AT `index` — which no slide overwrites. Released and then zeroed as the hole, it
@@ -647,7 +647,7 @@ gamma 42 heap string three
 ```
 
 <!-- test: shift-left-of-no-elements-moves-nothing -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⛔ **THE SAME ON THE LEFT.** With `count` 0 the slot `index - 1` receives nothing and the slot
 `index + count - 1` the slide would vacate is that same slot, so releasing one and zeroing the other would

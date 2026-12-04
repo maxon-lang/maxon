@@ -334,7 +334,7 @@ end 'main'
 ```
 
 <!-- test: a-spawn-of-a-nested-directory-type-by-its-qualified-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `Calc` is declared two directories down, in `outer/inner/`, so `main` names it `outer.inner.Calc`, and the
 spawn starts that type as a service exactly as it does for a one-segment qualifier.
 ```maxon
@@ -364,7 +364,7 @@ end 'main'
 ```
 
 <!-- test: a-default-spawn-of-a-directory-type-by-its-qualified-name -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 The `default` for `Greeter` spawns `Polite`, declared in `sub/`, by its qualified name `sub.Polite`, and
 the registry hands `main` that service.
 ```maxon
@@ -386,7 +386,7 @@ export interface Greeter
 	function greet(mutates self) returns Integer
 end 'Greeter'
 
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default Greeter = spawn sub.Polite.create()
 
 function main() returns ExitCode
@@ -401,7 +401,7 @@ export typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-spawn-reaches-a-service-in-a-directory-named-like-a-type -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `sub/` declares a type `Calc`, and `sub/Calc/` is a directory of its own holding the service `Inner`.
 `Calc` declares no member `Inner`, so `sub.Calc.Inner` is the directory chain and the spawn starts
 `Inner`, while `sub.Calc.make()` still names the type (8 + 1).
@@ -472,7 +472,7 @@ error E3134: <fragment>:3:10: `spawn Calc.create(…)` does not start a service:
 ```
 
 <!-- test: error.a-spawn-whose-head-is-a-binding-is-refused-as-a-value -->
-<!-- skip: language difference: a module's name before a type of that module names the module where a local of that name is in scope, in the head of a spawn too, where maxon reads the local there and refuses the spawn of a value (E3134) (README, Where it differs from Maxon: Modules are Go's) -->
+<!-- skip: language difference: a module's name before a type of that module names the module where a local of that name is in scope, in the head of a spawn too, where maxon reads the local there and refuses the spawn of a value (E3134) (docs/DIFFERENCES.md: Modules are Go's) -->
 <!-- positions: moved -->
 A chain whose head is a binding in scope is a value expression, so `spawn sub.Calc.create()` names no
 type even though a directory `sub` declares one: the refusal names the value, and no service is
@@ -516,7 +516,7 @@ error E3134: <fragment>:3:10: `spawn foo.bar.baz(…)` does not start a service:
 ```
 
 <!-- test: error.a-default-spawn-of-a-chain-naming-nothing-is-refused -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 A `default`'s spawn is read by the same resolver as any other: nothing declares `foo`, so the chain names
 no type, and the refusal is the spawn's own.
@@ -525,7 +525,7 @@ interface Greeter
 	function greet() returns Integer
 end 'Greeter'
 
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default Greeter = spawn foo.bar.baz()
 
 function main() returns ExitCode
@@ -540,7 +540,7 @@ error E3134: <fragment>:6:19: `spawn foo.bar.baz(…)` does not start a service:
 ```
 
 <!-- test: error.a-default-spawn-whose-head-is-a-top-level-binding-is-refused-as-a-value -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 A top-level `let sub` is in scope at the file's `default`, so `spawn sub.Calc.create()` there is a value
 expression and names no type, though the directory `sub` declares a `Calc` that conforms to `Greeter`.
@@ -565,7 +565,7 @@ end 'Greeter'
 
 let sub = "a value"
 
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default Greeter = spawn sub.Calc.create()
 
 function main() returns ExitCode
@@ -640,7 +640,7 @@ error E3134: <fragment>:19:10: `spawn Calc.version(…)` does not start a servic
 ```
 
 <!-- test: error.spawn-self-dot-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 The whole-program walk that decides which types are services reads tokens with no type scope, so `Self`
 resolves to nothing there. It is refused in its own words rather than dying as an unexpected token.
@@ -1049,7 +1049,7 @@ error E3217: <fragment>:15:10: parameter `x` of the message `Box.put` is an opaq
 ```
 
 <!-- test: error.a-constrained-generic-service-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 A CONSTRAINED generic service is refused, and the refusal is a mechanism rather than caution: an instance method of a constrained generic takes one hidden witness pointer per constraint,
 and `Box.__behave` is synthesized with no `self` to source one from. Compare
@@ -1285,7 +1285,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-send-error-is-declared-and-nameable -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 A message's send error is a declared type with a name an author can write: `Store.ping.sendError` in a
 `throws` clause, and its cases in a `match`. The mailbox runtime produces it — here a send after `shutdown()`
 — and `ping` takes no parameters, so `mailboxFull` and `serviceStopped` carry nothing.
@@ -1567,7 +1567,7 @@ seen=19 misplaced=0 m0 m1 m17 m18
 ```
 
 <!-- test: a-send-to-a-shut-down-service-hands-every-argument-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 ⭐ **A BACKLOG SENT AFTER `shutdown()`, EVERY MESSAGE CARRYING A HEAP `String`.** `shutdown()` closes the
 mailbox, so each of 100 `keep` sends is refused with `serviceStopped` and hands its `String` back, in send
 order: the handler never runs, no `kept` line prints, and `misplaced` counts any returned `String` that is not
@@ -1845,7 +1845,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: the-same-type-is-used-directly-and-spawned -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (README, Where it differs from Maxon: A service's factory is called by a spawn alone) -->
+<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
 ⭐ The location-transparency property, and the test a dedicated `service` declaration would have made
 impossible: one type, one method, reached both ways in one program. The direct calls run before the `spawn`
 exists, so the two lines are ordered by the program rather than by the scheduler.
@@ -1959,7 +1959,7 @@ acc=3
 ```
 
 <!-- test: a-let-sent-after-shutdown-is-handed-back-and-released -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐⭐ **A `let` THE REFUSED SEND MOVED COMES BACK, AND IS RELEASED EXACTLY ONCE.** The second `keep` is sent
@@ -2011,7 +2011,7 @@ Every send throws at the send when the mailbox is full or the service has stoppe
 `<Svc>.<msg>.sendError`: `mailboxFull(…)` and `serviceStopped(…)`, each carrying the arguments the send was given.
 
 <!-- test: a-full-mailbox-refuses-a-send-and-hands-its-arguments-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 At one processor with preemption off the service runs nothing until `main` returns, so the first two sends
@@ -2056,7 +2056,7 @@ kept s1
 ```
 
 <!-- test: a-handed-back-argument-can-be-resent -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 The `String` a refused send hands back is the caller's own, so it can be sent again. A capacity of one
@@ -2114,7 +2114,7 @@ store1 kept s2
 ```
 
 <!-- test: a-send-after-shutdown-fails-stopped-with-its-arguments -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A send after `shutdown()` is refused with `serviceStopped` and gets its `String` back; the message sent before the
@@ -2156,7 +2156,7 @@ kept a1
 ```
 
 <!-- test: a-reply-bearing-send-to-a-full-mailbox-fails-at-the-send -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A reply-bearing send fails at the send too, and the one `try` of `try await` catches it: `value` takes no
@@ -2265,7 +2265,7 @@ value=5
 ```
 
 <!-- test: error.a-bare-send-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 A send can fail, so a send with no `try` is the ordinary refusal of a throwing call made without one.
 ```maxon
@@ -2325,7 +2325,7 @@ error E3190: <fragment>:16:2: `Store.value` returns or throws, so a send of it d
 ```
 
 <!-- test: shutdown-of-a-full-mailbox-runs-what-is-queued -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `shutdown()` takes no slot, so it succeeds on a full mailbox: both queued messages still run, and the send
@@ -2369,7 +2369,7 @@ kept b2
 ```
 
 <!-- test: the-default-capacity-queues-1024-messages -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A bare `spawn` takes `DefaultMailboxCapacity`: 1024 sends queue before the service runs, the 1025th is
@@ -2423,7 +2423,7 @@ ran 1024 last=s1023
 ```
 
 <!-- test: a-propagated-send-error-carries-its-arguments -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A bare `try` propagates the send's error through a function declared to throw `Store.keep.sendError`, and
@@ -2468,7 +2468,7 @@ kept s1
 ```
 
 <!-- test: a-shared-argument-handed-back-leaves-the-callers-value-intact -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A read-only parameter is shared with the service rather than moved into the message, and a refused send hands
@@ -2549,7 +2549,7 @@ still holds first1
 ```
 
 <!-- test: a-propagated-send-error-hands-a-shared-argument-back-to-be-resent -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `offer` shares its read-only parameter with the service and propagates the refusal with a bare `try`, through a
@@ -2614,7 +2614,7 @@ kept first1
 ```
 
 <!-- test: a-shared-value-that-cannot-be-cloned-is-handed-back-retained -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `Port` is a `Shape` that owns a listening socket, which cannot be duplicated, so no `Holder` — whose field is
@@ -2703,7 +2703,7 @@ the original measures 1
 ```
 
 <!-- test: a-caught-send-error-can-be-thrown-on -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 The binding that caught a send's error owns it alone, so `throw e` hands it on to the caller, which gets the
@@ -2750,7 +2750,7 @@ kept s1
 ```
 
 <!-- test: error.a-throws-clause-over-a-send-whose-error-is-handled-never-throws -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
 <!-- positions: moved -->
 A send's error caught with `otherwise` leaves nothing for the declared clause to carry, so the clause is
 refused as one the body can never throw.
@@ -2784,7 +2784,7 @@ error E3168: <fragment>:14:10: 'throws Store.ping.sendError' is declared but not
 ```
 
 <!-- test: a-send-error-may-be-thrown-from-a-value-the-function-was-handed -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 A send-error a function is handed may be thrown by it: the box the send failed on is counted, so the catcher and
 the function each hold a counted reference to it.
 ```maxon
@@ -2820,7 +2820,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-capacity-out-of-range-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A capacity is a `MailboxCapacity`, `int(1 to 2^31)`, so a literal outside it is the ordinary ranged-literal
@@ -2853,7 +2853,7 @@ error E3005: <fragment>:16:26: Value 0 is outside the range of 'MailboxCapacity'
 ```
 
 <!-- test: a-capacity-that-is-not-a-power-of-two-fills-drains-and-fills-again-in-order -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A capacity of 20 is not a power of two, so 20 sends queue ahead of the service and the 21st is refused, whether or
@@ -2919,7 +2919,7 @@ sent 20 then 20, taken=40
 ```
 
 <!-- test: a-send-with-a-timeout-waits-for-room -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A send given `sendTimeout:` waits for room instead of failing at once. The first send fills a capacity of one
@@ -2967,7 +2967,7 @@ sent s1
 ```
 
 <!-- test: a-waiting-sender-of-a-capacity-one-mailbox-is-admitted-behind-what-was-queued -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐ **A WAITING SENDER IS ADMITTED BEHIND WHAT WAS QUEUED WHEN THE SERVICE STARTS ITS FIRST MESSAGE.** The first send fills a
@@ -3028,7 +3028,7 @@ count=3
 ```
 
 <!-- test: a-waiting-sender-of-a-capacity-seventeen-mailbox-is-admitted-in-fifo-order -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐ **A WAITING SENDER BEHIND A FULL QUEUE IS ADMITTED LAST.** A capacity of 17 takes 17 messages while the service has not
@@ -3087,7 +3087,7 @@ seen=18 misplaced=0
 ```
 
 <!-- test: shutdown-before-the-service-runs-fails-a-waiting-sender-and-still-runs-the-queued-message -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐ **A WAITING SENDER BEHIND THE QUEUED MESSAGE OF A SERVICE THAT HAS NEVER RUN, AND A `shutdown()` BEFORE IT DOES.** The waiting
@@ -3150,7 +3150,7 @@ kept s0
 ```
 
 <!-- test: a-parameterless-message-takes-only-a-named-send-timeout -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `sendTimeout:` is optional, so it is named wherever it appears, even as a call's only argument: a message with
@@ -3273,7 +3273,7 @@ total=10
 ```
 
 <!-- test: an-awaited-send-with-a-timeout-waits-for-room -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `try await` takes `sendTimeout:` too. The send waits for the service to take `s0`, as in
@@ -3323,7 +3323,7 @@ n=2
 ```
 
 <!-- test: a-send-whose-timeout-expires-fails-mailbox-full -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A send whose timeout expires before room appears fails `mailboxFull` and hands its `String` back. The yield
@@ -3333,7 +3333,7 @@ with `Clock` from below only: at least the timeout. That the handler cannot have
 and not a drain ended it, with no bound on how long the timer takes to fire. `main` releases the handler after the
 refusal, and both queued messages run at the exit drain.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let timeoutMs = 20
@@ -3394,7 +3394,7 @@ kept s0
 ```
 
 <!-- test: shutdown-wakes-a-sender-waiting-for-room -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `shutdown()` wakes a send waiting for room, and the send fails `serviceStopped` with its `String`. The waiting
@@ -3405,7 +3405,7 @@ take `hold` and wait, and lets `Closer` park on its empty mailbox. `s0` then fil
 shutdown can have ended the wait, however slow the host is. `s0` still runs after the shutdown, once `hold`
 returns.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let longTimeoutMs = 60000
@@ -3476,7 +3476,7 @@ kept s0
 ```
 
 <!-- test: a-coroutine-dropped-while-waiting-for-room-gives-up-its-send -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A coroutine parked on a full mailbox's sender queue has its promise dropped. The drop takes it off the queue and
@@ -3487,7 +3487,7 @@ and `main` prints before the coroutine runs again. `hold` returns only once `mai
 does after the coroutine has published that it gave up, so the room the coroutine would have been woken by cannot
 appear first, however slow the host is.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let longTimeoutMs = 60000
@@ -3561,7 +3561,7 @@ kept s0
 ```
 
 <!-- test: a-renounced-coroutine-does-not-wait-for-room -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A coroutine whose promise was dropped while it slept may not begin a wait on a far end, and a send given
@@ -3571,7 +3571,7 @@ delivered. `hold` returns only once `main` publishes the release, after the coro
 failed. A coroutine that waited instead would never publish, and `main` would wait for ever and the runner report
 the case TIMED OUT: no release could wake it by taking `s0`, however slow the host is.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let longTimeoutMs = 60000
@@ -3646,7 +3646,7 @@ kept s0
 ```
 
 <!-- test: a-zero-send-timeout-fails-at-once -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `sendTimeout: 0` is the default spelled out: a full mailbox fails `mailboxFull` at once, exactly as
@@ -3690,7 +3690,7 @@ kept s0
 ```
 
 <!-- test: the-largest-send-timeout-waits-for-room-instead-of-failing-at-once -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A `sendTimeout:` of `Milliseconds` maximum is a wait with no practical end, not an overflowed deadline that
@@ -3738,7 +3738,7 @@ sent s1
 ```
 
 <!-- test: an-indefinite-send-waits-past-a-sleeping-handler-and-delivers -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A send whose `sendTimeout:` is so large that its deadline cannot be represented arms no timer, so nothing but a
@@ -3751,7 +3751,7 @@ the host is. The service then takes `s0`, moves `s1` into the freed slot and rea
 representable as a signed count of milliseconds and too large to turn into a deadline, so the saturation is the
 clock-reading road's rather than the sign test's.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let indefiniteTimeoutMs = i64.max
@@ -3816,7 +3816,7 @@ sent s1
 ```
 
 <!-- test: error.a-message-that-sends-without-end-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 A send that waits without end on a mailbox nobody will ever receive from is a deadlock, as Go's blocking send on
 a channel nobody reads is. A message that makes one — `stall` fills its own service's one slot with `fill` and
@@ -3855,7 +3855,7 @@ error E3221: <fragment>:9:18: the message 'stall' may wait (it sends with a time
 ```
 
 <!-- test: error.a-message-that-sends-with-a-timeout-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 A send with a `sendTimeout:` of anything but a literal `0` waits for room in a full mailbox, so a message that
 makes one holds its own service while it waits and is refused. A `sendTimeout:` of `0` is the default spelled out:
@@ -3899,7 +3899,7 @@ error E3221: <fragment>:21:18: the message 'push' may wait (it sends with a time
 ```
 
 <!-- test: error.a-message-that-awaits-a-promise-it-cannot-see-is-refused -->
-<!-- skip: language difference: an await of a promise that a message did not start is judged by the call graph, which finds the coroutine the promise runs, where maxon refuses any await of a promise whose coroutine the message cannot see (E3221) (README, Where it differs from Maxon: An await in a message is judged by the call graph) -->
+<!-- skip: language difference: an await of a promise that a message did not start is judged by the call graph, which finds the coroutine the promise runs, where maxon refuses any await of a promise whose coroutine the message cannot see (E3221) (docs/DIFFERENCES.md: An await in a message is judged by the call graph) -->
 <!-- positions: moved -->
 A promise a message did not start itself comes from a coroutine the compiler cannot see, so awaiting it may wait on
 anything and is refused like an await of a reply. An await of a coroutine the message started itself, and that
@@ -3941,7 +3941,7 @@ error E3221: <fragment>:21:18: the message 'settle' may wait (it awaits a promis
 ```
 
 <!-- test: error.a-message-that-sends-with-a-computed-timeout-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 Only a literal `sendTimeout: 0` is known not to wait. A timeout the compiler cannot read as that literal may be any
 duration, so a message that sends with one is refused even when every caller passes `0`.
@@ -4031,7 +4031,7 @@ error E3221: <fragment>:27:18: the message 'relay' may wait (it starts 'waitsOnP
 ```
 
 <!-- test: a-message-may-send-with-a-literal-zero-timeout -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A literal `sendTimeout: 0` is not a wait, so a message may make that send. `forward` posts three bumps to a
@@ -4156,7 +4156,7 @@ answer=42
 ```
 
 <!-- test: error.a-message-may-not-declare-a-send-timeout-parameter -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 `sendTimeout:` is reserved on every message call, so a message may not declare a parameter of that name: a
 call could not tell the payload from the timeout.
@@ -4168,7 +4168,7 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	// TODO: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services)
+	// TODO: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services)
 	export function keep(s String, sendTimeout Milliseconds)
 		self.n = self.n + 1
 		print("kept {s} {sendTimeout}\n")
@@ -4295,12 +4295,12 @@ n=2
 ```
 
 <!-- test: a-handle-of-a-service-the-program-never-spawns-is-cloned -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A handle type names a service whether or not the program spawns it. A program that spawns nothing holds no handle,
 so a `.clone()` it writes runs on none, and the program still compiles and runs.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias TextHandles = Array with TextLogHandler.handle
 
 function main() returns ExitCode
@@ -4321,12 +4321,12 @@ end 'main'
 ```
 
 <!-- test: an-array-of-handles-of-a-service-the-program-never-spawns-is-cloned -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 Cloning an array of handles clones each handle. In a program that spawns nothing the array is empty and the clone
 is too.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias TextHandles = Array with TextLogHandler.handle
 
 function main() returns ExitCode
@@ -4344,14 +4344,14 @@ end 'main'
 ```
 
 <!-- test: a-union-that-can-carry-a-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A union with a case that carries a handle has values that carry none. An array of them is cloned element by
 element in a program that spawns nothing.
 ```maxon
 union MaybeLog
 	nothing
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	some(log TextLogHandler.handle)
 end 'MaybeLog'
 
@@ -4373,11 +4373,11 @@ end 'main'
 ```
 
 <!-- test: an-array-of-arrays-of-handles-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 An array of handle arrays holds empty arrays in a program that spawns nothing, and cloning it clones each.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias TextHandles = Array with TextLogHandler.handle
 
 typealias HandleRows = Array with TextHandles
@@ -4398,16 +4398,16 @@ end 'main'
 ```
 
 <!-- test: an-array-of-structs-holding-a-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A struct with a handle field has no value in a program that spawns nothing, so an array of them is empty and so is
 its clone.
 ```maxon
 type LogHolder
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	var log as TextLogHandler.handle
 
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	static function holding(log TextLogHandler.handle) returns Self
 		return Self{log: log}
 	end 'holding'
@@ -4430,11 +4430,11 @@ end 'main'
 ```
 
 <!-- test: a-handle-of-a-service-the-program-never-spawns-is-shut-down -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 `shutdown` is written against the handle type, so a program that spawns nothing may write it; it runs on no handle.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias TextHandles = Array with TextLogHandler.handle
 
 function main() returns ExitCode
@@ -4454,12 +4454,12 @@ end 'main'
 ```
 
 <!-- test: an-interface-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 An interface handle type names whichever service implements the interface, whether or not the program spawns one. A
 program that spawns nothing holds no such handle, so a `.clone()` it writes runs on none.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias LogHandlers = Array with LogHandler.handle
 
 function main() returns ExitCode
@@ -4480,12 +4480,12 @@ end 'main'
 ```
 
 <!-- test: an-array-of-interface-handles-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 Cloning an array of interface handles clones each handle. In a program that spawns nothing the array is empty and the
 clone is too.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias LogHandlers = Array with LogHandler.handle
 
 function main() returns ExitCode
@@ -4503,12 +4503,12 @@ end 'main'
 ```
 
 <!-- test: an-interface-handle-is-shut-down-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 `shutdown` is written against an interface handle type as against a service's own, so a program that spawns
 nothing may write it; it runs on no handle.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias LogHandlers = Array with LogHandler.handle
 
 function main() returns ExitCode
@@ -4528,17 +4528,17 @@ end 'main'
 ```
 
 <!-- test: error.a-handle-clone-and-shutdown-are-rejected-on-wasm -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A `.clone()` or `.shutdown()` written on a service handle, or on an interface handle, lowers to an entry of the
 green-thread substrate, so on a target with none each call is refused with `E3104` at its own span. A clone that
 only an array's clone reaches is not refused.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias TextHandles = Array with TextLogHandler.handle
 
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 typealias LogHandlers = Array with LogHandler.handle
 
 function main() returns ExitCode
@@ -4946,7 +4946,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: fire-and-forget-cycle-is-legal -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, so the conversion ends a task's services before it returns, and services that send to one another through handles until nothing is left to do have no order in which they can be ended: maxon's main returns while they run on (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, so the conversion ends a task's services before it returns, and services that send to one another through handles until nothing is left to do have no order in which they can be ended: maxon's main returns while they run on (docs/DIFFERENCES.md: Services) -->
 ⭐ The case that pins that a post is not a wait — without it a later tightening would silently ban correct
 programs. `A` names `B`'s handle in a message and `B` names `A`'s, which is a ring of services and no wait at
 all, because neither send waits.
@@ -5294,7 +5294,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-borrowed-parameter-the-sender-writes-may-not-be-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `forward` writes `p`, so the record is not read-only for the thread that sends it: the service would read it
 while `forward` changes it.
@@ -5473,7 +5473,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-let-field-record-is-shared-with-the-service -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `let` field has no other writer for the record's whole life, so the record read out of one is a read-only root the
 sender does not own, and a message shares it exactly as it shares a module-level `let`.
 ```maxon
@@ -5524,7 +5524,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-module-let-record-the-handler-writes-may-not-be-sent -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 <!-- positions: moved -->
 The handler writes its parameter, so a record both threads reach would be written by the service while the sender
 and every other reader of the module-level `let` see it. A read-only value is shared only with a handler that reads.
@@ -5564,7 +5564,7 @@ error E3197: <fragment>:18:3: cannot write 'n' through 'p', which is immutable
 ```
 
 <!-- test: a-shared-value-read-is-shared-with-the-service -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A value `SharedValue.current()` answers is read-only for the whole program and owned by the cell, so a message may carry
 it directly: the graph is shared, every count in it steps atomically, and the handler only reads it.
 ```maxon
@@ -5600,7 +5600,7 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 ```
 ```exitcode
@@ -5611,7 +5611,7 @@ typealias ConfigCell = SharedValue with Config
 ```
 
 <!-- test: error.a-shared-value-read-the-handler-writes-may-not-be-sent -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 The handler writes its parameter, so the record the cell hands every reader would be written by the service while the
 cell's other readers see it.
@@ -5647,7 +5647,7 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 ```
 ```maxoncstderr
@@ -5890,7 +5890,7 @@ note 4
 ```
 
 <!-- test: deepmove.error.a-reply-holding-a-shared-record-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -5993,7 +5993,7 @@ sum 2
 ```
 
 <!-- test: deepmove.error.a-container-holding-a-shared-record-is-refused-at-the-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -6393,7 +6393,7 @@ svc b 2
 ```
 
 <!-- test: deepmove.error.a-chain-holding-a-shared-record-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -6479,7 +6479,7 @@ got x 2
 ```
 
 <!-- test: deepmove.error.a-map-holding-a-shared-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -6825,7 +6825,7 @@ labelled heap 2
 ```
 
 <!-- test: deepmove.error.a-union-payload-with-a-second-owner-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -7675,7 +7675,7 @@ held 7
 ```
 
 <!-- test: deepmove.dag.a-reply-holding-one-record-twice-crosses -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The reply road admits the same shape: the handler mints a `Pair` whose two fields hold one `Bag`, and the
 awaiter's write through `left` is what `right` reads.
 ```maxon
@@ -7741,7 +7741,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: deepmove.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -8013,7 +8013,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: deepmove.dag.an-outside-owner-among-many-records-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -8751,7 +8751,7 @@ service read 1
 ```
 
 <!-- test: borrow.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -8859,7 +8859,7 @@ n=20
 ```
 
 <!-- test: borrow.dag.an-outside-owner-of-a-viewed-string-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -8904,7 +8904,7 @@ error E3200: <fragment>:28:27: 'holder' is not isolated: only a clean call, a `s
 ```
 
 <!-- test: borrow.dag.an-outside-owner-of-a-string-its-bytes-reach-first-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -9747,7 +9747,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-let-sent-to-a-handler-that-writes-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A handler may write a parameter a send moved to it: the sender's binding is gone, so nothing else sees the
 record.
 ```maxon
@@ -9785,7 +9785,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-its-sent-parameter-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A method that writes its own receiver may write a parameter the send moved to the handler.
 ```maxon
 type Box
@@ -9826,7 +9826,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-a-record-inside-its-sent-parameter-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The moved graph is everything the parameter reaches, so the handler may write `target.inner` too.
 ```maxon
 type Box
@@ -9875,7 +9875,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-a-record-inside-its-sent-parameter-one-frame-down-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The same write one frame down: `nudge` writes what the handler was sent.
 ```maxon
 type Box
@@ -10235,7 +10235,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-reply-may-not-alias-service-state -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A handler must not return a value this frame does not solely own, or the caller ends up aliasing a box the
 service still names — two green threads naming one box, with a plain refcount between them. `return self` is
@@ -10317,7 +10317,7 @@ end 'main'
 ```
 
 <!-- test: error.a-read-of-the-field-between-the-swap-load-and-store-keeps-the-reply-aliased -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A read of `self.items` between the load and the store may hand the record to a second holder, so the swap no
 longer proves `old` is the only one and the reply is refused.
@@ -10537,7 +10537,7 @@ error E3221: <fragment>:25:18: the message 'pong' may wait (it awaits a reply fr
 ```
 
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 ⭐ **A MESSAGE THAT THROWS NOTHING FAILS ONLY AT THE SEND, AND THAT ERROR HAS A NAME.** The awaited `total()` can
 fail only because the mailbox is full or the service has stopped, so its error type is `Calc.total.sendError` —
 the per-message type a `throws` clause can spell, which is what lets a bare `try` PROPAGATE it out of an
@@ -10665,7 +10665,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.an-ambiguous-bare-arm-over-a-merged-reply-error-is-refused -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 <!-- positions: moved -->
 Merging the send's error with the handler's into one dispatch table can collide on a bare case name: `Halt`
 declares a `serviceStopped` of its own, so `serviceStopped` in the `match` names both
@@ -10998,7 +10998,7 @@ error E3057: <fragment>:16:16: throwing function requires try: 'Calc.total'
 ```
 
 <!-- test: error.a-message-that-throws-a-payload-carrying-union-is-refused -->
-<!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (README, Where it differs from Maxon: A message may throw a union that carries payloads across its reply) -->
+<!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (docs/DIFFERENCES.md: A message may throw a union that carries payloads across its reply) -->
 <!-- positions: moved -->
 ⚠ **THE ONE ERROR SHAPE A REPLY CANNOT CARRY, REFUSED RATHER THAN MISCOMPILED.** The reply's error word is a
 single word holding the handler error's `ordinal + bias`; a payload-carrying union's flag is a heap POINTER
@@ -11403,7 +11403,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: awaitany-returns-the-completed-index -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **ONE WAITING PRIMITIVE COVERS SERVICE REPLIES, FILE IO AND SUBPROCESS DRAINS, AND THIS IS THE HALF THAT
 MAKES IT TRUE.** A reply is an ordinary `Promise`, so it goes into an `Array with Promise with …` and
 its `awaitAny()` selects over it exactly as it does over `async` spawns — no separate "channel select"
@@ -11450,7 +11450,7 @@ end 'main'
 ```
 
 <!-- test: a-throwing-reply-stores-in-a-promise-naming-its-errors -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **A THROWING MESSAGE'S REPLY IS STORED UNDER THE HANDLER'S OWN ERROR.** A message that throws replies with
 `Promise with (T, <what the message throws>)`, an ordinary declared type, because the send's failure surfaces at
 the send and never in the promise. The storage road therefore binds only the handler's cases, and the
@@ -12013,7 +12013,7 @@ typealias Whole = int(i64.min to i64.max)
 ```
 
 <!-- test: a-generic-service-handle-lives-in-an-array -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 The third road the spelling opens, and the one that proves the element type survives a container: `Array with
 SmallBoxHandle` holds a real 8-byte handle box, and `get` hands back something a `T`-replying message can
 still be sent through.
@@ -12050,7 +12050,7 @@ typealias Small = int(0 to 100)
 ```
 
 <!-- test: error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (README, Where it differs from Maxon: a generic type is named with its arguments) -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
 <!-- positions: moved -->
 The boundary the three cases above sit inside. A slot typed at the BARE `Box.handle` names no instantiation —
 there is one handle companion and every instantiation shares it — so a message replying at `T` has no type to
@@ -12192,7 +12192,7 @@ typealias Whole = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-generic-reply-the-cell-cannot-carry-is-refused-at-the-instantiation -->
-<!-- skip: language difference: a message's reply may be a float, which the reply cell holds, where maxon's cell carries one integer word and refuses it (E3140) (README, Where it differs from Maxon: A message's reply may be a float) -->
+<!-- skip: language difference: a message's reply may be a float, which the reply cell holds, where maxon's cell carries one integer word and refuses it (E3140) (docs/DIFFERENCES.md: A message's reply may be a float) -->
 <!-- positions: moved -->
 ⭐ **THE ONLY CASE THAT PROVES THE SECOND ASK IS REACHABLE.** `classifyServiceRoster` is asked twice —
 `declarationOnly` before the factory call, `atInstance` after — and every other refusal it can reach is
@@ -12307,7 +12307,7 @@ end 'main'
 ```
 
 <!-- test: a-spawn-inside-a-generic-body-whose-factory-fixes-nothing -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (README, Where it differs from Maxon: a generic type is named with its arguments) -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
 The third corner of the enclosing-generic family. `error.a-spawn-inside-a-generic-body-is-refused`
 covers arguments fixed to the enclosing declaration's type parameters;
 `a-spawn-inside-a-generic-body-over-an-inferred-instance` covers arguments fixed to a concrete type. Here
@@ -13047,7 +13047,7 @@ total=4950 idleServicesHoldNoThread=true
 ```
 
 <!-- test: known-gap-a-promise-captured-by-a-closure-in-service-state-aborts-when-the-state-drops -->
-<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (docs/DIFFERENCES.md: Services) -->
 ⚠ **A KNOWN GAP: THE STATE-FIELD REFUSAL SEES A PROMISE IN A FIELD'S TYPE, NOT ONE A CLOSURE CAPTURED.** `Keeper.size` is a
 function-typed field, so no `Promise` appears in the state's type and the build accepts it. The factory starts a coroutine,
 keeps its promise in a local array, and stores a closure that captures the array. The coroutine belongs to the strand that ran
@@ -13099,7 +13099,7 @@ fatal error: promise dropped by a machine that does not hold its strand
 ```
 
 <!-- test: a-cown-yields-its-processor-after-a-batch -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐⭐ **A SERVICE TAKES AT MOST 64 MESSAGES PER TURN AND THEN LETS EVERY OTHER RUNNABLE SERVICE RUN.** At one processor with
@@ -13112,7 +13112,7 @@ first batch.
 ```maxon
 typealias Count = int(0 to u64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias CountCell = SharedValue with Count
 
 let backlog = 5000
@@ -13295,7 +13295,7 @@ error E3216: <fragment>:31:10: `Svc.slot` is a `Holder` that can hold a Promise,
 ```
 
 <!-- test: main-is-never-run-on-top-of-a-coroutine-awaiting-a-service -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 ⛔⛔ **NOTHING RUNS ON TOP OF A PARKED GREEN THREAD, SO `main` MAY WAKE WHILE ITS OWN COROUTINES ARE WAITING ON A
 SERVICE THAT IS ITSELF WAITING.** Two coroutines of `main` each await `Slow.get`, which parks them both.
@@ -13309,7 +13309,7 @@ stands on: such a runtime exits **92** (`schedulerDeadlock`) on one processor. H
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias FlagCell = SharedValue with bool
 
 let pollMs = 1
@@ -13559,7 +13559,7 @@ end 'main'
 ```
 
 <!-- test: services.a-spawn-factory-may-delegate-to-another-factory -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (README, Where it differs from Maxon: A service's factory is called by a spawn alone) -->
+<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
 The factory a `spawn` names may return what another static factory of the type built, including through
 `try … otherwise panic`: the delegate constructs the record and keeps nothing, so the service still
 becomes its one owner.
@@ -13602,7 +13602,7 @@ end 'main'
 ```
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-returns-state-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A reply forwarded from a sibling is only as fresh as what the sibling returns, and `current` returns the
 service's own `report` — the caller would hold a second reference to it.
@@ -13646,7 +13646,7 @@ error E3209: <fragment>:20:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-forwarded-through-a-function-returning-its-parameter-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `pass` builds nothing: it hands back the record it was given, which is the service's own `report`.
 ```maxon
@@ -13689,7 +13689,7 @@ error E3209: <fragment>:24:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-keeps-the-record-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `build` constructs the record but also stores it in the service's `history`, so the record it returns has
 a second owner.
@@ -13737,7 +13737,7 @@ error E3209: <fragment>:21:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-forwarded-to-a-local-closure-named-like-a-fresh-function-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `buildReport` that `build` calls is its own local closure, which hands back the service's `report`,
 not the free function of that name that builds one — so `build` is not fresh, and neither is the reply.
@@ -14026,7 +14026,7 @@ end 'main'
 ```
 
 <!-- test: error.reply-forwarded-through-a-local-named-like-a-type-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Inside `build`, `Report` is a local holding the service's own record, so `Report.echo(1)` calls the INSTANCE
 `echo` on it — which returns that record — and not the static `make` that builds one.
@@ -14274,7 +14274,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-reply-that-is-the-services-own-state-is-refused-at-the-spawn -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The same rule where the substitution is a container: `T` is an `Array with bool`, so the array the state
 names is the array the reply hands back. The `spawn` that fixes `T` refuses it, before the service runs.
 ```maxon
@@ -14377,7 +14377,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-factory-argument-that-is-an-os-handle-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The factory's argument fixes `T`, and it crosses to the service's thread. A `MachinePin`'s machine pin is walked by
 no per-type walk that could prove it sole, so the `spawn` refuses the argument (E3217). A socket is not such a
 handle: its box counts its owners, and a `TcpListener` crosses when its sender holds it alone.
@@ -14509,7 +14509,7 @@ end 'main'
 ```
 
 <!-- test: error.reply-a-sibling-builds-in-a-local-it-also-keeps-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `summarize` builds its record in a local but pushes the local into the service's `history` before
 returning it, so the record has a second owner.
@@ -14557,7 +14557,7 @@ error E3209: <fragment>:21:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-a-sibling-returns-a-local-another-local-aliases-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `copy` names the same record as `report`, so returning `report` does not hand back the only reference.
 ```maxon
@@ -14603,7 +14603,7 @@ error E3209: <fragment>:20:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-a-sibling-returns-a-local-its-own-method-stored-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `keepIn` is an instance method, so it is handed the record itself — and it pushes `self` into the service's
 `history`. A method called on the local may keep it, so the local is not fresh.
@@ -14655,7 +14655,7 @@ error E3209: <fragment>:25:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: error.reply-a-sibling-returns-a-local-it-keys-a-map-with-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `summarize` writes its local as a KEY of the map literal it stores in the service's `ranks`. After a `,` a key
 is spelled exactly like a named argument's label, but it stores the record, so the local is not fresh.
@@ -14712,7 +14712,7 @@ error E3209: <fragment>:29:3: a return does not fit the declared result: the ret
 ```
 
 <!-- test: services.a-reply-whose-local-shares-a-field-with-the-state-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -14919,7 +14919,7 @@ end 'main'
 ```
 
 <!-- test: services.a-second-owner-inside-a-conformer-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
@@ -15180,7 +15180,7 @@ error E2015: <fragment>:37:10: Unsupported: a type argument inferred from a fact
 ```
 
 <!-- test: services.an-interface-argument-sent-to-a-stopped-service-is-handed-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 A send to a service that has stopped fails with `serviceStopped` and hands the interface-typed argument back,
 still held at its interface type: the arm calls through its witness, and when the binding dies the conformer's
 heap `String` is released rather than leaked (exit 101). An awaited send to the same service fails the same way
@@ -15319,7 +15319,7 @@ end 'main'
 ```
 
 <!-- test: borrow.a-handler-may-write-a-sent-interface-argument -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A handler may write an interface-typed parameter through its witness: the send moved the conformer to it.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -15567,7 +15567,7 @@ error E3217: <fragment>:33:10: parameter `s` of the message `Calc.measure` is a 
 ```
 
 <!-- test: error.a-reply-may-not-alias-an-interface-value-the-state-holds -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A reply held at an interface type that the service's state still holds would hand the caller a second
 reference to the conformer's box on another green thread, exactly as returning a state record would.
@@ -16365,7 +16365,7 @@ error E3102: <fragment>:33:23: use of moved value 'b': its ownership moved to an
 ```
 
 <!-- test: error.a-var-the-loop-iterates-is-not-sent-inside-the-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The loop holds a counted reference to the array it iterates, so the `var` `items` is no longer the record's only
 owner inside the loop body, and the send, which would move it to the service while the loop still reads it, is
@@ -17692,7 +17692,7 @@ end 'main'
 ```
 
 <!-- test: services.error.a-viewed-var-sent-and-read-afterwards-reports-the-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `w` views the array that holds `b`'s record, so the send is refused; the read of `b` after it is not reported as a use of a moved value, because a refused send moves nothing.
 
@@ -17981,7 +17981,7 @@ end 'main'
 ```
 
 <!-- test: a-library-spawn-outside-a-default-starts-no-service-while-no-reached-body-spawns-it -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 A library function whose body writes `spawn Probe.create()` makes `Probe` a service only in a program that
 reaches that body. `main` never calls `startProbe`, so the program carries no scheduler and its raw
@@ -18021,7 +18021,7 @@ end 'main'
 ```
 
 <!-- test: a-library-spawn-outside-a-default-starts-its-service-in-a-program-that-reaches-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which maxon's library section here does not write and the conversion's fix does not add to a section of the library (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which maxon's library section here does not write and the conversion's fix does not add to a section of the library (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 The same library function, called: the reached body spawns `Probe`, so the program is a service program and
 `startProbe` gets its answer from the running service.
@@ -18140,7 +18140,7 @@ from its own green thread. A connection some other owner still holds is refused 
 enqueued.
 
 <!-- test: services.a-service-owns-a-moved-tcp-client-and-echoes-on-it -->
-<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- procs: 1 -->
 The accepted connection is moved into `Echo.create`, so the service is its only owner. The service reads what the
 peer sent on its own green thread and writes it back; the peer, still on `main`'s thread, reads the echo.
@@ -18190,7 +18190,7 @@ hello 5
 ```
 
 <!-- test: services.a-moved-tcp-client-works-on-another-processor -->
-<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- procs: 4 -->
 The same hand-off with four processors, so the service's green thread can run on another OS thread than the one that
 accepted the connection and registered the socket with the network poller. The poller's registration belongs to the
@@ -18251,7 +18251,7 @@ seven
 ```
 
 <!-- test: deepmove.error.a-tcp-client-an-array-holds-is-refused-at-the-send -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A `TcpClient` is a unique OS handle with one owner. `kept.push(accepted)` moves the accepted connection into the array, so handing `accepted` to the service afterwards reads a moved value: no second owner of the connection can exist to meet the service's close on another green thread.
 ```maxon
@@ -18303,7 +18303,7 @@ error E3102: <fragment>:27:31: use of moved value 'accepted': its ownership move
 ```
 
 <!-- test: deepmove.error.a-socket-adopted-by-two-tcp-clients-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 `TcpClient.adopt` keeps the socket it is given, and the socket is a unique OS handle with one owner, so a second client over the same socket reads a moved value. Two clients, and so a socket box with several owners releasing from several green threads, cannot be built.
@@ -18349,7 +18349,7 @@ error E3102: <fragment>:22:31: use of moved value 'socket': its ownership moved 
 ```
 
 <!-- test: services.a-tcp-client-held-at-an-interface-type-crosses-and-echoes -->
-<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon's conformer drops its socket with the service's state (README, Where it differs from Maxon: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
+<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon's conformer drops its socket with the service's state (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
 <!-- procs: 4 -->
 A connection moves into a service whose state holds a conformer of it at an interface type, and the service reads and
 writes the connection through the interface.
@@ -19154,7 +19154,7 @@ exhausted at 42
 ```
 
 <!-- test: services.a-throwing-factory-error-propagates-through-a-throwing-function -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 A function declared to throw the factory's error propagates it with `try spawn` like any throwing call, and its caller
 handles it.
 ```maxon
@@ -19359,7 +19359,7 @@ refused
 ```
 
 <!-- test: services.a-throwing-factory-takes-ten-arguments-of-mixed-kinds-on-the-service -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a try statement whose handler runs off its end spawns it, and a binding of the owner would be a try used for its value with none on the error path (README, Where it differs from Maxon: A service has one owner, which its scope ends, and its handles own nothing) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a try statement whose handler runs off its end spawns it, and a binding of the owner would be a try used for its value with none on the error path (docs/DIFFERENCES.md: A service has one owner, which its scope ends, and its handles own nothing) -->
 The spawner's wait costs the start record nothing: ten arguments — integers, floats and a value held at an interface
 type — reach a throwing factory in the order and register class it declares them in, and one that fails releases the
 interface value with its own witness.
@@ -19481,7 +19481,7 @@ error E3221: <fragment>:31:18: the message 'launch' may wait (it awaits the star
 ```
 
 <!-- test: services.a-service-spawns-a-service-and-hands-back-its-handle -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 A message handler may spawn a service whose factory cannot throw: the spawn answers with the handle at once and
 nothing waits. The handler keeps no promise, hands the handle back in its reply, and the caller does the awaiting
 against the new service itself.
@@ -19628,7 +19628,7 @@ error E3057: <fragment>:25:10: throwing function requires try: 'Gate.create'
 ```
 
 <!-- test: error.try-on-a-spawn-of-a-non-throwing-factory-is-refused -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 A `try` needs a call that can fail: a factory that cannot throw makes `try spawn` the same E3055 `try` on any
 non-throwing call is.
@@ -19731,7 +19731,7 @@ end 'main'
 ```
 
 <!-- test: spawn-of-a-type-two-directories-export-starts-each-directorys-own-service -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (README, Where it differs from Maxon: A service's factory is called by a spawn alone) -->
+<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
 `a/` and `b/` each export a `type Calc` and each spawns the bare `Calc` of its own directory. The whole-program
 spawn probe reads raw tokens, so it records the written name and must resolve it against the spawning file's
 directory: each `Calc` is a service, and each handle's `bump` runs in its own directory's service.

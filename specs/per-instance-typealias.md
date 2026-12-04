@@ -1191,7 +1191,7 @@ end 'main'
 ```
 
 <!-- test: conditional-extensions-withheld-from-a-conformer-declare-one-member -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so two conditional extensions of one interface cannot declare one name (E3061), where maxon gives each conformer the extensions that reach it (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so two conditional extensions of one interface cannot declare one name (E3061), where maxon gives each conformer the extensions that reach it (docs/DIFFERENCES.md: extension) -->
 Two CONDITIONAL extensions declaring `Items`, each withheld from the conformer the other reaches: a
 withheld extension gives its conformer no members, so `Flagged.Items` and `Ranked.Items` each have ONE
 declaration.
@@ -1724,7 +1724,7 @@ error E3061: <fragment>:3:12: Duplicate typealias 'ElementArray': `List.ElementA
 ### An interface extension's member is a default the conformer's own declaration overrides
 
 <!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
 `Box` declares `Items` over a `List`, and `extension Seq` declares it over an `Array`. The extension's
 `items`, compiled for `Box`, returns `Box`'s `List`.
 ```maxon
@@ -1767,7 +1767,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own-in-any-file-order -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
 The extension sits in a file that sorts before the type's. A second extension declares a different member,
 which the conformer still receives.
 ```maxon
@@ -1824,7 +1824,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-function-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -1863,7 +1863,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-tuple-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -1903,7 +1903,7 @@ end 'main'
 ```
 
 <!-- test: error.an-interface-extension-ranged-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
 `Box.Idx` is `int(0 to 9)`, so the extension's `widen`, compiled for `Box`, refuses the `50` that the
 extension's own `int(0 to 99)` would take.
 ```maxon
@@ -2592,7 +2592,7 @@ error E3011: <fragment>:24:20: Unknown type 'Bag'
 ### Two plain types in two directories may declare one member name, exactly as two file-scope aliases may
 
 <!-- test: crossfile-plain-type-member-aliases-of-one-name-stay-directory-scoped -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `crossfile-generic-alias-same-name-still-legal`'s rule, reached through the nested form: the bare key a
 member files is the same registry a file-scope `typealias` files, so a name two directories disagree
 about is settled the same way — each file reads its own directory's declaration.
@@ -2680,7 +2680,7 @@ end 'main'
 ```
 
 <!-- test: a-cast-to-a-nested-ranged-alias-is-range-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

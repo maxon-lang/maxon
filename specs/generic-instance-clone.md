@@ -239,7 +239,7 @@ so the copy and the source would then cascade `__str_decref` over the same recor
 the row count prints and the program dies `0xC0000005` at teardown.**
 
 <!-- test: error.a-container-of-opaque-element-containers-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ```maxon
 typealias Idx = int(0 to u64.max)
@@ -500,7 +500,7 @@ end 'main'
 ```
 
 <!-- test: error.a-cyclic-alias-reaching-the-clone-gate-is-refused-not-overflowed -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 <!-- positions: moved -->
 ⭐⭐ **THE DEEP-CLONE GATE WALKS THE TYPE GRAPH, SO IT OWES THAT WALK A CYCLE BREAK.** `Cyc` is
 `Array with Cyc`, an infinite type, and E2012 refuses it — but only if the compile survives long enough to

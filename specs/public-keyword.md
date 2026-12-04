@@ -180,7 +180,7 @@ end 'main'
 ```
 
 <!-- test: error.the-same-declaration-as-export-is-audited -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -209,7 +209,7 @@ named in a fixed order rather than the order they were written, so one illegal p
 diagnostic.
 
 <!-- test: error.export-then-public-combined -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 export public function bad() returns ExitCode
 	return 0
@@ -224,7 +224,7 @@ error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
 ```
 
 <!-- test: error.public-then-export-combined -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 public export function bad() returns ExitCode
 	return 0
@@ -239,7 +239,7 @@ error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
 ```
 
 <!-- test: error.module-after-public-is-a-stray-word -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `module` is no modifier, so after `public` it is a stray word where a declaration keyword belongs.
 ```maxon
 public module function bad() returns ExitCode

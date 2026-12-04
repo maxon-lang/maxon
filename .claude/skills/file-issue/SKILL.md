@@ -73,7 +73,7 @@ P0/P1 call on a suspected soundness or scaling issue, or a P1 that depends on re
 
 ## 4. File it
 
-Write the body in a file in your scratchpad, using `/land` §10's "Recording" fields (Where, Seen,
+Write the body in a file in your scratchpad, using the `land` skill's "Recording" fields (Where, Seen,
 Repro, Expected), plus the class line from step 2 when it applies. Keep fleet details out: no session,
 machine, account or usage figure. Then:
 

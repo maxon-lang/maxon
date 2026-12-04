@@ -66,7 +66,7 @@ end 'main'
 ```
 
 <!-- test: one-loop-of-that-name-and-no-mention-is-still-refused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as FullRangeInt
@@ -99,7 +99,7 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-parameter-of-that-name-does-not-excuse-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The negative control for the case above, and the reason the closure's list is CLEARED
 rather than shared: `i` here is the closure's OWN parameter, a name the enclosing

@@ -79,7 +79,7 @@ end 'main'
 ```
 
 <!-- test: returned-holder-built-from-a-mutable-argument-writes-through -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same factory over a mutable `Box` hands back a record whose referent is writable, and the write is seen through the argument.
 
 ```maxon
@@ -112,7 +112,7 @@ end 'main'
 ```
 
 <!-- test: error.write-through-a-returned-holder-built-from-a-frozen-argument-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The record `make` returns holds the frozen `Box`, so writing the box through it is refused.
 
@@ -145,7 +145,7 @@ error E3197: <fragment>:21:2: cannot write 'count' through 'h.box', which is rea
 ```
 
 <!-- test: error.a-returned-holder-whose-parameter-is-also-written-needs-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `reset` writes the box it also holds in the record it returns, so the frozen argument is refused.
 
@@ -244,7 +244,7 @@ end 'main'
 ```
 
 <!-- test: user-iterable-whose-iterator-holds-a-box-iterates -->
-<!-- skip: language difference: an iterator lends its element, so a current() that returns a value a call makes does not meet Iterator's requirement that lends (README, Where it differs from Maxon: An iterator lends its element) -->
+<!-- skip: language difference: an iterator lends its element, so a current() that returns a value a call makes does not meet Iterator's requirement that lends (docs/DIFFERENCES.md: An iterator lends its element) -->
 `LstIter.create` returns a record holding the `Box` its collection reads, so the collection conforms to `Iterable`.
 
 ```maxon
@@ -937,7 +937,7 @@ end 'main'
 ```
 
 <!-- test: error.write-through-a-returned-holder-built-from-a-callee-result-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `Outer` holds the frozen `Box` through the `Inner` it was built from, so a method that writes the box through it is refused.
 
@@ -987,7 +987,7 @@ error E3207: <fragment>:37:2: 'bump' writes its receiver (it calls 'bump', which
 ```
 
 <!-- test: error.a-local-holder-built-from-a-callee-result-pins-the-parameter-it-writes -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A holder built from a callee result and written through in the same function writes the parameter, so the frozen argument is refused.
 
@@ -1091,7 +1091,7 @@ end 'main'
 ```
 
 <!-- test: error.a-parameter-held-by-a-record-and-written-through-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Without the `clone()` the record holds the parameter itself, so writing through it writes the frozen argument.
 
@@ -1188,7 +1188,7 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-building-a-record-from-its-capture-is-refused-under-a-plain-function-type -->
-<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 M3V: the same closure converted to a plain function type is refused where it is converted, outside any window. A plain function type promises no capture writes, and a closure that builds a record from its captures needs a mutable `self`.
 
 ```maxon
@@ -1384,7 +1384,7 @@ error E3211: <fragment>:34:12: 'Probe' mutates captures and cannot be called thr
 ```
 
 <!-- test: error.a-mutable-function-held-in-a-frozen-holder-is-refused-when-called -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 M3V: a `mutates captures` function value read out of frozen data cannot be called, whatever the closure does.
 
@@ -1449,7 +1449,7 @@ error E3207: <fragment>:23:12: the function value writes data it captured, and t
 ```
 
 <!-- test: a-closure-writing-its-capture-runs-under-a-mutates-captures-type-on-mutable-data -->
-<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (docs/DIFFERENCES.md: Function values) -->
 M3V: a closure that writes data it captured is inferred `mutates captures`, like one that builds a record from it. `drive` takes mutable data, so `runIt` calls the closure twice and the caller sees both writes.
 
 ```maxon

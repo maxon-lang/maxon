@@ -279,7 +279,7 @@ error E3005: specs/character-ownership/print-takes-a-string-not-a-character.maxo
 ```
 
 <!-- test: character-parameter-and-equality -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### A `Character` is nameable as a declared type
 
 ```maxon
@@ -356,7 +356,7 @@ end 'main'
 ```
 
 <!-- test: loop-element-moves-into-an-outer-var -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### Assigning the trip's cluster to an outer `var` MOVES it
 
 `found = c` must move the minted cluster into `found` — dropping whatever `found` held — not copy it.
@@ -407,7 +407,7 @@ t=300
 ```
 
 <!-- test: promoting-a-character-keeps-its-type -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### A `var` Character stays a Character
 
 A `var`'s managed initializer is promoted to an owned copy at its declaration, and the copy is built
@@ -432,7 +432,7 @@ end 'main'
 ```
 
 <!-- test: character-literal-adopts-the-character-type -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### A character literal in a Character-expecting position IS a Character
 
 Every character literal IS a `Character`, so no position has to ask for one: `c == 'a'` inside
@@ -506,7 +506,7 @@ end 'main'
 ```
 
 <!-- test: character-literal-at-a-call-argument -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### Character literal at a call argument
 
 ```maxon
@@ -533,7 +533,7 @@ end 'main'
 ```
 
 <!-- test: rebinding-the-iterated-string-walks-the-old-string -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### Rebinding `s` inside `for c in s` leaves the loop on the string it started on
 
 The loop holds its own reference to the string it evaluated on entry, so rebinding the variable in
@@ -564,7 +564,7 @@ end 'main'
 ```
 
 <!-- test: appending-to-the-iterated-string-extends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### Appending to the iterated String extends the walk
 
 A mutating method changes the record the loop walks, and the loop re-reads its length every step,
@@ -594,7 +594,7 @@ end 'main'
 ```
 
 <!-- test: rebinding-a-module-string-in-body-walks-the-old-string -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### Rebinding a `mutable` String parameter inside a `for` over it
 
 The same rule for a `mutable` parameter: the loop walks the 86-byte string it started on, and `k` totals
@@ -628,7 +628,7 @@ end 'main'
 ```
 
 <!-- test: a-character-array-takes-a-borrowed-literal -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### An `Array with Character` accepts a literal, exactly as an `Array with String` does
 
 A move into durable storage picks its protocol off the element's RECORD, not off its type: a borrowed
@@ -702,7 +702,7 @@ end 'main'
 ```
 
 <!-- test: panic-takes-a-string-not-a-character -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ### `panic` takes a string literal, and a Character is not one
 
 The near-twin of `print-takes-a-string-not-a-character`. ⚠ **The two doors ask DIFFERENT questions and
@@ -722,7 +722,7 @@ error E3005: specs/character-ownership/panic-takes-a-string-not-a-character.maxo
 ```
 
 <!-- test: an-array-literal-element-is-not-a-character -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ### An array literal infers no element type from a Character
 
 A type-side site of `tagIsText`, and the one whose wrong answer is SILENT: with
@@ -740,7 +740,7 @@ error E2015: specs/character-ownership/an-array-literal-element-is-not-a-charact
 ```
 
 <!-- test: a-single-byte-literal-adopts-on-the-left-too -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### The LEFT operand's literal is judged against the RIGHT one
 
 A one-word transposition — the left operand asking its own tag instead of the other side's — leaves every
@@ -963,7 +963,7 @@ error E3005: specs/character-ownership/a-cluster-has-no-integer-reading.maxon:4:
 ```
 
 <!-- test: an-ascii-array-literal-is-a-character-array-too -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ### `['a', 'b']` infers the same element type `['é', 'ö']` does
 
 The two literals are one kind of array, and the compiler refuses a `Character` array in both — a one-byte

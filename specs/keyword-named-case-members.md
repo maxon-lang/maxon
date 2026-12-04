@@ -956,7 +956,7 @@ end 'main'
 ```
 
 <!-- test: a-case-named-enum-sharing-a-line-with-the-next-case -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 Two cases may share a line, so a case named `enum` (or `union`) followed by the next case spells a
 DECLARATION's lookaround — the keyword, then an identifier — and only the case-list context says it is a
 name. Read as a declaration it leaks an opener past the enum's `end`; the rest of the file then reads as a

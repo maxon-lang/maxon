@@ -352,7 +352,7 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hash-is-the-hasher-fold-of-its-bytes -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (README, Where it differs from Maxon: A short String hashes as its two words) -->
+<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
 ### `String.hash` is `Hasher`'s hash of the bytes
 `s.hash()` is the `finalize()` of a `Hasher.create()` that folds `s.toByteArray()` with `combineBytes`: one hash
 in the library, reached from `Hasher` and from `Hashable`. Every length on either side of the hash's block
@@ -576,7 +576,7 @@ true
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-String -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### A declaration may not bind `String` to a nominal identity
 ⚠ **This refusal is what makes the `String.hash` / `String.equals` SYMBOLS the compiler's.** A user
 `type String` is otherwise inert — `parseTypeReference` settles the name syntactically, so it can never be
@@ -604,7 +604,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'String
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-Character -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### `Character` is reserved on the same footing, and for the same symbols
 `Character.hash` and `Character.equals` are synthesized from the very builders `String`'s are
 (`BuiltinConformanceRuntime` — a Character IS the fused byte record), under Character's own symbols. So a
@@ -625,7 +625,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Charac
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinStringLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### The literal marker interfaces are reserved too
 `String`'s record is the fused byte record because `String` implements `BuiltinStringLiteral`, and the
 compiler recognises that marker by its name. A user interface of the same name would be read as an author
@@ -645,7 +645,7 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'Built
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinCharLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### `BuiltinCharLiteral` is reserved for `Character`'s record
 ```maxon
 interface BuiltinCharLiteral
@@ -662,7 +662,7 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'Built
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinArrayLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### `BuiltinArrayLiteral` is reserved for the array literal's record
 ```maxon
 interface BuiltinArrayLiteral

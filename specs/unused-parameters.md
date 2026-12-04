@@ -47,7 +47,7 @@ the same type and to local `var`/`let` bindings inside interface methods.
 ## Tests
 
 <!-- test: single-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -65,7 +65,7 @@ error E3012: specs/unused-parameters/single-unused.maxon:5:25: unused variable: 
 ```
 
 <!-- test: multiple-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -143,7 +143,7 @@ error E2053: specs/unused-parameters/void-function-unused.maxon:10:15: the secon
 ```
 
 <!-- test: method-on-non-conforming-type-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)

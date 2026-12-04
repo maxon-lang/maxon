@@ -52,7 +52,7 @@ This mirrors **E3095** for function-name ambiguity — same model, different reg
 ## Tests
 
 <!-- test: error.exported-typealias-collision -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two files in different directories both export `Score`. A bare reference from a third file is rejected with E3063. The diagnostic is emitted at the parse site, with exactly the candidate ordering pinned below.
 ```maxon
 // --- file: api/types.maxon
@@ -98,7 +98,7 @@ end 'main'
 
 
 <!-- test: exported-typealias-collision-multi-segment-namespace -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A collision between a deeply-nested file (`lib/fmt/types.maxon`) and a top-level file (`legacy/types.maxon`) is disambiguated via the full directory chain — `lib.fmt.Score` vs `legacy.Score`. Confirms the parser's dotted-name walk consumes multi-segment qualifiers.
 ```maxon
 // --- file: lib/fmt/types.maxon
@@ -164,7 +164,7 @@ end 'main'
 
 
 <!-- test: a-directorys-own-export-outranks-its-nested-directorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A file in `Compiler/` exports `Tally` over `int(0 to 200)`, and a file in the nested `Compiler/Coverage/`
 subdirectory exports another over `int(0 to 100)`. Both are visible to the reader, a third file in `Compiler/`,
 and the reader's own directory decides: its bare `Tally` is `Compiler.Tally`. `150` fits only that one, so a
@@ -201,7 +201,7 @@ end 'main'
 ```
 
 <!-- test: a-nested-directorys-own-export-outranks-its-enclosing-directorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same pair read from the nested directory: a file in `Compiler/Coverage/` means its own directory's `Tally`,
 over `int(0 to 100)`, and not the enclosing directory's that is visible to it too. `main` hands `nestedKeep` a
 value of `Compiler.Coverage.Tally`, which only a parameter declared with that alias accepts: two declarations of
@@ -261,7 +261,7 @@ end 'main'
 
 
 <!-- test: error.three-way-ambiguous-typealias -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 E3063's candidate list with THREE competitors, declared `zulu`, `alpha`, `mid` and rendered
 lexicographically — `insertCandidateName`'s sort, shared with E3095 for the reason given there.
 ```maxon
@@ -286,7 +286,7 @@ error E3063: app/specs/typealias-collision/error.three-way-ambiguous-typealias.m
 
 
 <!-- test: error.exported-function-alias-collision-is-ambiguous-at-the-reference -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 A FUNCTION typealias collides on the same terms as a ranged one. Two directories export `Step` over the identical shape; the shapes agreeing does not make the bare reference unambiguous, because either declaration is one the reader may legally name.
 ```maxon
@@ -312,7 +312,7 @@ error E3063: app/specs/typealias-collision/error.exported-function-alias-collisi
 ```
 
 <!-- test: error.exported-function-alias-collision-over-two-shapes-is-still-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 The twin of the case above with the two exported `Step`s declared over DIFFERENT shapes. The answer is the same E3063: disagreeing shapes are a reason the reader cannot be assumed to mean either one, not a way to pick between them.
 ```maxon
@@ -338,7 +338,7 @@ error E3063: app/specs/typealias-collision/error.exported-function-alias-collisi
 ```
 
 <!-- test: error.ambiguous-typealias-is-anchored-on-the-name-token -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 **WHERE E3063 POINTS**, pinned on its own because an anchor deserves a case that can only be
 satisfied one way. The binding name is 21 characters, so the NAME token's column
 (36) cannot be confused with the cast operand's (30) or with the statement's. The type token is the one
@@ -362,7 +362,7 @@ error E3063: app/specs/typealias-collision/error.ambiguous-typealias-is-anchored
 
 
 <!-- test: error.exported-cross-form-typealias-collision -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two exported aliases of one name in different directories, in DIFFERENT FORMS — one ranged, one
 function. They get the same rule the same-form pair gets four cases above, not an `E3061` at
 DECLARATION time: two exported declarations are accepted and the ambiguity is a property of the USE. The form they are written in is not what decides
@@ -502,7 +502,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-alias-exported-by-two-directories-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A generic alias collides on the same terms as a ranged one.
 ```maxon
 // --- file: lib/t.maxon
@@ -651,7 +651,7 @@ end 'main'
 ```
 
 <!-- test: a-user-type-and-the-librarys-type-are-each-named-by-their-directory -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
 `stdlib.X` reaches the library's type and `lib.X` the user's — in a struct FIELD (recorded by the declaration
 sweep), a throws clause, a static call and an enum case (7 + 10 + 2 + 20).
 ```maxon
@@ -704,7 +704,7 @@ end 'main'
 ```
 
 <!-- test: error.an-ambiguous-array-from-head-is-refused -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 Two directories export an `Array` instance alias of one name, so a bare `from` head in a third file could build
 either and must be qualified.
@@ -856,7 +856,7 @@ end 'main'
 ```
 
 <!-- test: error.an-ambiguous-top-level-cast-target-is-refused -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A top-level constant's cast target is a type position like any other, so an ambiguous one is refused there too.
 ```maxon
 // --- file: api/types.maxon

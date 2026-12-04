@@ -59,7 +59,7 @@ the peek. `rejected-on-wasm` pins that attribution.
 ## Tests
 
 <!-- test: promise-peek.completes-under-the-drive -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **THE DISCRIMINATING CASE.** A freshly spawned thread has not run, so `isComplete()` answers `false`;
 the program's yield loop lets it run to completion, so the same peek answers `true`; and the promise is
 still awaitable afterwards. It is the `false -> true` TRANSITION that pins the mechanism rather than
@@ -108,7 +108,7 @@ end 'main'
 ```
 
 <!-- test: promise-peek.does-not-consume-the-promise -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 Three peeks and the promise is untouched: `await` still hands over the value, `await`'s linearity
 (E3100) counts none of them, and the run is leak-clean.
 ```maxon
@@ -246,7 +246,7 @@ end 'main'
 ```
 
 <!-- test: promise-peek.the-handle-survives-a-field-chain -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **A SECOND DOOR, PINNED ON ITS OWN.** `h.p.isComplete()` is a member call at the end of a TWO-HOP chain,
 and the parser resolves a chain through its own walk rather than through the single-hop member dispatch —
 so "the peek works on `p`" is no evidence at all about `h.p`. The peek taken THROUGH THE CHAIN must go

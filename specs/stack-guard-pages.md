@@ -45,7 +45,7 @@ On `wasm32-wasi` the engine owns the stack, and running out of it is wasmtime's 
 ## Tests
 
 <!-- test: error.a-recursion-among-unguarded-functions-fails-the-build -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `__probe_descend` is tier source, so its prologue carries no stack guard and its stack never grows; a
@@ -81,7 +81,7 @@ error E5004: <fragment>:7:10: '__probe_descend' has no stack guard and reaches i
 ```
 
 <!-- test: error.an-unguarded-chain-wider-than-the-guard-margin-fails-the-build -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ⭐ **THE BOUND IS ON THE WHOLE CHAIN, NOT ON ONE FRAME.** `__probe_wide` keeps two hundred words live across
@@ -320,7 +320,7 @@ error E5004: <fragment>:3:10: the unguarded chain '__probe_enter' → '__probe_w
 ```
 
 <!-- test: an-unguarded-chain-within-the-guard-margin-builds-and-runs -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The accepted twin of the two refusals above: `__probe_enter` → `__probe_leaf` is a chain of unguarded functions
 whose frames fit the 928-byte margin and that reach no function twice, so the build proves it and the program runs.
 ```maxon
@@ -352,7 +352,7 @@ end 'main'
 ```
 
 <!-- test: a-recursion-with-a-frame-over-16-kib-on-the-main-thread-panics-with-stack-overflow -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: wasm32-wasi -->
 `deep` keeps 2600 values live across its own call, so each of its frames is over 20 KiB — wider than
 the 16 KiB guard below arm64-macOS's main-thread stack. The program starts no green thread, so the recursion
@@ -3148,7 +3148,7 @@ Stack trace:
 ```
 
 <!-- test: a-guarded-recursion-on-a-grown-green-thread-stack-panics-with-stack-overflow -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- runs: alone -->
 ⭐ **WITH NO GUARD PAGE UNDER IT, A GREEN THREAD'S STACK OVERFLOWS AT ITS PROLOGUE GUARD.** `descend` is the
 program's own function, so every frame's prologue checks the stack, and the spawned green thread's stack is

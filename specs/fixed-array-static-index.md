@@ -234,7 +234,7 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-reaching-past-the-size-requires-try -->
-<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the try that the addition needs covers the access too (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the try that the addition needs covers the access too (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 `0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is
 refused.
@@ -277,7 +277,7 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-with-a-runtime-bound-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 A counter whose bound is not a literal has no known range, so a bare access is refused.
 ```maxon
@@ -427,7 +427,7 @@ end 'main'
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-get -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 A proven `get` cannot fail, so a `try` on it has nothing to catch and is refused.
 ```maxon
@@ -446,7 +446,7 @@ error E3055: <fragment>:7:10: try requires a throwing function: this `get` canno
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-set -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 The same refusal for a proven `set`.
 ```maxon
@@ -465,7 +465,7 @@ error E3055: <fragment>:7:2: try requires a throwing function: this `set` cannot
 ```
 
 <!-- test: error.an-unproven-fixed-array-index-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 An `ElementIndex` parameter is not proven, so the access can throw and a bare call is refused; the
 message names the ranged type that would prove it.

@@ -32,7 +32,7 @@ the cases pinning an ordinary call are here so a check that red-flags one goes r
 ## Tests
 
 <!-- test: error.a-plain-user-types-receiver-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ### A plain user type: an `int` where the receiver record is expected
 ```maxon
 typealias Num = int(0 to 1000)

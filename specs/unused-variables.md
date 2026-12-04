@@ -44,7 +44,7 @@ end 'main'
 ## Tests
 
 <!-- test: unused-var -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -57,7 +57,7 @@ error E3012: specs/unused-variables/unused-var.maxon:4:6: unused variable: 'x'
 ```
 
 <!-- test: unused-let -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -94,7 +94,7 @@ end 'main'
 ```
 
 <!-- test: underscore-discard -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 <!-- positions: moved -->
 ```maxon
 
@@ -122,7 +122,7 @@ end 'main'
 ```
 
 <!-- test: tuple-destructuring-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Small = int(0 to 100)
@@ -141,7 +141,7 @@ error E3012: specs/unused-variables/tuple-destructuring-unused.maxon:10:10: unus
 ```
 
 <!-- test: multiple-unused-each-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -156,7 +156,7 @@ error E3012: specs/unused-variables/multiple-unused-each-reported.maxon:5:6: unu
 ```
 
 <!-- test: every-unused-kind-in-one-function-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 An unused parameter, body `let`, body `var`, loop variable, caught `(e)` and match-arm payload binder in one
 function are each reported, in source order.
 ```maxon
@@ -208,7 +208,7 @@ error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reporte
 ```
 
 <!-- test: two-functions-each-report-their-own-unused-locals -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function first() returns ExitCode
@@ -235,7 +235,7 @@ error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-l
 ```
 
 <!-- test: unused-for-in-variable -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -284,7 +284,7 @@ end 'main'
 ```
 
 <!-- test: unused-for-range-variable -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -300,7 +300,7 @@ error E3012: specs/unused-variables/unused-for-range-variable.maxon:5:6: unused 
 ```
 
 <!-- test: unused-match-binding -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -367,7 +367,7 @@ end 'main'
 ```
 
 <!-- test: unused-closure-param -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 ```maxon
 
@@ -429,7 +429,7 @@ end 'main'
 ```
 
 <!-- test: unused-otherwise-binding -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The `(e)` binding on `try expr otherwise (e) 'h' ... end 'h'` is a local variable.
 Declaring it without referencing it inside the handler body is a compile error.
 ```maxon

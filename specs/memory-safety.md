@@ -169,7 +169,7 @@ end 'main'
 ```
 
 <!-- test: clone-of-struct-array-survives-a-write-and-a-growth -->
-<!-- skip: language difference: a value has one owner, so the copy of an element that the conversion binds to a var (var x = a.get(i).clone(), which fix writes) changes alone and the array's element keeps its value, where maxon's binding shares the element's record by a reference count and sees the write (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so the copy of an element that the conversion binds to a var (var x = a.get(i).clone(), which fix writes) changes alone and the array's element keeps its value, where maxon's binding shares the element's record by a reference count and sees the write (docs/DIFFERENCES.md: A value has one owner) -->
 ### A cloned Array of STRUCTS is independent under both mutation and growth
 Growth is the half that a shared element makes fatal rather than merely wrong: pushing past the
 clone's capacity copies its buffer, and a buffer of element pointers nobody owns twice is freed
@@ -310,7 +310,7 @@ original word long enough for a heap record and a tail
 ```
 
 <!-- test: clone-of-union-array-copies-the-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 ### Cloning an Array of UNIONS copies each live case's payload
 A union with a payload is a heap box holding heap pointers, so a copied element slot is a second
 name for the SAME box and the same payload record; uncopied, a write through the clone's payload
@@ -448,7 +448,7 @@ filled with a heap record|empty
 ```
 
 <!-- test: clone-of-a-union-value-is-independent -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 ### `.clone()` on a union value hands back an independent box
 Auto-conformance is what makes `u.clone()` resolve at all, so the method it resolves TO has to
 exist and has to deep-copy: a clone sharing the payload would make the two boxes one value.
@@ -492,7 +492,7 @@ a holds: original label long enough for a heap record
 ```
 
 <!-- test: clone-of-a-record-holding-an-interface-value-is-deep -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 ### A clone reaches through a field held at an interface type
 Which conformer such a field holds is a run-time fact, so the copy goes through a clone word in the
 witness table the value carries. Copying the two words alone would leave the clone and the original
@@ -545,7 +545,7 @@ end 'main'
 ```
 
 <!-- test: clone-of-an-array-of-records-holding-an-interface-value-is-deep -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 ### An array of such records copies each element's interface-typed field
 The array's clone copies every element record, and each element's own cloner reaches its
 interface-typed field the same way. A record HOLDING a value at an interface type is a cloneable
@@ -604,7 +604,7 @@ end 'main'
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-handle-is-refused -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
@@ -664,7 +664,7 @@ error E2015: <fragment>:41:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-machine-pin-is-refused -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
@@ -724,7 +724,7 @@ error E2015: <fragment>:41:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: clone-of-a-record-holding-a-record-that-holds-an-interface-value-is-deep -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 ### A nested record's interface-typed field is reached too
 The field is found at any depth: a record whose field is a record whose field is held at an interface
 type clones deeply, and the gate that admits the clone walks the same nesting.
@@ -784,7 +784,7 @@ end 'main'
 ```
 
 <!-- test: error.a-conformer-that-holds-the-same-interface-is-a-type-cycle-and-the-clone-gate-terminates -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ### A conformer holding its own interface is a reference cycle
 A type that conforms to `Shape` and holds a `Shape` is undeclarable: `TypeCycleCheck` refuses it with
@@ -852,7 +852,7 @@ error E4014: <fragment>:25:6: type 'Scaled' contains a reference cycle (via Scal
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-a-handle-owner-conforms-to-through-an-extension-is-refused -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ### The roster counts extensions, and follows `extends`
 A conformance declared by `extension T implements I` is a conformance, and a conformer of an
@@ -921,7 +921,7 @@ error E2015: <fragment>:51:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: clone-of-struct-with-union-field-copies-the-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 ### Cloning a struct whose FIELD is a union copies that union
 A struct auto-conforms once every field does, so a union field is what carries the conformance
 into the struct — and the struct's own cloner has to reach through it. Copying the field by
@@ -974,7 +974,7 @@ a holds: original label long enough for a heap record
 ```
 
 <!-- test: a-match-over-the-union-field-of-a-let-clone-is-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The twin of the case above: the match binding names the record the payload holds, and a `let` clone forbids only
 reassigning `b`, so over a `let` clone `rename` writes the payload as it does over a `var` clone.
 ```maxon
@@ -1141,7 +1141,7 @@ error E3005: specs/memory-safety/eq-requires-equatable.maxon:16:7: type mismatch
 ```
 
 <!-- test: shared-record-not-written-through-a-field-assign -->
-<!-- skip: language difference: a String is built by interpolation, so there is no StringBuilder (README, Where it differs from Maxon: A String is built by interpolation) -->
+<!-- skip: language difference: a String is built by interpolation, so there is no StringBuilder (docs/DIFFERENCES.md: A String is built by interpolation) -->
 `StringBuilder.build()` hands its buffer to the finished `String` and resets itself with an empty one.
 If that empty buffer were the shared record, two builders would share it, and appending to either
 would publish the other's length.
@@ -1268,7 +1268,7 @@ borrowed=1 field=1 same=true
 ```
 
 <!-- test: field-record-is-seen-through-a-parameter-across-the-write -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 `through` is handed the column and the holder separately, and writes through the holder. The column it
 was given is the very record that write lands on, so it reads the new count — and nothing in `through`
 or in `add` names the column and the field together.

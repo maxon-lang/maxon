@@ -70,7 +70,7 @@ end 'main'
 ```
 
 <!-- test: otherwise-panic.hit -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -216,7 +216,7 @@ end 'main'
 ```
 
 <!-- test: error.unused-binding-panic -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)

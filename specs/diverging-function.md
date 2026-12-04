@@ -114,7 +114,7 @@ end 'main'
 ```
 
 <!-- test: handler-tail-diverging-call.error-path -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same shape with the error path taken: the handler runs, and the diverging call takes the
 process down from inside its own frame.
 ```maxon
@@ -158,7 +158,7 @@ Stack trace:
 ```
 
 <!-- test: handler-binding-read-by-the-diverging-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The caught error is BOUND and read by the diverging call's argument — the shape
 `maxon-bin/Testing/SpecWorkerPool.maxon` writes, where the handler interpolates
 `e.displayReason()` into the abort message (spelled `{e}` here — the same rendering rule, on an error type this

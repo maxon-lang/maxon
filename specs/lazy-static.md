@@ -50,7 +50,7 @@ end 'CharacterSet'
 ## Tests
 
 <!-- test: error.a-static-initialized-by-a-function-call-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A static initialized by a function call is refused
 
 ```maxon
@@ -188,7 +188,7 @@ true false true
 ```
 
 <!-- test: error.a-static-initialized-by-a-free-function-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A static initialized by a free function is refused
 
 A bare call inside a type body names the free function, and a free function is a call like any other.
@@ -424,7 +424,7 @@ end 'main'
 ```
 
 <!-- test: error.struct-literal-field-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 ### A struct literal whose field is a static factory call is refused
 
@@ -645,7 +645,7 @@ An initializer is its whole token range, so a token left over after the expressi
 rather than ignored, in the words a body's binding gets (`specs/top-level-let.md`).
 
 <!-- test: error.static-field-init-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

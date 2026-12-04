@@ -273,7 +273,7 @@ end 'main'
 ```
 
 <!-- test: call-into-isolated-with-mutable-argument-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `self.index.absorb(spare)` opens `index` for the call, and `spare` is a mutable `WordIndex` of this region, so the region would point out.
 
@@ -745,7 +745,7 @@ end 'main'
 ```
 
 <!-- test: thrown-region-contents-leaving-the-statement-that-opens-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A payload built from the one-statement open's region data leaves with the error just as a returned one does.
 
@@ -863,7 +863,7 @@ error E3204: <fragment>:18:3: 'keep' holds a record from outside 'fill' and cann
 ```
 
 <!-- test: a-match-arm-lending-an-isolated-payload-refuses-a-write-to-outer-data -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The arm of a `match` that binds an `isolated` payload is a window: data that existed before the arm is read-only in it, so `b.n = 5` is refused.
 
@@ -906,7 +906,7 @@ error E3197: <fragment>:30:16: cannot write 'n' through 'b', which is read-only 
 ```
 
 <!-- test: a-match-arm-lending-an-isolated-payload-refuses-a-write-through-a-parameter -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A parameter is outer data of the arm, so the function cannot write the record it was handed there.
 
@@ -952,7 +952,7 @@ error E3197: <fragment>:28:16: cannot write 'n' through 'c', which is read-only 
 ```
 
 <!-- test: a-match-arm-lending-an-isolated-payload-refuses-a-write-through-self -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `match self.u` lends the payload of the field, and `self` is outer data inside the arm.
 
@@ -1045,7 +1045,7 @@ error E3197: <fragment>:31:17: cannot write 'n' through 'h', which is read-only 
 ```
 
 <!-- test: a-match-arm-lending-an-isolated-payload-refuses-a-call-that-writes-outer-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A call that needs a writable receiver is refused on outer data inside the arm.
 
@@ -1092,7 +1092,7 @@ error E3207: <fragment>:34:16: 'bump' needs a writable receiver at line 25; 'b' 
 ```
 
 <!-- test: a-match-arm-lending-an-isolated-payload-leaves-what-it-owns-writable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 An arm of a case with no `isolated` payload writes outer data, the payload is writable through its binding, outer data is read, and a counter that holds a number is written, so none of them is the window's business.
 
 ```maxon
@@ -1145,7 +1145,7 @@ end 'main'
 ```
 
 <!-- test: isolated-part-read-outside-block-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `self.part` is an `isolated` field, and binding it with `let` is neither a move, an open nor a `swap`.
 
@@ -1216,7 +1216,7 @@ error E3197: <fragment>:15:2: cannot write 'numeric' through 'pinned', which is 
 ```
 
 <!-- test: capability-mismatch-at-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Storing needs equal capabilities: `row` is mutable data of this region, and `pinned` holds frozen data.
 
@@ -1336,7 +1336,7 @@ done
 ```
 
 <!-- test: declared-isolated-slot-is-checked-in-a-file-with-no-region-word -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `b.maxon` spells no region word, but `a.maxon` declares `part` isolated, so the store of a mutable local into it is refused there too.
 
@@ -1407,7 +1407,7 @@ bag
 ```
 
 <!-- test: one-statement-open-refuses-outer-mutable-data-stored-into-the-region -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `holder.page.lines = outer` writes through the isolated `page`, which a statement opens for itself, and `outer` is mutable data of this region.
 
@@ -1443,7 +1443,7 @@ error E3201: <fragment>:24:22: 'outer' is mutable outside 'holder.page'; a store
 ```
 
 <!-- test: one-statement-open-refuses-region-data-bound-outside-the-statement -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `holder.page.lines` is mutable data of the isolated region, and a `var` binds outside the statement that opened it.
 
@@ -1652,7 +1652,7 @@ error E3207: <fragment>:28:11: the closure at <fragment>:28:19 writes data it ca
 ```
 
 <!-- test: one-statement-open-refuses-two-isolated-values-of-different-holders -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `a.part.n + b.part.n` reads through the isolated `part` of two holders, and one statement opens one isolated value, even though only numbers leave.
 
@@ -1688,7 +1688,7 @@ error E3201: <fragment>:23:25: one statement reaches through two isolated values
 ```
 
 <!-- test: one-statement-open-refuses-two-isolated-fields-of-one-holder -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `a.left.n + a.right.n` reads through two isolated fields of one holder, which are two regions.
 
@@ -1724,7 +1724,7 @@ error E3201: <fragment>:23:25: one statement reaches through two isolated values
 ```
 
 <!-- test: one-statement-open-refuses-a-one-call-open-beside-a-read-through-another-region -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `a.part.twice()` opens `a.part` for the call, and `b.part.n` reads through a second region in the same statement.
 
@@ -1764,7 +1764,7 @@ error E3201: <fragment>:27:31: one statement reaches through two isolated values
 ```
 
 <!-- test: one-statement-open-refuses-a-read-through-a-region-beside-a-one-call-open-of-another -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `a.part.n` reads through a region, and `b.part.twice()` opens a second one for the call in the same statement.
 
@@ -1847,7 +1847,7 @@ end 'main'
 ```
 
 <!-- test: call-with-an-isolated-argument-refuses-mutable-data-beside-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `link(iso, b: outer)` passes the isolated `iso` in an unmarked position, which opens it for the call, so the mutable `outer` of this region may not ride along.
 
@@ -1878,7 +1878,7 @@ error E3201: <fragment>:19:15: 'outer' is mutable outside 'iso'; a call into an 
 ```
 
 <!-- test: call-with-two-isolated-arguments-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Both arguments of `link` are isolated and sit in unmarked positions, so the one call would open two regions.
 
@@ -1982,7 +1982,7 @@ end 'main'
 ```
 
 <!-- test: call-with-two-isolated-fields-as-arguments-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `link(h.part, second: g.part)` opens the isolated field of two holders in one call.
 
@@ -2021,7 +2021,7 @@ error E3201: <fragment>:27:23: one statement reaches through two isolated values
 ```
 
 <!-- test: loop-swap-out-of-a-holder-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The first trip swaps the region out of a fresh holder, but `h = pinned` hands the next trip a frozen holder, so at the loop header `h` is read-only and the swap is refused.
 
@@ -2112,7 +2112,7 @@ error E3199: <fragment>:25:10: 'h.part' cannot be opened: the value that holds i
 ```
 
 <!-- test: async-call-with-an-isolated-argument-in-an-unmarked-position-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An `async` call keeps its arguments alive while another coroutine runs, so it takes an isolated value only in an `isolated` parameter, never as a one-call open.
 
@@ -2145,7 +2145,7 @@ error E3207: <fragment>:19:28: 'count' is spawned with `async`, and 'iso' is iso
 ```
 
 <!-- test: call-with-an-isolated-argument-refuses-a-record-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `pick(iso)` opens `iso` for the call and answers a `Bag` that may be the region's own, so the result may not leave the call.
 
@@ -2176,7 +2176,7 @@ error E3201: <fragment>:18:13: 'pick' hands back mutable data of the isolated re
 ```
 
 <!-- test: assignment-of-mutable-data-to-an-isolated-variable-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `e` took `a`'s region, so it is an isolated variable for good, and `spare` is mutable data of this region.
 
@@ -2206,7 +2206,7 @@ error E3200: <fragment>:17:6: 'spare' is not isolated: only a clean call, a `swa
 ```
 
 <!-- test: assignment-of-isolated-data-to-a-mutable-variable-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `e` holds mutable data of this region, so an isolated region is merged into it, never assigned over it.
 
@@ -2235,7 +2235,7 @@ error E3196: <fragment>:16:6: cannot store an isolated 'Box' into 'e', which hol
 ```
 
 <!-- test: container-store-of-frozen-data-into-a-mutable-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `BoxArray` holds mutable `Box` elements, so frozen data stored by `push` would be written through the element.
 
@@ -2265,7 +2265,7 @@ error E3196: <fragment>:16:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: container-store-of-isolated-data-into-a-mutable-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `BoxArray` holds mutable `Box` elements, so an isolated region stored by `push` would be shared with the array while `a` still names it.
 
@@ -2295,7 +2295,7 @@ error E3196: <fragment>:16:13: cannot store an isolated 'Box' into 'an element o
 ```
 
 <!-- test: array-literal-element-of-isolated-data-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The literal's elements are mutable `Box` slots of the new array, so an isolated region written into one would be shared with `a`.
 
@@ -2415,7 +2415,7 @@ error E3205: <fragment>:26:3: cannot call 'push' inside 'edit'; it may wait (it 
 ```
 
 <!-- test: a-one-call-open-of-an-isolated-argument-to-a-generic-callee-counts-as-a-region -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `count` is generic, so `count(1, part: a.part)` opens `a.part` for the call, and `b.part.n` reads through a second region in the same statement.
 
@@ -2455,7 +2455,7 @@ error E3201: <fragment>:27:39: one statement reaches through two isolated values
 ```
 
 <!-- test: an-async-call-to-a-generic-callee-with-an-isolated-argument-in-an-unmarked-position-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `take` is generic, so the `async` call is to an instance of it, and the isolated `a.part` is refused in its unmarked `part` position as it is for a plain callee.
 
@@ -2496,7 +2496,7 @@ error E3207: <fragment>:27:36: 'take' is spawned with `async`, and 'a' is isolat
 ```
 
 <!-- test: a-swap-through-a-two-source-call-result-holder-is-judged-once-the-call-settles -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 `either` may hand back `a` or `b`, so `swap` through its result is judged by what the call settles: both arguments are mutable locals, so the swap is accepted.
 
 ```maxon
@@ -2584,7 +2584,7 @@ opened
 ```
 
 <!-- test: a-swap-through-a-two-source-call-result-holder-refuses-a-frozen-source -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The same `swap` with a frozen second argument settles the call result to a mix of mutable and immutable data, and is refused.
 
@@ -2625,7 +2625,7 @@ error E3208: <fragment>:27:17: 'either' returns 'a' or 'b'; they must both be mu
 ```
 
 <!-- test: a-swap-through-a-call-result-holder-of-frozen-data-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `holder(frozen)` is the frozen local itself, so `swap` through its result is refused.
 

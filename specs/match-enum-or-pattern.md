@@ -321,7 +321,7 @@ error E3129: <fragment>:12:9: the payload binding 'dir' cannot be honoured: case
 ```
 
 <!-- test: error.nonfirst-alternative-overlap -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 A non-first alternative (`b or c or d`) still participates in overlap detection:
 a later arm re-covering `c` is E2027, reported at the offending arm.

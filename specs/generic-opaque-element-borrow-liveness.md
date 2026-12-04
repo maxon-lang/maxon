@@ -30,7 +30,7 @@ whose element reads reach an `Array with T` through its public methods.
 ## Tests
 
 <!-- test: a-swap-through-get-and-set-keeps-both-elements -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A swap built from get + set keeps the element it is mid-way through moving
 The first `set` releases the slot holding the record `a` read; `a` holds its own reference, so the
@@ -77,7 +77,7 @@ alpha 42 value long enough for a heap record
 ```
 
 <!-- test: a-three-way-rotate-through-get-and-set-keeps-every-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### … and a three-way rotate is the same write, one slot further
 Each of the first two writes releases a record that a later write stores.
@@ -128,7 +128,7 @@ beta 42 value long enough for a heap record
 ```
 
 <!-- test: an-element-displaced-by-a-set-stays-readable -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### An element the write DISPLACES stays readable even when nothing stores it back
 The value written comes from a DIFFERENT container; the write releases the slot's occupant, and the
@@ -175,7 +175,7 @@ beta 42 value long enough for a heap record
 ```
 
 <!-- test: the-bare-spelling-swaps-the-same-way -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### … and the BARE spelling is the same write, which is the spelling `stdlib/Array.maxon` uses
 `get(0)` and `set(0, …)` with no receiver written at all count the element exactly as the
@@ -222,7 +222,7 @@ alpha 42 value long enough for a heap record
 ```
 
 <!-- test: a-trivial-instantiation-of-the-swap-body-runs -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### The same shared body at a trivial instantiation
 `Array with <ranged int>` runs the body the `Array with String` instantiation runs; the element is a
@@ -269,7 +269,7 @@ end 'main'
 ```
 
 <!-- test: a-set-fed-from-another-container-stores-a-live-record -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A write of ONE storage fed from ANOTHER
 This is the shape `stdlib/Array.maxon:234`'s `appendMemory` is.
@@ -312,7 +312,7 @@ beta 42 value long enough for a heap record
 ```
 
 <!-- test: an-opaque-element-stored-elsewhere-survives-its-source-shortened -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### An element read, stored elsewhere, and then its source shortened
 The element is read, used to write a DIFFERENT storage, and never named again before `managed`
@@ -357,7 +357,7 @@ end 'main'
 ```
 
 <!-- test: an-element-moved-down-to-a-lower-slot-stays-live -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### The loop SORTING rests on — `set(w, value: get(i))` through a name
 `stdlib/helpers/sort/driftQuicksort.maxon:59-61`, `:103-104` and every `mergeSort.maxon` merge
@@ -409,7 +409,7 @@ alpha 42 value long enough for a heap record beta 42 value long enough for a hea
 ```
 
 <!-- test: a-push-of-the-containers-own-element-keeps-both-slots-live -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### … and so is appending an element the container already holds
 `push` adds a slot and destroys nothing, so the array simply gains a second reference to what it
@@ -474,7 +474,7 @@ gamma 42 value long enough for a heap record 0
 ```
 
 <!-- test: a-trivial-element-container-is-untouched -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### The trivial-element control
 An `Array with <ranged int>` element owns no heap, so an element read is a bare word that no write
@@ -565,7 +565,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-for-element-survives-a-method-clearing-the-source -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### An opaque `for` element survives a method that clears the array the loop walks
 The body clears `self.items` before it stores `item`; the element holds its own reference, and the
 clear ends the loop, so only the first element is stored.
@@ -619,7 +619,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-for-element-in-a-static-survives-a-clear-of-its-source -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### An opaque `for` element in a `static function` survives a clear of the array the loop walks
 A `static function` that does not return `Self` has no receiver, so the descriptor an opaque element is counted
 through arrives from the call: `StrBox.moveWhileClearing` hands its instantiation's descriptor to the shared body.
@@ -705,7 +705,7 @@ end 'main'
 ```
 
 <!-- test: a-static-reaching-a-static-passes-the-descriptor-on -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A `static function` that calls a sibling static hands it the descriptor it was given
 `drainAndCount` holds no element itself; it calls `Self.moveWhileClearing`, which does, so it carries the descriptor
 for its own caller to fill and forwards it.
@@ -754,7 +754,7 @@ end 'main'
 ```
 
 <!-- test: a-static-reaching-a-static-through-an-instance-method-passes-the-descriptor-on -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### An instance method reaching a `static function` forwards the descriptor it carries
 `relocate` is an instance method that calls `Self.moveWhileClearing`; its own receiver supplies the descriptor the
 static needs, and a caller outside the type reaches the static through the alias directly.
@@ -810,7 +810,7 @@ end 'main'
 ```
 
 <!-- test: a-static-iterating-a-record-element-holds-it-across-a-clear -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### The same static over a record element, whose reference is an incref and not a copy
 `Tag` is a record, so the descriptor's reference is an incref of the shared box rather than a copy of bytes; the
 element read before the `clear` is the record the destination stores.
@@ -870,7 +870,7 @@ end 'main'
 ```
 
 <!-- test: a-static-iterating-a-trivial-element-needs-no-reference -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### The same static over an `int` element, whose reference is nothing
 The one body serves every instantiation: for an `int` element the descriptor's retain is inert, so the element is
 stored as it stands.
@@ -916,7 +916,7 @@ end 'main'
 ```
 
 <!-- test: a-static-of-another-generic-reached-through-an-alias-over-the-callers-parameter-gets-the-callers-descriptor -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A static of one generic, called through an alias written over another generic's parameter
 `Outer.relocate` reaches `Inner.keepLast` through `Inner with U`, an instance over its own parameter, so the descriptor
 the static takes its references through is composed from the one `relocate` was handed.
@@ -1024,7 +1024,7 @@ second call refused
 ```
 
 <!-- test: a-static-reached-through-a-bare-generic-base-takes-the-descriptor-of-the-instance-its-arguments-fix -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 `Box.moveWhileClearing` names the generic base without type arguments, and its arguments `xs` and `ys` are an
 `Array with String`, which fixes `Box with String` through the `Items` parameters. The static takes its
 references through that instance's descriptor, exactly as `StrBox.moveWhileClearing` does.
@@ -1068,7 +1068,7 @@ end 'main'
 ```
 
 <!-- test: a-static-reached-through-a-bare-generic-base-takes-the-descriptor-of-a-record-its-arguments-fix -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The instance the arguments fix is a record type, whose `String` field the shared body retains and releases through the descriptor the call site builds for `Box with Entry`.
 ```maxon
 typealias Small = int(0 to 1000)
@@ -1119,7 +1119,7 @@ end 'main'
 ```
 
 <!-- test: a-static-storing-a-borrowed-element-of-a-never-instantiated-generic-compiles -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 No instantiation of `Box` exists, so no call can hand `moveWhileClearing` a descriptor and nothing runs the body. The declaration is legal: no descriptor is reserved and the program compiles.
 ```maxon
 public type Box uses T
@@ -1217,7 +1217,7 @@ error E3162: <fragment>:21:14: 'Box' is named without type arguments and nothing
 ```
 
 <!-- test: a-field-read-binary-operand-survives-a-later-call-releasing-its-owner -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A field read held as the left operand of `==` survives the call that follows it
 `replace()` reassigns the field the left operand was read from, which frees the record the operand names, and then
 allocates a record of the same size. The comparison still sees the record that was read.
@@ -1258,7 +1258,7 @@ true
 ```
 
 <!-- test: a-bare-field-read-binary-operand-survives-a-later-call-releasing-its-owner -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### … and the bare spelling of the field is the same read
 `current` with no receiver written is `self.current`; it is held across `replace()` exactly as the explicit spelling is.
 ```maxon
@@ -1392,7 +1392,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-for-element-in-a-method-with-no-other-opaque-signal-is-counted -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A `for` element survives a call that wipes its source, in a method that needs no descriptor for anything else
 `walk` stores nothing and moves nothing out, so the loop element is the only reason it owes a layout descriptor. `wipe` clears the
 array and allocates a record of the size it freed; the element holds its own reference, and the clear ends the loop.
@@ -1451,7 +1451,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-for-element-binary-operand-survives-a-call-releasing-its-source -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A `for` element compared against a call that wipes its source
 The element is the left operand of `==`; the right operand is `wipeAndGive(extra)`, which clears the array before it returns.
 ```maxon
@@ -1499,7 +1499,7 @@ true
 ```
 
 <!-- test: error.an-opaque-value-has-no-interpolation-door -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 An opaque value has no conversion to text, so it is never an interpolation operand: there is no read at that door to count.
 ```maxon
 type Slot uses T
@@ -1527,7 +1527,7 @@ error E2015: <fragment>:10:12: Unsupported: interpolating a value of type 'type 
 ```
 
 <!-- test: a-let-read-of-an-element-record-is-written-through -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The counted element read of the cases above does not make the element read-only: `first` is a `let` naming the
 record the container holds in slot 0, and a `let` forbids reassigning `first`, not writing the record, so the
 write reaches the record slot 0 holds.
@@ -1865,7 +1865,7 @@ end 'main'
 ```
 
 <!-- test: a-for-loop-over-the-array-field-of-a-self-typed-parameter-holds-its-element -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A `for` over the array field of a `Self`-typed parameter holds its element across a call that wipes the source
 `walk` iterates `other.items` and `wipe` clears that very array while the loop's element is live; the loop owes the element a reference of its own.
 ```maxon

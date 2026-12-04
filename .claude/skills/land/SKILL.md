@@ -61,7 +61,7 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `library regenerates` (with
       `--maxon-stdlib`); **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
       the corpus; **ii+regenerated**, the only files in common are ones that a generator or the regeneration of `specs/`
-      writes (`*_gen.*`, `specs/passed.txt`, `specs/*.md` but the README, `maxon-bin/driver/skips.tsv`): tier ii with them
+      writes (`*_gen.*`, `specs/passed.txt`, `specs/*.md` but `specs/README.md`, `maxon-bin/driver/skips.tsv`): tier ii with them
       written again from the merged inputs (`gate generate`, then the regeneration of `specs/` when it is called for, needing
       `--maxon-specs`) and the spec step with the listed passes required, and what the regeneration changed goes into your
       commit; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
@@ -212,7 +212,7 @@ green: a Mac change to the Windows timed wait is the example.
 - **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes through
   the conversion's rows.
 - **Rows of `specs/passed.txt` may be scoped, and the gate writes the scopes, never you.** A row is `file.md: test` (every
-  target holds it) or `file.md: test @x64-windows,x64-linux` (only those targets do; README "Tests", scoped rows). Your gate's
+  target holds it) or `file.md: test @x64-windows,x64-linux` (only those targets do; docs/COMPILER.md "Tests", scoped rows). Your gate's
   record step adds each new pass **scoped to your own host** (`x64-windows` on Windows, `arm64-macos` on the Mac, `x64-linux` in
   the cloud agent's container), adds your host to the scope of a scoped row it passes, and drops the suffix once every recording
   host that runs the test has it, so what a landing commits to `specs/passed.txt` is the record step's output: commit exactly

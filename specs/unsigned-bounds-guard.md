@@ -131,7 +131,7 @@ as they stand below.
 ## Tests
 
 <!-- test: a-negative-index-is-still-refused -->
-<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (docs/DIFFERENCES.md) -->
 <!-- tier: stdlib -->
 ⭐ **THE CONTROL FOR THE WHOLE ROW.** The unsigned rewrite is only equivalent because a negative
 index wraps ABOVE the length; write the compare signed and `-1` reads as in bounds, the guard admits
@@ -239,7 +239,7 @@ end 'main'
 ```
 
 <!-- test: the-two-extreme-indices-are-refused -->
-<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (docs/DIFFERENCES.md) -->
 <!-- tier: stdlib -->
 `i64.max` and `i64.min` — the two ends of the index space, and the two the unsigned reading treats
 most differently from the signed one. `i64.max` is enormous under BOTH readings; `i64.min` is the
@@ -277,7 +277,7 @@ end 'main'
 ```
 
 <!-- test: an-empty-container-refuses-every-index -->
-<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (docs/DIFFERENCES.md) -->
 <!-- tier: stdlib -->
 `length == 0` is the edge where the unsigned compare has nothing to admit: `index >=u 0` is TRUE for
 every index there is, including 0 itself. Read through a container that has been filled and then
@@ -380,7 +380,7 @@ end 'main'
 ```
 
 <!-- test: a-laundered-negative-is-a-panic-at-the-array-door-and-a-throw-at-the-buffers -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE TWO SURFACES, IN ONE PROGRAM, DISAGREEING ON PURPOSE.** The same laundered `-1` is a
 CATCHABLE `indexOutOfBounds` at `a.managed.get` — which is this row's guard doing its job — and an
@@ -432,7 +432,7 @@ Stack trace:
 ```
 
 <!-- test: one-past-the-end-is-a-legal-fill-window-and-one-more-is-not -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The CLOSED-end twin, `emitBoundaryPositionOutOfRange`, reached through `__managed_fill`'s window end
 `start + count`. `stop == length` is legal — a window may reach the length exactly — and `ja` rather
@@ -474,7 +474,7 @@ end 'main'
 ```
 
 <!-- test: a-fill-window-that-overflows-is-refused -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE OVERFLOW GUARD, WHICH THE UNSIGNED READING KEEPS RATHER THAN INHERITS.** `start + count` for
 two non-negative operands lands in `[0, 2^64-2]`, so it either fits an `i64` or wraps into
@@ -512,7 +512,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-strided-element-is-guarded-the-same-way -->
-<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (docs/DIFFERENCES.md) -->
 <!-- tier: stdlib -->
 The other single-op arm. `InlineManagedPrimitives` emits one fast arm per stride, and both call
 `guardIndexInRange`, so a rewrite that reached only the word arm would leave every `ByteArray` and

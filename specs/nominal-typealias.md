@@ -230,7 +230,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 'n': expected 'Narrow'
 ```
 
 <!-- test: error.array-count-cast-to-count-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 ```maxon
 typealias Narrow = int(0 to 1000)
@@ -556,7 +556,7 @@ end 'main'
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-its-destination -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `takesBlock(block + varId)` computes the sum into a temporary `BlockId`, so the sum must pass
 `BlockId`'s range check at the door.
 ```maxon
@@ -589,7 +589,7 @@ Stack trace:
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-a-struct-literal-field -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -622,7 +622,7 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-is-guarded-as-an-assigned-field -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -683,7 +683,7 @@ end 'main'
 7 7
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-otherwise-merge -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -723,7 +723,7 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-match-arm-merge -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -761,7 +761,7 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-into-a-nominal-parameter-is-guarded-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -791,7 +791,7 @@ Stack trace:
 ```
 
 <!-- test: error.a-mixed-expression-no-operand-of-which-fits-the-field -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 10)
@@ -905,7 +905,7 @@ error E3178: <fragment>:3:48: typealias 'Ratio' does not fit the alias it implem
 ```
 
 <!-- test: a-value-narrowed-into-an-implements-alias-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias FooId = int(0 to 1000) implements ElementIndex
 
@@ -1146,7 +1146,7 @@ end 'main'
 ```
 
 <!-- test: error.an-expression-no-operand-of-which-satisfies-the-target -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
@@ -1170,7 +1170,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 'b': expected 'BlockId
 ```
 
 <!-- test: error.a-bound-mixed-expression-is-the-common-ancestor -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 With no target where it lands, `block + varId` takes the nearest common ancestor of its operands, so
 `x` is an `ElementIndex` and no longer satisfies `BlockId`.
@@ -2054,7 +2054,7 @@ error E3005: <fragment>:13:10: argument type mismatch for 't': expected 'Tally',
 ```
 
 <!-- test: error.arithmetic-result-carries-the-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 `a + a2` over `Age` IS an `Age`, so it is refused at a `Year` parameter exactly as `a` alone would be.
 ```maxon
@@ -2079,7 +2079,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 'y': expected 'Year', 
 ```
 
 <!-- test: error.an-adopted-literal-operand-carries-the-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 An unnamed operand ADOPTS the named one, so `a + 1` is an `Age` too — not a bare int that would decay
 into any slot.
@@ -2129,7 +2129,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 'w': expected 'Wide', 
 ```
 
 <!-- test: error.negation-carries-a-signed-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 <!-- positions: moved -->
 `-d` over a SIGNED alias is that alias.
 ```maxon
@@ -2543,7 +2543,7 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-cast-keeps-its-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -2571,7 +2571,7 @@ Stack trace:
 ```
 
 <!-- test: an-arithmetic-result-is-unproven-and-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `a + a2` is `Score`-typed, but the name is not a proof: 130 is outside `Score`, and the guard at the
 callee's entry still fires.
 ```maxon
@@ -2601,7 +2601,7 @@ Stack trace:
 ```
 
 <!-- test: an-adopted-result-in-a-packed-array-literal-is-still-guarded -->
-<!-- skip: language difference: an arithmetic result keeps the range it computes and an alias applies where the program names it, where maxon gives the result an alias, or folds it in a signed word, and range-checks it to a panic (README, Where it differs from Maxon: A range that names no alias is a type) -->
+<!-- skip: language difference: an arithmetic result keeps the range it computes and an alias applies where the program names it, where maxon gives the result an alias, or folds it in a signed word, and range-checks it to a panic (docs/DIFFERENCES.md: A range that names no alias is a type) -->
 `[s + 1, s + 2]` is an `Array with Small`, because its first element wears `Small` — and `Small` packs at
 one byte. The element wears the name without a proof, so it is converted into the slot through the same
 door a written cast uses, and the guard fires on 256 rather than storing it as 0.
@@ -2648,7 +2648,7 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-return-keeps-its-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `return w` from a `returns Narrow` function is `return w as Narrow`, and a narrowing cast keeps its guard:
 360 is outside `Narrow`, and the `return` panics.
 ```maxon
@@ -2744,7 +2744,7 @@ error E3008: <fragment>:11:41: typealias 'Base' is not exported
 ```
 
 <!-- test: error.an-implements-parent-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two directories export `Base`, so a bare `implements Base` from a third file could mean either and must be
 qualified.
 ```maxon
@@ -2767,7 +2767,7 @@ error E3063: <fragment>:9:41: Ambiguous type name 'Base': more than one visible 
 ```
 
 <!-- test: error.a-qualified-implements-parent-the-reader-cannot-see-is-refused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 A qualified parent is held to the declaration's tier like every other qualified type name: an unmarked alias is
 not nameable from outside its directory.
 ```maxon

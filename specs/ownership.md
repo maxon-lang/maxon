@@ -602,7 +602,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-insert-incref -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Inserting a struct into a managed list increfs the value; the node holds the reference.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -635,7 +635,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-remove-decref -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Removing a node and discarding the result frees the value at scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -666,7 +666,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-clear-decrefs-all -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Clearing a managed list decrefs all node values.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1187,7 +1187,7 @@ end 'main'
 ```
 
 <!-- test: no-leak-returned-managed-list -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Build a managed list in a function, return it to the caller, caller frees it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1260,7 +1260,7 @@ error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains
 ```
 
 <!-- test: cycle-indirect-via-container -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 A struct with a container of itself is a compile error.
 ```maxon
 typealias FolderArray = Array with Folder
@@ -1298,7 +1298,7 @@ error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains
 ```
 
 <!-- test: cycle-through-an-interface -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 ⭐⭐ **AN INTERFACE-TYPED FIELD IS A HOLE IN THE CYCLE CHECK, AND THE RULE ABOVE PROMISES IT IS NOT.**
 Line 31 of this file says a type *"may not reference itself directly or indirectly through struct
 fields"*, and `docs/MEMORY_MANAGEMENT.md` says reference cycles *"are impossible — they are compile-time
@@ -1334,7 +1334,7 @@ error E4014: <fragment>:8:6: type 'Cell' contains a reference cycle (via Cell �
 ```
 
 <!-- test: cycle-through-a-generic-instance-conformer -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ⭐⭐ **THE CONFORMER IS THE INSTANCE, NOT THE BASE, AND CREDITING THE BASE LOSES THE CYCLE.** A generic
 base's fields are opaque type parameters, so its node holds nothing and is a SINK; the argument that closes

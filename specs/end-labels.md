@@ -360,7 +360,7 @@ error E2008: <fragment>:19:2: Mismatched end label: expected 'failed', got 'reco
 ```
 
 <!-- test: error.a-stray-closer-in-a-method-is-refused-where-it-stands -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
@@ -391,7 +391,7 @@ error E2008: <fragment>:13:2: Mismatched end label: expected 'show', got 'noEncl
 ```
 
 <!-- test: error.a-missing-closer-in-a-method-is-refused-where-the-next-one-stands -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
@@ -443,7 +443,7 @@ error E2008: <fragment>:6:1: Mismatched end label: expected 'helper', got 'noEnc
 ```
 
 <!-- test: error.another-files-syntax-error-is-reported-beside-a-misclosure -->
-<!-- skip: language difference: the layout ends a block at its dedent, so a block whose end is missing is a syntax error (E2010) at the line that dedents, where maxon reads the lines after it into the block and refuses what it finds there (E3071) (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: the layout ends a block at its dedent, so a block whose end is missing is a syntax error (E2010) at the line that dedents, where maxon reads the lines after it into the block and refuses what it finds there (E3071) (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A misclosed block can swallow the declarations that follow it in its own file, so another file's error that
 names one of them may be a consequence and is held back. An error that names none of them is that file's own,
@@ -789,7 +789,7 @@ error E2081: <fragment>:11:11: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-reused-label-in-a-function-leaves-its-callers-unreported -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The reuse is the only error: `remake` keeps its declared `mutable` result, so storing the result of `remake(source)` into the array is not refused beside it.
 ```maxon

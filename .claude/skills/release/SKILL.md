@@ -6,7 +6,7 @@ description: Cut a release of the compiler — a release branch, the hand-writte
 # Cut a release
 
 **`docs/RELEASING.md` IS THE PROCESS AND THIS IS NOT A SECOND COPY OF IT.** Read it. It carries the
-whole picture — the bootstrap chain, the second self-compile an emitted-runtime change needs, the platform gotchas, the install
+whole picture — the seed and `gate land`, the version in the binary, the platform gotchas, the install
 scripts, the package managers, the verification afterwards. This file is the ORDER of operations
 and the checks, and it links out for every "why".
 
@@ -34,11 +34,9 @@ gh workflow run release.yml --ref release/X.Y.Z
 git checkout -b release/X.Y.Z
 ```
 
-⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `./maxon-bin/.maxon/maxon run build` at the repo root, the
-build that stamps a version (`maxon build maxon-bin` is a path build and stamps none). The version comes
-from the ref at BUILD time, so a compiler built before the branch existed still reports `dev`, and
-§3b's `compiler-version` check refuses it. When the emitted runtime changed since the slot was built,
-`run build` builds a second time by itself and prints why.
+⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.uild.ps1` (`./gate.sh build`, or `scripts/build-from-seed.sh`), which builds
+`maxon-bin/.maxon/maxon` with the version arguments of `gate selfargs`. The version comes from the ref at BUILD time, so a
+compiler built before the branch existed still reports `dev`, and §3b's `compiler-version` check refuses it.
 
 ## 2 · Write the release notes entry, by hand
 
@@ -60,7 +58,7 @@ that is now refused or behaves differently — is a `- ` bullet under `### Break
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
 `--commits-since` for any such change no commit recorded. `node website/scripts/sync-docs.mjs` fails on a
 breaking change without a `Fix:` line, and `scripts/release-notes.sh --section` refuses a file that still
-has `## Unreleased`. The compiler reports these entries to a project built with a newer release, so a
+has `## Unreleased`. The compiler will report these entries to a project built with a newer release (that returns in a later release), so a
 vague fix fails that project's author.
 
 ⚠ **THE REST OF THE ENTRY STATES WHAT CHANGED.** No install steps, no "click More info", no warnings
@@ -69,8 +67,8 @@ about how to use the product. Those belong on the website's installation page an
 duplicated. Only a fix for what the release broke is an instruction.
 
 ⛔ **THEN `node website/scripts/sync-docs.mjs`, AND COMMIT THE RESULT.** It rewrites
-`maxon-bin/Compiler/BreakingChangesGenerated.maxon` so the compiler lists the new release; the compiler
-built at the tag reports from that file, and the preflight fails on a stale one.
+the pages of the site that copy `RELEASE_NOTES.md` and `docs/`, and the preflight fails on a stale one. (The compiler's own list of
+breaking changes returns in a later release; it is not generated now.)
 
 ## 3 · Write the website's release material
 
@@ -175,7 +173,7 @@ it by hand: push it back from the tag BEFORE step 3, or nothing on origin reache
 once the tag is gone — `git push origin 'vX.Y.Z^{commit}:refs/heads/release/X.Y.Z'`.
 
 **4. Make the changes on the branch.** A fix already on `main` is cherry-picked. A new fix is written
-under the `maxon-coder` skill — invoke it first — and a change to compiler source still owes its case red
+under the `write-self` skill — invoke it first — and a change to compiler source still owes its case red
 then green before it goes on: the tagged run is a battery, not an acceptance. Then, where they apply:
 
 - ⛔ **The VS Code extension, if the failed attempt published it** — its `vscode-extension` run logs

@@ -509,7 +509,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-global-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `static let` is `immutable` image data, and an element of a plain `Array with Box` is a place something may write, so pushing the `let`'s record into one is refused; declare the element `immutable Box`, or push a `clone()`.
 
@@ -549,7 +549,7 @@ error E3196: <fragment>:16:16: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-callee-that-keeps-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `stash` keeps its parameter in a container and in a field, so handing it a `static let` is refused; pass a `clone()`.
 
@@ -600,7 +600,7 @@ error E3207: <fragment>:37:8: 'stash' writes 'b' (line 24: `registry.push(b)`); 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-factory-that-keeps-it-in-a-field-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `Holder.create` keeps its parameter in a `var` field, so handing it a `static let` is refused; pass a `clone()`.
 
@@ -636,7 +636,7 @@ error E3197: <fragment>:25:2: cannot write 'n' through 'h.box', which is read-on
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-local-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A local array's element is a mutable place, so pushing a `static let`'s record into it is refused.
 
@@ -668,7 +668,7 @@ error E3196: <fragment>:18:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-a-map-and-a-global-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An array literal's element and a field of a `var` holder are each a mutable place, so storing a `static let`'s record into either is refused.
 
@@ -723,7 +723,7 @@ error E3196: <fragment>:33:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-and-a-map-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An array literal's element is a mutable place, so storing a `static let`'s record into it is refused.
 
@@ -758,7 +758,7 @@ error E3196: <fragment>:17:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-map-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A value handed to `upsert` is stored in a mutable place, so storing a `static let`'s record into a map value is refused.
 
@@ -2007,7 +2007,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-global-container-is-written-through-the-global -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `register` keeps its parameter in a container and `a` is read after the call: the call is accepted, and `a` reads the write made through the container.
 
 ```maxon
@@ -2049,7 +2049,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-into-a-parameters-container-is-written-through-the-parameter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps its parameter in a container its first parameter holds, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2099,7 +2099,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-two-fields-down-is-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps its parameter two fields below its first parameter, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2157,7 +2157,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-three-fields-down-through-a-loaded-record-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps its parameter in a container reached through a record it loads from its first parameter, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2224,7 +2224,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-by-a-callee-into-a-field-container-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` hands its parameter to `put`, which keeps it in a container, so `stash` keeps it too, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2278,7 +2278,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.error.a-record-stored-by-a-callback-is-written -->
-<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The function value writes its parameter `r` by pushing the record into it, but `Taker` does not declare that parameter `mutable`, so converting the function value to `Taker` is refused.
 
@@ -2436,7 +2436,7 @@ error E3210: <fragment>:52:11: 'ListSink.take' writes its receiver, but 'Sink.ta
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-sibling-record-is-written-by-the-siblings-method -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `attach` keeps its parameter in the cursor's `var` field and `a` is read afterwards: the call is accepted, and the cursor's `wipe` writes the record `a` names.
 
 ```maxon
@@ -2484,7 +2484,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-the-callee-creates-and-stores-is-written-through-its-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `add` pushes `made` and then returns it: the `let` that binds the result names the record the container holds, and `touch` writes it.
 
 ```maxon
@@ -2535,7 +2535,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-var-the-callee-pushed-and-returned-is-written-through-its-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `add` pushes its `var` `made` and returns it, and `touch` writes the pushed element: the record the caller binds with a `let` reads the write.
 
 ```maxon
@@ -2586,7 +2586,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-the-callee-creates-and-makes-current-is-written-through-the-cursor -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `open` stores `made` in the cursor's `current` field and then returns it: the `let` that binds the result names the record the cursor holds, and `touch` writes it.
 
 ```maxon
@@ -2634,7 +2634,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-a-local-map-is-written-through-the-map -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A value handed to `upsert` is stored in a mutable place, and `a` is read afterwards: the store is accepted, and `a` reads the write made through the map.
 
 ```maxon
@@ -2668,7 +2668,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-an-array-inside-an-array-is-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `fill` keeps its parameter in an array it pushes into the holder's array of arrays, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2715,7 +2715,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-an-array-inside-a-map-is-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `fill` keeps its parameter in an array it stores as a value of the holder's map, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2770,7 +2770,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-three-containers-down-is-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `place` keeps its parameter three containers below the holder, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
@@ -2830,7 +2830,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-function-typed-field-record-is-written-deep-by-a-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps its parameter in a `var` field of the holder, and `s` is read afterwards: the call is accepted, a function-typed field beside it changes nothing, and `s` reads the write.
 
 ```maxon
@@ -2900,7 +2900,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-captured-let-stored-in-a-container-is-written-after-the-closure-outlives-the-function -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `install` pushes `b` into the holder's container and then captures it in a closure: both are accepted, and the closure reads the write `main` makes through the container.
 
 ```maxon
@@ -2951,7 +2951,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stashed-two-fields-down-is-written-by-a-callee-handed-the-middle-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps its parameter two fields below its first parameter, and `a` is read afterwards: the call is accepted, whichever callee writes later.
 
 ```maxon
@@ -3047,7 +3047,7 @@ a7
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-a-call-hands-back-cannot-be-stored-where-it-is-written -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `pick` returns a `static let`, which is `immutable`, so its result is declared `immutable`; storing the call's result into a `var` field is refused and asks for a `clone()`.
 
@@ -3096,7 +3096,7 @@ error E3196: <fragment>:28:10: cannot store an immutable 'Box' into 'box', which
 ```
 
 <!-- test: let-escape.a-callee-two-calls-down-writes-the-module-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The `let` record is pushed into a container and read afterwards, and the write comes two calls down: the push is accepted.
 
 ```maxon
@@ -3146,7 +3146,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-handed-through-a-function-typed-by-an-alias-of-its-instance -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `keep` hands back the `let` it is given, so `k` is another name for `b`'s record; pushing it is accepted, and the alias spelling changes nothing.
 
 ```maxon
@@ -3201,7 +3201,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-cast-to-an-alias-of-its-instance -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `k` is `b` cast to an alias of its instance, another name for the same record; pushing it is accepted.
 
 ```maxon
@@ -3252,7 +3252,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-a-let-record-holds-through-its-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `first` hands back an element of a container the `var` holder keeps, the `let` of it is accepted, and `grow` writes the set that record holds.
 
 ```maxon
@@ -3315,7 +3315,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-a-let-record-holds-through-a-nested-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same through a holder that reaches the inner holder: the `let` of what `first` hands back is accepted, and `grow` writes the set that record holds.
 
 ```maxon
@@ -3398,7 +3398,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-of-its-type-a-let-record-holds-through-its-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `first` hands back an element of a container the `var` holder keeps, with a second `Set` of the same type beside it: the `let` of the element is accepted, and `grow` writes the set that record holds.
 
 ```maxon
@@ -3457,7 +3457,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-module-holder-is-written-through-the-module-holder-beside-a-set-of-its-type -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The `let` record is pushed into a container of the holder and read afterwards: the push is accepted.
 
 ```maxon
@@ -3508,7 +3508,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The getter hands back the field the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
@@ -3554,7 +3554,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.an-array-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The getter hands back the array the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
@@ -3594,7 +3594,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-set-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The getter hands back the set the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
@@ -3637,7 +3637,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-field-record-shared-with-another-holders-field-is-written-through-that-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `share` keeps the set its `source` holds in another record's field, and `Holder.add` keeps its parameter in the holder's container; `layout` is read after both calls, and both calls are accepted.
 
 ```maxon
@@ -3695,7 +3695,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-handed-to-a-factory-that-stores-it-is-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Holder.create` keeps its argument in a `var` field of the record it returns, and `layout` is read afterwards: the call is accepted, and `touch` writes the record `layout` names.
 
 ```maxon
@@ -3739,7 +3739,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-two-factories-down-is-written-through-the-outer-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Holder.create` hands `layout` to `Inner.create`, which keeps it in a `var` field, and `layout` is read afterwards: the call is accepted.
 
 ```maxon
@@ -3791,7 +3791,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-and-another-record-sharing-a-set-are-both-held-by-a-factory-and-written-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `share` keeps the set its `source` holds in another record's field, and `Holder.create` keeps both its arguments in `var` fields; `layout` is read after both calls, and both calls are accepted.
 
 ```maxon
@@ -3936,7 +3936,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-bound-to-a-record-read-out-of-a-holder-is-written-by-another-name -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `holder` is a `let`, and `holder.grow()` writes through it: `box`, bound to the record `holder.grab()` hands back, reads the write.
 
 ```maxon
@@ -3982,7 +3982,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.one-call-writing-the-records-of-two-live-lets-writes-both -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `register` keeps its parameter in a container, and `a` and `b` are both read afterwards: both calls are accepted, and `clobberAll` writes both records.
 
 ```maxon
@@ -4028,7 +4028,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-lent-a-record-minted-before-the-loop-is-written-on-a-later-trip-through-storage-an-earlier-trip-filled -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `same` hands back the record `outer` names, `r` binds it with a `let`, and a later trip writes the record an earlier trip stored: the program is accepted.
 
 ```maxon
@@ -4080,7 +4080,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-callee-handed-the-let-and-its-holder-writes-the-let-through-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` keeps `a` in the container and `a` is read afterwards, and `touchBoth` writes the `let` it is handed through the container and through a method called on it: both calls are accepted.
 
 ```maxon
@@ -4135,7 +4135,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-through-a-slot-the-let-record-also-holds-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Sigs.create` keeps the map `world.cache` holds, `made` binds the result with a `let`, and `fill` writes the map through the cache: the program is accepted.
 
 ```maxon
@@ -4803,7 +4803,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.an-interface-typed-let-is-written-through-a-record-it-holds -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Holder.create` keeps the layout `world` holds, and `made` binds the result with a `let` at an interface type: the program is accepted, and `sized` reads the write.
 
 ```maxon
@@ -4884,7 +4884,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-named-let-holding-a-record-read-from-a-world-is-written-through-the-world -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Holder.create` keeps the layout `world` holds, and `made` binds the result with a `let`: the program is accepted, and `sized` reads the write.
 
 ```maxon
@@ -5071,7 +5071,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-handed-to-a-generic-method-is-written-through-the-world-in-the-same-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `keep` stores its argument in the keeper's container and writes the world in the same call: the program is accepted, and `layout` reads the write.
 
 ```maxon

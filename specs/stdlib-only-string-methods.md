@@ -81,7 +81,7 @@ error E3008: <fragment>:3:12: function 'String.addressableBytes' is not exported
 ```
 
 <!-- test: error.byte-at-or-panic-is-stdlib-only -->
-<!-- skip: language difference: String has the byte operations byteLength, byteAt and sliceBytes for every program, and byteAtOrPanic is byteAt under the name maxon's library calls it (README, Text) -->
+<!-- skip: language difference: String has the byte operations byteLength, byteAt and sliceBytes for every program, and byteAtOrPanic is byteAt under the name maxon's library calls it (docs/SUBSET.md, Text) -->
 ```maxon
 function main() returns ExitCode
 	return "abc".byteAtOrPanic(0)
@@ -92,7 +92,7 @@ error E3008: <fragment>:3:15: function 'String.byteAtOrPanic' is not exported
 ```
 
 <!-- test: error.byte-at-is-stdlib-only -->
-<!-- skip: language difference: String has the byte operations byteLength, byteAt and sliceBytes for every program, and byteAtOrPanic is byteAt under the name maxon's library calls it (README, Text) -->
+<!-- skip: language difference: String has the byte operations byteLength, byteAt and sliceBytes for every program, and byteAtOrPanic is byteAt under the name maxon's library calls it (docs/SUBSET.md, Text) -->
 ```maxon
 function main() returns ExitCode
 	return try "abc".byteAt(0) otherwise 1

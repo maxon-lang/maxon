@@ -382,7 +382,7 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.the-traffic-counters-are-exact-across-green-threads -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE COUNTERS, READ THROUGH THE SHARDED ALLOCATOR.** Every traffic column an emitted program keeps is
 stepped inside the slab's doors, and `__mm_alloc`/`__mm_free` carry the tracked doors' hit path inline in a
 build without `--debugstream` and otherwise reach `__slab_alloc_tracked`/`__slab_free_tracked`. A door's hit
@@ -477,7 +477,7 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.a-local-free-is-never-counted-as-a-remote-one -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 1 -->
 ⭐ **`HeapStats.slab().remoteFrees` IS THE CROSS-P FREE'S OBSERVER.** A
 box `main` allocates and a `spawn`ed service drops is released by whichever machine ran that receiver —
@@ -569,7 +569,7 @@ delivered=320 remote=0
 ```
 
 <!-- test: slab-sharding.a-sole-processors-frees-onto-an-uncached-span-are-not-remote -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 1 -->
 Twenty thousand strings fill spans the one processor gives back to the shared list, so most of them are freed onto a span no processor caches; those frees are local too.
 ```maxon
@@ -623,7 +623,7 @@ remote-after-drop=0 before=0
 ```
 
 <!-- test: slab-sharding.services-churning-different-size-classes-keep-their-sums -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **SIX SERVICES, SIX SIZE CLASSES, ONE ALLOCATOR, FOUR PROCESSORS.** Every refill, every return of an exhausted
 span to its class's list and every scavenge shares the allocator's structures, and a change to how they are
@@ -1042,7 +1042,7 @@ total built=232972800 absorbed=116486400 wrong=0 rounds=232972800 sweeps=360
 ```
 
 <!-- test: slab-sharding.services-churning-one-size-class-keep-their-sums -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE CONTROL FOR SAME-LIST CONTENTION: SIX SERVICES, ONE SIZE CLASS.** The ring and the checks of the first
 case, with every service building 1000-byte pads: all six allocate from class 33 (1152-byte slots, 7 to a
@@ -1233,7 +1233,7 @@ total built=261792000 absorbed=130896000 wrong=0 rounds=261792000
 ```
 
 <!-- test: slab-sharding.services-churning-one-size-class-keep-their-sums-while-another-service-scavenges -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE TWO CASES ABOVE, JOINED: SIX SERVICES ON ONE SIZE CLASS, A SEVENTH SCAVENGING UNDER THEM.** The ring, the
 pads and the checks of the one-class case (all six build 1000-byte pads in class 33, each hands every second

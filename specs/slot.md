@@ -145,7 +145,7 @@ end 'main'
 ```
 
 <!-- test: filling-a-full-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `fill` does not replace: a second `fill` stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -171,7 +171,7 @@ Stack trace:
 ```
 
 <!-- test: taking-from-an-empty-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `take` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -196,7 +196,7 @@ Stack trace:
 ```
 
 <!-- test: reading-an-empty-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `held` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -221,7 +221,7 @@ Stack trace:
 ```
 
 <!-- test: a-container-lends-a-unique-element-it-keeps-and-the-element-is-never-bound -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Slot.held`, `List.first` and `Map.get` hand back an element the container goes on owning, so a unique one is read through the call and never bound. `take` and `removeFirst` move the element out and the caller owns it.
 ```maxon

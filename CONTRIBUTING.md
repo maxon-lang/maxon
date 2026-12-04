@@ -24,8 +24,8 @@ knows how to build, test and land a change. Claude Code reads `AGENTS.md` from v
 Found a miscompile, a crash, a confusing diagnostic, or a place where the docs and the compiler
 disagree?
 
-1. Add a spec case that reproduces it (see [Tests](#tests)) and watch it fail.
-2. Fix it until that case — and the rest of the suite — passes.
+1. Add a case that reproduces it (see [Tests](#tests)) and watch it fail.
+2. Fix it until that case — and the rest of the gate — passes.
 3. Open a pull request. A bug fix needs no issue first.
 
 ### Report a bug you cannot fix
@@ -48,7 +48,7 @@ case in a comment. The most-upvoted ideas are the ones looked at first.
 
 ### Improve the compiler, the standard library or the runtime
 
-The compiler (a native backend, with no LLVM), the language server, the standard library
+The compiler (a native backend, with no LLVM), the standard library
 ([`stdlib/`](stdlib/)) and the language runtime ([`runtime/`](runtime/)) are all open. Patches that fix
 bugs, improve diagnostics, or extend the standard library are welcome. `runtime/` is the code every
 program needs before any of its own runs; its files are written under tighter rules than the rest of
@@ -99,11 +99,12 @@ To list the rulings:
 ## Building from source
 
 Maxon is written in Maxon, so building it needs a Maxon compiler. There is no second implementation
-in this repo to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build.
+in this repo to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build. No binary is committed.
 
 ### Prerequisites
 
 - Git (on Windows, **Git for Windows**, which includes Git Bash)
+- An authenticated `gh`, which downloads the seed
 - Node.js 20+, only if you are building the VS Code extension
 - Node.js 22.12+, only if you are building the website (`website/` — Astro 7's minimum)
 - OpenSSL 1.1.1 or later, for the suite's `specs/tls-interop.md` cases, which handshake with a live
@@ -111,52 +112,37 @@ in this repo to fall back on — a frozen seed compiler, pinned in the repositor
   lacks the options they use: install `openssl@3` with Homebrew and set `MAXON_OPENSSL` to its `openssl`
   (`scripts/openssl-for-interop.sh` prints the path CI uses).
 
-> The build scripts are bash. Run them in **Git Bash** on Windows, or bash on Linux and macOS — not
-> PowerShell or cmd.
+> Every command of the repository is a command of the gate, a Maxon program in `gate/`: `.\gate.ps1 <command>` in PowerShell
+> on Windows and `./gate.sh <command>` on Linux and macOS. The scripts that call it (`build.ps1`, `check.ps1`, `check.sh`, ...)
+> only name a command, so every host runs the same steps. On Windows, `seed.ps1` and the `scripts/*.sh` it runs need the
+> `bash` of Git for Windows, not WSL's.
 
 ### Build and test
 
-Seed the build with `scripts/fetch-seed.sh`, which downloads the seed release that `scripts/seed-tag` pins
-(a `seed-*` pre-release; it needs an authenticated `gh`) and puts its binary alone at `.bootstrap/maxon`.
-Only the binary: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own
-executable, and released ones left beside it would be compiled in place of this tree's. The seed changes
-only when a commit moves the pin, so run the script again after pulling a commit that does.
+`gate.ps1` and `gate.sh` fetch the seed that `scripts/seed-tag` pins (a `seed-*` pre-release, downloaded by
+`scripts/fetch-seed.sh`) into `.bootstrap/maxon` when it is not there, build `gate/` with it, and run the command. Only the
+binary is placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and
+released ones left beside it would be compiled in place of this tree's. The seed changes only when a commit moves the pin;
+`.bootstrap/` is refreshed by running `scripts/fetch-seed.sh` again after pulling one.
 
-```bash
-scripts/fetch-seed.sh                          # seed .bootstrap/ from the pinned seed
-./.bootstrap/maxon build maxon-bin --output=maxon-bin/.maxon/maxon   # first build, with the seed
-./maxon-bin/.maxon/maxon run build            # afterwards, it rebuilds itself
-./maxon-bin/.maxon/maxon lint maxon-bin       # the lint rules, which the build compiles past
-./maxon-bin/.maxon/maxon spec-test
+```powershell
+.\build.ps1                      # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\check.ps1                      # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 
-`scripts/lint-tree.sh` lints every first-party program, test corpus and manifest, as CI does on every
-lane; give it one group (`maxon-bin`, `script-programs`, `multicore-stress`, `test-corpora`, `manifests`)
-to lint that group alone.
+```bash
+./gate.sh build                  # maxon-bin/.maxon/maxon
+./check.sh                       # the gate on Linux and macOS
+```
+
+The gate is the one list of steps (`docs/COMPILER.md`, "Tests"); a step is added or changed there, never in a script. Before a
+commit, `.\check.ps1` (`./check.sh`) passes. `.\gate.ps1 generate` runs the generators of `gen/`, and the files they write
+(`*_gen.*`) are never edited by hand: the table or grammar they come from is.
 
 ⛔ **Run a compiler that lives INSIDE this checkout — never one installed on your PATH.** The
 compiler finds `stdlib/` and `runtime/` by walking up from its own executable, so an installed `maxon`
-compiles this repository's sources against the RELEASE's standard library and runtime. Measured: it
+compiles this repository's sources against the RELEASE's standard library and runtime. It
 succeeds and exits 0, having built a compiler from a library that is not this tree's.
-
-`build` with no path compiles [`build.maxon`](build.maxon) at the root and runs the build it
-describes — it is a program, not a config file, so a build can compute what it compiles. Rebuilding
-with the compiler in the slot works because, once the compile succeeds, it renames its own running
-image to `maxon.previous` and renames the new one, written beside it, into its place; a FAILED build leaves the running
-compiler in the slot, so it can build the fix. `scripts/fixpoint.sh` builds the compiler with itself twice and checks that the two
-binaries are byte-identical.
-
-The library cache's codecs are generated into the compiler's sources, between
-`// @generated library-cache` markers. After editing a type the cache stores, a hand-written codec
-(`maxon-bin/Compiler/ContentHash.maxon`, `LibraryCacheCodecs.maxon` or `LibraryCacheFormat.maxon` —
-comments included, since the schema fingerprint hashes those files whole) or anything under
-`scripts/library-cache/` or `scripts/lib/generated_files.py`, run `python scripts/library-cache/generate-codecs.py`. CI runs it with `--check`
-and fails on a source that differs from what it generates.
-
-The Unicode General Category tables — `stdlib/helpers/string/unicodeCategory.maxon`, `ucd_bmp.bin` and
-`ucd_supp.bin` — are generated from `scripts/unicode/DerivedGeneralCategory.txt`. After editing that file
-or the generator, run `python scripts/unicode/generate_unicode_category.py`. CI runs it with `--check`
-and fails on a table that differs from what it generates.
 
 Run a program with the freshly built compiler:
 
@@ -164,28 +150,45 @@ Run a program with the freshly built compiler:
 maxon-bin/.maxon/maxon execute examples/basic.maxon
 ```
 
-`run` compiles the program, caches the build and launches it, forwarding its streams and its exit
-code; the tail of the command line is the program's own. To produce a binary you can keep, build it
-instead:
+`execute` compiles the program, runs it, forwarding its streams and its exit code; the tail of the command line is the
+program's own. To produce a binary you can keep, build it instead:
 
 ```bash
 maxon-bin/.maxon/maxon build examples/basic.maxon
 ./examples/basic.exe      # ./examples/basic on macOS and Linux
 ```
 
-See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, and
-[docs/RELEASING.md](docs/RELEASING.md) for how a release is built and published.
+The Unicode General Category tables — `stdlib/helpers/string/unicodeCategory.maxon`, `ucd_bmp.bin` and
+`ucd_supp.bin` — are generated from `scripts/unicode/DerivedGeneralCategory.txt`. After editing that file
+or the generator, run `python scripts/unicode/generate_unicode_category.py`. CI runs it with `--check`
+and fails on a table that differs from what it generates.
+
+See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, [docs/COMPILER.md](docs/COMPILER.md) for how the
+compiler is built and gated, and [docs/RELEASING.md](docs/RELEASING.md) for how a release is built and published.
+
+### Landing a change
+
+A change reaches `main` with `.\gate.ps1 land` (`./gate.sh land`), run in the worktree of your branch with the work committed.
+It runs the focused gate on the branch, rebases onto `origin/main`, repeats as much of the gate as what `main` gained calls
+for, takes the landing lock (the branch `land-lock` of the origin, so that agents on several machines push one at a time) and
+pushes fast-forward only. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on
+every push.
 
 ## Tests
 
-Maxon's tests are organized as **spec files**. Each language feature has a single source of
-truth in the [`specs/`](specs/) directory that holds the feature's documentation *and* its
-executable test cases together (see [`docs/SPECS.md`](docs/SPECS.md) for the format). When you
-change behavior:
+Maxon's tests are of four kinds, all run by the gate:
 
-- Update or add the relevant spec file in `specs/`.
-- Run `maxon-bin/.maxon/maxon spec-test` and make sure the whole suite passes before opening a pull
-  request.
+- **Tests of a part of the compiler** — `test 'name'` declarations in the `.maxtest` files beside its module, run with
+  `maxon test maxon-bin/<module>` (all of them by `maxon selftest`).
+- **The corpus** under [`tests/`](tests/) — whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
+  `// expect-error: CODE`), programs that must only compile (`tests/check/`), claims about the optimized IR (`tests/ir/`)
+  and multi-module projects (`tests/modules/`).
+- **Spec tests** in [`specs/`](specs/) — each language feature's documentation and its executable cases together (see
+  [`docs/SPECS.md`](docs/SPECS.md) for the format). `maxon spec-test` runs them, and the count that passes may only go up.
+- **Fuzz** — `maxon fuzz`.
+
+When you change behaviour, add the case that covers it (a test is added when a bug would otherwise come back, or nothing in the
+corpus covers a feature) and make sure `.\check.ps1` passes before opening a pull request.
 
 ## Pull requests
 
@@ -193,7 +196,7 @@ change behavior:
   [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the design can be
   agreed on.
 - Keep each pull request focused on one logical change.
-- Make sure the compiler builds cleanly and the spec suite passes.
+- Make sure the compiler builds cleanly and `.\check.ps1` (`./check.sh`) passes.
 - Format Maxon source with `maxon fmt` and match the style of the surrounding code. Maxon favors
   explicit, readable code — no implicit coercions, no silent failures, meaningful error
   messages.

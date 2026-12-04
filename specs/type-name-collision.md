@@ -283,7 +283,7 @@ error E3005: lib/<fragment>:32:10: argument type mismatch for 's': expected 'Sma
 ```
 
 <!-- test: crossfile-type-and-file-private-typealias-coexist -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Across directories, with an unmarked alias at the root. The struct registry is bare, so if it were
 consulted first `b.maxon`'s own `typealias Box` would be unreachable from `b.maxon` itself: the cast below
 would be rejected with `E3009: Cannot cast from int to struct`, against a `type` declared in a directory it
@@ -510,7 +510,7 @@ error E3006: <fragment>:8:6: duplicate definition of 'Box' — already declared 
 
 
 <!-- test: error.duplicate-type-crossfile -->
-<!-- skip: language difference: a duplicate is recovered from, so the errors that follow it are reported too, beside its E3006 at maxon's place, where maxon stops at the duplicate (README, Where it differs from Maxon: A duplicate is recovered from, so the errors that follow it are reported too) -->
+<!-- skip: language difference: a duplicate is recovered from, so the errors that follow it are reported too, beside its E3006 at maxon's place, where maxon stops at the duplicate (docs/DIFFERENCES.md: A duplicate is recovered from, so the errors that follow it are reported too) -->
 The same duplicate across two files. A `type` has no directory-local form to fall back on — the registry
 is bare and whole-program — so this is a collision wherever the two declarations sit.
 ```maxon
@@ -572,7 +572,7 @@ end 'main'
 ```
 
 <!-- test: error.two-directories-each-declare-a-type-of-one-name-beside-two-extensions-declaring-its-alias -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 <!-- positions: moved -->
 Two copies of a `type` that declares a generic-instance alias, in two directories, beside two copies of an
 `extension` of an interface both implement that declares the same alias. Each extension publishes `Items` onto both
@@ -812,7 +812,7 @@ error E3061: b/<fragment>:11:11: Duplicate typealias 'L'
 
 
 <!-- test: error.duplicate-generic-alias-same-file-while-another-file-declares-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The same hole for the GENERIC-INSTANCE form. The directory-local carve-out must not hand a generic alias
 a way to stay unchecked for duplication.
@@ -941,7 +941,7 @@ end 'main'
 
 
 <!-- test: crossfile-generic-alias-same-name-crosses-a-declared-signature -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The BOUND on a repair, and the condition it isolates: one alias name,
 two different instances, a value crossing from the file that made it into the file that means the other
 one. A callee's recorded RETURN type is re-scoped into its
@@ -985,7 +985,7 @@ ab
 
 
 <!-- test: error.crossfile-generic-and-ranged-alias-the-unused-ranged-one-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 One name, two alias FORMS in two files, and only one of them is spelled. `a.maxon` names its own
 generic-instance `Thing`; `b.maxon`'s ranged `Thing` is written nowhere, so E3062 is what that
@@ -1035,7 +1035,7 @@ error E3062: b/<fragment>:24:11: unused typealias: 'Thing'
 
 
 <!-- test: error.crossfile-generic-and-ranged-alias-the-unused-generic-one-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The same pair the other way round, and it fails the same way. `b.maxon` spells `Thing` meaning its
 OWN ranged alias; `a.maxon`'s generic-instance `Thing` is written nowhere. A spelling credits the
@@ -1086,7 +1086,7 @@ error E3062: a/<fragment>:16:11: unused typealias: 'Thing'
 
 
 <!-- test: error.crossfile-generic-and-ranged-alias-a-third-file-spells-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 In both pairs above the file that spells `Thing` also declares one of the two forms, so the reader's
 own declaration answers. Here `c.maxon` declares neither, and both declarations are unmarked, so
@@ -1247,7 +1247,7 @@ end 'main'
 
 
 <!-- test: error.two-instantiations-compile-to-one-name -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 No declared type is involved at all: the base name and the arguments are joined with `_`, and `_` is a
 legal character in a type name, so the join is **not injective**. `Pair with (Box_Int, Str)` and `Pair
@@ -1350,7 +1350,7 @@ end 'main'
 
 
 <!-- test: error.nested-instantiation-reported-at-its-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 A NESTED instantiation records a source anchor of its own, at its base name, as a top-level
 `typealias X = Base with Args` does at its name. When the newcomer is the nested one the report lands
@@ -1399,7 +1399,7 @@ error E3006: <fragment>:30:27: duplicate definition of 'Pair_Box_Int_Str' — th
 
 
 <!-- test: error.an-alias-written-after-a-nested-instantiation-is-reported-at-its-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The mirror: the nested instantiation is written first, so the alias is the later claim and the report
 lands at the alias's own name.
@@ -1446,7 +1446,7 @@ error E3006: <fragment>:30:11: duplicate definition of 'Pair_Box_Int_Str' — th
 
 
 <!-- test: error.nested-instantiations-compile-to-one-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The corner where NEITHER claimant is named by a `typealias`: both colliding instantiations are nested,
 inside two DIFFERENT outer generics, so the outer pair does not collide. The later-written one is
@@ -1499,7 +1499,7 @@ error E3006: <fragment>:34:27: duplicate definition of 'Pair_Box_Int_Str' — th
 
 
 <!-- test: error.three-instantiations-compile-to-one-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 The THIRD claimant, which is a different question from the second: each newcomer is measured against
 the declaration that SETTLED the name, never against the one immediately before it, so a rejected
@@ -1555,7 +1555,7 @@ error E3006: <fragment>:35:11: duplicate definition of 'Pair_A_B_C_D' — the ge
 
 
 <!-- test: error.two-instantiations-compile-to-one-name-a-declaration-also-holds -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 Both mechanisms at once, and the pair check has to survive the prefix. `type Pair_Box_Int_Str` is
 declared, so BOTH instantiations are moved into the reserved space — and they land on the *same*
@@ -2482,7 +2482,7 @@ end 'main'
 
 
 <!-- test: crossfile-return-type-is-the-declaring-files-meaning -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ⭐⭐ **A CALLEE'S RETURN TYPE IS A SLOT OF THE FILE THAT DECLARED IT, NEVER OF THE FILE CALLING IT** —
 the shape neither of the coexistence cases above reaches, and the one where getting it wrong is SILENT.
 `a.maxon` means an unmarked root `int(0 to 5)` by `Widget` and `lib/b.maxon` an unmarked `type` of the same name;
@@ -2536,7 +2536,7 @@ end 'main'
 
 
 <!-- test: crossfile-return-type-through-two-alias-forms -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same rule through the arm that has no nominal declaration in it at all — a RANGED alias in one file
 against a TUPLE alias in another. It is a different code path (a tuple alias resolves to the tuple's own
 `structRef`, not to a declared `type`), so narrowing only the nominal side of the cascade leaves it open:
@@ -2720,7 +2720,7 @@ end 'main'
 
 
 <!-- test: crossfile-return-type-that-is-an-enum-in-its-own-file -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ⭐ **A COEXISTING NAME WHOSE DECLARING FILE MEANS AN `enum`, IN A RETURN TYPE.** Nothing in the suite put
 this shape in front of the code: an enum and a union are the two kinds that stay a bare `named` through
 resolution (`resolveNamedStruct` normalizes a struct, `resolveNamedAlias` the function/generic/tuple forms,
@@ -2766,7 +2766,7 @@ end 'main'
 
 
 <!-- test: crossfile-return-type-that-is-a-boxed-union-in-its-own-file -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ⭐⭐ **THE SILENT ONE: a BOXED union crossing a file boundary as a returned TEMPORARY.** `holds(s String)`
 gives the union a heap box, so the caller adopts the result and drops it once. Erase the type at the
 crossing and the box is never enrolled — no diagnostic, no output, **exit 139** — which is why this case
@@ -2814,7 +2814,7 @@ end 'main'
 
 
 <!-- test: crossfile-float-alias-against-a-nominal-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A FLOAT ranged alias in the contest. `resolveFloatAliasType` reaches the ranged registry through
 `aliasOf`, which is reader-aware about the RANGE and must be about the KIND too — otherwise `lib/b.maxon`'s
 own `returns Level` would be resolved against `a.maxon`'s float alias, and the refusal would land
@@ -2855,7 +2855,7 @@ end 'main'
 
 
 <!-- test: crossfile-indirect-call-through-a-contested-returning-alias -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
 An INDIRECT call through a function-alias value whose return type is a coexisting name. The result's type
 is a slot of the file that declared the ALIAS, not of the file making the call — and `lib/c.maxon` below
 declares neither `Token` nor `Cb`, so a call scoped by the caller resolved `Token` to `lib/b.maxon`'s struct
@@ -2908,7 +2908,7 @@ end 'main'
 
 
 <!-- test: crossfile-boxed-union-temporary-is-discarded-by-a-stranger -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ⭐⭐ **THE SILENT SHAPE, AND THE ONE THE LOUD UNION CASE ABOVE CANNOT REACH.** `lib/main.maxon` declares
 NEITHER claimant and mentions `Container` only in `relay`'s signature — a function nothing calls — so the
 boxed union arrives as a DISCARDED owned temporary and every check that would have refused it is bypassed.
@@ -3096,7 +3096,7 @@ end 'main'
 
 
 <!-- test: error.crossfile-a-contested-name-does-not-credit-the-other-declaration -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⭐ **THE UNUSED-EXPORT AUDIT MUST NOT COUNT A REFERENCE TO ONE DECLARATION AS A REFERENCE TO ANOTHER OF THE
 SAME NAME.** `alpha/` and `beta/` each export `typealias Integer` over one range, so the two claimants are
 the same kind. `main.maxon` names only `alpha.Integer`, so `beta`'s export is named by nobody outside its
@@ -3133,7 +3133,7 @@ error E3092: beta/<fragment>:6:18: exported typealias 'Integer' is never referen
 ```
 
 <!-- test: error.an-unused-exported-alias-beside-a-nominal-of-its-name-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the two claimants are of different KINDS. `ranks/` exports `typealias Score` and `kinds/`
 exports `type Score`; `main.maxon` names only `kinds.Score`, so the alias is named by nobody outside its own
 file and earns E3092.
@@ -3225,7 +3225,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unused-alias-beside-an-enum-used-through-a-field-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same audit when the only use is the element type of a field. `levels/` exports `enum Level` and `tags/`
 exports `typealias Level`. `Journal`, beside the enum, holds an `Array with levels.Level`, and `main.maxon`
@@ -3267,7 +3267,7 @@ error E3092: tags/<fragment>:19:18: exported typealias 'Level' is never referenc
 ```
 
 <!-- test: error.an-unused-function-alias-export-beside-another-directorys-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit over two FUNCTION aliases. `a/` and `b/` each export `typealias Handler`; `a/use.maxon` names
 `a.Handler`, and nobody names `b.Handler`, so `b/`'s export earns E3092.
 ```maxon
@@ -3299,7 +3299,7 @@ error E3092: b/<fragment>:14:18: exported typealias 'Handler' is never reference
 ```
 
 <!-- test: error.an-unused-generic-alias-export-beside-another-directorys-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit over two GENERIC-INSTANCE aliases of one instance: `a/use.maxon` names `a.Rows`, nobody names
 `b.Rows`, so `b/`'s export earns E3092.
 ```maxon
@@ -3327,7 +3327,7 @@ error E3092: b/<fragment>:14:18: exported typealias 'Rows' is never referenced o
 ```
 
 <!-- test: error.a-reached-signature-does-not-credit-the-other-directorys-same-named-alias -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the only use of `alpha.Integer` is a SIGNATURE the program reaches: `main.maxon` calls
 `alpha`'s `f`, whose parameter is `alpha.Integer`, and names no `Integer` itself. The call credits the
 declaration the signature means, so `beta`'s export, which nobody names, earns E3092.
@@ -3352,7 +3352,7 @@ error E3092: beta/<fragment>:10:18: exported typealias 'Integer' is never refere
 ```
 
 <!-- test: error.an-instance-argument-reached-through-an-alias-credits-its-own-files-declaration -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the use is an alias's instance ARGUMENT. `main.maxon` names the library's `ByteArray`,
 which is `Array with Byte` in the library's own file, where `Byte` is the library's. In `main.maxon` a bare
 `Byte` would mean `c/`'s export, but `ByteArray`'s argument is not read there, so `c/`'s `Byte` is named by
@@ -3380,7 +3380,7 @@ error E3092: c/<fragment>:3:18: exported typealias 'Byte' is never referenced ou
 ```
 
 <!-- test: error.an-inner-alias-use-does-not-credit-a-file-scope-alias-of-its-name -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when one claimant is an INNER alias. `w/`'s `Wrapper` declares `export typealias Idx`, and
 `main.maxon` names it as `Wrapper.Idx`; `x/` exports a file-scope `Idx` that nobody names, so it earns E3092.
 ```maxon
@@ -3415,7 +3415,7 @@ error E3092: x/<fragment>:3:18: exported typealias 'Idx' is never referenced out
 ```
 
 <!-- test: error.an-unused-type-beside-a-function-alias-reached-through-a-field-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The unused-declaration audit answers the same way when one claimant is a NOMINAL type and the use is a call
 through a struct FIELD. `a/` exports
 the function alias `Handler` and a `Box` whose field holds one; `k/` declares an unmarked `type Handler` that
@@ -3457,7 +3457,7 @@ error E3219: k/<fragment>:21:6: unused type: 'Handler' is not exported and nothi
 
 
 <!-- test: error.crossfile-a-service-throws-a-contested-name -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 <!-- positions: moved -->
 ⭐ **A SERVICE MESSAGE IS A SIGNATURE, AND IT ANSWERS AT THE SAME DOOR.** `divide` is on `Calc`'s message
 surface, so whoever spawns a `Calc` has to be able to name what the message takes, returns and throws —
@@ -3755,7 +3755,7 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-name-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 `a/` and `b/` each export a `Box`, and `app/main.maxon` sees both: a bare `Box` could mean either, so it is
 E3063 at the name and lists both qualified spellings.
@@ -3824,7 +3824,7 @@ end 'runSub'
 ```
 
 <!-- test: a-root-unmarked-type-and-a-subdirectorys-export-of-one-name-are-both-qualified -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` sees both, so it qualifies:
 the root's is `export.Box` and the subdirectory's `sub.Box`.
 ```maxon
@@ -3903,7 +3903,7 @@ b missing
 ```
 
 <!-- test: error.extension-alias-pair-compiling-to-one-name -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 ⭐ The same non-injective `_` join as `error.two-instantiations-compile-to-one-name`, reached through the
 door that case cannot reach: a `typealias` declared INSIDE an `extension`, minted once per conforming
 type rather than once where it is written. `Both = Pair with (K, V)` is one line of source, and
@@ -4210,7 +4210,7 @@ true
 ```
 
 <!-- test: an-authors-error-leaves-a-service-send-error-conforming -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 An author `Error` beside the library's. A service message's send error still conforms to the library's
 `Error`, so a function may declare `throws Calc.divide.sendError` and propagate it.
 ```maxon
@@ -4920,7 +4920,7 @@ error E3008: a/<fragment>:12:32: type 'Thing' is not exported
 ```
 
 <!-- test: an-unmarked-type-named-through-its-directory-is-reachable-from-a-subdirectory -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Inside the declaring directory's subtree the qualified spelling of an unmarked type reaches it.
 ```maxon
 // --- file: b/thing.maxon
@@ -5264,7 +5264,7 @@ end 'main'
 ```
 
 <!-- test: a-panic-in-a-contested-types-method-names-the-type-by-its-directory -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `a/` and `b/` each export a `type Box`, and `a/`'s `explode` panics. The stack trace names the frame through the
 directory that declares the type, `a.Box.explode`, as an author writes it, and never through the compiler's own
 spelling of the contested name.

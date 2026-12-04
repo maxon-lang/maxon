@@ -16,7 +16,7 @@ path.
 ## Tests
 
 <!-- test: a-method-receiver-path-is-resolved-after-the-arguments-run -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `self.current.bump(self.advance())`: `advance` replaces `current`, and the call goes to the object the path names once the arguments have run.
 
 ```maxon
@@ -67,7 +67,7 @@ end 'main'
 ```
 
 <!-- test: an-assignment-target-path-is-resolved-after-the-right-hand-side-runs -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `self.current.total = self.advance()`: the total lands on the object the path names once the right-hand side has run.
 
 ```maxon

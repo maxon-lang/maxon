@@ -25,7 +25,7 @@ name one record, and a write through the holder is seen through the `let`.
 ## Tests
 
 <!-- test: let-binding-capabilities.a-let-of-a-field-of-a-writable-receiver-sees-the-later-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `bump` writes `self`, so `self.box` is writable state, and the `let` sees the write made one line later.
 
 ```maxon
@@ -67,7 +67,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-an-element-of-a-var-array-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An element of a `var` array is writable state: `again` names the same record and writes it, and `w` sees the write.
 
 ```maxon
@@ -101,7 +101,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-getter-result-on-a-var-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `grab` hands back the record `holder` stores, and `grow` writes the record the `let` names.
 
 ```maxon
@@ -243,7 +243,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-let-kept-by-a-callee-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `register` keeps its parameter in a module holder and `clobber` writes it there, so `a` reads 99 after the call: both names are the one record.
 
 ```maxon
@@ -336,7 +336,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-let-pushed-by-a-callee-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` pushes its parameter into a module array and `bump` writes the element, so `a`, read after the push, sees the write.
 
 ```maxon
@@ -378,7 +378,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-var-a-container-holds-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `a` is a `var` the array also holds, and the write through the element reaches the record `b` names.
 
 ```maxon
@@ -414,7 +414,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-callees-result-that-is-its-written-parameter-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `touch` writes its parameter and returns it, so its result is `a`'s record and `x` names it.
 
 ```maxon
@@ -449,7 +449,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-parameter-a-later-call-writes-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `id` hands back `p` itself and `bump` writes `p`, so `x` reads the write.
 
 ```maxon
@@ -491,7 +491,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.error.a-let-of-a-var-a-later-closure-captures-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `let x = b` moves `b`, so the closure that captures `b` afterwards uses a moved value.
 
@@ -535,7 +535,7 @@ error E3102: <fragment>:30:47: use of moved value 'b': its ownership moved to an
 ```
 
 <!-- test: let-binding-capabilities.an-element-of-a-lent-parameter-kept-in-a-let-field-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `ms` is lent for the call, so its elements are the caller's records; a `let` field keeps one past the call, and `main`'s write through `w` is seen through it.
 
 ```maxon
@@ -761,7 +761,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-let-pushed-on-an-else-arm-that-falls-through-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The `then` arm returns, but the `else` arm falls through to the read after the `if`, so `stash(a)` is not `a`'s last use on that path, and the read sees the write.
 
 ```maxon
@@ -841,7 +841,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-destructure-that-names-a-writable-record-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same call with the record element named `x`: `x` is bound to `a`'s record, which `a` goes on to write.
 
 ```maxon
@@ -876,7 +876,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-is-read-after-it-is-bound-with-let-and-returned-on -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The tuple a call returns holds the records of the `let` fields: `let (a, b)` and a `let` tuple read it, and a function may hand it on.
 
 ```maxon
@@ -924,7 +924,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-destructured-into-a-var-is-accepted -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `ends` returns a tuple holding two `let` fields. Destructuring it with `var` makes the first name another name for `p.left`.
 
 ```maxon
@@ -967,7 +967,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-returned-by-a-call-and-bound-to-a-var-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The whole tuple a call returns is bound to a `var`.
 
 ```maxon
@@ -1010,7 +1010,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-literal-of-let-fields-bound-to-a-var-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A tuple literal of `let` fields bound to a `var`.
 
 ```maxon
@@ -1049,7 +1049,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-assigned-to-existing-vars-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A tuple assignment to existing `var` names.
 
 ```maxon
@@ -1143,7 +1143,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-passed-to-a-function-that-writes-it-is-accepted -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 `bump` writes through its tuple parameter, and the tuple holding `p`'s `let` fields may be passed to it.
 
 ```maxon
@@ -1235,7 +1235,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-tuple-with-a-let-field-column-and-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The first column of the tuple is a `let` field's record. The second is the `var` `p`'s record, which `bump` writes, and the `let` that holds the tuple sees the write.
 
 ```maxon
@@ -1283,7 +1283,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-destructure-of-a-tuple-with-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same tuple destructured with `let`.
 
 ```maxon
@@ -1331,7 +1331,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-destructure-of-a-tuple-a-call-returns-with-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `ends2` returns a tuple of a `let` field and its second argument. The argument is the `var` `p`'s record, and the second column is bound with `let`.
 
 ```maxon
@@ -1383,7 +1383,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-stored-into-a-let-field-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Both columns of the tuple are `let` fields' records, and a `let` field holds the tuple.
 
 ```maxon
@@ -1470,7 +1470,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-writable-column-of-a-local-tuple-with-a-read-only-column-is-destructured-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 Only the first column of the tuple literal is a `let` field's record. The second column is a fresh box, so `var (_, c)` takes a writable record.
 
 ```maxon
@@ -1513,7 +1513,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-writable-column-of-a-tuple-a-call-returns-is-destructured-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `mixed` returns a `let` field in its first column and a fresh box in its second. Destructuring only the second column with `var` takes a writable record.
 
 ```maxon
@@ -1599,7 +1599,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-field-column-of-a-tuple-a-call-returns-is-destructured-into-a-var-beside-a-var-column -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The same `mixed` result destructured with `var` takes the first column, which is the `let` field's record, beside the second.
 
 ```maxon
@@ -1642,7 +1642,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-record-below-a-let-field-stored-into-a-tuple-column-is-read-back-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `m.x.y` lies within the `let` field `x`; the tuple column that holds it is destructured into a `var` and written, and the write reaches `m`.
 
 ```maxon
@@ -1692,7 +1692,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-result-within-a-tuple-argument-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `first` returns the first column of the tuple it is passed. The tuple holds a `let` field's record, so the result is that record and writing it writes the field's record.
 
 ```maxon
@@ -1738,7 +1738,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-tuple-holding-a-writable-record-is-accepted-by-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The tuple is fresh, and its second column is the record `id(p)` hands back, which is `p`'s; `bump` writes `p` after the `let` field has been given the tuple.
 
 ```maxon
@@ -1784,7 +1784,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-record-holding-a-writable-record-is-accepted-by-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The `Wrap` is fresh, and its `b` field is the record `id(p)` hands back, which is `p`'s; `bump` writes `p` after the `let` field has been given the `Wrap`.
 
 ```maxon
@@ -1874,7 +1874,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-tuple-holding-a-writable-record-is-accepted-by-a-let-field-literal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The factory stores the fresh tuple into its own `let` field directly, and `bump` writes `p` after the store.
 
 ```maxon
@@ -2187,7 +2187,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-string-field-of-a-var-keeps-its-value-when-the-field-is-appended-to -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `String` is a value: a `let` bound to a `String` field of a `var` holds that string as it was, so appending to the field afterwards changes the field and not the `let`.
 
 ```maxon

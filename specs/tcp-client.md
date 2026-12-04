@@ -74,7 +74,7 @@ Hello Maxon
 ```
 
 <!-- test: tcp-client.connect-error -->
-<!-- skip: language difference: minimaxon has no TEST-NET-1 short-circuit: a connect to 192.0.2.1 dials as Go's does and the OS's timeout applies, where maxon's runtime refuses the address without dialling (README, Where it differs from Maxon) -->
+<!-- skip: language difference: minimaxon has no TEST-NET-1 short-circuit: a connect to 192.0.2.1 dials as Go's does and the OS's timeout applies, where maxon's runtime refuses the address without dialling (docs/DIFFERENCES.md) -->
 ⚠ The `default` arm says *unreachable*, and in a function declaring no `throws` it has to say so with
 `panic` rather than `throws`: `main` has no error channel, so a `default throws` here is silently discarded —
 and with a payload-carrying error it leaks the box (`exit 101`). E3059 refuses it.

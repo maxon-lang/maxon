@@ -130,7 +130,7 @@ error E3212: <fragment>:29:21: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-mutable-isolated-parameter-moved-out-of-the-callee-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so the callee may not move it out: the caller's variable would name a region another owner holds.
 
@@ -160,7 +160,7 @@ error E3202: <fragment>:13:2: a `mutable isolated` parameter is by reference: th
 ```
 
 <!-- test: a-for-loop-over-a-plain-array-may-push-to-it -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 A `for` over a plain array that the loop pushes to is accepted; the iterator holds its buffer and re-checks the count.
 
 ```maxon
@@ -186,7 +186,7 @@ end 'main'
 ```
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-in-the-body -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 <!-- positions: moved -->
 `for` drains `pending`, moving each promise out, so a push to `pending` inside the body writes the array the loop is draining.
 
@@ -361,7 +361,7 @@ error E3212: <fragment>:23:10: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-conditional-await-does-not-drain-a-tied-promise -->
-<!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (README, Where it differs from Maxon: a let is read-only) -->
+<!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (docs/DIFFERENCES.md: a let is read-only) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `await` runs in one `cond` arm only, so on the other path the function returns with the coroutine still holding `row`.
@@ -398,7 +398,7 @@ error E3212: <fragment>:22:2: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: a-function-that-writes-the-drained-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `grow` pushes to the array `drain` is draining, so the call inside the body is refused.
 
@@ -434,7 +434,7 @@ error E3207: <fragment>:20:8: 'grow' needs a writable parameter 'items' at line 
 ```
 
 <!-- test: clearing-the-drained-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The body clears the array it drains, which is a write the loop does not allow.
 
@@ -466,7 +466,7 @@ error E3207: <fragment>:16:3: 'clear' needs a writable receiver at line 306; 'pe
 ```
 
 <!-- test: a-mutable-isolated-parameter-aliased-by-a-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so binding it to a second name aliases a region the caller still owns.
 
@@ -497,7 +497,7 @@ error E3202: <fragment>:13:14: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-pushed-into-an-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Pushing the `mutable isolated` parameter into an array moves it out of the caller's variable.
 
@@ -530,7 +530,7 @@ error E3202: <fragment>:15:11: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-passed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `adopt` takes its `isolated` parameter by move, so handing it the caller's by-reference region would give two owners.
 
@@ -564,7 +564,7 @@ error E3202: <fragment>:17:15: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-stored-in-a-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Storing the `mutable isolated` parameter in a field leaves the caller's variable naming a region the field now owns.
 
@@ -603,7 +603,7 @@ error E3202: <fragment>:20:15: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-for-unique-elements -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 <!-- positions: moved -->
 `for` moves each `Ticket` out of `tickets`, so a push to `tickets` inside the body writes the array being drained.
 
@@ -709,7 +709,7 @@ end 'main'
 ```
 
 <!-- test: a-mutable-isolated-method-parameter-passed-to-an-isolated-method-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A method parameter that is not by reference takes the region, so the caller's variable would then name a region another owner holds.
 
@@ -752,7 +752,7 @@ error E3202: <fragment>:24:21: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-tied-promise-may-live-in-a-local-while-the-caller-keeps-using-the-shared-data -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Sharing is legal in locals: the caller keeps using `row`, cancels the promise before it returns early on one path, and awaits it on the other.
 
 ```maxon
@@ -964,7 +964,7 @@ error E3212: <fragment>:32:14: this exit leaves 'later' neither awaited nor canc
 ```
 
 <!-- test: an-early-return-cancels-the-tied-coroutine-and-waits-for-it -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` starts `bump`, lets it begin, then `.cancel()`s it before returning early. The cancel ends `bump`'s sleep and waits for it to finish, so `main`, the caller's caller, reads the completed write.
 
 ```maxon
@@ -1009,7 +1009,7 @@ end 'main'
 ```
 
 <!-- test: a-throw-exit-cancels-the-tied-coroutine-and-waits-for-it -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` cancels the started coroutine before it throws, so the error reaches `main` only after `bump` finished its write.
 
 ```maxon
@@ -1058,7 +1058,7 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-never-started-leaves-the-data-unwritten -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine is queued and `later.cancel()` runs before it was ever switched in, so it never runs: the write is not made then, and not after the cancel returned either, however long the caller waits.
 
 ```maxon
@@ -1102,7 +1102,7 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-yielded-waits-for-it-to-finish -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine ran up to its own `Scheduler.yield()` and is ready again when `later.cancel()` runs. The cancel waits for it to run out, so the write is complete when the cancel returns and nothing is written afterwards.
 
 ```maxon
@@ -1147,7 +1147,7 @@ end 'main'
 ```
 
 <!-- test: many-tied-coroutines-cancelled-before-and-after-they-start-never-write-late -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Alternate laps cancel the coroutine before it starts and after it ran once and yielded. After every cancel returns the counter holds exactly the writes of the laps that let it start, and a final wait adds nothing.
 
 ```maxon
@@ -1254,7 +1254,7 @@ error E3212: <fragment>:32:8: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: an-async-over-a-shared-value-clone-is-untied -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A `SharedValue` is the designed way to hand a coroutine a cell both sides read, so a second holder passed to `async` does not tie the promise and the promise may be stored.
 
 ```maxon
@@ -1264,7 +1264,7 @@ typealias TallyPromise = Promise with Tally
 
 typealias TallyPromises = Array with TallyPromise
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with Tally
 
 typealias Cells = Array with Cell
@@ -1294,7 +1294,7 @@ end 'main'
 ```
 
 <!-- test: an-async-over-a-reader-taken-from-a-field-is-tied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 `take` is a method of `slot.child`, which the caller can still reach and write, so the `Reader` it builds is not a clean input: the promise is tied and may not be stored in `wakes`.
 
@@ -1529,7 +1529,7 @@ end 'main'
 ```
 
 <!-- test: overwriting-a-tied-promise-in-a-loop-without-an-await-is-refused -->
-<!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (README, Where it differs from Maxon: A tied promise is bound by the declaration of a local) -->
+<!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (docs/DIFFERENCES.md: A tied promise is bound by the declaration of a local) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is.
@@ -1567,7 +1567,7 @@ error E3212: <fragment>:16:3: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: a-tied-promise-reassigned-through-a-branch-is-awaited-after-the-join -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- unsupported-targets: wasm32-wasi -->
 The promise `await` reads is the join of the two the branch chose, and it is the one the scope's drop reaches too.
 

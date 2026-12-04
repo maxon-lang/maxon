@@ -874,7 +874,7 @@ A module's real content is its CALL SITES and not its own parse: `maxon build <m
 `E3001: No 'main' function found` says the module is loadable, never that a program can use it.
 
 <!-- test: stdlib-loading.utf8-helpers-from-stdlib -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	let s = "héllo"
@@ -906,7 +906,7 @@ cont
 ```
 
 <!-- test: stdlib-loading.hash-string-from-stdlib -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `hashString` is the body of `String.hash` — the byte walk `Map with (String, V)` calls on every insert —
 so the stdlib function called by name answers what the method answers on the same text.
 ```maxon
@@ -1398,7 +1398,7 @@ true false false
 ```
 
 <!-- test: stdlib-loading.json-stringify-round-trips-through-stdlib -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 The other half of the module, which the parse case cannot reach: the 22 free emitter functions, driven
 by building an arena BY HAND through `JsonNode`'s exported constructors and serializing it. The emitted
 text is checked literally, so it pins `writeJsonString`'s escaping of an embedded quote, `writeNumber`'s

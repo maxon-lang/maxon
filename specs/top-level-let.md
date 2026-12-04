@@ -404,7 +404,7 @@ end 'main'
 ```
 
 <!-- test: error.file-private-same-name-three-directories-every-kind -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Tag.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -716,7 +716,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-argument-of-a-top-level-factory -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -744,7 +744,7 @@ error E3220: <fragment>:13:9: the initializer of 'p' calls 'Pair.create': a modu
 ```
 
 <!-- test: error.a-tuple-argument-written-in-the-factory-signature -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -866,7 +866,7 @@ end 'main'
 ```
 
 <!-- test: error.parenthesised-records-and-tuples-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -1228,7 +1228,7 @@ compile, run, and ignore `zzz`. The refusal is the one a body's binding gets. Th
 the captured parameter default follow the same rule.
 
 <!-- test: error.runtime-init-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1251,7 +1251,7 @@ error E2001: specs/top-level-let/error.runtime-init-trailing-tokens.maxon:12:22:
 ```
 
 <!-- test: error.a-body-binding-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1273,7 +1273,7 @@ error E2001: <fragment>:13:23: unexpected token: 'zzz'
 ```
 
 <!-- test: error.a-top-level-let-is-initialized-by-a-directory-types-static -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -1310,7 +1310,7 @@ error E3220: <fragment>:22:12: the initializer of 'deep' calls 'Deep.create': a 
 ```
 
 <!-- test: error.a-parenthesised-qualified-factory-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: sub/calc.maxon
@@ -1334,7 +1334,7 @@ error E3220: <fragment>:12:9: the initializer of 'r' calls 'Calc.create': a modu
 ```
 
 <!-- test: error.a-module-let-cloning-an-array-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `clone` is a call, and a call on a literal is still a call: the initializer of a module-level `let` calls
 nothing, so the program is refused (E3220).
 ```maxon
@@ -1349,7 +1349,7 @@ error E3220: <fragment>:2:15: the initializer of 'numbers' calls 'Array.clone': 
 ```
 
 <!-- test: error.a-module-let-cloning-a-map-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The `clone` of a map is the compiler's own copy of the container rather than a function a file declares, and it
 is a call all the same: the program is refused (E3220).
 ```maxon
@@ -1366,7 +1366,7 @@ error E3220: <fragment>:4:14: the initializer of 'ledger' calls 'Map.clone': a m
 ```
 
 <!-- test: error.a-module-let-slicing-an-array-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ```maxon
 let head = [1, 2, 3].slice(0, endIndex: 1)
 
@@ -1379,7 +1379,7 @@ error E3220: <fragment>:2:12: the initializer of 'head' calls 'Array.slice': a m
 ```
 
 <!-- test: error.a-module-let-copying-a-module-let-record-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The `clone` of a record that owns a `String` is the compiler's generated deep copy, and it is a call: the program is
 refused (E3220).
@@ -1403,7 +1403,7 @@ error E3220: <fragment>:11:12: the initializer of 'copy' calls 'Pair.clone': a m
 ```
 
 <!-- test: error.a-module-let-rendering-a-number-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -1494,7 +1494,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-call-in-a-constant-is-not-a-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 A generic function's call in a top-level `let`'s initializer is a call, and it is refused as one under the generic function's own name.
 ```maxon
@@ -1554,7 +1554,7 @@ error E2045: <fragment>:15:20: Function calls are not allowed in global variable
 
 
 <!-- test: a-builtin-call-past-a-hidden-same-name-declaration-folds-to-a-constant -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
 Another directory declares an unmarked `sqrt`; from `main.maxon` the bare call means the math builtin, as a
 body call does, and a builtin over a constant is the constant the body knows it to be, so `R` is 2.0.
 ```maxon
@@ -1584,7 +1584,7 @@ end 'useSqrt'
 ```
 
 <!-- test: a-builtin-call-in-a-function-body-past-a-hidden-same-name-declaration-calls-the-builtin -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
 The same bare call in a function body means the math builtin.
 ```maxon
 // --- file: main.maxon
@@ -1612,7 +1612,7 @@ end 'useSqrt'
 ```
 
 <!-- test: error.a-refused-initializer-call-beside-an-unused-typealias-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 An unused typealias in another directory is reported beside an initializer's refused call.
 ```maxon
 // --- file: main.maxon
@@ -1631,7 +1631,7 @@ error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-refused-function-body-call-beside-an-unused-typealias-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The same call in a function body: the unused typealias and the undefined call are independent, so both are reported.
 ```maxon
 // --- file: main.maxon
@@ -1694,7 +1694,7 @@ error E3004: <fragment>:9:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unused-typealias-in-one-file-beside-a-type-mismatch-in-another-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 An unused typealias and an argument of the wrong type in different files are independent, so both are reported.
 ```maxon
 // --- file: main.maxon
@@ -2102,7 +2102,7 @@ error E3004: <fragment>:16:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-malformed-declaration-line-between-two-functions-reports-only-itself -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A line that begins no declaration is abandoned to the next declaration; `main` calls the functions on both
 sides of it, and neither call is a mistake.
@@ -2366,7 +2366,7 @@ error E3005: <fragment>:161:20: Value 13 is outside the range of 'Digit' (int(0 
 ```
 
 <!-- test: error.a-constant-reading-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 `H` reads `G`, whose initializer is a refused call: the call is reported once, and `H` is not given a value.
 ```maxon
@@ -2383,7 +2383,7 @@ error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-constant-read-after-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The same, with `G` declared first.
 ```maxon
@@ -2455,7 +2455,7 @@ error E3193: <fragment>:12:16: 'fresh' is an instance method of 'Holder' and nee
 
 
 <!-- test: error.a-field-read-of-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `G`'s initializer is a refused call, so a read of one of its fields is not reported again.
 ```maxon
 let G = nothere(7)
@@ -2469,7 +2469,7 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-method-call-on-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 A method called on `G` is not reported again either.
 ```maxon
 let G = nothere(7)
@@ -2484,7 +2484,7 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-call-through-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `f`'s initializer is a refused call, so calling `f` is not reported again.
 ```maxon
 let f = nothere(7)
@@ -2498,7 +2498,7 @@ error E3220: <fragment>:2:9: the initializer of 'f' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-type-read-after-a-refused-call-constant-is-used -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 `H` stops at its read of `G`, whose initializer is a refused call; `Small`, named after that read, still
 counts as used.
@@ -2519,7 +2519,7 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-field-assignment-through-a-refused-call-var-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `G`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2536,7 +2536,7 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-factory-initializer-past-a-same-named-constant-in-another-file-folds -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -2578,7 +2578,7 @@ error E3220: <fragment>:17:9: the initializer of 'G' calls 'make': a module-leve
 ```
 
 <!-- test: error.a-field-assignment-through-a-refused-call-static-var-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 `Holder.shared`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
@@ -2604,7 +2604,7 @@ error E3220: <fragment>:7:22: the initializer of 'Holder.shared' calls 'nothere'
 
 
 <!-- test: error.a-static-initializer-folds-its-sibling-factory-past-a-same-named-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -2637,7 +2637,7 @@ error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': 
 ```
 
 <!-- test: error.a-static-initializer-calling-a-generic-sibling-is-not-a-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 `pick` is a generic sibling static, so the initializer's bare call means it and is refused as a call under the sibling's own name.
 ```maxon
@@ -2690,7 +2690,7 @@ error E3008: <fragment>:3:11: function 'larger' is not exported
 ```
 
 <!-- test: error.a-refused-call-inside-a-record-literal-reports-the-call-alone -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The refused call sits inside a record literal; the unneeded `as Small` written before it is a secondary
 finding, held while the call's error stands, as in a function body.
 ```maxon
@@ -2739,7 +2739,7 @@ error E3004: <fragment>:14:37: call to undefined function 'nothere'
 ```
 
 <!-- test: error.uses-of-a-refused-call-constant-report-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 Every use of `G` below meets a constant whose initializer is a refused call: only the call is reported.
 ```maxon
@@ -2769,7 +2769,7 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -2814,7 +2814,7 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 ```
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -2910,7 +2910,7 @@ end 'main'
 ```
 
 <!-- test: error.a-call-around-a-closure-in-a-top-level-let-is-still-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The closure's body is not the initializer, but the call that receives the closure is: `wrap` runs while the
 initializer builds its value, so the initializer calls a function, and the refusal names `wrap`, not the `doubled` the
@@ -3012,7 +3012,7 @@ end 'apply'
 ```
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-with-a-parameter-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3053,7 +3053,7 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 ```
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-with-a-parameter -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3094,7 +3094,7 @@ error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a modu
 
 
 <!-- test: error.a-static-initializer-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3515,7 +3515,7 @@ error E3011: <fragment>:5:12: Unknown type 'Missing'
 ```
 
 <!-- test: error.a-body-refused-in-one-file-leaves-a-clone-handed-to-a-let-field-in-another-file-unreported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 // --- file: refused.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3578,7 +3578,7 @@ error E3148: <fragment>:3:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2
 ```
 
 <!-- test: error.a-broken-body-keeps-a-discarded-pure-result-elsewhere -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3603,7 +3603,7 @@ error E3064: <fragment>:15:2: result of pure function 'same' must be used
 ```
 
 <!-- test: error.a-refused-call-keeps-a-discarded-pure-result-on-another-line-of-the-same-body -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3656,7 +3656,7 @@ error E3217: <fragment>:19:10: the message `Maker.make` returns a function value
 ```
 
 <!-- test: error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3693,7 +3693,7 @@ error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` 
 ```
 
 <!-- test: error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body, where maxon refuses the spawn of an instance whose argument cannot cross (E3217), and a MachinePin has a destructor, so it is no Copyable or Droppable argument of a generic factory (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation; MachinePin) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body, where maxon refuses the spawn of an instance whose argument cannot cross (E3217), and a MachinePin has a destructor, so it is no Copyable or Droppable argument of a generic factory (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation; MachinePin) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3730,7 +3730,7 @@ error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` 
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-module-function -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3752,7 +3752,7 @@ error E3004: <fragment>:9:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-default-declaration -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3761,7 +3761,7 @@ function broken() returns Digit
 	return foo(1,
 end 'broken'
 
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default Feed = nothere(7)
 
 function main() returns ExitCode
@@ -3774,14 +3774,14 @@ error E3011: <fragment>:8:9: Unknown type 'Feed'
 ```
 
 <!-- test: error.an-abandoned-declaration-ends-at-a-default-declaration -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
 typealias Bad =
 
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default Feed = nothere(7)
 
 function main() returns ExitCode
@@ -3794,7 +3794,7 @@ error E3011: <fragment>:6:9: Unknown type 'Feed'
 ```
 
 <!-- test: error.an-abandoned-declaration-ends-at-a-let-declaration -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3978,7 +3978,7 @@ error E3036: <fragment>:19:25: 'Point.scale' expects 2 argument(s) but 3 were pr
 ```
 
 <!-- test: error.a-keyword-less-main-head-is-the-only-diagnostic -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 main() returns ExitCode
 	return 0
@@ -4463,7 +4463,7 @@ error E2004: <fragment>:24:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `helper() returns ExitCode` has no `function` keyword, so the declaration is refused and every call to `helper` is a
 consequence of that refusal, not an undefined function. `other` stays reported.
 ```maxon
@@ -4490,7 +4490,7 @@ error E2004: <fragment>:7:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-lost-head-in-one-file-does-not-hide-a-wrong-call-to-a-same-named-function-of-another -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `a.maxon` loses its `function` keyword, so `helper` there is refused. `b.maxon` declares its own `helper`, which takes one
 argument, and `main` calls it with none: that call resolves to `b.maxon`'s declaration, not to the refused head, so the
 arity error is reported beside the lost head.
@@ -4778,7 +4778,7 @@ error E3004: <fragment>:19:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-closure-handed-to-a-refused-function-type-alias-reports-only-the-refusal -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 `NamedFn` is refused because a function type may not take an interface-typed parameter, so the closure given to
 `apply` has no known parameter type: its `item.label()` is not a member access on an `int`. `other` stays reported.
 ```maxon

@@ -260,7 +260,7 @@ error E3102: <fragment>:12:8: use of moved value 't': its ownership moved to ano
 `t` afterwards is **E3102**, whichever keyword declared it. `clone()` is the way to keep both names.
 
 <!-- test: immutable-rebind-on-assign-aliases -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -348,7 +348,7 @@ A `let` assigned into a `var` moves at the assignment, so the second trip of a l
 reads a moved value: **E3102**, `it was moved in an earlier iteration of this loop`.
 
 <!-- test: immutable-rebind-on-assign-from-outside-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -993,7 +993,7 @@ spellings that reach the same storage get the same answer. Redundant parentheses
 `(t).field` names, and a tuple's positional member `t.0` is its field `_0` under another spelling.
 
 <!-- test: var-from-a-let-field-through-parens-shares-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1138,7 +1138,7 @@ end 'main'
 ```
 
 <!-- test: moves.a-record-moved-out-of-the-loops-source-is-cleared-inside-the-loop -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 `taken` takes the record the loop walks and clears it. `x` holds its own reference to the element it read, so
 it is still readable after the clear.
 ```maxon

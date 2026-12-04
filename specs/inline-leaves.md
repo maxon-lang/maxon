@@ -163,7 +163,7 @@ end 'main'
 ```
 
 <!-- test: the-inlined-guard-still-panics-with-the-callees-frame -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE PANIC RULE'S GATE.** `clampPct` is a leaf whose entry guard panics, and the argument is the sum of
 two `Percent`s — a value the compile-time half cannot fold, which wears `Percent` without proving it and
 so reaches the parameter with no cast, crossing no door on the way: the guard that refuses it is the
@@ -196,7 +196,7 @@ Stack trace:
 ```
 
 <!-- test: a-leaf-relying-on-declined-cascades-keeps-them-at-an-unproven-site -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A leaf that fits its op budget only because its entry cascades are not counted is spliced where the caller
 proves every argument and stays a call anywhere else, so the cascade it keeps is still the one that refuses.
 `blend` is called twice, so the called-once rule does not admit it. The first call passes literals the `Stride`
@@ -612,7 +612,7 @@ end 'main'
 ```
 
 <!-- test: the-panic-rule-holds-when-the-argument-is-an-inlined-element -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE PANIC RULE, UNDER THAT ORDER.** The value the inlined guard tests is an ELEMENT, produced
 by the access `inlineManagedPrimitives` has already expanded into this loop — so the splice reads a
 value that pass wrote, in a block it shaped. The guard still refuses it, the copied panic block still
@@ -649,7 +649,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-inside-a-body-spliced-twice-names-every-frame -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `clampPct` is a leaf spliced into `doubled`; `doubled` then holds no call, is taken for a leaf in the next round and is spliced into `main`'s two sites. The `Percent` guard of `clampPct` fires in the twice-spliced copy, and the trace still names `clampPct`, `doubled` and `main`, exactly as the calls did.
 
 ```maxon
@@ -770,7 +770,7 @@ end 'main'
 ```
 
 <!-- test: error.a-body-that-asks-to-be-spliced-where-it-may-not-be-is-refused -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 ⛔⛔ **THE ROW OVERRIDES WHAT INLINING IS WORTH AND NEVER WHAT IT WOULD BREAK, AND THIS IS THE CASE THAT
 HOLDS THE SECOND HALF.** `__probe_unowned` is compiler-owned scaffolding and `probeUnowned` is not, so
@@ -814,7 +814,7 @@ error E3158: <fragment>:3:10: '__probe_unowned' declares '__Raw.splicedAtEverySi
 ```
 
 <!-- test: error.a-cycle-of-bodies-that-ask-to-be-spliced-is-refused -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 ⛔⛔ **THE ROW BUYS ONE CASCADE — A BODY DECLARING IT MAY CALL ANOTHER — AND A CYCLE IS WHERE THAT
 CASCADE HAS NO END.** Splicing any member of one would nest a body inside itself, so no member can be
@@ -856,7 +856,7 @@ error E3158: <fragment>:9:10: '__probe_cycle_b' declares '__Raw.splicedAtEverySi
 ```
 
 <!-- test: error.a-body-holding-an-op-the-splice-cannot-copy-is-refused -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 ⛔ **THE THIRD CORRECTNESS RULE THE ROW DOES NOT LIFT: the dialect's own `isUnsupportedInInlineBody`.**
 `__Raw.scratch` lowers to a `stackRecordAddr`, which names a slot of the function that OWNS it — copied
@@ -889,7 +889,7 @@ error E3158: <fragment>:3:10: '__probe_unhonourable' declares '__Raw.splicedAtEv
 ```
 
 <!-- test: a-body-that-asks-to-be-spliced-may-try-another-that-does -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A `tryCall` is a site the splice rewrites, so a throwing body declaring the row may `try` another: the
 edge is spliced away callees-first like a plain call's, and the thrown case still reaches the caller.
 Each body has two sites, so the called-once rule does not collapse the pair ahead of the leaf rule.

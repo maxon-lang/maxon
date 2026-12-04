@@ -2065,7 +2065,7 @@ tls12 expired: client[connect: certificateRejected(expired)] server[recv: peerAl
 ```
 
 <!-- test: tls-stream.peer-certificates-are-the-chains-presented -->
-<!-- skip: language difference: a name is bound once in a scope, so the second `let boundPort` of exchangeOver is E3006, where maxon's second let shadows the first (README, Where it differs from Maxon: A name is bound once in a scope) -->
+<!-- skip: language difference: a name is bound once in a scope, so the second `let boundPort` of exchangeOver is E3006, where maxon's second let shadows the first (docs/DIFFERENCES.md: A name is bound once in a scope) -->
 Each side reports the chain the other presented, as DER in the order sent: the client the server's leaf, the server the client's leaf, and an unauthenticated client leaves the server's list empty.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2217,7 +2217,7 @@ server saw 0 client certificate(s)
 ```
 
 <!-- test: tls-stream.close-notify-is-observed-by-the-peer -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `close` sends close_notify: the peer reads everything sent before it, then an empty `readSome`, the end of the stream. A client that drops its stream without closing leaves the TCP connection ending with no close_notify, which the peer's read throws as `StreamError.secure(truncated)`.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2375,7 +2375,7 @@ tls12 dropped: server heard [vanished] then secure(truncated)
 ```
 
 <!-- test: tls-stream.shutdown-write-half-closes -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `shutdownWrite` sends close_notify and half-closes the transport: the peer reads the request and the end of the stream, and still answers on its own half.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -4472,7 +4472,7 @@ server: [1: protocolError(unexpectedMessage)][2: protocolError(protocolVersion)]
 ```
 
 <!-- test: tls-stream.a-closed-stream-refuses-further-use -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 After `close`, `send`, `readSome`, `shutdownWrite` and the two deadline setters throw `closed`, and `close` again does nothing.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -4641,7 +4641,7 @@ server: heard last words
 ```
 
 <!-- test: tls-stream.a-handshake-that-times-out-is-not-an-accept-that-times-out -->
-<!-- skip: language difference: a name is bound once in a scope, so the second `let boundPort` of phasesOver is E3006, where maxon's second let shadows the first (README, Where it differs from Maxon: A name is bound once in a scope) -->
+<!-- skip: language difference: a name is bound once in a scope, so the second `let boundPort` of phasesOver is E3006, where maxon's second let shadows the first (docs/DIFFERENCES.md: A name is bound once in a scope) -->
 `TlsError.timedOut` is an accept deadline that passed with no connection; `handshakeTimedOut` is a connection that was accepted and did not finish its handshake in time, for the listener and for the client. A listener goes on accepting after a stalled handshake.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -5039,7 +5039,7 @@ server: [1: protocolError(unexpectedMessage)][2: protocolError(unexpectedMessage
 0
 ```
 <!-- test: tls-stream.a-failed-flush-fails-the-write-side-for-good -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- runs: alone -->
 A write deadline that passes while a peer that does not read holds the send in the kernel throws `timedOut`, and leaves the stream with part of its records written. The write side is then failed for good: a later `send` or `shutdownWrite` throws the same `timedOut` without writing a byte, even with the deadline cleared and the peer reading again, so the peer never reads a record out of step. `close` still closes, and the peer's read throws the end of the connection as `StreamError.secure(truncated)`.
 
@@ -5405,7 +5405,7 @@ server: recv: protocolError(certificateRequired)
 ```
 
 <!-- test: tls-stream.a-silent-client-does-not-delay-another-clients-echo -->
-<!-- skip: language difference: an async call's consumes argument must be Droppable, since a cancel before the coroutine starts drops it, and a TlsStream is a linear value (E2015) (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call's consumes argument must be Droppable, since a cancel before the coroutine starts drops it, and a TlsStream is a linear value (E2015) (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `accept` returns once the TCP connection is accepted and the handshake runs on the stream's first use, so a server that accepts in a loop and serves each stream on its own green thread is not held up by a client that connects and says nothing: with no handshake deadline, so that nothing but the silent client's own `close()` can end its connection, the second client's echo still completes while the first connection is waiting for its ClientHello, and that connection's handshake then fails on its own when the client goes away.
 ```maxon
 function digit(symbol Byte) returns Byte

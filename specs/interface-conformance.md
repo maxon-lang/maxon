@@ -542,7 +542,7 @@ end 'main'
 ### A type implementing a compiler builtin interface
 
 <!-- test: builtin-interface-conformer-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `stdlib/Builtins.maxon`'s `BuiltinArrayLiteral` is a MARKER: the compiler finds the type implementing it and
 uses that declaration as the record a `[…]` literal builds. A conformer's record holds a `__ManagedMemory`,
@@ -572,7 +572,7 @@ end 'main'
 ```
 
 <!-- test: error.builtin-array-conformer-over-the-wrong-element -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐⭐ **The compiler REFUSES A CONFORMER WHOSE BUFFER IS NOT OVER ITS OWN TYPE PARAMETER.**
@@ -587,7 +587,7 @@ FAULT**: `Cannot return 'ByteArray' from function declared to return …` — a 
 program whose fault is a FIELD.
 ```maxon
 type MyCollection uses Element implements BuiltinArrayLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 
 	static function init(mutates managed __ManagedMemory) returns Self
@@ -721,7 +721,7 @@ end 'main'
 ```
 
 <!-- test: non-interface-method-on-conforming-type-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -757,7 +757,7 @@ error E3012: specs/interface-conformance/non-interface-method-on-conforming-type
 
 
 <!-- test: interface-method-local-var-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -789,7 +789,7 @@ error E3012: specs/interface-conformance/interface-method-local-var-still-errors
 ```
 
 <!-- test: interface-method-reports-every-unused-local-and-no-waived-parameter -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The contract waives `volume` and `pitch`, which go unread; the two unread locals are each reported.
 ```maxon
 
@@ -824,7 +824,7 @@ error E3012: specs/interface-conformance/interface-method-reports-every-unused-l
 ```
 
 <!-- test: interface-method-loop-variable-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ⭐ **THE WAIVER IS ABOUT PARAMETERS, AND A `for` BINDING IS NOT ONE**. `interface-method-may-leave-a-required-parameter-unread` above is the positive control that the waiver is live at all; this is the line it stops at. A contract can force an implementer to DECLARE a parameter it has no use for, and it has nothing whatever to say about a loop variable the author wrote inside the body — so the loop binding is still refused, and `for _ in` is the spelling that fixes it.
 
 ⚠ **`limit` IS ALSO UNREAD, DELIBERATELY.** The two unused declarations in one method are what make this case discriminating in BOTH directions: it fails if the waiver is allowed to reach the loop binding, and it fails again if a waived PARAMETER is allowed to end the scan before the loop binding is reached.
@@ -1217,7 +1217,7 @@ error E3016: <fragment>:8:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: throws-narrower-than-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ⭐⭐ **AN IMPLEMENTATION MAY THROW A NARROWER ERROR TYPE THAN THE REQUIREMENT DECLARES, WHEN THE
 REQUIREMENT IS ABSTRACT.** `Digest.digest` declares `throws Error` — the marker interface, which
 declares no case — so the `try` at the witness dispatch has nothing to decode and binds an opaque scalar.
@@ -1318,7 +1318,7 @@ error E3113: <fragment>:17:11: 'throws Error' names an INTERFACE. A caught error
 ```
 
 <!-- test: error.boxed-throws-under-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 <!-- positions: moved -->
 ⭐⭐ **THE RELAXATION STOPS AT THE FLAG SHAPE, AND THAT BOUNDARY IS A MEMORY-SAFETY OBLIGATION RATHER THAN A
 WRONG ANSWER.** An abstract requirement declares no case, so a `try` at the dispatch catches it through the
@@ -1455,7 +1455,7 @@ error E3016: <fragment>:17:6: Method 'Point.digest' throws 'OtherError' but inte
 ```
 
 <!-- test: error.throws-unresolvable-impl-type-under-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 <!-- positions: moved -->
 ⭐⭐ **THE MIRROR OF THE CASE ABOVE, ON THE IMPLEMENTATION'S SIDE.**
 `error.throws-unknown-requirement-type-is-not-abstract` establishes that a REQUIREMENT naming nothing is a
@@ -1501,7 +1501,7 @@ error E3113: <fragment>:13:11: 'throws Bogus' names no declared enum or union. A
 ## A builtin literal marker is not a marker a user type may wear
 
 <!-- test: error.literal-marker-conformer-would-be-dropped-through-the-wrong-cascade -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The record a marker conformer gets is a BYTE RECORD, and its cascade is a STRUCT's
@@ -1521,7 +1521,7 @@ on `TypeResolution.isCompilerOwnedTypeName`, so no user file can declare either,
 tagged `string`/`character` and dropped through `__str_decref` — never through a struct cascade.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 	var label = "tag"
@@ -1543,7 +1543,7 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.literal-marker-conformer-would-be-cloned-through-the-wrong-cascade -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The clone half of the same refusal
@@ -1553,7 +1553,7 @@ field faults for the identical reason — **0xC0000005** unrefused. One door ref
 because there is exactly one producer of a fused wrapper value.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 	var label = "tag"
@@ -1588,7 +1588,7 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.literal-marker-conformer-cannot-hold-what-its-literal-was-given -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ### ⚠ THE SILENT ONE — a field written `false` that reads back TRUE
@@ -1601,7 +1601,7 @@ written, discarded, and read back as the classifier's `true`. Unrefused, it exit
 the `true` branch, for a program whose only literal wrote `false`.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 
@@ -1627,7 +1627,7 @@ error E2015: <fragment>:7:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.char-literal-marker-conformer-is-refused-too -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `BuiltinCharLiteral` is refused by the same door
@@ -1636,7 +1636,7 @@ The marker the refusal quotes is the one the type DECLARES, so the two byte-reco
 refusal rather than one each — the record is the same 48 bytes and the defect is the same defect.
 ```maxon
 type Glyph implements BuiltinCharLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 
 	static function init(mutates value __ManagedMemory) returns Self

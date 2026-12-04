@@ -171,7 +171,7 @@ end 'main'
 ```
 
 <!-- test: character-hash-is-the-hasher-fold-of-its-utf8 -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (README, Where it differs from Maxon: A short String hashes as its two words) -->
+<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
 ### A Character hashes as its UTF-8 bytes
 
 `c.hash()` is the `finalize()` of a `Hasher.create()` that folds its UTF-8 bytes with `combineBytes`, the hash a
@@ -418,7 +418,7 @@ lt
 ```
 
 <!-- test: character-ordering-of-loop-elements -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ### Ordering the OWNED Characters a String Loop Yields
 
 Each `c` is a freshly minted, owned `Character` (`__char_at`), while the pivot is an immortal `.rdata`
@@ -778,7 +778,7 @@ end 'main'
 ```
 
 <!-- test: error.declare-character-error-enum -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### `CharacterError` is a declaration the compiler owns
 The two cases above rest on `asciiValue()` throwing `CharacterError.notAscii`, and the ordinal that reaches
 the failure edge is the COMPILER's: `Runtime/GraphemeRuntime.buildCharAscii` returns `notAscii`'s position as

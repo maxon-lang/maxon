@@ -1737,7 +1737,7 @@ the discarded draw advanced the sequence: true
 ```
 
 <!-- test: an-unpinned-process-draws-fresh-random-seeds-on-every-lane -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- env: MAXON_HASH_SEED= -->
 An empty `MAXON_HASH_SEED` is no pin, on every lane, `wasm32-wasi` included: the program runs, and each
 `HashSeed.random()` is fresh entropy. Three draws in one process differ from each other, key three different
@@ -1872,7 +1872,7 @@ no two draws repeat a seed: true
 ```
 
 <!-- test: a-pinned-draw-is-not-the-pin -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- env: MAXON_HASH_SEED=0123456789abcdef -->
 A pin fixes the sequence of draws, and no draw is the pin itself, on every lane, `wasm32-wasi` included. Under the
 pin `0123456789abcdef`, whose 8 bytes `01 23 45 67 89 AB CD EF` are the process seed, two draws differ from each

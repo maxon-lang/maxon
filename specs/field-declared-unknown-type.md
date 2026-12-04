@@ -373,7 +373,7 @@ error E3011: <fragment>:9:18: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: compiler-reserved-base-type-is-nameable-at-a-parameter -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ⭐⭐ **A NAME THE COMPILER RESERVES IS NOT AN UNDECLARED NAME — AND IT IS NOT AN UNNAMEABLE ONE
 EITHER.** `CharacterSet` is reserved: `isCompilerOwnedTypeName`, keyed by `CharacterSetBuiltinName`, stops a
 USER DECLARATION binding the name. The reservation does not stop a source NAMING the type —

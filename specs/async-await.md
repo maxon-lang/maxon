@@ -537,7 +537,7 @@ error E3005: specs/async-await/async-await.error.non-promise.maxon:4:16: 'await'
 ```
 
 <!-- test: async-await.error.no-yield -->
-<!-- skip: language difference: an async call may start a function that never waits, where maxon refuses it (README, Where it differs from Maxon: `async` may start a function that never waits) -->
+<!-- skip: language difference: an async call may start a function that never waits, where maxon refuses it (docs/DIFFERENCES.md: `async` may start a function that never waits) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -557,7 +557,7 @@ error E3073: specs/async-await/async-await.error.no-yield.maxon:9:11: 'async hea
 ```
 
 <!-- test: async-await.storage.bind-error-through-storage -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 The error type SURVIVES storage, so an `otherwise (e)` binding on a promise pulled back out of
 an array binds the error the thunk actually throws — a `TaskError`, matched case by case. The
 storage type `Promise with (T, E)` names the error type, so `e` is typed exactly as for a direct await.
@@ -596,7 +596,7 @@ end 'main'
 ```
 
 <!-- test: async-await.storage.release-union-payload-through-storage -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 The error carried back out of storage is an associated-value union, so its flag IS a heap pointer
 to the payload. The binding takes ownership and scope-end releases it exactly once. Only a worker that DIES
 runs this path, so nothing else in the suite shows a leak here: a flag reading "not a heap pointer" (a
@@ -929,7 +929,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-promise-a-helper-returned-can-be-stored-in-an-array-held-by-a-field -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 A container held in a field is the same storage.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1233,7 +1233,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-matched-promise-payload-can-be-wrapped-in-a-union-again -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A promise bound by a `match` arm is moved out of the union it was in, so it can be wrapped in another.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1376,7 +1376,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-function-type-takes-a-promise-parameter -->
-<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (README, Where it differs from Maxon) -->
+<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
 A call through a parameter of a function-type alias hands the promise over, and a function that takes its promise converts to it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1494,7 +1494,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-user-generic-type-over-a-promise-owns-it -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic type instantiated at a promise owns the thread it is given: its constructor takes the promise, a reassignment of the field drops the thread it held, and the box's destructor drops the last one. The run is leak-free.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1612,7 +1612,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-promise-parameter-can-be-stored-in-a-union-payload -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A promise parameter is stored in a union payload.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1720,7 +1720,7 @@ end 'main'
 ```
 
 <!-- test: async-await.an-array-literal-of-promises-owns-its-elements -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 An array literal stores its elements, so it takes ownership of each promise it is given, whatever made it. The loop awaits them out of the array, and the run is leak-free.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1849,7 +1849,7 @@ error E3098: <fragment>:20:6: a promise of 'Integer' throwing 'TaskError' cannot
 ```
 
 <!-- test: async-await.error.a-promise-named-twice-in-a-call-through-a-function-type-is-refused -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 A promise has one owner, so a call through a function type may not name it at two positions when one of them hands it over.
 ```maxon
@@ -1887,7 +1887,7 @@ error E3102: <fragment>:20:19: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-await.error.a-function-that-awaits-its-promise-does-not-convert-to-an-unqualified-type -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 A function that awaits its promise is judged against the shape it converts to even when a second file of the directory declares an unmarked function of its own, so the conversion door reads `take`'s own declaration.
 ```maxon
@@ -2010,7 +2010,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-promise-parameter-handed-to-an-aliased-generic-constructor-is-handed-on -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic alias names the constructor of its base type, so handing a parameter to `PromiseBox.create` hands it to `Box.create`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2050,7 +2050,7 @@ true
 ```
 
 <!-- test: async-await.a-promise-parameter-handed-to-a-function-typed-parameter-is-handed-on -->
-<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (README, Where it differs from Maxon) -->
+<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
 A function-typed parameter takes the promise it is handed, so a function that forwards its own parameter to it takes it too.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2202,7 +2202,7 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-promise-stored-through-a-conditional-expression-is-refused -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 <!-- positions: moved -->
 A conditional expression joins two promise values with no single slot to empty, so storing its result is refused rather than leaving one branch unaccounted for.
 ```maxon
@@ -2289,7 +2289,7 @@ end 'main'
 ```
 
 <!-- test: async-await.error.propagate-type-mismatch -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 Bare `try await p` re-throws the awaited thunk's error through the enclosing
 function's error-return ABI. If the two error types differ, the caller decodes
@@ -2456,7 +2456,7 @@ end 'main'
 ```
 
 <!-- test: async-await.error.double-await-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 Linearity is a property of the GREEN THREAD, not of the identifier text. `let q = p` gives one
 green thread a second name; awaiting through both names awaits it twice, and the payload the
@@ -2483,7 +2483,7 @@ error E3142: specs/async-await/async-await.error.double-await-through-alias.maxo
 ```
 
 <!-- test: async-await.error.double-await-through-alias-in-branch -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The same alias, made in a DIFFERENT BLOCK from the `async` that spawned the thread. This is why
 the key cannot be the promise value's SSA id either: a cross-block read of a promise variable
@@ -2514,7 +2514,7 @@ error E3142: specs/async-await/async-await.error.double-await-through-alias-in-b
 ```
 
 <!-- test: async-await.error.double-await-alias-outlives-rebind -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 Re-arming `p` does NOT end the first thread's life while `q` still names it. The walk that proves
 linearity therefore cannot stop at "the binding I started from was reassigned" — it stops only
@@ -2571,7 +2571,7 @@ hellohello
 ```
 
 <!-- test: async-await.linear.await-aliased-loop-element -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 The `for p in promises` idiom with an ALIAS inside the loop. Every iteration re-arms `p` — and
 therefore `q` — so the single `await q` is one await per promise, not N awaits of one. This is
 the case an over-eager linearity check breaks: the alias makes `p` and `q` one green thread, and
@@ -2635,7 +2635,7 @@ end 'main'
 ```
 
 <!-- test: async-await.linear.await-aliased-in-ternary-arms -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same, through an ALIAS: `p` and `q` are one green thread under two names, and the two arms
 await it through different names. Linearity keys on the THREAD, so it sees one thread awaited in
 each of two exclusive arms — which is one await per path, and legal. This is the intersection of
@@ -2878,7 +2878,7 @@ end 'main'
 ```
 
 <!-- test: async-await.managed-args-many -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A regression guard for the spawn-site incref of managed (Struct/Enum)
 async arguments: spawn eight green threads in a row, each receiving a
 freshly built StringArray, then await them all. Without the incref the
@@ -3044,7 +3044,7 @@ end 'main'
 ```
 
 <!-- test: async-await.nested-void -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A nested `async` on a void function: the inner thread's completion has no result
 to publish, so the wakeup is the whole notification.
 ```maxon
@@ -3354,7 +3354,7 @@ error E3185: <fragment>:3:16: '__ManagedFile' named outside the library tiers: t
 ```
 
 <!-- test: async-await.error.qualified-spawn-compiler-owned-static -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A static on a compiler-owned surface is served by a runtime entry the compiler emits, so there is no
 declared function whose address the scheduler could be handed. The roster (`__ManagedFile`,
@@ -3371,7 +3371,7 @@ error E2015: <fragment>:3:16: Unsupported: `async __ManagedFile.…` — a stati
 ```
 
 <!-- test: async-await.error.qualified-spawn-compiler-owned-static-it-lacks -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The spawn reads the member through the one resolution a call reads it through, so a static the surface does
 not have is refused for that, before the spawn is.
@@ -3486,7 +3486,7 @@ error E2015: specs/async-await/async-await.error.qualified-spawn-union-case.maxo
 ```
 
 <!-- test: async-await.error.qualified-spawn-generic-instance-constructor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 An ordinary call retypes a generic-instance constructor's result to the instance the alias fixes; a
 spawn's result is the PROMISE, whose argument comes from the callee's DECLARED return — the generic
 BASE. There is no promise-side substitution to make, so the await would hand back a value at the wrong
@@ -3814,7 +3814,7 @@ end 'main'
 ```
 
 <!-- test: async-await.qualified-spawn-of-a-nested-directory-free-function -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A free function two directories down is spawned through its whole qualifier, `outer.inner.six`.
 ```maxon
 // --- file: outer/inner/math.maxon
@@ -4096,7 +4096,7 @@ hello padded out long enough to heap allocate 1!
 ```
 
 <!-- test: async-await.a-let-shared-with-async-is-freed-once-by-the-coroutine -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine holds a count of its own on the shared `let` and releases it once, after the caller's frame has
 moved on.
 ```maxon
@@ -4517,7 +4517,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-match-payload-of-a-let-union-may-be-written-by-a-coroutine -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `b` is bound out of `w`, which is a `let`; a `let` only forbids reassignment, so a coroutine that writes its parameter may be handed `b`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4727,7 +4727,7 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-frozen-record-cannot-be-written-by-a-coroutine -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `b` names a frozen record, so a coroutine that writes its parameter may not be handed it.
 ```maxon
@@ -4835,7 +4835,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-value-a-closure-holds-a-field-of-is-shared-with-async -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `inner` is a field of `b`; the closure holds a reference of its own to it, so `b` is shared with the coroutine.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4875,7 +4875,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-value-whose-field-is-read-after-the-call-is-shared-with-async -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `inner` holds its own reference to a field of `b`, so `b` is shared with the coroutine and `inner` is still
 readable after the coroutine has released `b`.
 ```maxon
@@ -4920,7 +4920,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-callee-that-keeps-its-argument-is-spawned-and-awaited -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `Holder.create` moves its `String` parameter into the record it returns. The spawn hands the coroutine the
 argument, the callee takes it when it runs, and the awaited record owns it from then on.
 ```maxon
@@ -4948,7 +4948,7 @@ hello 3
 ```
 
 <!-- test: async-await.a-callee-that-keeps-its-argument-is-spawned-and-dropped-before-it-runs -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same spawn dropped before the coroutine ever runs: the callee never took the argument, so the drop
 releases it.
 ```maxon
@@ -4972,7 +4972,7 @@ end 'main'
 ```
 
 <!-- test: async-await.a-callee-that-keeps-its-argument-completes-and-is-then-dropped -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same spawn left to complete while `main` awaits a sibling, then dropped: the callee took the argument when
 it ran, so the drop releases only the record it returned, which owns the argument.
 ```maxon
@@ -5038,7 +5038,7 @@ error E3186: <fragment>:17:36: argument 'word' is read by another operand of thi
 ```
 
 <!-- test: async-await.storage.a-record-result-with-a-thrown-error-releases-both -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 A promise stored as `Promise with (Box, WorkError)` carries a record result and an error whose payload is a heap String. The success path hands the record to the awaiter and the failure path hands it the error; neither leaks.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -5098,7 +5098,7 @@ caught: negative input
 ```
 
 <!-- test: async-await.storage.a-record-holding-an-array-with-a-thrown-error-releases-both -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 The result record holds a heap array next to the awaited error whose payload is a heap String. Both the success value and the error are released exactly once, which a leak check at exit would otherwise turn into exit 101.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

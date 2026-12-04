@@ -303,7 +303,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.error.tobytearray-global-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 
 A global's initializer calls nothing, so a method call whose result is a record is refused there; the `ByteArray`
@@ -671,7 +671,7 @@ end 'main'
 ```
 
 <!-- test: error.byte-string-literal.constant-pushed-into-a-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 
 ⭐ **THE EIGHT CLONE CASES ABOVE WRITE A HEAP COPY. A LITERAL'S OWN RECORD, INLINE OR BOUND TO A MODULE-LEVEL
@@ -699,7 +699,7 @@ error E3196: <fragment>:8:10: cannot store an immutable 'ByteArray' into 'an ele
 ```
 
 <!-- test: error.byte-string-literal.constant-handed-to-a-factory-that-keeps-it-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 
 The other durable sink: a field of a record a factory builds. `Holder.create` keeps its argument in a plain
@@ -729,7 +729,7 @@ error E3197: <fragment>:14:7: cannot write 'a container' through 'a call result'
 ```
 
 <!-- test: error.byte-string-literal.constant-appended-to-a-corpus-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 
 `List.append` is a CORPUS member, so the constant reaches storage through a parameter the stdlib body keeps
@@ -754,7 +754,7 @@ error E3196: <fragment>:8:12: cannot store an immutable 'ByteArray' into 'List.a
 ```
 
 <!-- test: error.byte-string-literal.a-var-bound-to-a-literal-is-not-writable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 
 A `var` bound to a literal holds the literal's `immutable` image data, so writing it is E3207; take a
@@ -798,7 +798,7 @@ error E3005: <fragment>:4:5: Value -2 is outside the range of 'ElementIndex' (in
 ```
 
 <!-- test: byte-string-literal.laundered-negative-resize-panics-at-the-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The laundered twin: the door refuses it at run time instead, BEFORE the buffer's own abort can be reached.
 ```maxon
 typealias Signed = int(i64.min to i64.max)

@@ -144,7 +144,7 @@ d=93
 ```
 
 <!-- test: witness-closure-inheritance.closure-witness-in-interface-extension -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 An INTERFACE extension's body, which the compiler parses once per conformer with the CONFORMER's own `uses`
 parameters and `where` clause installed (`Parser.openExtensionBodyScope`). A closure there inherits the
 conformer's witness exactly as one in the type's own body does. `93` from the dispatch plus `1` from the

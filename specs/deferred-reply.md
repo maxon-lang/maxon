@@ -997,7 +997,7 @@ error E3222: <fragment>:12:22: `async answerLater(…)` takes a parameter that c
 ```
 
 <!-- test: error.a-reply-cannot-leave-an-acquire-block -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (README, Where it differs from Maxon: maxon's codes for the rules of its regions are not raised) -->
+<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- positions: moved -->
 A `Reply` taken out of an acquired state is mutable data the statement that opens the state hands back, which the window rule
 (E3202) already refuses to let outlive the statement; the shape stays refused for a `Reply`.
@@ -1025,7 +1025,7 @@ end 'Gate'
 function main() returns ExitCode
 	let gate = spawn Gate.create()
 	let sink = TallyReplyArray.create(0)
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)
+	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
 	acquire gate 'held'
 		let moved = try gate.waiting.pop() otherwise return 1
 		sink.push(moved)
@@ -1162,7 +1162,7 @@ error E3222: <fragment>:29:7: Cannot pass a value as 'sink', which is declared a
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-returned-as-an-interface-value -->
-<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 The same holds at a `return` into an interface-typed result.
 ```maxon
@@ -1210,7 +1210,7 @@ error E3222: <fragment>:19:2: Cannot return a value from 'wrap' as the interface
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-stored-in-an-interface-field -->
-<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (README, Where it differs from Maxon: Services) -->
+<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
 The same holds at a store into an interface-typed field.
 ```maxon
@@ -1447,7 +1447,7 @@ error E3102: <fragment>:21:3: use of moved value 'pending': its ownership moved 
 ```
 
 <!-- test: error.a-reply-cannot-be-bound-as-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `Reply` is unique and stays in the code that holds it, so it is never an `isolated` value a function could borrow.
 ```maxon

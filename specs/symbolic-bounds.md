@@ -246,7 +246,7 @@ end 'main'
 ```
 
 <!-- test: an-index-below-zero-keeps-its-check -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
 Control for non-negativity. `last` is `a.count()` read as a signed word, less one: it is bounded by
 `length − 1` exactly, and on an empty array it is `−1`; the numeric interval does not prove it
 non-negative, so the `ElementIndex` range check stays — and a negative index is refused at the door, uncatchably, before any bound.

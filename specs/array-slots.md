@@ -162,7 +162,7 @@ end 'main'
 ```
 
 <!-- test: raw-open-slot-reports-empty-slot -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### An empty slot opened through the raw buffer reports emptySlot
 `__ManagedMemory.setLength` is the layer where an unwritten slot is a defined state. Read back
@@ -249,7 +249,7 @@ error E3005: <fragment>:9:10: Value -1 is outside the range of 'ElementIndex' (i
 ```
 
 <!-- test: laundered-negative-index-panics-at-the-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ### The same refusal when the compiler cannot fold the index
 A negative the compiler cannot see is refused by the runtime guard instead. The `match` arms are what prove
 the refusal is not either `ArrayError`: both are still written, both would return, and neither runs.
@@ -286,7 +286,7 @@ Stack trace:
 ```
 
 <!-- test: first-empty-slot -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### first() on an array whose slot 0 is empty
 ```maxon
@@ -315,7 +315,7 @@ end 'main'
 ```
 
 <!-- test: last-empty-slot -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### last() on an array whose last slot is empty
 ```maxon
@@ -345,7 +345,7 @@ end 'main'
 ```
 
 <!-- test: for-over-an-empty-slot-panics -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### A `for` element read of an empty slot panics
 The loop reads element 0, then meets the slot `setLength` published and nothing filled. It panics with
@@ -391,7 +391,7 @@ Stack trace:
 ```
 
 <!-- test: for-over-an-empty-slot-in-a-generic-body-panics -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### A `for` element read of an empty slot panics in a body compiled once for every element type
 `Bag` is generic, so `visit` is one compiled body for every `Element`, and its loop cannot ask at compile time
@@ -443,7 +443,7 @@ Stack trace:
 ```
 
 <!-- test: a-zero-is-an-element-in-a-generic-body-over-scalars -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 The twin: the same body instantiated at `Integer`, where a zeroed slot is the element 0 and nothing is empty, so the
 loop visits both.
 ```maxon
@@ -487,7 +487,7 @@ visited 2
 ```
 
 <!-- test: a-static-generic-body-takes-a-borrowed-element-loop-through-the-call-sites-descriptor -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 A `static function` that does not return `Self` has no instance, so the layout descriptor it takes a reference
 through arrives from its call. The loop reads a borrowed element and the `clear` drops the source; the element holds
 its own reference, so the `push` stores a live record and the push extends the loop by nothing.
@@ -533,7 +533,7 @@ end 'main'
 ```
 
 <!-- test: error.declare-array-error-enum -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### `ArrayError` is a declaration the compiler owns
 The two cases above discriminate `ArrayError`, which means the compiler must SEED that enum — and it seeds
 it under the BARE name, because user source spells `throws ArrayError`.

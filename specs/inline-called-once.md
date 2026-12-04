@@ -150,7 +150,7 @@ end 'main'
 ```
 
 <!-- test: a-panic-inside-a-spliced-body-names-the-callee -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE TRACE GATE.** The same flip step as the shape case, but `temp` is one slot shorter than `n`,
 so the `set` in the copy loop's LAST iteration takes its `otherwise panic` arm — inside a loop body
 that the splice places in `main`'s frame. The panic block carries its inline site, the range record names
@@ -210,7 +210,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-in-the-innermost-of-a-chain-names-every-level -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `main` → `outer` → `inner`, each called once, so `inner`'s blocks are spliced through two levels, and
 the panic fires in `inner`'s loop. Its block's inline site names `inner` nested under `outer`'s site,
 so the range records nest and the printer walks them innermost-first: three lines for one frame.
@@ -258,7 +258,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-in-a-loop-the-unswitcher-versioned-names-the-callee -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A `for` over an index range doing `get` + `set` on one `Array with Integer` is the shape
 `unswitchInvariantGuards` versions into a fast copy (the bound proven inside the array) and a slow
 copy (the guards kept). The panic fires from the SLOW copy's blocks — the versioned loop is copied
@@ -301,7 +301,7 @@ Stack trace:
 ```
 
 <!-- test: a-range-check-inside-a-spliced-body-names-the-callee -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **A RANGE GUARD IS A PANIC BLOCK THE COMPILER WROTE, AND THE SPLICE MUST TAG IT TOO.** `divide` has a store loop
 so it is no leaf and is called exactly once, so it is spliced. Its `returns NonZero` guard fires on a value built
 by honest arithmetic: `a - a` wears `NonZero` without proving it, and is zero. The guard's block
@@ -339,7 +339,7 @@ Stack trace:
 ```
 
 <!-- test: a-hardware-fault-inside-a-spliced-body-names-the-callee -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: arm64-macos, arm64-linux -->
 ⭐ **A FAULT HAS NO PANIC BLOCK TO TAG — ONLY AN ADDRESS.** `specs/safety.md`'s
 `integer-overflow-fault-from-int-min-over-minus-one`, with the dividing function given a store loop
@@ -422,7 +422,7 @@ end 'main'
 ```
 
 <!-- test: a-recursive-called-once-function-stays-a-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `main` calls `depth` once, but `depth` calls itself, so it has two sites and stays a call — into
 `main` and into itself. The trace is the ordinary one: a frame per level of the recursion.
 
@@ -613,7 +613,7 @@ end 'main'
 ```
 
 <!-- test: a-splice-keeps-a-deep-trace-under-the-frame-cap -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE SPLICE IS VISIBLE IN THE TRACE ON EVERY LANE, THROUGH THE FRAME CAP.** `innermost` is a leaf with a panic, `middle`
 and `outer` are called once, so all three are spliced into `descend`, which recursion keeps a call 97 frames deep.
 The trace prints 99 physical frames and every line of them. Were the three left standing as calls, 102 physical
@@ -760,7 +760,7 @@ Stack trace:
 ```
 
 <!-- test: a-call-out-of-a-spliced-body-names-the-callee-under-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A call made from INSIDE a spliced body: `spliced` is called once and spliced into `main`, and the `check` it calls
 (two sites, and a `print`, so no splice) panics. Its frame is printed above a `main` frame whose position is the
 splice, so `in spliced` stands between them exactly as it would with the call left standing.
@@ -803,7 +803,7 @@ Stack trace:
 ```
 
 <!-- test: a-call-from-the-callers-own-text-after-a-splice-names-only-the-caller -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same two functions, with the panic reached from `main`'s OWN text after the spliced body has run a call of its
 own. The trace names `main` alone: the position the spliced call left behind is not the one the later call is
 made from.

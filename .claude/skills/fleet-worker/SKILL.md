@@ -39,7 +39,7 @@ skill and never this one.
   plans' usage from it — and prints your unread messages. A cloud session cannot name its account
   itself: it steps with `--account <label>`, or with `MAXON_FLEET_ACCOUNT` set in its environment,
   the label `fleet.mjs status` shows for the account it runs on.
-- **`PAUSE`:** stop at the next step boundary, keeping your task and your tree — never inside `/land` §8's
+- **`PAUSE`:** stop at the next step boundary, keeping your task and your tree — never inside the `land` skill's
   gates or the push. `step --state paused --task <n>` and wait (below) for `RESUME`. With no task, a
   `PAUSE` only means no task is coming yet: stay `--state idle` and wait for an `ASSIGN`.
 - **Waiting** — for an `ASSIGN`, a `RULING` or a `RESUME` — is `fleet.mjs wait --as <id>` run with
@@ -65,7 +65,7 @@ skill and never this one.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
   An unrelated defect is a `FOUND` carrying the issue's fields (`ci-red.md`, beside this file); you fix
-  none of them yourself, and after your push a `DONE` replaces `/land` §10's fixing — the orchestrator
+  none of them yourself, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
   hands you the next issue. Your fix's
   commit still carries `Fixes #<n>` for the issue it was assigned.
 - **When the orchestrator asks whether your task pushed a commit that turned CI red, answer it.** If the
@@ -83,6 +83,6 @@ skill and never this one.
 - **Nothing about the fleet goes in this repository**, which is public: no session id, machine, account or
   usage figure in a commit, a file, a public issue or a comment on one.
 - **No answer from the orchestrator within 30 minutes:** tell the user, and fall back to the user and
-  `/land` §10.
+  the `land` skill.
 - **The user takes you out of the fleet** by saying so: send a `PROGRESS` that you have left, stop the
-  wait, and from then on the user and `/land` §10 are your coordination.
+  wait, and from then on the user and the `land` skill are your coordination.

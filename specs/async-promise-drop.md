@@ -127,12 +127,12 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.never-ran-drop-not-run -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 Pins the divergence from a fire-and-forget-run model: a dropped thread's body NEVER RUNS. `incFlag` would set
 the global to 1 if it ran, but `p` is never awaited and `main` never parks or yields, so its strand never
 reaches `incFlag` and the global stays 0. The drop cancels the never-run thread; it does not run it.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function incFlag(flag FlagCell) returns Integer
@@ -295,7 +295,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-cancel -->
-<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The CHILD twin of the parked-timer case, and the same program one op at a time. `slowProc` spawns a child
@@ -367,7 +367,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-cancel -->
-<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `parked-subprocess-drop-cancel` on the POSIX lanes, where the child is a `/bin/sh -c` loop that exits only once a
@@ -426,7 +426,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-reclaims-the-frames-heap -->
-<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE DROPPED COROUTINE UNWINDS ITS OWN FRAME, SO THE HEAP ITS LOCALS OWN GOES BACK.** `slowProc` holds
@@ -495,7 +495,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-reclaims-the-frames-heap -->
-<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 The same shape on the POSIX lane, where the child is a `/bin/sh -c` loop that exits only once a flag file
@@ -559,7 +559,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-a-dropped-child-is-reaped-when-it-exits -->
-<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 A dropped promise abandons the child's wait, and the child must still be reaped when it exits. Three coroutines each
@@ -685,7 +685,7 @@ zombies=0
 ```
 
 <!-- test: async-promise-drop.windows-parked-pipe-read-drop-reclaims-the-frames-heap -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **A PIPE READ IS THE PARK KIND WHOSE WAIT THE RUNTIME CANNOT END ITSELF.** Its siblings above park on a
 CHILD, which is a poll source the drop takes the thread off. A streaming read parks on an overlapped read the
@@ -731,7 +731,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.a-dropped-coroutine-still-running-holds-the-exit -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 1 -->
 ⭐ **THE EXIT DRAIN READS QUEUES, STORES AND PROMISES — AND A COROUTINE A MACHINE HAS ALREADY DEQUEUED IS
@@ -902,7 +902,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.error.rearm-aliased-thread -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 Re-arming a promise `var` whose thread is still named by a LIVE ALIAS is refused: `let q = p` gives
 the thread a second name, so re-arming `p` would drop it while `q` still names it, and `await q` would then
@@ -958,7 +958,7 @@ error E3005: <fragment>:11:2: cannot assign a value of type 'int' to variable 'p
 ```
 
 <!-- test: async-promise-drop.branch-store-into-a-container-on-both-arms -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **STORING THE SPAWN IS A CONSUMING MOVE ON *EVERY* ARM THAT DOES IT, INCLUDING THE SECOND ONE THE PARSER
 READS.** A dispatcher arms a slot through two doors — `push` the first time a slot exists, `set` every time
 after — so ONE `async` spawn reaches a merge having been given to the container on both paths, and the merge
@@ -1026,7 +1026,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.branch-store-into-a-container-reads-the-doors-in-either-order -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 The mirror of the case above, and a second case rather than a second assertion because what it pins is
 ORDER-DEPENDENT: every store door consumes the thread it stores, whichever door the parser reads first. So the
 arms are written the other way round here, `set` first and `push` second, which makes `push` the door that is
@@ -1222,7 +1222,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.awaiting-a-promise-held-in-a-let-field-is-refused -->
-<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `await` consumes the promise: it empties the slot it was read from. A `let` field is never reassigned, so the await is refused. A `var` field (`a-struct-field-drops-the-promise-it-holds`) is accepted.
 ```maxon
@@ -1253,7 +1253,7 @@ error E2013: <fragment>:19:10: 'p' is a let field and cannot be reassigned
 ```
 
 <!-- test: async-promise-drop.error.cancelling-a-promise-held-in-a-let-field-is-refused -->
-<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `cancel` consumes the promise the same way, so it is refused through a `let` field for the same reason.
 ```maxon
@@ -1321,7 +1321,7 @@ error E3141: <fragment>:14:17: a promise cannot be borrowed through 'last': it o
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-instance-alias -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A static of a generic type that returns the element of the instance it is handed reads a promise out of the box that holds it, exactly as a method does, so it is refused where the instance is concrete.
 ```maxon
@@ -1359,7 +1359,7 @@ error E3141: <fragment>:26:21: a promise cannot be borrowed through 'first': it 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-on-an-inferred-instance -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The same read through a bare generic name, where the call infers the instance from its argument.
 ```maxon
@@ -1397,7 +1397,7 @@ error E3141: <fragment>:26:14: a promise cannot be borrowed through 'first': it 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-later-argument -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The instance a static reads from need not be its first argument: any argument that is an instance of the generic type holds the promise the static would hand out.
 ```maxon
@@ -1438,7 +1438,7 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'second': it
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-array-of-instances -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 An argument that holds the generic type's instances, here an array of boxes, can carry the promise out just as one box can.
 ```maxon
@@ -1484,7 +1484,7 @@ error E3141: <fragment>:35:21: a promise cannot be borrowed through 'firstOf': i
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrowed-promise-is-refused -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The move-out exemption belongs to the library's `pop`/`remove` doors, which take the element out of the container. A user generic that gives its own method one of those names and returns the element it still holds is refused like any other accessor.
 ```maxon
@@ -1522,7 +1522,7 @@ error E3141: <fragment>:26:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-nested-arrays -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A holder is any argument whose type graph reaches a promise, however deep: an array of arrays of the generic type's element holds the thread the static would hand out.
 ```maxon
@@ -1571,7 +1571,7 @@ error E3141: <fragment>:38:21: a promise cannot be borrowed through 'firstOf': i
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-map -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A map whose values are the generic type's element holds the thread just as an array does.
 ```maxon
@@ -1616,7 +1616,7 @@ error E3141: <fragment>:34:21: a promise cannot be borrowed through 'fromMap': i
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-tuple -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A tuple argument that carries an instance of the generic type is a holder.
 ```maxon
@@ -1658,7 +1658,7 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'fromPair': 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-struct-holding-an-instance -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A struct with a field of the generic type's instance is a holder.
 ```maxon
@@ -1758,7 +1758,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-user-generics-pop-that-moves-the-element-out-is-accepted -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A user generic's `pop` is decided from its body: this one returns what `Array.pop` took out of its array, a value nothing else holds, so the caller owns the promise and awaits it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1801,7 +1801,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrow-of-its-array-is-refused -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The same `pop` that returns `self.items.last()` hands back an element its array still holds, so the name earns it nothing.
 ```maxon
@@ -1845,7 +1845,7 @@ error E3141: <fragment>:33:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.a-user-generics-pop-forwarded-through-a-nested-user-type-that-moves-out-is-accepted -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 The field's declared type is read: `Outer.pop` returns `self.inner.pop()`, `inner` is an `Inner`, and `Inner.pop` is itself a move-out of its array, so the promise is handed on and the caller awaits it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1905,7 +1905,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-through-a-nested-user-type-whose-pop-borrows-is-refused -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The name `pop` on a field earns nothing: `inner` is a user type whose `pop` returns what its array still holds, so the outer `pop` hands back a borrow and is refused like any accessor.
 ```maxon
@@ -1966,7 +1966,7 @@ error E3141: <fragment>:51:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.a-method-that-returns-a-parameter-it-consumes-hands-it-on -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A method returning a type-parameter value that is its own consumed parameter hands on what the caller moved in, not what the receiver holds, so the call is not a borrow.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2003,7 +2003,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-static-that-returns-a-parameter-it-consumes-beside-an-unconsumed-holder-hands-it-on -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 The same for a static: the holder `a` is only read, and the value returned is the consumed `w`, so nothing is borrowed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2086,7 +2086,7 @@ error E3141: <fragment>:27:26: a promise cannot be borrowed through 'relay': it 
 ```
 
 <!-- test: async-promise-drop.a-user-pop-moving-out-through-a-local-hands-the-thread-over -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 `Stack.pop` binds the element it moves out of its field to a local and returns that local, which is the same move-out as returning the call itself, so the popped promise is the caller's to await.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2130,7 +2130,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-user-method-forwarding-a-field-remove-hands-the-thread-over -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 The library `remove` takes one positional argument, and a user method that forwards `self.items.remove(0)` moves the element out exactly as the library door does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2202,7 +2202,7 @@ error E3006: <fragment>:6:11: Duplicate method 'remove' in type 'Array'
 ```
 
 <!-- test: async-promise-drop.a-cursor-over-a-container-of-promises-names-its-slot -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A cursor over an array stands at an index, so a promise read through its `current()` has a slot exactly as
 one read through `get(i)` does: awaiting it empties that slot, and the array's own element walk has nothing
 left to reclaim.
@@ -2501,7 +2501,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-cursor-peek-over-a-container-of-promises-names-its-slot -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 A cursor's `peek(n)` reads the slot `n` past where it stands, and that is the slot the read names: awaiting it
 empties slot 1, `get(0)` still names slot 0, and each thread is reclaimed exactly once. Returns 5 + 37.
 ```maxon
@@ -2594,7 +2594,7 @@ error E3141: <fragment>:15:6: a promise cannot be borrowed through 'current': it
 ```
 
 <!-- test: async-promise-drop.a-cursor-read-twice-without-moving-aborts -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Two `current()` reads through a cursor that does not move between them name one slot, so both values name one
 green thread. The compiler cannot prove a cursor's position unchanged, so the first await empties the slot and
 the second finds it empty at run time and aborts with **118** (`RuntimeAbort.promiseSlotConsumedTwice`) rather
@@ -2628,7 +2628,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-and-a-cursor-read-of-one-slot-abort -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 `get(0)` and a cursor standing at 0 name the same slot through two different doors, so the two reads name one
 green thread and the second await aborts with **118**.
 ```maxon
@@ -2660,7 +2660,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-read-twice-at-one-runtime-index-aborts -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 Two `get(i)` reads whose index is one value at run time but two to the compiler name one slot, so the second
 await aborts with **118**.
 ```maxon
@@ -2696,7 +2696,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-awaited-twice-aborts -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The first await empties the field, so the second `h.p` is a fresh read of a slot that is already zero: it
 names no thread, and its vacate aborts with **118** (`RuntimeAbort.promiseSlotConsumedTwice`) rather than
 touching a null handle.
@@ -2733,7 +2733,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-cancelled-then-awaited-aborts -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `cancel` is the other consume door, and it empties the field the same way — so the await behind it finds
 an empty slot and aborts with **118**.
 ```maxon
@@ -2802,7 +2802,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-promise-read-out-of-one-container-and-stored-into-another-moves -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 Reading a promise out of one container and storing it into another is a MOVE between two slots: the store
 empties the source slot, so exactly one container owns the thread and exactly one holder may reclaim it.
 The await through the destination answers, and the source's element walk finds an empty slot.
@@ -2832,7 +2832,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-twice -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The store above emptied `a`'s slot and handed the thread to `b`, so the name that read it out has stopped
 denoting a thread this frame can give away a second time. The refusal is the ordinary use-after-move, at the
@@ -2900,7 +2900,7 @@ error E3141: <fragment>:22:4: a promise cannot be borrowed through 'push': it ow
 ```
 
 <!-- test: async-promise-drop.a-slot-read-stored-in-exclusive-arms-is-owned-once -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 **CONTROL.** Two stores of one slot read in MUTUALLY EXCLUSIVE arms are each the only store on their own
 path, so exactly one container ends up owning the thread and `a`'s slot is vacated whichever way the branch
 goes. The move state must therefore be rewound at the arm boundary rather than carried into the sibling
@@ -2945,7 +2945,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-in-one-arm-is-spent-past-the-join -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The other side of the control above: a thread given away on ONE reaching edge is spent past the join, so the
 store after the `if` is a use of a name that no longer denotes a thread on every path. That is
@@ -2984,7 +2984,7 @@ error E3102: <fragment>:28:9: use of moved value 'p': its ownership moved to ano
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-loop-it-was-read-outside -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A store inside a loop runs on every trip, so a slot read taken OUTSIDE the loop empties `a`'s slot on the
 first trip and would meet an already-empty one on the second, while `b` collected two entries naming one
@@ -3020,7 +3020,7 @@ error E3102: <fragment>:21:10: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-loop-it-was-read-outside -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 **CONTROL for the refusal above.** The await twin of the same mistake is caught by a DIFFERENT road and must
 go on being caught by it: linearity is decided on the IR, where the await is reachable from itself across the
@@ -3088,7 +3088,7 @@ error E3141: <fragment>:19:15: a promise cannot be borrowed through 'await': it 
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-given-away-in-a-while-condition -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A `while` CONDITION runs on every trip exactly as its body does, so giving a slot read away inside one
 moves it on every trip — passing a promise to a callee that awaits it is a move, and the second trip would
@@ -3125,7 +3125,7 @@ error E3102: <fragment>:22:14: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-nested-loop-it-was-read-outside -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A slot read taken in the OUTER loop's body and awaited in the INNER loop is spent by the inner loop's first
 trip, so the inner loop's back edge is the refusal, exactly as for a read taken outside every loop.
@@ -3164,7 +3164,7 @@ error E3100: <fragment>:24:17: this promise has already been awaited: 'await' is
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-nested-loop-it-was-read-outside -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The store twin of the case above: the inner loop stores the outer body's slot read on every trip, so its
 second trip reads a value the first moved.
@@ -3203,7 +3203,7 @@ error E3102: <fragment>:24:11: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.a-get-awaited-at-one-index-every-iteration-aborts -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 A `get(0)` INSIDE the loop is a fresh read on every trip, so the compiler has no name that was moved twice; the
 first trip's await empties the slot and the second trip's read finds it empty at run time, which aborts with
 **118** (`RuntimeAbort.promiseSlotConsumedTwice`) before anything is awaited, reclaimed or leaked.
@@ -3240,7 +3240,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-stored-at-one-index-every-iteration-aborts -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 The store twin of the case above: the first trip moves the thread into `b` and empties `a`'s slot, so the second
 trip's read of it aborts with **118** rather than storing a second reference to one thread.
 ```maxon
@@ -3275,7 +3275,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-awaited-every-iteration-aborts -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A field read inside the loop is a fresh read of the same slot on every trip, so the second trip's await finds the
 field emptied by the first and aborts with **118**.
 ```maxon
@@ -3315,7 +3315,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-stored-every-iteration-aborts -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The store twin of the case above: the second trip's read of the emptied field aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3356,7 +3356,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-slot-rearmed-between-moves-in-a-loop-answers-every-trip -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 **CONTROL for the four aborts above.** A slot written again between two moves holds a NEW thread, so a loop that
 awaits `a.get(0)` and an array slot, and a field, and re-arms each before the next trip, answers every trip:
 (1 + 10) + (1 + 10) + (2 + 10) = 34.
@@ -3402,7 +3402,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-distinct-slot-moved-on-every-nested-iteration-answers-every-trip -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 **CONTROL.** A nested loop whose inner body reads a DIFFERENT slot on every trip, and both awaits it and
 hands another on, moves every thread exactly once: 7 + 8 + 9 + 10 awaited, four more handed to `b`.
 ```maxon
@@ -3722,7 +3722,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-promise-parameters-is-returned -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 ⭐⭐ **A `return` IS A CONSUME DOOR, SO IT ASKS THE OWNERSHIP QUESTION EVERY OTHER DOOR ASKS.** A ternary over
 two promises is a merge, and a merge has no owner — `await` and `cancel` refuse the same value with this same
@@ -3904,7 +3904,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 A coroutine can still be running after the frame that started it has ended, and that frame reclaims the threads
 it owns when it ends. A promise the coroutine only reads would then name a reclaimed thread, so an `async` call
@@ -3939,7 +3939,7 @@ error E3141: <fragment>:21:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-an-async-call -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- positions: moved -->
 Both parameters would reclaim the one thread, so exactly one of them may be handed it. The second argument
 names a promise the first already gave away, which is the ordinary use-after-move.
@@ -3969,7 +3969,7 @@ error E3102: <fragment>:16:24: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-a-call -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- positions: moved -->
 The ordinary call refuses the same program for the same reason: the callee would await the one thread twice.
 ```maxon
@@ -3998,7 +3998,7 @@ error E3102: <fragment>:16:18: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-an-awaiting-and-a-peeking-parameter-of-an-async-call -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 The awaiting parameter reclaims the thread the peeking parameter still names, so a read through the second
 name can land on a reclaimed thread. The one promise may be handed to one parameter that takes it, and to no other.
@@ -4029,7 +4029,7 @@ error E3102: <fragment>:17:26: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-read-out-of-an-array-handed-to-two-awaiting-parameters-of-an-async-call -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 A promise read out of a container is bound to a name like any other, and handing that name to two parameters
 that take it is refused at the second argument, naming the binding.
@@ -4113,7 +4113,7 @@ error E3141: <fragment>:29:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.a-peek-of-an-emptied-slot-aborts-instead-of-reading-null -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 Another read consumed the slot, so this read names no thread. A peek is not a consume, so it never reaches the
 vacate that aborts a consume of such a read: it aborts with **118** itself rather than loading through a null
 handle.
@@ -4149,7 +4149,7 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-handed-to-a-peeking-coroutine -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 A record that holds a promise is a promise's holder: the coroutine reads the field after the caller has
 awaited it out of the record, and the slot is empty.
@@ -4207,7 +4207,7 @@ error E3141: <fragment>:37:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.an-array-of-promises-handed-to-a-peeking-coroutine -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The same hazard through an array: the caller awaits the element out of its slot while the coroutine still
 holds the array.
@@ -4284,7 +4284,7 @@ error E3004: <fragment>:11:16: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-promise-drop.error.the-alias-written-at-the-second-argument-is-the-name-reported -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The refusal names the binding the author wrote at the argument it points at, not another name for the same
 promise.
@@ -4319,7 +4319,7 @@ error E3102: <fragment>:20:24: use of moved value 'z': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.the-original-written-at-the-second-argument-is-the-name-reported -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 The same promise under the other order: the second argument spells the original name, and that is the name
 reported.

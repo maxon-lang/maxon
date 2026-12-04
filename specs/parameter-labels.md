@@ -845,7 +845,7 @@ many
 ```
 
 <!-- test: multi-line-call-after-an-inactive-branch-with-an-unclosed-call -->
-<!-- skip: language difference: a directive's branches are laid out by fmt, so a branch the target leaves out has to parse too, where maxon reads nothing of it (README, Where it differs from Maxon: A directive stands at the indent of the code around it, and every branch parses) -->
+<!-- skip: language difference: a directive's branches are laid out by fmt, so a branch the target leaves out has to parse too, where maxon reads nothing of it (docs/DIFFERENCES.md: A directive stands at the indent of the code around it, and every branch parses) -->
 An unclosed call in an inactive `#if` branch does not leak into the live code after it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

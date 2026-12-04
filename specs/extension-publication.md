@@ -149,7 +149,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-inside-an-interface-extension-reaches-a-non-requirement-of-the-conformer -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same rule where the enclosing declaration is an INTERFACE extension. An interface's own requirements
 already reach this body — they are added to the sibling map from the requirement list — so the case that
 distinguishes the two readers is a conformer method the interface does **not** require: `Five.bonus`.
@@ -263,7 +263,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-reaches-the-conformers-own-body-where-it-shadows-an-extensions -->
-<!-- skip: language difference: an extension of an interface is checked once, generic over the conformer, and its methods are dispatched statically, so a bare call inside it runs the extension's method where maxon's copy for a conformer calls the conformer's own method of that name (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: an extension of an interface is checked once, generic over the conformer, and its methods are dispatched statically, so a bare call inside it runs the extension's method where maxon's copy for a conformer calls the conformer's own method of that name (docs/DIFFERENCES.md: extension) -->
 The shadow rule, seen from the bare-call door. `Bag` declares its own `has`, so `extension Holder`'s
 `has` is never published onto it and its body is never emitted — a bare `has()` inside a sibling
 extension body must therefore reach `Bag.has`, the only declaration there is. `40 + 3`.
@@ -340,7 +340,7 @@ error E3004: <fragment>:14:10: call to undefined function 'missing'
 ### The corpus fall-through
 
 <!-- test: an-extension-published-method-is-reachable-on-a-corpus-receiver -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 ⭐ **`String.filter` IS A `String` METHOD, AND THE FALL-THROUGH REFUSED IT.** It is published onto
 `String` by `stdlib/Interfaces.maxon`'s `extension Iterable`, so `String`'s own body does not declare it
 — and the door asked whether the conformer declares it in its own body. The refusal read

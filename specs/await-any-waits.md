@@ -107,7 +107,7 @@ error E3205: <fragment>:24:18: cannot wait inside 'edit'; another coroutine coul
 ```
 
 <!-- test: await-any-waits.error.a-one-call-open-around-a-method-that-selects-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `spin` selects over its helper coroutines, which could not run while `slot` is open for the call.
 
@@ -156,7 +156,7 @@ error E3205: <fragment>:31:14: cannot call 'spin' inside 'slot'; it may wait (it
 ```
 
 <!-- test: await-any-waits.error.a-select-inside-an-acquire-block-is-refused -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (README, Where it differs from Maxon: maxon's codes for the rules of its regions are not raised) -->
+<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- positions: moved -->
 An `acquire` block holds its services, so it may not park on a select.
 
@@ -183,7 +183,7 @@ function delayed() returns Tally
 end 'delayed'
 
 function work(s Ledger.handle) returns Tally
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)
+	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
 	acquire s 'held'
 		let jobs = Jobs.create(0)
 		jobs.push(async delayed())

@@ -126,7 +126,7 @@ error E3005: specs/type-checking/stdlib-function-call-wrong-type.maxon:3:2: argu
 ```
 
 <!-- test: implicit-method-call-wrong-type -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)

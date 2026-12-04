@@ -36,7 +36,7 @@ thread. The certificates are a P-256 root and a leaf for `localhost` and `127.0.
 ## Tests
 
 <!-- test: http-tls.get-and-post-round-trip -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 An `HttpServer` bound with TLS options answers the real `HttpClient` over `https://`: a GET with a query, a POST with a body and a GET by IP address, each against a client that trusts the case's root. The URL's host is the name the certificate is verified for (`localhost` and `127.0.0.1` are in its SAN), the handler sees `https` in `request.url()` and `HttpConnectionSecurity.tls` from `exchange.security()` with TLS 1.3 and the ALPN protocol `http/1.1`, and the response carries `Connection: close`.
@@ -202,7 +202,7 @@ ip: 200 connection=close [get https://127.0.0.1/ip?- body=0 tls13 alpn=http/1.1 
 ```
 
 <!-- test: http-tls.tls12-and-tls13 -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 Client and server restricted to one TLS version each negotiate that version, and the handler reports it. A client that supports only TLS 1.2 against a server that supports only TLS 1.3, and the reverse, fail with the typed `HttpError.tlsFailed`, while the server keeps serving until it is closed.
@@ -379,7 +379,7 @@ server 1.2, client 1.3: error tlsFailed(peerAlert(protocolVersion))
 ```
 
 <!-- test: http-tls.a-large-body-round-trips -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 <!-- runs: alone -->
@@ -543,7 +543,7 @@ status=200 sent=2359296 received=2359296 identical=true
 ```
 
 <!-- test: http-tls.several-requests-are-served -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 Five requests in a row are each a connection and a handshake of their own, since the server and the client send `Connection: close` over TLS as over plain TCP: each answers `connection=close` and the server serves them all until it is closed.
@@ -711,7 +711,7 @@ end 'main'
 ```
 
 <!-- test: http-tls.mutual-tls -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 With `requireClientCertificates` a client that presents no certificate is refused (the typed `tlsFailed` carries the alert), the server goes on, and a client with the case's client certificate is served: the handler reads the client's chain from `exchange.security()` and finds alice's leaf. With `requestClientCertificates` the anonymous client is served too, and the handler sees an empty chain.
@@ -899,7 +899,7 @@ requested
 ```
 
 <!-- test: http-tls.untrusted-misnamed-and-expired-certificates-are-refused -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A client refuses a server certificate its roots do not lead to (`unknownAuthority`), one issued for another name (`hostnameMismatch`, from the options' server name, and from the URL's host when the certificate has only a DNS name) and one that has expired at the verification time (`expired`), each as `HttpError.tlsFailed(certificateRejected(reason))`. The server survives each refused handshake and serves the trusted client that follows.
@@ -1378,7 +1378,7 @@ then over http: 200 [get http://127.0.0.1/still?- body=0 plaintext]
 ```
 
 <!-- test: http-tls.a-redirect-to-https-is-returned-as-is -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpClient` does not follow redirects, so a plain server's `301` to the TLS server's URL is returned as the response, with its `Location`; fetching that location is a second request that gets the TLS server's answer.
@@ -1576,7 +1576,7 @@ the location, fetched: 200 connection=close [get https://localhost/moved?- body=
 ```
 
 <!-- test: http-tls.stalled-handshakes-are-bounded -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A server that accepts the connection and never answers the ClientHello makes `HttpClient.send` throw `timedOut` once `HttpClientLimits.timeoutMs` has passed, and the server sees the client leave. A client that connects to the TLS server and sends nothing holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end it, the server serves the next request beside it. The accept deadline, set before `serve` starts, ends `serve` as `acceptDeadlinePassed` once no further connection arrives within it; a stalled handshake before it does not.
@@ -1824,7 +1824,7 @@ with no more connections serve ended: acceptDeadlinePassed
 ```
 
 <!-- test: http-tls.alpn-and-the-request-target-follow-the-protocol -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A `TlsClient` talking HTTP to the server by hand: ALPN `http/1.1` is negotiated when offered, nothing is negotiated when nothing is offered, `h2` alone is refused by the handshake, and the absolute-form request target must name `https` (an `http://` target is a `400`).
@@ -2000,7 +2000,7 @@ absolute-form http: alpn=http/1.1 HTTP/1.1 400 Bad Request |
 ```
 
 <!-- test: http-tls.an-ipv6-loopback-server-is-reached-over-https -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 An `https://[::1]:<port>/` URL reaches a TLS server bound on the IPv6 loopback: the client dials the bare `::1`, runs the
@@ -2236,7 +2236,7 @@ a second bind on the same port: bindFailed
 ```
 
 <!-- test: http-tls.a-silent-client-does-not-delay-another-clients-request -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpServer.serve` serves each connection in its own coroutine, so a client that connects to a TLS server and never sends its ClientHello holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end the silent connection, a request made beside it is still answered, and `serve` goes on until `close()`.

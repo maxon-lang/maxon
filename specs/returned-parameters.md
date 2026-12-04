@@ -51,7 +51,7 @@ end 'main'
 ```
 
 <!-- test: the-result-is-the-argument-whichever-name-holds-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `let` and `var` names bound to the result of `touch(a)` share `a`'s record: a write through any of them is
 seen through all, and the record is released once when the last name goes.
 ```maxon
@@ -81,7 +81,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-parameter-also-stored-in-a-field-is-counted-for-both -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `keep` stores its parameter in a field and also returns it, so the one record has the field, the returned
 name and the caller's name as owners. Releasing them in any order frees it once.
 ```maxon
@@ -279,7 +279,7 @@ end 'main'
 ```
 
 <!-- test: two-parameters-naming-one-record-return-the-first-counted -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 `first` returns its first parameter and is called with one record as both arguments, so the one record is
 returned counted and each parameter name is a borrow.
 ```maxon
@@ -575,7 +575,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-that-returns-its-argument-through-a-returning-function-balances -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A closure calls `touch` and a free function value is built from `touch` itself, so both a direct call
 inside a lifted body and a call through a pointer reach the function.
 ```maxon
@@ -844,7 +844,7 @@ end 'main'
 ```
 
 <!-- test: a-parameter-stored-in-a-container-and-returned-keeps-one-owner-per-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` pushes its parameter into a container and returns it, so the record is owned by the container, by the
 returned reference and by the caller's name. Rebinding the name through `stash` repeatedly must leave every
 slot of the container naming the one record.
@@ -934,7 +934,7 @@ end 'main'
 ```
 
 <!-- test: a-recursive-function-that-returns-its-parameter-balances -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `descend` recurses and returns the parameter its caller handed it, so the references it takes unwind to one.
 ```maxon
 typealias Tally = int(0 to u64.max)

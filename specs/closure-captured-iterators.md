@@ -216,7 +216,7 @@ error E3207: <fragment>:37:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-an-iterator-of-a-records-collection-is-refused-for-a-frozen-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The iterator runs over the `items` field of the parameter record, so the closure writes the record's data and the frozen record is refused.
 
@@ -273,7 +273,7 @@ error E3207: <fragment>:45:20: 'bumpFirst' writes 'coll' (it calls the closure a
 ```
 
 <!-- test: error.a-returned-mutates-captures-closure-over-an-iterator-through-a-holder-is-refused-for-a-frozen-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `makeBump` reaches the collection through a `Cur` that holds its parameter and returns a closure over the iterator, so the frozen record is refused where `makeBump` is called.
 
@@ -449,7 +449,7 @@ error E3207: <fragment>:50:20: 'bumpFirst' writes 'boxes' (line 38: a result rea
 ```
 
 <!-- test: error.a-plain-closure-hands-an-element-of-a-captured-iterator-to-an-immutable-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `peekFirst` is handed a mutable array, and the closure passes the element its iterator reads to an `immutable` parameter, which would share mutable data as frozen data; the element is refused where the closure uses it, and the call that hands `peekFirst` the mutable array is refused because `peekFirst` needs it frozen.
 
@@ -535,7 +535,7 @@ end 'main'
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-over-a-mutable-array -->
-<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (docs/DIFFERENCES.md: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through its iterator is allowed and the caller sees it.
 
 ```maxon
@@ -579,7 +579,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-mutates-captures-closure-writes-through-an-iterator-over-a-mutable-array -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 `makeBump` returns the closure over a mutable array's iterator, and calling it on that array writes the element.
 
 ```maxon
@@ -770,7 +770,7 @@ end 'main'
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-held-in-a-tuple-over-a-mutable-array -->
-<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (docs/DIFFERENCES.md: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through the iterator in the tuple is allowed and the caller sees it.
 
 ```maxon
@@ -815,7 +815,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-mutates-captures-closure-hands-back-an-element-of-an-iterator-over-a-mutable-array -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 `makeFetch` returns a `mutates captures` closure that hands back the element its iterator reads. The caller passes a mutable array, so the element is the array's own and a write through the result reaches `first`.
 
 ```maxon
@@ -910,7 +910,7 @@ error E3207: <fragment>:46:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-held-in-a-record-over-a-mutable-array -->
-<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (docs/DIFFERENCES.md: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through the iterator the `Lens` holds is allowed and the caller sees it.
 
 ```maxon

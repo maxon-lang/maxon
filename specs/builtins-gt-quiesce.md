@@ -365,7 +365,7 @@ end 'main'
 ```
 
 <!-- test: builtins-gt-quiesce.waits-for-a-renounced-coroutine-to-finish-unwinding -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 The wait answers at the moment every machine is idle, so a coroutine whose promise was dropped holds it open until
 it has run out. `sleeper` is parked on a timer without end (`ForeverMs`) when `startAndDrop` returns and scope exit drops its promise, so only the drop can end its sleep. The

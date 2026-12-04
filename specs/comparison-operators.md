@@ -427,7 +427,7 @@ end 'main'
 
 
 <!-- test: a-value-outside-a-narrowed-alias-never-reaches-a-comparison -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
 The other half of the sentinel rule: a value that would contradict a non-negative declaration cannot
 ARRIVE. `stdlib`'s
 `ElementIndex = int(0 to i64.max)` is narrow enough to be guarded, so a laundered `-1` is refused at

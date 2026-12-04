@@ -1602,7 +1602,7 @@ error E3016: specs/associated-types/error.inherited-uses-name-unparenthesized-is
 ```
 
 <!-- test: associated-types.uses-name-shadowing-a-builtin -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **A `uses` PARAMETER IS AN IDENTIFIER, AND IDENTIFIERS CAN SPELL BUILTINS.** `float`, `bool` and
 `int` are KEYWORDS a `uses` list cannot hold (E2010), but `ExitCode` and `String` are not — so
 `interface Taker uses ExitCode` is a legal program in which `ExitCode` is a TYPE PARAMETER denoting
@@ -1643,7 +1643,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-exitcode-through-type-parameter -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 An associated type bound to `ExitCode` — the one narrow (`u32`) type a Maxon signature can name — as a
 requirement's PARAMETER, dispatched through a constrained type parameter. The formal's own spelling
 (`Element`) says nothing about its width; `implements Taker with ExitCode` is what makes the argument a
@@ -1691,7 +1691,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-exitcode-through-existential -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The EXISTENTIAL twin of the case above: one dispatch mechanism, two receiver kinds, and the binding has
 to be resolved on both. **Unresolved: wasm traps, x64 `31`.** Returns `31`.
 ```maxon
@@ -1726,7 +1726,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-float-takes-an-int-actual -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 An associated type bound to `float`, given an INTEGER actual. The requirement spells `Element`, so the
 parser's own float widening — which keys on a formal SPELLED `float` — cannot see that this argument
 must become an f64; the lowering resolves the binding and widens there, through the same
@@ -1815,7 +1815,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-float-takes-a-float-actual -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 The FALSE-REJECT CONTROL for the two refusals below, and for the widening above: an associated type
 bound to `float` in a PARAMETER position, given a float actual, is a correct program and must keep
 compiling. A rule that refused associated types in ABI positions outright would take this with it.
@@ -1864,7 +1864,7 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: error.two-conformers-binding-one-associated-type-differently -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐⭐ **ONE ABI CLASS IS NOT AGREEMENT.** `Integer` and `Score` are different ranged aliases and the same
 machine word, so a rule comparing the ABI CLASS would hold the two conformers to agree. They do not:
@@ -1922,7 +1922,7 @@ error E3119: specs/associated-types/error.two-conformers-binding-one-associated-
 ```
 
 <!-- test: associated-types.two-conformers-binding-the-same-type-still-compile -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The FALSE-REJECT CONTROL for E3119: TWO conformers binding one associated
 type to the SAME type is exactly what the refusal above must NOT take with it, and it is the only
 two-conformer shape a shared body can be compiled for. `(5 + 10) + (6 + 10)`.
@@ -1970,7 +1970,7 @@ end 'main'
 ```
 
 <!-- test: a-conformer-binding-spelled-qualified-agrees-with-the-bare-declaration -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The same agreement across two spellings. `A`, inside `alpha/`, binds `Element` to `Integer` bare; `B`, in
 `beta/`, binds it to `alpha.Integer`. Both name `alpha/`'s one declaration, so the two conformers bind one
 type and the dispatch in `useIt` is compiled for both. `(5 + 10) + (6 + 10)`.
@@ -2109,7 +2109,7 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: error.dispatched-associated-type-bound-to-a-string-beside-an-int -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **E3119's STRING-BESIDE-INT FAILURE, PINNED BY A CASE RATHER THAN BY ITS OWN HEADER.** `String`
 beside `Integer` is the pair the entry calls the worst of the three: both are one ABI class and one machine
 word, so no width rule and no register-file rule can separate them, and the shared body compiled against
@@ -2160,7 +2160,7 @@ error E3119: specs/associated-types/error.dispatched-associated-type-bound-to-a-
 ```
 
 <!-- test: error.dispatched-associated-type-bound-to-a-float-beside-an-int -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐⭐ **E3119's FLOAT-BESIDE-INT FAILURE, IN THE PLAIN SHAPE THE ENTRY DESCRIBES.** The `extends` projection case
 is about the TRANSITIVE slot list; this is the direct disagreement. **With the refusal lifted, x64-windows:
@@ -2278,7 +2278,7 @@ end 'main'
 ```
 
 <!-- test: error.associated-return-bound-to-a-managed-type -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **"MACHINE WORD" IS THE WRONG PREDICATE FOR E3120, AND WHAT IT LETS THROUGH LEAKS.** A `String`
 binding IS a machine word — a pointer — so a machine-word rule admits it. The parser types
 `m.make()` off the requirement, whose return is the associated type `Element`, as `int`, so nothing takes
@@ -2320,7 +2320,7 @@ error E3120: specs/associated-types/error.associated-return-bound-to-a-managed-t
 ```
 
 <!-- test: associated-types.assoc-return-bound-to-a-machine-word-still-compiles -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The FALSE-REJECT CONTROL for E3120: an associated type in a RETURN position bound to a ranged alias is
 a machine word, so the front end's `named` reading of `Element` and the impl's own return agree, and
 the program compiles and answers correctly. Refusing associated returns outright would take this with
@@ -2357,7 +2357,7 @@ end 'main'
 ```
 
 <!-- test: error.extends-projected-associated-type-disagreement -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐⭐ **E3119 MUST NOT BE ESCAPABLE THROUGH `extends`, AND THE ESCAPE IS A SILENT WRONG ANSWER.** `Base` declares
 `take(e Element)`; `Derived extends Base` redeclares `uses Element`; two conformers of `Derived` bind it
@@ -2427,7 +2427,7 @@ error E3119: specs/associated-types/error.extends-projected-associated-type-disa
 ```
 
 <!-- test: associated-types.extends-projected-associated-type-single-conformer -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The FALSE-REJECT CONTROL for the case above. ONE conformer, binding `Derived`'s `Element` to `float`,
 with `Base`'s `take` projected in through `extends`.
 **The control compiles and answers 31. Resolving the formal against the DECLARING interface instead finds
@@ -2477,7 +2477,7 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: an-inherited-requirement-returns-the-bound-type-through-the-derived-interface -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 A base interface's requirement that returns its associated type, called through the derived interface, returns the conformer's binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2522,7 +2522,7 @@ end 'main'
 ```
 
 <!-- test: an-inherited-requirement-result-is-not-a-same-named-file-alias -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The same call beside a file-scope alias that shares the associated type's name: the result is still the binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2574,7 +2574,7 @@ end 'main'
 ```
 
 <!-- test: a-base-interfaces-associated-type-through-a-derived-interface-that-does-not-redeclare-it -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 A derived interface that declares no `uses` of its own still returns the binding of its base's associated type, beside a file-scope alias of the same name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2682,7 +2682,7 @@ end 'smallOk'
 ```
 
 <!-- test: error.unneeded.a-constraint-bound-float-result-cast-to-its-own-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 A value the constraint's binding already types as `Percent` gains nothing from a cast to `Percent`.
 ```maxon
@@ -2832,7 +2832,7 @@ error E3167: a/<fragment>:21:18: exported typealias 'a.LevelCursor' names unexpo
 ```
 
 <!-- test: error.associated-return-bound-to-a-generic-instance -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **E3120 MUST NOT ADMIT A GENERIC INSTANCE, OR THE PROGRAM LEAKS.** A `Box with Integer` IS a machine
 word — a pointer — and it is managed. A generic-instance binding is asked about by the compiler's own
 CANONICAL name (`Box_Integer`), while `genericAliases` is keyed by the ALIAS (`IntBox`) — so
@@ -2889,7 +2889,7 @@ error E3120: specs/associated-types/error.associated-return-bound-to-a-generic-i
 ```
 
 <!-- test: error.associated-type-bound-to-an-interface -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **AN ASSOCIATED TYPE BOUND TO AN INTERFACE NAME SEGFAULTS.** A value held at an interface is a
 two-word fat pointer `(value, witness)`, and a witness call carries ONE machine word per argument — so
 the second word is dropped and the impl reads a witness that was never passed: exit 139 on x64-windows,
@@ -3369,7 +3369,7 @@ error E3127: <fragment>:44:2: cannot widen 'Runner' into the field 'Box.t', whic
 ```
 
 <!-- test: error.a-deferred-claim-field-cannot-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐ **A VALUE ALREADY HELD AT THE BARE INTERFACE CANNOT FILL THE FIELD EITHER.** `t` is a `Taker`, which says
 nothing about which conformer is inside it, so the field's deferred claim has nothing to be settled against —
@@ -3539,7 +3539,7 @@ end 'main'
 error E3127: specs/associated-types/error.a-generic-conformers-resolved-binding-still-has-to-match.maxon:44:27: cannot widen 'IntHolder' into 't', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'IntHolder' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
 <!-- test: error.a-deferred-claim-cannot-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⛔⛔ **THE HOLE A DEFERRED CLAIM OPENS, AND THE REASON E3127 IS NOT ONLY ABOUT CONCRETE CONFORMERS.** Every
 check above asks what the ARRIVING TYPE binds. A value already held at `Taker` answers
@@ -3595,7 +3595,7 @@ error E3127: specs/associated-types/error.a-deferred-claim-cannot-be-filled-from
 ```
 
 <!-- test: associated-types.a-concrete-claim-may-still-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⚖ **AND THE REASON THE REFUSAL ABOVE IS NARROW RATHER THAN BLANKET.** The identical forwarding into a
 CONCRETE claim is legal and must stay so: E3125 has already checked `Taker with Integer` against the one
 binding the conformances settled, and E3119 makes that binding unique — so whatever conformer is inside the fat
@@ -3638,7 +3638,7 @@ end 'main'
 31
 ```
 <!-- test: error.a-deferred-claim-cannot-be-laundered-through-a-return -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐ **THE ESCAPE ATTEMPT, RUN RATHER THAN REASONED ABOUT.** The `return` position lets an ALREADY-existential
 value through — `function id(t TakerOfT) returns TakerOfT` restates its own claim and widens nothing — so the
@@ -3834,7 +3834,7 @@ end 'main'
 ```
 
 <!-- test: error.held-position-nested-binding-disagreement -->
-<!-- skip: language difference: a widening to an interface that holds an associated type at an interface is checked where the value is put in it, by the conformance that module sees, and a binding there that does not implement the held interface is E3126 at that widening, where maxon refuses the claim at the held position with E3127 (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a widening to an interface that holds an associated type at an interface is checked where the value is put in it, by the conformance that module sees, and a binding there that does not implement the held interface is E3126 at that widening, where maxon refuses the claim at the held position with E3127 (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐⭐ **THE OTHER HALF OF THE CASE ABOVE, AND WITHOUT IT THE PER-SITE RULE IS A SILENT WRONG ANSWER.** The site
 claims `Cursor with Integer` at a HELD position; `BadBag` binds `Iter` to a cursor yielding `String`. E3125
@@ -3918,7 +3918,7 @@ error E3127: specs/associated-types/error.held-position-nested-binding-disagreem
 ```
 
 <!-- test: a-holding-written-in-an-instance-inline-in-an-alias-declares-the-binding -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **A HOLDING IS DECLARED BY AN INSTANCE WRITTEN INLINE, NOT ONLY BY A TOP-LEVEL ALIAS.** The only site in this
 program that writes `Bag with (Integer, IntegerCursor)` sits inside the arguments of `Bags`, and it is its own
 instantiation site, so it declares that `Iter` is held at `Cursor`. `total` takes the bare `Bag`: its shared body
@@ -4036,7 +4036,7 @@ end 'main'
 ```
 
 <!-- test: error.a-binding-written-in-an-instance-inline-disagrees-with-the-conformers -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 <!-- positions: moved -->
 ⭐⭐ **E3125 JUDGES AN INSTANCE WRITTEN INLINE, AT ITS OWN BASE NAME.** The conformer binds `Element` to `Integer` and
 `Seq with Text` is written inside the arguments of `TextSeqs`. That instance is its own instantiation site, so the
@@ -4869,7 +4869,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unclaimed-dispatch-of-a-float-bound-associated-result-is-refused -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 Dispatching an associated-type result through a receiver that does not say which binding it holds types the result before any conformer is known, so it cannot be the float a conformer bound.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -5046,7 +5046,7 @@ error E3127: <fragment>:54:10: cannot widen 'A' into 's', which is declared at t
 
 
 <!-- test: error.two-files-binding-one-associated-type-to-their-own-same-named-alias -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
 <!-- positions: moved -->
 E3119 compares two conformers' bindings as the declarations their own files mean, not as the names they
 spell. `alpha/a.maxon` and `beta/b.maxon` each declare an unmarked `Num` — one over `int`, one over

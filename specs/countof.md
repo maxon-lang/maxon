@@ -356,7 +356,7 @@ end 'main'
 ```
 
 <!-- test: a-sized-field-of-another-generic-answers-its-own-count -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ⭐⭐ **THE CASE THAT DECIDES WHERE THE COUNT TRAVELS.** `Holder`'s field is a
 `FixedArray with 4 Element` — a sized instance written over the ENCLOSING generic's own type
 parameter, which is the one shape whose layout descriptor is FORWARDED rather than minted. A
@@ -700,7 +700,7 @@ end 'main'
 ```
 
 <!-- test: error.an-alias-of-a-Self-typed-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 The same gap one alias further out. `other Self` IS a shape the pre-scan reads
 (`selfTypedParamDeclaredAt`), so `other.capacity()` is served — but a plain `var same = other`
@@ -762,7 +762,7 @@ end 'main'
 ```
 
 <!-- test: error.countof-is-a-count -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
 <!-- positions: moved -->
 `countof` answers a `Count`, the alias of a number of elements, so adding it to a value of another alias is the mismatch two aliases always are.
 ```maxon
@@ -891,7 +891,7 @@ error E2015: <fragment>:5:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-file-scope-fold-adds-countof-to-another-alias-only-through-a-cast -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
 <!-- positions: moved -->
 A file-scope initializer that adds a `countof` to a constant of another alias meets the same mismatch, since the folded `countof` is a `Count` there too.
 ```maxon
@@ -914,7 +914,7 @@ error E3005: <fragment>:7:18: operator '+' requires both operands to be the same
 ```
 
 <!-- test: error.a-top-level-countof-is-a-count -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
 <!-- positions: moved -->
 A file-scope `countof` is a `Count` as it is in a body, so a top-level `let` bound to it adds to another alias only through a cast, and the mismatch is the one `error.countof-is-a-count` reports.
 ```maxon

@@ -21,7 +21,7 @@ over as an owned value, which goes anywhere an `isolated` value goes.
 ## Tests
 
 <!-- test: error.a-plain-union-lends-its-isolated-payload-where-an-isolated-value-is-wanted -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `u` is a plain union built from an `isolated` value, and the arm hands the payload to an `isolated` parameter.
 
@@ -60,7 +60,7 @@ error E3198: <fragment>:27:20: 'o' is isolated and cannot be read outside a bloc
 ```
 
 <!-- test: error.two-names-for-a-plain-union-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `v` is a second name for the union `u` holds, so each `match` would hand the one payload to its own owner.
 
@@ -104,7 +104,7 @@ error E3198: <fragment>:28:21: 'oa' is isolated and cannot be read outside a blo
 ```
 
 <!-- test: error.an-alias-of-a-plain-union-read-after-a-hand-over-is-refused-at-the-hand-over -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The second `match` only reads the payload, and the first still hands it over, which is where the refusal is.
 
@@ -148,7 +148,7 @@ error E3198: <fragment>:28:21: 'oa' is isolated and cannot be read outside a blo
 ```
 
 <!-- test: error.a-call-that-keeps-a-plain-union-leaves-its-isolated-payload-lent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `keepU` stores the union in a holder, which then names the payload the `match` over `u` would hand away.
 
@@ -205,7 +205,7 @@ error E3198: <fragment>:42:21: 'oa' is isolated and cannot be read outside a blo
 ```
 
 <!-- test: error.a-call-that-returns-a-plain-union-leaves-its-isolated-payload-lent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `idU` answers the union it was given, so `v` and `u` name one union.
 
@@ -253,7 +253,7 @@ error E3198: <fragment>:32:21: 'oa' is isolated and cannot be read outside a blo
 ```
 
 <!-- test: an-arm-opens-the-payload-a-plain-union-lends -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A write through the payload and a call that only reads it open the payload in the arm, for a `let` union and for a parameter matched twice.
 
 ```maxon
@@ -357,7 +357,7 @@ took 1
 ```
 
 <!-- test: error.a-payload-of-an-isolated-union-goes-to-one-isolated-parameter-once -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `u` is held in an `isolated` local, so the `match` hands `o` over as an owned value, and the first argument moves it.
 
@@ -396,7 +396,7 @@ error E3102: <fragment>:27:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: error.a-box-union-lends-its-isolated-payload-where-an-isolated-value-is-wanted -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A case with a second payload makes the union a heap box rather than one word, and the payload is lent all the same.
 
@@ -435,7 +435,7 @@ error E3198: <fragment>:27:23: 'o' is isolated and cannot be read outside a bloc
 ```
 
 <!-- test: error.a-payload-of-a-box-union-held-in-an-isolated-variable-goes-to-one-isolated-parameter-once -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The same refusal for a union that is a heap box.
 
@@ -474,7 +474,7 @@ error E3102: <fragment>:27:28: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-beside-an-arm-binding-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `both` writes through `u`, and the same call names `tV`, the arm's view of the payload `u` holds.
 ```maxon
@@ -515,7 +515,7 @@ error E3102: <fragment>:29:17: cannot lend 'uV' to parameter 'u' of 'both', whic
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The receiver is an argument: `both` writes through `self`, which is `uV`, and the same call names `tV`.
 ```maxon
@@ -556,7 +556,7 @@ error E3102: <fragment>:29:20: cannot lend 'uV' to parameter 'self' of 'Ut.both'
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The receiver `tV` is the arm's binding, and `absorb` writes through `u`, which is `uV`.
 ```maxon
@@ -597,7 +597,7 @@ error E3102: <fragment>:29:20: cannot lend 'uV' to parameter 'u' of 'Tk.absorb',
 ```
 
 <!-- test: a-by-reference-pass-of-the-matched-variable-to-a-function-value-in-a-binding-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `BothFn` declares its first parameter `mutable`, so a call through `f` passes `uV` by reference, and `uV` stays put in the `have(tV)` arm that binds its payload.
 ```maxon
@@ -733,7 +733,7 @@ end 'main'
 ```
 
 <!-- test: a-by-reference-pass-of-the-matched-variable-to-an-interface-method-in-a-binding-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Both.both` declares its first parameter `mutable`, so a call through the interface value `w` passes `uV` by reference, whichever conformer `w` holds, and `uV` stays put in the `have(tV)` arm that binds its payload.
 ```maxon
@@ -847,7 +847,7 @@ end 'main'
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-in-an-arm-that-names-no-binding-is-accepted -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `poke` writes through `u` and keeps nothing, and the arm names no binding.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -929,7 +929,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-the-holder-of-a-matched-field-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `match h.u` lends a unique value that `h` holds, so `h` is read-only in the arm.
 ```maxon
@@ -972,7 +972,7 @@ error E3197: <fragment>:31:16: cannot write 'n' through 'h', which is read-only 
 ```
 
 <!-- test: the-holder-of-a-matched-field-passed-to-a-writing-parameter-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `bump` writes `h`, which is read-only in the arm that `match h.u` lends from.
 ```maxon
@@ -1169,7 +1169,7 @@ end 'main'
 ```
 
 <!-- test: an-arm-that-binds-an-isolated-payload-refuses-a-write-to-outer-data -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The `have(b)` arm binds the `isolated` payload, so it is a window and `o` is read-only in it.
 ```maxon
@@ -1213,7 +1213,7 @@ error E3197: <fragment>:32:16: cannot write 'n' through 'o', which is read-only 
 ```
 
 <!-- test: a-match-on-a-field-of-an-isolated-variable-opens-it-for-the-whole-statement -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 `job` is `isolated` and not open, so `match job.state` opens it for the whole statement, and every arm sees `o` as outer data whether or not it binds a payload.
 ```maxon
@@ -1327,7 +1327,7 @@ ok
 ```
 
 <!-- test: error.a-cond-subjects-roots-are-read-only-in-an-arm-that-binds-nothing -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The subject is a field path over a `cond`, and the union has a unique payload, so `h` and `g` are read-only holders in every arm, the arm that binds nothing included (ruling 48).
 ```maxon
@@ -1370,7 +1370,7 @@ error E3197: <fragment>:31:14: cannot write 'n' through 'h', which is read-only 
 ```
 
 <!-- test: error.a-cond-subjects-roots-stay-put-over-a-plain-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Over a union with only plain payloads the roots of a `cond` subject stay put in every arm: `first` is not reassigned there.
 ```maxon
@@ -1455,7 +1455,7 @@ end 'main'
 ```
 
 <!-- test: error.an-arm-that-binds-a-plain-payload-may-not-reassign-the-matched-variable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `held(b)` arm binds a payload of `s`, so `s` stays put there even though `Slot` holds only plain data (ruling 29).
 ```maxon
@@ -1488,7 +1488,7 @@ error E3203: <fragment>:22:16: 's' roots what 'which' lends or iterates and cann
 ```
 
 <!-- test: error.an-arm-that-binds-a-plain-payload-may-not-pass-the-matched-variable-by-reference -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `refill` may replace `s`, so `s` is not passed by reference inside the `held(b)` arm that binds its payload.
 ```maxon
@@ -1571,7 +1571,7 @@ end 'main'
 ```
 
 <!-- test: error.a-writing-lend-of-the-matched-variable-beside-a-binding-path-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The statement names the arm's binding `t` as the root of `t.n`, not as a bare argument: `clear` still may not write through `s` there (ruling 45).
 ```maxon
@@ -1611,7 +1611,7 @@ error E3102: <fragment>:29:16: cannot lend 's' to parameter 's' of 'clear', whic
 ```
 
 <!-- test: error.a-bare-match-on-an-isolated-variable-moves-it-at-the-head -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `match` consumes the `isolated` variable as it begins, whether or not an arm binds, so the arm that binds nothing cannot read it (ruling 45).
 ```maxon
@@ -1874,7 +1874,7 @@ end 'main'
 ```
 
 <!-- test: error.a-writing-lend-of-the-matched-variable-beside-a-binding-in-a-gives-arm-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The `gives` arm's call names the arm's binding `t` as the root of `t.n`, so `bump` may not write through `s` there either.
 ```maxon
@@ -2031,7 +2031,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-rebind-of-a-cond-subjects-root-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A tuple assignment rebinds `first` as a plain assignment does, so it may not rebind a root of the `cond` subject inside an arm.
 ```maxon
@@ -2071,7 +2071,7 @@ error E3203: <fragment>:24:14: 'first' roots what 'which' lends or iterates and 
 ```
 
 <!-- test: error.a-by-reference-pass-of-a-cond-subjects-root-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `mutable` parameter may replace `first`, so `first` is not passed by reference inside an arm of a `match` whose `cond` subject it roots.
 ```maxon
@@ -2161,7 +2161,7 @@ error E3197: <fragment>:34:14: cannot write 'n' through 'h', which is read-only 
 ```
 
 <!-- test: error.a-match-read-again-on-the-next-lap-is-a-read-of-a-moved-value -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `match` is the last mention of `s` in the text, so the bind moves its payload out; the loop reads `s` again on the next lap, and that read is refused rather than reaching an emptied slot.
 ```maxon
@@ -2240,7 +2240,7 @@ error E3102: <fragment>:29:8: use of moved value 's': its ownership moved to the
 ```
 
 <!-- test: error.a-held-matched-variable-is-not-sent-from-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `u` is held by its `match` in every arm, so it is not a send's argument there (ruling 49).
 ```maxon
@@ -2293,7 +2293,7 @@ error E3214: <fragment>:42:39: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: error.a-held-matched-variable-is-not-sent-from-an-arm-that-binds-nothing -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An arm that binds nothing may move `u` in this thread (ruling 45), but `u` is still held by its `match`, so it is not a send's argument (ruling 49).
 ```maxon
@@ -2346,7 +2346,7 @@ error E3214: <fragment>:41:37: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: error.a-held-matched-variable-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `u` is held by its `match` in every arm, so it is not a `spawn` factory's argument there (ruling 49).
 ```maxon
@@ -2396,7 +2396,7 @@ error E3214: <fragment>:38:40: cannot hand 'u' to the service the `spawn` starts
 ```
 
 <!-- test: error.a-call-result-that-may-be-the-held-matched-variable-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not the whole of its region at the send (ruling 49).
 ```maxon
@@ -2453,7 +2453,7 @@ error E3200: <fragment>:45:37: 'idSlot(u)' crosses to the service it is sent to 
 ```
 
 <!-- test: error.a-call-result-that-may-be-the-held-matched-variable-is-not-sent-from-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The binding arm sends `idSlot(u)`, which may hand back `u` while its `match` holds it, so the result is not the whole of its region at the send (ruling 49, the model's AI a7).
 ```maxon
@@ -2511,7 +2511,7 @@ error E3200: <fragment>:46:39: 'idSlot(u)' crosses to the service it is sent to 
 ```
 
 <!-- test: error.an-element-read-subject-holds-its-container -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `match try a.get(0) otherwise panic("one")` reads an element of `a`, so the `match` holds `a` itself, and a binding arm does not send it (rulings 49 and 50).
 ```maxon
@@ -2563,7 +2563,7 @@ error E3214: <fragment>:40:43: cannot hand 'a' to the service it is sent to: 'a'
 ```
 
 <!-- test: error.a-pop-from-an-element-read-subject-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `a.pop()` in an arm that binds nothing is legal (ruling 45.1), but its result is taken out of `a`, which the `match` holds, so it is not the whole of its region at the send (ruling 50 point 2).
 ```maxon
@@ -2619,7 +2619,7 @@ error E3200: <fragment>:45:36: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-swap-out-of-a-matched-self-field-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `match h.u` holds `h`, the root of the path, so what `swap h.u with Slot.empty` takes out of the matched field is held and is not sent (ruling 50 points 1 and 2).
 ```maxon
@@ -2680,7 +2680,7 @@ error E3200: <fragment>:50:36: 'swap h.u with Slot.empty' crosses to the service
 ```
 
 <!-- test: error.a-held-pop-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so it is not a `spawn` factory's argument (ruling 50 point 2).
 ```maxon
@@ -2733,7 +2733,7 @@ error E3200: <fragment>:41:37: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-pop-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so a service method does not return it to its sender from the arm (ruling 50 point 2).
 ```maxon
@@ -2789,7 +2789,7 @@ error E3200: <fragment>:33:21: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-pop-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so it is not an `isolated` parameter's argument (ruling 50 point 2).
 ```maxon
@@ -2834,7 +2834,7 @@ error E3200: <fragment>:33:27: 'try a.pop() otherwise panic("one")' crosses to a
 ```
 
 <!-- test: error.a-held-swap-result-is-not-an-isolated-factory-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so it is not an `isolated` factory parameter's argument (ruling 50 point 2).
 ```maxon
@@ -2892,7 +2892,7 @@ error E3200: <fragment>:46:37: 'swap h.u with Slot.empty' crosses to an `isolate
 ```
 
 <!-- test: error.a-held-swap-result-is-not-an-isolated-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so a method that `returns isolated` does not return it from the arm (ruling 50 point 2).
 ```maxon
@@ -2953,7 +2953,7 @@ error E3200: <fragment>:38:21: 'swap h.u with Slot.empty' crosses to an `isolate
 ```
 
 <!-- test: error.a-held-swap-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so it is not an `isolated` parameter's argument (ruling 50 point 2).
 ```maxon
@@ -3003,7 +3003,7 @@ error E3200: <fragment>:38:27: 'swap h.u with Slot.empty' crosses to an `isolate
 ```
 
 <!-- test: error.a-held-call-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not a `spawn` factory's argument (ruling 50 point 1).
 ```maxon
@@ -3057,7 +3057,7 @@ error E3200: <fragment>:41:38: 'idSlot(u)' crosses to the service the `spawn` st
 ```
 
 <!-- test: error.a-held-call-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `idSlot(u)` may hand back `u`, which its `match` still holds, so a service method does not return it to its sender from the arm (ruling 50 point 1).
 ```maxon
@@ -3114,7 +3114,7 @@ error E3200: <fragment>:29:22: 'idSlot(u)' crosses to the sender awaiting the re
 ```
 
 <!-- test: error.a-held-call-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not an `isolated` parameter's argument (ruling 50 point 1).
 ```maxon
@@ -3160,7 +3160,7 @@ error E3200: <fragment>:33:28: 'idSlot(u)' crosses to an `isolated` position onl
 ```
 
 <!-- test: error.a-renamed-held-result-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `r` is assigned what `a.pop()` took out of `a`, which the `match` holds, so `r` is held too and is not sent (ruling 50 point 1: a binding a held value is moved into).
 ```maxon
@@ -3217,7 +3217,7 @@ error E3200: <fragment>:46:36: 'r' crosses to the service it is sent to only as 
 ```
 
 <!-- test: error.a-holder-that-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `box` is a holder that `a.pop()`'s held result was stored into a field of, so `box` is held too and is not sent (ruling 50 point 1: a holder a held value is stored into).
 ```maxon
@@ -3282,7 +3282,7 @@ error E3200: <fragment>:54:39: 'box' crosses to the service it is sent to only a
 ```
 
 <!-- test: error.a-root-whose-field-alias-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `inner` is a destructured alias of the tuple field `crate.pr`, and what `a.pop()` took out of `a` was stored into it, so `crate`, the root the alias names, is held too and is not sent (ruling H-10: a holder chain through a destructured alias).
 ```maxon
@@ -3359,7 +3359,7 @@ error E3200: <fragment>:66:41: 'crate' crosses to the service it is sent to only
 ```
 
 <!-- test: error.a-root-whose-field-alias-is-matched-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `inner` is a destructured alias of the tuple field `crate.pr` and the `match` holds it across its arms, so `crate`, the root the alias names, is held and is not sent from an arm (ruling H-10: the subject's alias chain).
 ```maxon
@@ -3433,7 +3433,7 @@ error E3214: <fragment>:63:41: cannot hand 'crate' to the service it is sent to:
 ```
 
 <!-- test: error.a-root-two-holders-up-whose-field-alias-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `inner` aliases a tuple field of `shelf.cr`, a holder two hops below `shelf`, and what `a.pop()` took out of `a` was stored into it, so `shelf` is held too and is not sent (ruling H-10: the chain is followed to the root).
 ```maxon
@@ -3518,7 +3518,7 @@ error E3200: <fragment>:74:41: 'shelf' crosses to the service it is sent to only
 ```
 
 <!-- test: a-root-whose-field-alias-stored-an-unheld-value-is-sent -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `inner` is a destructured alias of the tuple field `crate.pr`, but what is stored into it is a fresh `Slot.empty`, which no `match` holds, so `crate` stays free and is sent (ruling H-10, accepted control).
 ```maxon
 typealias Count = int(0 to 1000)
@@ -3598,7 +3598,7 @@ end 'main'
 
 
 <!-- test: error.a-root-whose-plain-field-alias-stored-a-held-value-is-not-an-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `inner` is a plain alias of the field `crate.bag`, whose `Bag` holds no unique value, and what `a.pop()` took out of `a` was stored through it, so `crate`, the root the alias names, is held and is not an `isolated` parameter's argument (ruling H-11). The case pins the order of two refusals: without the holder chain the same program is refused as "'crate' is not isolated".
 ```maxon
@@ -3659,7 +3659,7 @@ error E3200: <fragment>:49:24: 'crate' crosses to an `isolated` position only as
 ```
 
 <!-- test: error.a-root-whose-plain-field-alias-is-matched-is-not-an-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `inner` is a plain alias of the field `crate.bag`, whose `Bag` holds no unique value, and the `match` holds `inner.item` across its arms, so `crate`, the root the alias names, is matched by the arm too and is not an `isolated` parameter's argument from it (ruling H-11). The case pins the order of two refusals: without the holder chain the same program is refused as "'crate' is not isolated".
 ```maxon
@@ -3799,7 +3799,7 @@ end 'main'
 ```
 
 <!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-var -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `var` is held like a `let`: what `a.pop()` takes out of the `var` `a` is held by the `match` over `a.get(0)`, so it is not sent, and `a` is reassigned only after the `match` (ruling 50 point 2).
 ```maxon
@@ -3856,7 +3856,7 @@ error E3200: <fragment>:45:36: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-mutable-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `mutable` parameter is held like a local: what `a.pop()` takes out of the `mutable` parameter `a` is held by the `match` over `a.get(0)`, so it is not sent (ruling 50 point 2).
 ```maxon
@@ -3916,7 +3916,7 @@ error E3200: <fragment>:42:36: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-self-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `match self.u` in a method holds `self`, the root of the path, so what `swap self.u with Slot.empty` takes out of the matched field is not sent (ruling 48 point 1; ruling 50 point 2).
 ```maxon
@@ -4047,7 +4047,7 @@ error E3200: <fragment>:53:42: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-value-crosses-from-a-subject-that-is-an-acquired-state-inside-acquire -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (README, Where it differs from Maxon: maxon's codes for the rules of its regions are not raised) -->
+<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- positions: moved -->
 Inside `acquire`, the name `s` is the acquired state and resolves to the binding it shadows, so what `s.a.pop()` takes out of the state is held by the `match` over `s.a.get(0)` and is not a `spawn` factory's argument (#235; ruling 50 point 2).
 ```maxon
@@ -4096,7 +4096,7 @@ end 'Keeper'
 
 function main() returns ExitCode
 	let s = spawn Vault.create(Slot.held(Token.create(2)))
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)
+	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
 	acquire s 'a1'
 		match try s.a.get(0) otherwise panic("one") 'm'
 			empty then break
@@ -4172,7 +4172,7 @@ error E3200: <fragment>:44:42: 'try a.pop() otherwise panic("one")' crosses to t
 ```
 
 <!-- test: error.a-held-swap-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A crossing door is chosen by the parameter's declaration, so a held `swap` result handed to an unmarked `spawn` factory parameter meets the `spawn` door, which refuses it because it may still name the holder the `match` holds (ruling 50 point 2). The case pins the order of two refusals: without the hold the same `swap` result is refused at the unmarked factory parameter as "'create' hands back mutable data of the isolated region it opens", as `error.an-unheld-swap-result-is-opened-by-an-unmarked-spawn-parameter` shows.
 ```maxon
@@ -4230,7 +4230,7 @@ error E3200: <fragment>:46:37: 'swap h.u with Slot.empty' crosses to the service
 ```
 
 <!-- test: error.an-unheld-swap-result-is-opened-by-an-unmarked-spawn-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A swap result is isolated, so an unmarked `spawn` factory parameter opens it rather than crossing it, and this pin goes red if a swap result ever slips through the unmarked spawn door.
 ```maxon
@@ -4285,7 +4285,7 @@ error E3201: <fragment>:44:19: 'create' hands back mutable data of the isolated 
 ```
 
 <!-- test: error.a-held-swap-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so a service method does not return it to its sender from the arm through an unmarked return (ruling 50 point 2; #282). The case pins the order of two refusals: without the hold the same `return` is refused as "'swap h.u with Slot.empty' is isolated, the result is not `isolated`".
 ```maxon
@@ -4346,7 +4346,7 @@ error E3200: <fragment>:38:21: 'swap h.u with Slot.empty' crosses to the sender 
 ```
 
 <!-- test: error.a-call-subjects-argument-stays-put-in-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A call subject holds the arguments that can reach its result, so `match next(v)` holds `v` and the `held(x)` arm may not reassign it (ruling 50 point 4, the roots a call subject adds stay put).
 ```maxon
@@ -4389,7 +4389,7 @@ error E3203: <fragment>:30:17: 'v' roots what 'm' lends or iterates and cannot b
 ```
 
 <!-- test: error.an-element-read-subjects-container-stays-put-in-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An element read subject `match try xs.get(i) otherwise …` holds `xs` (the container it reads, not the index `i`), so the `held(b)` arm may not reassign it (ruling 50 point 4, the roots a call subject adds stay put).
 ```maxon
@@ -4678,7 +4678,7 @@ end 'main'
 ```
 
 <!-- test: error.a-copy-of-a-matched-root-is-not-sent-after-the-statement -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `w = a` copies the root `a` of the holding `match` in one statement, and the copy is sent in the next, so it is held too (ruling 1: a value's hold is decided when it is minted).
 ```maxon
@@ -4731,7 +4731,7 @@ error E3200: <fragment>:41:40: 'w' crosses to the service it is sent to only as 
 ```
 
 <!-- test: error.a-held-closures-call-result-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and is not sent to a service (ruling 50 points 3 and 1).
 ```maxon
@@ -4789,7 +4789,7 @@ error E3200: <fragment>:47:36: 'f()' crosses to the service it is sent to only a
 ```
 
 <!-- test: error.a-held-closures-call-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and is not a `spawn` factory's argument (ruling 50 points 3 and 1).
 ```maxon
@@ -4842,7 +4842,7 @@ error E3200: <fragment>:41:37: 'f()' crosses to the service the `spawn` starts o
 ```
 
 <!-- test: error.a-held-closures-call-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and a service method does not return it to its sender (ruling 50 points 3 and 1).
 ```maxon

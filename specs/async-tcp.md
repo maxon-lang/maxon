@@ -32,7 +32,7 @@ end 'main'
 ## Tests
 
 <!-- test: async-tcp.connect-error -->
-<!-- skip: language difference: minimaxon has no TEST-NET-1 short-circuit: a connect to 192.0.2.1 dials as Go's does and the OS's timeout applies, where maxon's runtime refuses the address without dialling (README, Where it differs from Maxon) -->
+<!-- skip: language difference: minimaxon has no TEST-NET-1 short-circuit: a connect to 192.0.2.1 dials as Go's does and the OS's timeout applies, where maxon's runtime refuses the address without dialling (docs/DIFFERENCES.md) -->
 ```maxon
 function tryConnect() returns ExitCode throws NetworkError
 	var discardedSocket = try TcpClient.connect("192.0.2.1", port: 1)

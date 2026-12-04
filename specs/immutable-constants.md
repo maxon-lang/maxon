@@ -34,7 +34,7 @@ carries `isolated` or `immutable` (E3217).
 ## Tests
 
 <!-- test: error.a-constant-module-let-stored-into-a-plain-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `Name` is image data, and `value` is a plain `ByteArray` field, where something may write it.
 
 ```maxon
@@ -86,7 +86,7 @@ end 'main'
 ```
 
 <!-- test: error.a-write-through-a-record-built-from-a-constant-module-let-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 The `Tok` holds the constant `Name`, so the caller cannot write its bytes through the record.
 
 ```maxon
@@ -138,7 +138,7 @@ end 'main'
 ```
 
 <!-- test: error.a-write-through-a-record-built-from-a-constant-local-let-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 The `Tok` holds the constant `name`, so the caller cannot write its bytes through the record.
 
 ```maxon
@@ -196,7 +196,7 @@ end 'main'
 ```
 
 <!-- test: error.a-record-built-from-a-constant-static-let-is-refused-by-a-mutable-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The `Tok` holds the constant `Alpha`, so it is read-only and the mutable array refuses it.
 
 ```maxon
@@ -310,7 +310,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-module-let-pushed-into-a-plain-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The element is a plain `ByteArray`, so a reader of the array may write what it holds.
 
 ```maxon
@@ -330,7 +330,7 @@ error E3196: <fragment>:8:13: cannot store an immutable 'ByteArray' into 'an ele
 ```
 
 <!-- test: error.a-write-through-a-constant-module-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Name = b"abc"
 
@@ -345,7 +345,7 @@ error E3207: <fragment>:5:7: 'push' needs a writable receiver; 'Name' is immutab
 ```
 
 <!-- test: error.a-write-through-a-constant-local-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` no longer freezes what it names, but this one names image data.
 
 ```maxon
@@ -361,7 +361,7 @@ error E3207: <fragment>:4:7: 'push' needs a writable receiver; 'name' is immutab
 ```
 
 <!-- test: error.a-write-through-a-let-bound-to-a-constant-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `copy` names what `Name` names, which is image data.
 
 ```maxon
@@ -379,7 +379,7 @@ error E3207: <fragment>:6:7: 'push' needs a writable receiver; 'copy' is immutab
 ```
 
 <!-- test: error.a-write-through-a-constant-field-of-an-immutable-holder-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `value` is `immutable`, so what it holds is not writable through any name that reads it.
 
@@ -459,7 +459,7 @@ end 'main'
 ```
 
 <!-- test: error.a-fresh-name-is-refused-by-an-immutable-field-until-it-is-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 type Tok
@@ -481,7 +481,7 @@ error E3207: <fragment>:11:21: 'create' needs 'value' frozen (line 6: `return Se
 ```
 
 <!-- test: a-slice-of-an-immutable-source-is-frozen-into-an-immutable-field -->
-<!-- skip: language difference: an array's slice is a view, a plain value that owns nothing, so what freezes a slice freezes its copy (toArray), which fix does not write inside a freeze (README, Where it differs from Maxon: An array's slice is a view) -->
+<!-- skip: language difference: an array's slice is a view, a plain value that owns nothing, so what freezes a slice freezes its copy (toArray), which fix does not write inside a freeze (docs/DIFFERENCES.md: An array's slice is a view) -->
 `src` is `immutable`, so a slice of it is a clean call and `freeze` takes it.
 
 ```maxon
@@ -514,7 +514,7 @@ end 'main'
 ```
 
 <!-- test: error.a-slice-of-a-mutable-source-cannot-be-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `src` is ordinary mutable data, so its slice is part of its region.
 
@@ -570,7 +570,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-module-let-passed-to-a-parameter-the-callee-writes-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Name = b"abc"
 
@@ -588,7 +588,7 @@ error E3207: <fragment>:9:7: 'grow' writes 'name' (line 5: `name.push(100)`); 'N
 ```
 
 <!-- test: error.an-unmarked-result-returning-a-constant-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The result is read by a caller that may write it, so it is declared `immutable`.
 
 ```maxon
@@ -692,7 +692,7 @@ end 'main'
 ```
 
 <!-- test: error.a-record-built-from-an-inline-byte-literal-is-refused-by-a-mutable-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The `Tok` holds the literal, so it is read-only and the mutable array refuses it.
 
 ```maxon
@@ -718,7 +718,7 @@ error E3196: <fragment>:14:12: cannot store a read-only 'Tok' into 'an element o
 ```
 
 <!-- test: error.an-inline-byte-literal-is-refused-by-a-parameter-the-callee-writes -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 function grow(name ByteArray)
 	name.push(100)
@@ -734,7 +734,7 @@ error E3207: <fragment>:7:7: 'grow' writes 'name' (line 3: `name.push(100)`); a 
 ```
 
 <!-- test: error.a-var-bound-to-a-byte-literal-and-written-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `var` allows rebinding, not writing a literal: `.clone()` is the mutable copy.
 
 ```maxon
@@ -766,7 +766,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-result-returning-a-byte-literal-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 function nameOf() returns ByteArray
 	return b"abc"
@@ -885,7 +885,7 @@ end 'main'
 ```
 
 <!-- test: error.a-fresh-key-is-refused-by-a-map-until-it-is-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 typealias CountMap = Map with (ByteArray, Count)
 
@@ -901,7 +901,7 @@ error E3207: <fragment>:6:16: 'upsert' takes `immutable` 'key'; a fresh value is
 ```
 
 <!-- test: error.a-fresh-element-is-refused-by-a-set-until-it-is-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 typealias NameSet = Set with ByteArray
 
@@ -917,7 +917,7 @@ error E3207: <fragment>:6:15: 'insert' takes `immutable` 'element'; a fresh valu
 ```
 
 <!-- test: error.a-map-literal-key-built-by-a-call-is-refused-until-it-is-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `pick` hands back the array it was given, so the key of the literal is mutable, as it is for `upsert`.
 
 ```maxon
@@ -952,7 +952,7 @@ end 'main'
 ```
 
 <!-- test: error.a-union-holding-a-record-is-refused-by-an-immutable-parameter-until-it-is-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A union with a payload carries a capability whether it is the parameter or the argument, so a mutable `Slot` is refused by `keep`.
 
@@ -1050,7 +1050,7 @@ end 'main'
 ```
 
 <!-- test: error.a-map-key-read-is-refused-by-a-plain-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The key a `for` reads is `immutable`, so a plain `ByteArray` field cannot hold it.
 
@@ -1129,7 +1129,7 @@ end 'main'
 ```
 
 <!-- test: error.a-var-bound-to-frozen-data-and-written-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `var` can be rebound, but what it holds is frozen: its capability is fixed where it is bound.
 
@@ -1146,7 +1146,7 @@ error E3207: <fragment>:4:9: 'push' needs a writable receiver; 'frozen' is immut
 ```
 
 <!-- test: error.a-write-through-an-immutable-field-of-a-var-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `data` is an `immutable` field, so no name that reads it may write it, whatever binds the holder.
 
@@ -1171,7 +1171,7 @@ error E3207: <fragment>:12:9: 'push' needs a writable receiver; 'data' is immuta
 ```
 
 <!-- test: error.a-write-through-an-immutable-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 function grow(name frozen with ByteArray)
@@ -1221,7 +1221,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-name-stored-into-a-plain-union-payload-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Alpha = b"alpha"
 
@@ -1241,7 +1241,7 @@ error E3196: <fragment>:10:26: cannot store an immutable 'ByteArray' into 'Label
 ```
 
 <!-- test: error.a-write-through-an-immutable-union-payload-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 union Label
@@ -1595,7 +1595,7 @@ end 'main'
 ```
 
 <!-- test: error.a-mutable-field-read-passed-to-an-immutable-parameter-still-freezes-its-holder -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `plain` is a mutable field, so `sigs.plain` is frozen only if `sigs` is, and `a3` also writes `sigs`: the parameter
 cannot be both.
@@ -1796,7 +1796,7 @@ end 'main'
 ```
 
 <!-- test: error.a-mutable-field-read-off-a-parameter-arrays-element-is-refused-by-a-set -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `name` is a plain `ByteArray` field, so the element's name is data another name may write.
 
@@ -1954,7 +1954,7 @@ end 'main'
 ```
 
 <!-- test: error.a-parameter-inferred-frozen-refuses-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The refusal is at the caller that passes mutable data, not inside `wrap`.
 
@@ -2148,7 +2148,7 @@ end 'main'
 ```
 
 <!-- test: error.an-all-let-record-holding-an-array-still-needs-a-capability-word -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An array is writable state, so a record that holds one is not a value even when every field is a `let`.
 
@@ -2366,7 +2366,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-destructured-from-a-method-result-is-stored-and-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A name bound by `var (a, b) = self.method()` is the method's data, so the receiver decides whether it can be stored or written.
 
 ```maxon
@@ -2478,7 +2478,7 @@ end 'main'
 ```
 
 <!-- test: a-constant-name-handed-through-a-plain-parameter-into-a-map-is-not-copied -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 `record` takes its name and identity as plain parameters and files them under a `Map` key and an `immutable` value.
 Every caller passes constants, so the parameters are read-only, and the key and the value are the image records
 themselves: the map is cloned into a shared cell, whose freeze finds no record with an owner outside it.
@@ -2518,7 +2518,7 @@ type Box
 	end 'create'
 end 'Box'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias BoxCell = SharedValue with Box
 
 function main() returns ExitCode

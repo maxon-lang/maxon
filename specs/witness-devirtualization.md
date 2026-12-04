@@ -338,7 +338,7 @@ end 'main'
 ```
 
 <!-- test: witness-devirtualization.a-promise-element-is-dropped-and-reclaimed-by-its-destroy-word-alone -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A promise is never co-owned, so `Slot with Promise` has a destroy word and no retain word. In `promiseRound`
 the retain of the element `create` stores is the identity, the release of the feed is nothing, and the drop of
 the displaced promise and the reclaim of the one `choose` did not store are each a direct call of the destroy

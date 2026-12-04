@@ -546,7 +546,7 @@ error E3126: <fragment>:21:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'T
 ```
 
 <!-- test: error.a-conformer-binds-the-holding-interface-itself -->
-<!-- skip: language difference: an interface value is one word, the box of the value and its table, so a requirement may give one and maxon's E3120 for a conformer that binds an associated type to the interface it is held at is not raised: the conformance binds what the interface value binds, and the program runs (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: an interface value is one word, the box of the value and its table, so a requirement may give one and maxon's E3120 for a conformer that binds an associated type to the interface it is held at is not raised: the conformance binds what the interface value binds, and the program runs (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⚠ **A HOLDING SUPPLIES THE SECOND WORD FOR A CONCRETE BINDING, AND HAS NOTHING LEFT TO SUPPLY WHEN THE
 BINDING IS ALREADY AN INTERFACE.** `WeirdBag` binds `Iter` to `Cursor` itself, so the impl is asked to hand
 back both words out of a witness call that returns one — E3120's fat-pointer clause, which the holding
@@ -827,7 +827,7 @@ end 'main'
 ```
 
 <!-- test: held.a-generic-instance-conforming-through-extends -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ⭐⭐ **`stdlib/Array.maxon`'s OWN SHAPE, TO THE LETTER.** `type ArrayIterator uses Element implements
 BidirectionalIterator with Element` with `interface BidirectionalIterator extends Iterator`, bound into
 `Array`'s `implements … Iterable with (Element, ArrayIter)` and held at `Iterator` by
@@ -1146,7 +1146,7 @@ end 'main'
 ```
 
 <!-- test: error.held-binding-whose-conformer-holds-a-function-value-is-frozen -->
-<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
@@ -1251,7 +1251,7 @@ note: <fragment>:47:34: `StepCursor` is converted to `Cursor` here
 ```
 
 <!-- test: error.held-bindings-naming-ever-deeper-instances-are-refused -->
-<!-- skip: language difference: no share walk over held conformers: a value put in an interface value is judged for crossing where it is boxed (README, Where it differs from Maxon: Interface values), so maxon's refusal of a chain of ever-deeper conformers that its walk would have to judge is not raised, and the program compiles -->
+<!-- skip: language difference: no share walk over held conformers: a value put in an interface value is judged for crossing where it is boxed (docs/DIFFERENCES.md: Interface values), so maxon's refusal of a chain of ever-deeper conformers that its walk would have to judge is not raised, and the program compiles -->
 <!-- positions: moved -->
 `Nest` holds a value of its parameter and binds the associated type of `A` and of `B`, each held at the other, to an instance that nests `Nest`'s own parameter one level deeper, so the conformers a share walk must judge never end.
 

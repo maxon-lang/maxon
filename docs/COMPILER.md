@@ -1,0 +1,4186 @@
+# The compiler: building, pipeline, IR and runtime
+
+How the Maxon compiler (`maxon-bin/`) is built, gated and put together: the gate and its tests, the packages, the pipeline, the
+build cache, the IR, the machine IR and the runtime. The command surface is `CLI_REFERENCE.md`, the language the compiler
+implements is `SUBSET.md`, and what changed from the language the old compiler had is `DIFFERENCES.md`.
+
+The Maxon compiler. It is written in Maxon (`maxon-bin/`), compiles itself, targets x64 Windows, x64 Linux, arm64 Linux and
+arm64 macOS (`--target`), and writes a PE, ELF or Mach-O executable directly, with no external assembler, linker or C runtime.
+
+It replaced the old compiler outright; it was built as minimaxon in `maxon-lang/maxon-rewrite-bootstrap`, the archived
+repository that holds its history (the commit ids of `docs/self-compile-times.md` name that repository), and it grows into
+every surface the old one had. It is compatible with the old compiler except for the language changes made on purpose
+(`DIFFERENCES.md`). The runtime is Maxon source too (`runtime/`): it is loaded as a module
+of every program, checked, lowered and linked with it. The generators (`gen/`) and the gate (`gate/`) are Maxon programs too;
+the only Go is the Go side of the benchmarks' comparisons (`bench/` and `tests/bench/go/`, each a Go module of its own), which
+nothing but a benchmark run builds.
+
+## Use
+
+The seed is the compiler built from `maxon-bin/` and published as the `seed-*` pre-release that `scripts/seed-tag` pins, for
+x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not use); `gate.ps1` and `gate.sh` fetch the host's
+into `.bootstrap/` (`scripts/fetch-seed.sh`, with an authenticated `gh`) when it is not there, and `seed.ps1` freezes and
+publishes a new one (`maxon-bin/AGENTS.md`, "Building and testing"). No binary is committed. The day-to-day compiler is built from the host's
+seed:
+
+```powershell
+.\build.ps1
+```
+
+which has the seed build `bin\c1.exe` and C1 build `maxon-bin\.maxon\maxon.exe` (it then removes `bin\c1.exe`): `maxon-bin/` compiled by itself, with today's code
+generator even where the seed's is older. It is the one compiler every command of the gate uses: the gate builds it from the
+seed, and `.\gate.ps1 compiler` builds it from the seed unless it is already built from `maxon-bin/`, `runtime/`, `stdlib/`
+and the seed as they are (`maxon-bin\.maxon\maxon.stamp` records what it was built from), which the regenerations (`specs.ps1`,
+`stdlib.ps1`) do first, so that nothing is regenerated with a compiler of other code; `build.ps1` does nothing when it is
+already that build through C1. It finds `runtime/` by walking up from its own executable, so it stays in the tree.
+
+```powershell
+.\maxon-bin\.maxon\maxon.exe execute tests/run/arithmetic.maxon
+```
+
+```powershell
+.\check.ps1
+```
+
+runs every check (see "Tests"). `.\gate.ps1 generate` runs every generator, those of `gen/` (see "Generated code"). Every
+command of the repository is a command of the gate written in Maxon, `gate/` (`gate/README.md`), which holds the gate's steps, the
+seeds' renewal, the regeneration of `specs/` and of `stdlib/`, the build and the landing: `.\gate.ps1 <command>` on Windows and
+`./gate.sh <command>` on Linux and macOS start it (`.\gate.ps1 check|suites|seed|specs|stdlib|build|land|...`), and the other
+scripts only call them, so that every host runs the same steps. A script builds `gate/` with the host's seed into `bin\gate.exe`
+(`bin/gate`) when the fingerprint of what that build reads (the files of `gate/`, `runtime/` and `stdlib/`, and the seed) changed,
+which it keeps in `bin\gate.fingerprint`, and then runs it in the repository's root with the arguments; a path given to `--tree=`,
+`--table=`, `--message-file=`, `--maxon-specs=` or `--maxon-stdlib=` is taken from the directory it was started in
+(`MINIMAXON_LAUNCH_DIR`). When nothing changed, the start costs well under a tenth of a second. The seed's own `build gate` is no
+such no-op: with its build cache it still takes a quarter of a second and writes the executable again, which Windows refuses
+while another command of the checkout runs it.
+
+The commands that keep every core busy, `test`, `selftest`, `fuzz`, `build` and `check`, put the compiler's own process at
+background priority first (`Process.enterBackgroundPriority()`), so a foreground job preempts them and the compilers and
+executables they start inherit it; a lowered process still gets every idle core, so the runtime goes on using all of them.
+`execute` keeps the priority it was started with, and so does the program it starts. The gate does the same for its own process
+(below-normal class on Windows, nice 10 on Linux and macOS), so everything it starts runs at background priority.
+
+The runners, `test`, `selftest` and `fuzz`, also put the processes they start under their own end (`__Builtins.endChildrenWithProcess()`,
+"The OS"): on Windows the runner joins a job that kills what is in it when the runner dies however it dies, so a test program
+created suspended and not yet resumed, or one that is running, is not left behind by a gate stopped by hand, a stopped task or
+Ctrl-C. A detached child still leaves it. Linux and macOS have no such job, and a test program there runs to its own end or the
+run's deadline, which only a live runner enforces.
+
+The runners, `corpus`, `spec-test`, `test`, `selftest` and `fuzz`, and `benchrun/`, build and interpret every program as
+`--hash-env` does, so that `MAXON_HASH_SEED` and `MAXON_HASH_TIER` in their environment pin the programs' hash (see "Where it
+differs from Maxon"). A program of the corpus that fails is listed with the two variables when either is set, and the
+command that runs it again under them: `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: MAXON_HASH_SEED=… MAXON_HASH_TIER=…
+maxon --hash-env execute <file>)`.
+
+### Building on Linux
+
+On x64 Linux the compiler is built and gated from `.bootstrap/maxon` (the fetched seed), with a POSIX shell and nothing
+from Windows:
+
+```sh
+./check.sh
+```
+
+is the gate (`./gate.sh check`), ending `all checks passed`, and `./gate.sh build` builds `./maxon-bin/.maxon/maxon`.
+`./gate.sh specs <maxon's specs directory>` regenerates `specs/` and writes the same files as on Windows: the
+conversion's fixes are made on every target's branches of a test (see "Tests"). `./gate.sh stdlib <maxon's stdlib
+directory>` regenerates `stdlib/` the same way. The gate runs every step there that a
+Linux host can: the corpus natively for `x64-linux`, and for `arm64-linux` only what is compiled (no emulator is ever used,
+so arm64-linux's executables run on CI's native arm64 job alone); and it says of each step it skips that it skips it and why: the `x64-windows` corpus, the debugger's batch
+session and the fault line of an x64 Windows program (Windows only), and the fault line of an arm64-linux program. The compiler reads the directory of temporary files
+from `TMPDIR`, and uses `/tmp` when that is unset or empty, as maxon does (the gate's step "TMPDIR unset" holds it to that);
+the build cache is in maxon's cache root, as on every host (see "Build cache"). A Linux host never renews
+the seeds: the renewal runs on x64 Windows, which cross-builds the Linux seed, and every Linux gate holds that seed to
+reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel is Linux 5.3 or later (WSL 2's is), which the corpus's runs of child processes need.
+
+A test that starts a program of
+its system names the host's with `#if os(...)`, as maxon's spec tests do: its shell is `cmd.exe /c` on Windows and `sh -c`
+elsewhere, so the same test runs on each host and none starts a Windows program on Linux.
+
+On a Windows machine the Linux gate is checked in WSL as a native Linux host would run it: in a clone on WSL's own file
+system (under `~`, not `/mnt/c`), with
+WSL's interop with Windows off for the run, so that no Windows program can be started from Linux, and no Windows directory
+on `PATH`:
+
+```sh
+echo 0 | sudo tee /proc/sys/fs/binfmt_misc/WSLInterop
+PATH=$(printf %s "$PATH" | tr : '\n' | grep -v '^/mnt/' | paste -sd:) ./check.sh
+echo 1 | sudo tee /proc/sys/fs/binfmt_misc/WSLInterop
+```
+
+With interop on, a Linux program that starts `cmd.exe` works under WSL and fails on any other Linux, which the gate would
+then miss.
+
+### Building on macOS
+
+On an arm64 Mac the compiler is built and gated from `.bootstrap/maxon` (the fetched seed) in the same way, with nothing
+else: `./check.sh` is the gate, ending `all checks passed`, and `./gate.sh build` builds `./maxon-bin/.maxon/maxon`. The native
+lanes run the `arm64-macos` corpus (with `--verify-ir`, as every corpus is compiled) and its reruns, which no other host's gate
+runs: the Mac's gate and CI's macOS jobs hold that target's executables. The gate says of each step it skips that it skips it and why: the
+`x64-windows`, `x64-linux` and `arm64-linux` selftest, corpus and reruns, which macOS has no way to run, the debugger's batch session,
+and the fault lines of those three targets' programs. `selftest` runs the tests that build and run a program on the host
+with the arm64 test runtime (`arm64RuntimeUnit`); the machine IR's tests of hand-written x64 functions are linked into an
+x64 Linux executable and not run. The compiler reads the directory of temporary files from `TMPDIR`, or `/tmp` when that is
+unset or empty, and keeps its build cache in maxon's cache root as macOS has it (see "Build cache"); a Mac never renews the seeds, and its gate holds the macOS one to reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing").
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main`, `proven-access` and `cloud/**`, on every pull request and on demand, in nine
+jobs. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
+waiting, so a run covers every commit since the last one and its summary names them (as does the issue a red run opens); on any other
+branch a newer push replaces the older run. The x64 Linux gate is three of them that run at once, each a part of the gate (`--part=` of `gate check`, `partFlag` in `gate/suites`; the parts together are the whole
+gate, each lane in exactly one, and a test holds that `ci.yml` runs every part): `linux-x64` (`ubuntu-latest`) runs `./check.sh --part=main`, the generators and every
+lane but the two others, `linux-x64-fuzz` runs `./check.sh --part=fuzz`, the four `fuzz` steps (the `fuzz` lane), and `linux-x64-cross` runs `./check.sh --part=cross`, the compiles of the corpus and of
+the compiler's own tests for `x64-windows`, `arm64-linux` and `arm64-macos` (`compiles for ...` and `self tests compile for ...`, the `cross` lane), which are about
+a third of the whole gate's time on this runner. A part other than `main` leaves out the steps before the suites (the generators and the library's regeneration), names each step it leaves
+out, and builds the compiler from the seed. One job of the whole gate took 26 to 30 minutes and timed out at 30; the parts are expected to take about 11, 6 and 13, and `linux-x64` keeps the timeout of 40 that was set with the split until the runs show them. `arm64-compiler`
+(`ubuntu-latest`) builds the compiler from the seed (`./gate.sh compiler`), has it build itself for `arm64-linux`, and keeps that executable as an artifact; it
+does not wait for the gate, since the workflow fails if the gate does. `linux-arm64` (`ubuntu-24.04-arm`,
+GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively with
+`./gate.sh suites bin/maxon-arm64-linux`, which builds `gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
+and `suites` runs the lanes in `armLinuxLanes` (`checks`, `fuzz`, `debug-info`, `specs`, `native` and `native-behaviours`: the compiler's own suites and fuzz, the debug info, every spec test
+(`spec-test specs --require-passed`, held to the unscoped rows of `specs/passed.txt`, as a host that does not record is; see "Tests"), and the corpus and the
+behaviours reruns for `arm64-linux` with `--verify-ir`), each step the same as on every other host, and the `debug-info` lane, the one that runs the fault line of an `arm64-linux` program.
+The cross-built compiler is a native `arm64-linux` program there, so every lane that runs what it builds is that job's; it leaves out only what is compiled and not run (`builds` and `cross`), the
+cross-building host's work. No host uses an emulator. The
+compiler finds `runtime/` and `stdlib/` by walking up from its executable, which sits in `bin/` of that job's checkout. `macos-arm64`
+(`macos-latest`) runs `./check.sh --part=main,fuzz` and `macos-arm64-cross` `./check.sh --part=cross`, the arm64 macOS gate in two jobs at once (it took 28 to 29 minutes in one, against its timeout of 30; the
+cross part is its compiles for `x64-windows` (with every spec test), `x64-linux` and `arm64-linux`, about 12 minutes, and `--part` takes parts joined by commas, so the fuzz steps stay with `main` and no job is added for them). `windows-x64` (`windows-latest`, two cores and a runner whose WSL has no distribution) runs `.\check.ps1 --host-only --part=main,fuzz`, and `windows-x64-cross` runs
+`.\check.ps1 --host-only --part=cross` (the compiles for `x64-linux`, `arm64-linux` and `arm64-macos`, about 14 minutes), each with the same settings of git, checkout and Go: the
+Windows gate on the lanes of x64 Windows alone, in two jobs at once (one job took 33 to 35 minutes). `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
+targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
+names every step it leaves out, as `corpus on x64-linux: skipped on this host, --host-only: ...`, where a Windows machine without WSL
+fails those steps. The compiles for the other targets (`compiles for x64-linux` and the like) still run, in the cross part, and the job of the part `main` ends,
+as the part `main` does on every host with a seed, with the proof that the host's seed reproduces itself: the seed builds C1,
+C1 builds C2 and C2 a C3 that is the same bytes. That step, about 16 seconds on this runner, is what proves a renewed seed on
+its platform: `linux-x64` holds the Linux seed to it, `macos-arm64` the macOS seed and `windows-x64` the Windows seed, and
+arm64 Linux has no seed to hold. The runner's Defender has real-time
+protection off, so nothing scans the executables the gate builds; its git converts line endings and the job turns that off first. The jobs are
+expected to take about 21 and 14 minutes on the runner's 2 cores, the spec tests a fifth of the first (timeouts 40 and 30). A job fails on the step that fails, with the gate's own output.
+
+`.github/workflows/nightly-fuzz.yml` runs `fuzz --native` every night, and on demand over a range given as `start` and `count`, on
+arm64 macOS and arm64 Linux. By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
+run the same seeds. Its `prepare` job (`macos-latest`) decides the range, which it prints in its log and summary, and builds the
+arm64 Linux compiler as `arm64-compiler` does in `ci.yml`. Then `macos-arm64` builds its compiler from the seed and `linux-arm64` takes
+that one, and each builds `fuzzshards/` with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --native`. The program splits the range into one
+`fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
+does, and names the lowest failing seed and the command that reproduces it in the job's summary. The job keeps the failing
+programs as an artifact. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
+`maxon build fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
+
+
+### The spec tests
+
+`specs/` holds maxon's spec tests converted by `convert --specs`, from the maxon specs whose content `specs/SOURCE` pins
+(a git tree hash; another source is refused unless `--advance-source` moves the pin, `specs/README.md`), in maxon's own format: `<!-- test: name -->` and the
+fenced blocks ```` ```maxon ````, ```` ```exitcode ````, ```` ```stdout ````, ```` ```stderr ```` and ```` ```maxoncstderr ````. The tool
+rewrites only each test's `maxon` block (every `// --- file:` section of it) through the source conversion, and copies
+the rest, with line endings made LF. One file is rewritten first: `tls-interop.md`'s three listener tests have the listener send its line first and give
+`s_client` no input (`convert/interop.maxon`), where maxon's have `s_client` send a line from its standard input, which
+on Windows it reads only after its socket has been idle for a second; maxon's file stays as it is, and the rewrite warns
+and leaves the file whole if a replacement no longer matches. A `for p in ps 'label'` whose body awaits `p` is written `for p in ps.drain() 'label'`
+(`convert/promisedrains.maxon`), since maxon's await of the loop variable takes the promise out of its slot at run time and
+minimaxon has no run-time take: only where `ps` is a local bound once in the function by `let` (which becomes `var`) or `var`,
+before the loop and outside every loop around it, is no parameter, and is named neither in the body nor after the loop's end;
+any other loop stays as it is and its test skips by that difference. A test whose conversion warned, or whose source minimaxon cannot parse, carries one
+`<!-- skip: kind -->` line per kind of warning after its test marker; the runner skips and counts it, and every other test
+runs. `--check` over the specs, and the summary at the end of a conversion, give the tests converted cleanly and skipped and
+the kinds by tests blocked, most blocking first. Then `fix specs` applies the fixes that minimaxon's language differences
+name (a `try`, a cast, `.clone()`, `consumes`, `match consumes`, `mutates`, `mutates self`, `var`, `borrowed` on a result that a requirement lends, the bound `where T implements Copyable` or `Droppable` that a generic body needs, written in the function's header, the module written before a bare name that means one declaration of another module, as `qualify` writes it, for every such name of a test of several directories before its first check, whatever error the test expects) to every test that runs a program; a test
+that expects maxon's run-time trap where the fix adds a `try` gets a `<!-- skip: language difference: ... -->` line
+instead, and so does a test that expects a compile error which minimaxon reports first under another code for a known reason
+(the pairs of `maxon-bin/driver/skips.tsv`, generated into `codeSkipTable`: ownership refused by another rule, the syntax error, operand
+types, a method that waits where it meets a requirement), a test that expects a code whose rule minimaxon changed, whatever it reports (the table's `expect` rows: `E3220`, since a
+constant may call a literal factory), and a test that runs a program which minimaxon refuses, after the fixes, by a rule it
+changed (its `run` rows: `E3925`, a closure that borrows does not escape), and a test that the table names by its file and
+name (its `test` rows), whose program minimaxon runs to another answer by a language change (a float division by 0 is
+IEEE's). A test that expects a compile error and is first refused under another code by a fixable language difference
+(arithmetic that needs a `try`, an integer cast, a clone, a copy of a slice's view, `.toArray()`, `mutates`, `var`, a bare name of another module) gets the fixes of the errors that are not the
+expected one, round by round, until the first error is the expected one, and a `<!-- positions: moved -->` line, since the
+fixes move text; if that is never reached, it is skipped when the code left after the fixes and the expected one are a
+pair of the table, or when the first code left after the fixes is one of the table's `first` rows (`E3008`: a name
+that Go's module rules keep from another module is refused before what maxon reports), and otherwise left as it was; a program that checks clean after the fixes is never skipped: it gets the fixes and a `<!-- positions: moved -->` line, and the test fails for the diagnostic that minimaxon lacks. A test whose first diagnostic left after the fixes has a cause that the table's `cause` rows name, and is not the
+code it expects, is skipped with that row's reason: a program that changes the collection its `for` walks (a loop holds
+the collection it walks), or a handler that binds a payload of `SendError` or `SubprocessError`. `fix` over spec files fixes
+each test on the lanes of a parallel loop, on every core, as the runner runs them (`maxon-bin/driver/fixrun.maxon`); each check adds the test to a
+copy of the library checked once for its target, and the results are taken in in the order of the tests, so the files written
+and the lines printed are those of one test after another. `specs.ps1` runs both and then the new tests (see "Tests"); `specs/README.md` has the command, and the directory is
+never edited by hand, except that the runner writes `specs/passed.txt` (see "Tests").
+
+### Tests
+
+`.\check.ps1` on Windows and `./check.sh` on Linux and macOS are the gate, all `.\gate.ps1 check`, whose step list
+is the one every host runs; a step a host cannot run is skipped with a line that says so and why (see "Building on Linux"
+and "Building on macOS"). In
+order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
+(`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`gen/` built by the seed) and fails if a generated file
+(`*_gen.*`) changed; and then runs the
+suites on it (`.\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` for each target, `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests`, `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the corpus (`corpus --verify-ir`, with no standard
+input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
+counts; `behaviourWorkers` in `gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
+executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
+steps with what it lacks, and never skips them), and, on an arm64 Linux host alone, the corpus of `arm64-linux` (`corpus --verify-ir`, every program compiled with arm64's selection and allocation
+held to their invariants, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four targets (`corpus testsench --target=<target> --verify-ir --compile-only`), the compiler's own source
+built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus compiled, and none run, for each target whose executables the host does not run (`arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library, and every instance of a generic that the library makes, carried through code generation for each of the four targets, whether or not a program calls it, as maxon's `check-stdlib` does (`check stdlib --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, so a library function that none reaches would otherwise never meet the back end), the compiler's own tests built for each of those targets with `--verify-ir`, and none run (`selftest --compile-only --target=<target> --verify-ir`, about two seconds a target on the Mac: the host's `selftest` compiles them for the host alone, and x64's allocator once panicked on a file of tests that arm64 compiled), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
+an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
+source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` symbolized to its line on x64 Windows, x64 Linux and, on CI's native arm64 job, arm64 Linux; see "Debug info"), every spec test (`spec-test specs --interpret --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
+counts the new passes, and runs each test that passes under the interpreter too, for a proven access out of range alone), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure). It stops at the
+first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
+C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
+every gate rather than only after a renewal, and is how CI proves each platform's seed (`maxon-bin/AGENTS.md`, "Building and testing").
+`--host-only` (`check.ps1 --host-only`, CI's Windows job) is the gate of a host that cannot run the other targets' executables: it runs the lanes of the host's
+own target (`ownLanes` in `gate/suites`), names each step of the other lanes that it leaves out, compiles for the other targets as the hosts that do not run
+them do, and ends, as every gate does, with the proof that the seed reproduces itself.
+
+`--focused` (`.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]`, or `check.ps1 --focused`,
+`check.sh --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main, and a landing runs on its rebased
+tip the steps that what it changed calls for. It is no list of steps of its own: `ruleOf` in `gate/check/focused.maxon` gives each step of the gate's
+lists a rule by its name, and a test holds every rule to a step that exists. Always: the compiler from the seed, `fmt --check maxon-bin runtime tests stdlib`,
+`rewrite --single-line-if --check maxon-bin runtime stdlib`, `check maxon-bin --tests --verify-reads`, `check runtime` and `check stdlib` for the host's target, `selftest`, the host corpus, the spec step
+(`spec-test specs --require-passed`), the unshared spec step (`specs unshared`, below) and the proof that the compiler reproduces itself (C2 and C3 are the same bytes). By the paths changed since `--since` (the
+merge base with `origin/main` unless given) and in the working tree: `gate/land/` or what a landing merges and regenerates by (`gate/main.maxon`, `gate/programs/`, `gate/rows/`, `gate/passedrows/`, `gate/selftime/table.maxon`) adds `real git tests` (`gate/land/landing.manual.maxtest`, the tests that run git); `gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`,
+`maxon-bin/driver/skips.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/textops.maxon`) or a `*_gen.*` file adds the generators,
+which fail on a stale generated file; `runtime/`, `maxon-bin/backend/`, `maxon-bin/ir/`, `maxon-bin/interp/` or a test program that uses the scheduler adds the behaviours under
+1, 2 and 4 workers; `convert/`, `maxon-bin/driver/skips*`, `stdlib/`, `specs/`, or what `fix` writes them by (`maxon-bin/driver/fix*.maxon`,
+`qualify.maxon`, `maxon-bin/check/`, and `maxon-bin/diag/codes.tsv` and `messages.tsv`, since a fix is chosen by its code) adds the regeneration of `specs/` (`gate specs`, from maxon's specs
+directory, which `--maxon-specs` or `MAXON_SPECS` names), except that `convert/builtins_gen.maxon`, which gen/builtin rewrites for any row of
+the table of built-ins (a runtime-only `__Raw` one too), counts for neither it nor `--interpret`: the converter consults its test of a name (`isBuiltinName`) only
+for a source file of maxon's library, never for a spec test (`TestSpecConversionNeverReadsTheBuiltinTables` holds it to that), and the plan
+says so on the step's line; after a regeneration the spec step replays the regeneration's saved results with `--require-passed`
+instead of running every test again (a listed test that stopped passing is `LOST` there, which the regeneration's record mode does not fail); `specs/`,
+`stdlib/`, `convert/` (but not `builtins_gen.maxon`), `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec step; `stdlib/`, `convert/` (whose tables only the library's conversion reads) or the front end whose diagnostics the conversion's fix applies (`maxon-bin/check/`, `resolve/`, `ast/`, `syntax/`, `diag/`, `project/`, `driver/`) adds the check that the library regenerates from maxon's
+(`--maxon-stdlib` or `MAXON_STDLIB`); `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or `maxon-bin/backend/` adds `stdlib compiles for <target>`
+for each of the four targets (above); `maxon-bin/opt/`, `maxon-bin/ir/`, `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info step, whose
+locals an optimization that moves a value changes; `maxon-bin/check/`, `ast/`, `syntax/`, `resolve/` or `ir/` (a lowering can refuse a program for one target alone) adds `benchmarks compile` (every program of `tests/bench/`
+compiled for each of the four targets with `--verify-ir`, about 3 s; a change of `tests/bench/` adds it too) and `programs the host skips compile`
+(about 6 s: the programs of `tests/` that list the host's target in `// unsupported-targets:`, the ones no step of the focused gate runs, staged in
+a directory of their own and compiled for each other target with `--compile-only`, as the corpus's compiles for the targets the host does not run are, the runner leaving
+out of a target's compile the programs that list it; a change of such a program adds it too), since a front end change that stops a program compiling
+for Linux or macOS would otherwise show on CI only. The run prints the steps it chose and the paths that called for each, names the steps it leaves out in one line (the
+other targets' lanes and compiles, fuzz and the cache: CI runs them), prints each step's time, ends with
+`gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI run (the newest that succeeded or failed; a cancelled one is passed over) as a NOTE when it is red (a red main with a known owner
+does not stop a landing), and exits 1 at the first step that fails.
+
+`land` (`.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]`)
+lands the checked-out branch on `main` for agents on several machines (and the cloud agent) that all push there, so that a tip is never pushed on a main it
+was not checked against. In order: **(a)** the focused gate on the branch as it is, without the lock, through the code of `check --focused` (the two maxon flags
+go to it; `--gated` skips it when the caller has just run it on this tip, which is how a branch cut before the last change to `gate/` is landed after its own focused gate, since its own older `gate/` runs this first gate and may stop on a regenerated file); then at most `--rounds` rounds (default 3: two that check without the lock, and the last), each of which does **(b)** a fetch and a
+rebase onto `origin/main`, and when main moved since the tip was last checked the part of the gate that what main gained calls for, **without the lock**; **(c)** takes
+the landing lock; **(d)** fetches, and when main is where (b) rebased onto, `git push origin HEAD:main`, never forced, so only a fast-forward. When main moved again
+meanwhile, the new commits alone are classified (the merge base is where (b) rebased onto, and so is a later round's: **after a round's recheck passed, a round classifies only what main gained since the main that recheck ran on**, against the landing's own files for the files in common and for what is compiled together, so a landing that changes `stdlib/`, `convert/`, `gate/` or `envrun/` is the full gate once, against the main it was rebased onto first, and not again for commits that only came after that gate passed): a change that calls for no more than tier i is rebased over, checked
+under the lock and pushed, and a bigger one lets the lock go and starts the next round at (b), as does a push that main refuses. **The last round takes the lock
+first and holds it through its rebase, its checks and the push** (a refused push is tried once more there, and a second refusal ends the landing), so a landing
+always finishes; `--rounds=1` is that round alone, the landing as it was before rounds. So the lock is held for a fetch, a short check and the push in the common
+case, and for a whole recheck only when main moved twice by more than tier i. Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t> without the
+lock and <t> under it; lock held <t>; <how it ended>`, and just before `Landed:` a line, `Landing time: <work> working, <machine wait> waiting for this machine's lock, <origin wait> waiting for the landing lock, from start to push <wall>`.
+**Every time a landing prints but the lock's hold time is working time**: one clock (`gate/land/clock.maxon`) counts the time between two readings less the waits that fell
+between them, a wait being the time spent waiting for another process's hold of the machine's lock (`gate/sys/machinelock.maxon`) and the time from finding the landing lock held by another to taking it,
+and the Landing time line, the rechecks of the round lines, the step times (`timed`), `gate time: total` and the `gate <total>` of the `Landed:` line all read it, so a landing that sat behind another gate
+on this machine, or behind another landing's lock, reads the work it did and says apart how long it waited. The line's wall time runs from the start of the command (the branch's gate included) to the push,
+and `lock held` stays wall time, which is what the landings waiting for it wait. The machine's lock keeps a step's own time honest: every `gate`, `selftime` and `selfab` run and every heavy script takes it
+for the whole of a step, so no other gate runs beside one (a landing lets it go between its steps, where another gate may run). What it cannot keep out is a process that does not take it, a hand-run build or another
+tool, which slows a step (the gate runs at low priority and yields to it) and shows in no line. A failing step in any round releases the lock, pushes nothing and ends the command with the step named
+(exit 1), and the rebase is aborted when it conflicts in a file that no tool merges (below), naming the files. On success it prints `Landed: <subject> at <sha>
+(gate <total>, slowest <two steps>; tier <x>)`, a line to paste to the coordinator, with the highest tier of any round, and, for a landing that changed the compiler, the self compile time and its watch (below); taking the lock prints a `Landing:` line.
+`--squash` makes the branch's commits since its merge base with `origin/main` one commit with the message of `--message-file` (the two go together) before (a);
+`--dry-run` does everything but the push to main, the lock included, once. A relative path of the arguments is relative to the directory the command was started
+in. The machine's lock of the heavy commands (`gate/sys/machinelock.maxon`) is held only while a step runs, never while the command waits for the landing lock.
+
+**The self compile time of a landing.** After the push, a landing whose commits change `maxon-bin/` or `runtime/` (the skip table `maxon-bin/driver/skips.tsv` alone, specs, `stdlib/`,
+tools and documents do not) times the build of `maxon-bin/` on the commit it pushed with `gate selftime` (below), under the machine's lock of the heavy commands and **not**
+under the landing lock, so no other machine waits for it; it adds the row to `docs/self-compile-times.md` and pushes that as a commit of its own (`Self compile time of <sha>:
+...`), which changes that one file and so needs no gate, under the landing lock for the fetch, the rebase over what main gained meanwhile and the push alone. It is pushed at
+once, and not carried by the next landing's tip, because the next landing may be another machine's, whose checkout has none of this row, and a row carried in every landing
+makes the table conflict in every one; a conflict of the table when two landings add rows at once is resolved by tool to the rows of both sides, in the order of the dates of their commits,
+one row for each commit and machine (`gate selftime union`, `gate/land/git.maxon`), and a main that gained only rows of the table is no change for the checks (tier `none`: the rebase, no
+gate). The timing never fails the landing, which has happened: when it or its row fails, the `Landed:` line says `self compile time NOT recorded` or that the row is committed
+here and not on main, with the reason. A landing that is pushed always prints its `Landed:` line, after the timing, which waits for the machine's lock and builds five times, so it comes
+minutes after the push: `Landing time:` is followed by `Timing the build of maxon-bin/ ...`, which says that the `Landed:` line follows. A timing that panics, or that an interrupt finds, is said on that line
+(`self compile time NOT recorded: the timing panicked: ...`, `... the landing was interrupted during the timing: ...`), and a tip that cannot be read after the push is `an unknown commit (...)` there. The `Landed:` line carries the time (`; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main`) and,
+when it is marked, the watch in words: **a row is marked, and the line says `WATCH: ...`, when C2's time on this host is more than 3% over the median of this host's last five
+rows, or C2's time per thousand lines of `maxon-bin/` is** (at least three rows are needed; the medians are of the machine's own rows, the whole Host cell, since the times of two machines are not comparable).
+The time per thousand lines is compared only with those of the last five rows whose line count is within 3% of the new row's (`watchLinesPercent`), and only when at least three are (`watchMinLineRows`): after
+a change of the size of `maxon-bin/` the rows before it are of another size, so the line then ends `line count changed, per-line watch skipped` and only C2's time is compared, by the same 3% rule.
+**Both figures are watched:** the Cached column, C2's rebuild with a warm cache after a touch in one module, is held to the same rule against the median of the last five of the machine's
+rows that have it (at least three), and the words say which tripped (`C2 took ...`, `the cached rebuild after a touch took ...`; the Watch cell `C2 +x%`, `Cached +x%`). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
+
+`selftime` (`.\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`, `.\selftime.ps1` on Windows) builds `maxon-bin/` of the tree (the repository's own by default) with the host's seed (which makes C1),
+with C1 (which makes C2) and with C2 once more, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
+writes one row to `docs/self-compile-times.md` (`--table` names another file, `--commit` the revision the row is for, HEAD by default, `--note` its text, that commit's subject by
+default). The seed and C1 build once, and the time of C2 is the best of three builds, with its memory. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the
+times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
+of C2's memory, the host, which is the machine's name and its target (`eric-pc x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
+cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the best of three, in a copy of the tree with a cache of its own
+(`gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. The machine's name is the
+lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
+machine: just before and just after each timed build it lists the machine's processes with the processor time of each (`gate/selftime/quiet.maxon`,
+`Process.list`), and when the processes that are not the timing, its children or theirs used more than half a core on average over the
+build's wall time (a build or a test run by hand or by a tool that does not take the machine's lock), the build is timed again, three
+times in all; when every attempt was on a busy machine its figure is kept, the row's Watch cell is `busy machine`, the output and the
+`Landed:` line say which processes used how much, and the row is neither compared nor counted in the medians of later rows. Rows with no Host cell (written by `selftime.ps1`) or with a target alone are the coordinator's machine and are read as `coordinator x64-windows`
+(or `coordinator <target>`). The watch's medians and the one row of a commit are by the whole Host cell, machine and target. The row replaces an earlier row of the same commit and host, and goes where its date puts it
+in the table. The gate lowers its own priority class, as it does for every command, and the build inherits it.
+
+- **The lock** is the branch `land-lock` of origin (`lockRefName` in `gate/land/git.maxon`; no CI run starts for it), pointing at a commit made with
+  `git commit-tree` on main's tree, so the checkout does not change, with the message `<machine> <branch> <UTC time>` (the hostname, or `--who`). It is taken
+  with `git push --force-with-lease=refs/heads/land-lock: origin <sha>:refs/heads/land-lock`, whose empty lease means only if the branch is absent, which the
+  server decides, so two landings never both hold it. A landing that finds it held prints the holder every 15 s (`Timing` in `gate/land/lock.maxon`) and waits at most `--wait` (default
+  20 minutes), then exits 1. A lock whose time is older than 15 minutes is stale and anyone may break it, by deleting it with a lease on the
+  commit they saw, saying whose it was; a landing that holds the lock gives it a new time between the steps of its checks once it is 5 minutes old, so the last round, whose checks
+  run longer, is not broken, and a crash is covered by the staleness. A landing takes the lock once in each round, and releases it with a lease on its own commit,
+  always: when the round ends or the command fails (a landing that is interrupted leaves it to go stale). Before the push the landing asks origin if the lock is still its own when it was
+  stopped for longer than the staleness. Where origin refuses to create the branch (an agent that may push only its own branches), the landing says so and goes
+  on without the lock; a push that main refuses is then rebased over and tried again in the next round.
+- **The tier** is how much of the gate (b) repeats, from the files of the landing's own commits and of the commits it was rebased over
+  (`classify` in `gate/land/tier.maxon`; once a recheck has passed (`Landing.checked`) the commits it was rebased over are those gained since that recheck, and the landing's own `stdlib/`, `convert/`, `gate/` or `envrun/` no longer calls for iii by itself), and the landing prints the tier and why. None: main has not moved since the tip was checked, so there is no rebase and no
+  check. **i**: the two sides share no file and neither touches `stdlib/`, `convert/`, `gate/` or `envrun/`: the library regenerates (`--maxon-stdlib`, skipped with a
+  printed line when none is named), on a compiler built from the seed. **ii**: both sides touch `maxon-bin/` or `runtime/` and share no file (or, after a passed recheck, the landing touches `maxon-bin/`, `runtime/` or `stdlib/` and the commits gained since touch `maxon-bin/` or `runtime/`): tier i, the
+  compiler built and the corpus. **ii+regenerated**: the sides share no hand-written file, and share files that a generator or the regeneration of `specs/` writes (below):
+  tier ii on the generated files written again from the merged inputs (`gate generate`), then the regeneration of `specs/` when what changed calls for it
+  (`conversionChange`, with `--maxon-specs`), then the spec step with the listed passes required; whatever the regeneration changed is put into the tip's commit
+  (amended, and the files are printed), and any other file that differs stops the landing. **iii**: a common hand-written file, or either side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: the
+  full focused gate, whose generators and regeneration of `specs/` write those files again too (a union of scoped rows that every recording host holds is rewritten without its suffix, for one): what they changed
+  is put into the tip's commit the same way, and any other tracked file the checks left changed stops the landing, so nothing is pushed after a failing step. A common `README.md` that merged cleanly does not count as common. The steps of the tiers below iii are chosen by name from the gate's own lists
+  (`Tier.stepNames`), run by `check.Focused.tier`, which refuses a name that is no step. The report gives the highest tier a landing ran.
+- **The files that are written again** (`resolutionOf`, `regeneratedFile` in `gate/land/tier.maxon`) are no common file for the tier, and a rebase's conflict in them
+  is resolved by tool instead of ending the landing. They are, by what the gate's own steps write: a file with `_gen.` in its name (`check.isGenerated`, the rule of the check of
+  the generators, of `generatorChange` and of the landing: `gate generate` writes them), `specs/passed.txt` and the converted `specs/*.md` but the
+  README (`specsOutput`, the rule by which `gate specs` deletes and writes `specs/`), and `maxon-bin/driver/skips.tsv`, the table that every
+  landing appends rows to, whose generated file is `skips_gen.maxon`. A conflict in a `_gen.` file or a spec file takes main's copy for the regeneration to overwrite,
+  and one in `specs/passed.txt` or `skips.tsv` is the union of the rows of the two sides (`passedrows.union`, `rows.union`): every row that either added, none that either deleted; the list
+  of passes is sorted again as the spec runner sorts it (by test), a test both sides hold having the union of their scopes ("Tests", scoped rows), and the skip table keeps each side's rows where they were, the landing's after main's where both appended. A
+  rebase that resolved a conflict regenerates whatever its tier. A conflict in any other file (`specs/SOURCE`, `specs/README.md`, a generator's input) aborts the
+  rebase and names the files that conflicted.
+- **The retry**: a push that origin refuses because main moved (a session without the lock) ends the round, and the next round rebases over the new main; the last
+  round tries a refused push once more, and a second refusal ends the landing.
+- **`--dry-run`** is how to try it on the real origin: it takes and releases the lock once and pushes nothing to main.
+- **The tests** of the landing's choices (the tier, the resolutions, the arguments) are `gate/land/land.maxtest`, and `gate/land/landing.manual.maxtest` runs whole
+  landings with real git on a bare repository as origin, a checkout that lands and another that pushes to main meanwhile, the checks scripted: a clean
+  landing, a main moved by a row of the self compile times (tier none) and by the compiler (tier ii), a conflict in a generated file written again, a lock that
+  another holds, and a failing step that pushes nothing and lets the lock go. The gate's step `real git tests` runs that file in every full gate and in CI,
+  and in the focused gate when `gate/land/` or what it merges and regenerates by changed.
+
+The suites (`gate/suites`) group their steps in lanes that share nothing but the compiler and the checkout: `checks` (`selftest`, `check runtime`
+and `check stdlib`, `check maxon-bin` and the layout), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles for the targets the host does not run, and the library's code generation for every target), `debug-info` (the debug info), `specs`, the
+corpus of `native` and `x64-linux` (the `x64-linux` lane first runs `selftest` with the compiler built for
+its target, since the host's `selftest` runs the code of the host's target alone, under WSL on Windows), and the reruns of the programs that schedule behaviours of the first two
+(`*-behaviours`). `arm64-linux` has no lane of its own on an x64 host: its `selftest`, corpus and reruns run where arm64 is
+native, as the `native` and `native-behaviours` lanes of CI's arm64 job, and no host runs them under an emulator. The reruns
+claim timings (a ticker's grid, a backpressured sender's deadline) that only the native clock holds: 600 runs of each on arm64 passed. The gate runs the lanes one after another, in this one process: a test with a deadline failed now and then when the lanes ran at once and other work shared the machine (a program of timers run on one
+worker, `async-a-cancelled-coroutine...`), and a gate that fails now and then costs more than the minutes it saves. A program whose interpreter runs would each cost seconds says so
+with `// schedules: N` (the two programs that wait for four children); that keeps the gate from spending a minute and a half on twenty schedules of them.
+
+Every command of `gate/` takes the machine-wide lock for its whole run, `selftime` among them (the landing holds it only while a step or the timing runs; `passedrows` and `selftime union`, a merge of text that a landing's rebase runs, take none): the lock of
+`minimaxon-heavy.lock` in the directory of temporary files, as the library's `FileLock` takes it (`LockFileEx` of every byte on Windows, `flock` elsewhere; `gate/sys/machinelock.maxon`), so that one gate or build runs on the machine
+at a time, in whichever checkout (two at once take every core each and fail the tests that have deadlines). A process started under the holder,
+which inherits `MINIMAXON_HEAVY_OWNER`, does not wait for it; a lock that its holder died with is taken over; and a command that has to wait prints
+`waiting for another gate/build on this machine`.
+
+Every step prints its time when it ends, and the gate ends,
+passed or failed, with its steps by time and the total. The spec step replays instead of running when it can: a full spec run
+of the gate or of `gate specs` keeps the result of every test in `bin\spec-results.txt`
+(`spec-test specs --save-results=`) and, when it has ended and nothing it read changed while it ran, a stamp of everything the results
+follow in `bin\spec-results.stamp`: the compiler executable's bytes, every file of `specs/` but `passed.txt`, of `runtime/` and of
+`stdlib/`, `maxon-bin/driver/skips.tsv`, the runner's flags and the environment its programs inherit (`MAXON_MAX_PROCS`,
+`MAXON_HASH_SEED`, `MAXON_HASH_TIER`, `MAXON_RUN_CACHE_ROOT`). The gate's `spec-test specs --require-passed` whose stamp is the same takes the results from the
+file (`--replay-results=`) and counts them against the current `specs/passed.txt`, but runs again every test of that list that did not pass in the kept run
+(failed, lost or skipped), so a failure by chance (a timing test on a loaded machine) is never the verdict of a retry, and the run writes the results of every test again
+(`--save-results=` to the same file); a test that is not on the list is replayed as it was, since its failure fails nothing. It fails exactly when a run would, and it
+prints `replayed:` and the stamp's id. A missing stamp, any input that differs, a run that did not end, or a file that is not of
+the same tests in the same order (the runner refuses it with code 3) runs every test. So the cycle of a merge, `gate specs` and
+then the gate on the compiler it built, runs the spec tests once. `gate specs` and the gate pin `MAXON_HASH_SEED` and `MAXON_HASH_TIER=software` the same way (`pinHashSeed`), since the stamp holds them, and the pins hold for every program the runner starts, since a runner builds each as `--hash-env` does: the interpreter has the software tier alone, so the pinned tier keeps a map's order the same natively and interpreted; the AES tier has its own tests (`tests/runtime/the-hash-tiers-fold-spans-as-maxons-do.maxon`, and `tests/library/a-string-keyed-map-works-under-the-best-hash-tier.maxon`, which runs itself under the best tier). `check --record-specs=<maxon specs dir>` is that cycle in one command, the one a landing runs: its first suites step converts the specs from maxon's as `gate specs` does, and its spec step passes `--require-passed` and `--record-passed` together, so a single run (or the replay of one) fails when a listed test does not pass, drops a listed test that the conversion now skips (`DROPPED`), adds the new passes, and keeps a listed test that fails; the plain `check` leaves `specs/passed.txt` as it is. `gate specs` itself skips the conversion and the fix when the stamp of what they read (maxon's spec files, the converter's source `convert/`, the compiler, the runtime and library beside it, the skip table) and of what they wrote (`specs/`, but `passed.txt`) is the one of the last time they ended (`bin\specs-conversion.stamp`), and then only runs the tests, replayed when it can; any difference runs the conversion again. The fix of the conversion is kept for each spec file (`bin\specs-fixed\`, with the key it was made under): a file whose converted text, whose rows of `maxon-bin/driver/skips.tsv` that name it (a `test`, `native` or `manual` row), whose other rows and whose compiler's sources (all of `maxon-bin/` but the skip table (`skips.tsv` and the generated `skips_gen.maxon`) and the files of tests, `runtime/`, `stdlib/` and `seed/`) are those of the last time takes what `fix` made of it then, and only the others go through `fix` again, so a change of the converter or of the rows of one spec file redoes the fix of the files it changed. A change of anything the compiler is built from, the checker included, changes every key: the diagnostics of a program are the checker's whatever the program, and no narrower part of the compiler is known to be unread by a program's check, so the fix of every file is run again; the regeneration prints how many files it kept Neither file is under version control (`bin\` is ignored). **Record through the gate**: `.\gate.ps1 specs --record` writes `specs/passed.txt` again from a run of `specs/` as it is, under the same pins and with the interpreter, as the spec step runs it, and it is what the spec step's hint names; `maxon spec-test specs --record-passed` run by hand has no pins, so under the processor's AES hash tier it can record a test that the gate's pinned software tier fails (main went red so), and no landing script records that way.
+
+**Scoped rows of `specs/passed.txt`.** A pass that one platform saw is not a pass that every platform is held to (Windows landings once recorded five tests that fail on macOS and Linux, which CI then lost). A row is `file.md: test`, which every target is held to, and that stays the normal form: nothing is rewritten for the rows that exist. A row may carry a scope after one space and an `@`, `file.md: test @x64-windows,x64-linux`, and then only the targets it names are held to it. The grammar is defined once, in `maxon-bin/driver/passedlist.maxon` (`scopeMarker`, `scopeSeparator`, `recordingHosts`, `parsePassedRow`), which the runner enforces, and `gate/passedrows` reads the same one for the landing's merge (its test `the grammar of the scopes is the runners` holds the two together). A scope names **recording hosts** only, in this order and each once: `x64-windows` (the Windows gate and its landings), `x64-linux` (the cloud agent's container and any Linux gate) and `arm64-macos` (the Mac's landings); the Windows gate runs every spec test for `x64-windows`, and under WSL the tests of the scoped rows that lack `x64-linux` for `x64-linux` (the step below). `arm64-linux` runs the spec tests in CI only and never records: it holds the unscoped rows and is held to no scoped one, and `--record-passed` on it is refused. A row that is malformed, or whose scope names another target, names one twice or names them out of order, refuses the whole list loudly (the runner exits 1 and names the line; the landing's merge stops and names the side) rather than guessing. **One row to a test**: a list that holds a test twice (a three-way merge by git can leave two lines of one test, with no conflict marker, when each side gave its row other hosts) reads as one row to every reader, the runner (`withOneRowToATest` in `maxon-bin/driver/passedlist.maxon`, which `passedRowsOf` ends with) and the gate (`withOneRowToATest` in `gate/passedrows`, which `parseRows` ends with): the scopes are united in the order of the hosts and a row with no scope wins, so a host's scope is never lost to the line that is read last, and the record step writes one line to the test. **Require**: a host is held only to the rows that are unscoped or name it; a scoped row outside its host's scope is kept in the list silently and is never `LOST` (as a test that the target's skip leaves out is not, `SpecRun.skippedForTarget`), and one inside it is held as any row is. The count that may only go up is the host's own: each target is held to its rows. **Record**: a recording host adds a new pass scoped to itself (`file.md: test @arm64-macos`), adds itself to the scope of a scoped row it passes (in the order of the hosts), never removes another host from a scope and never scopes a row that every target holds. The suffix drops when the scope covers every recording host that runs the test, less the targets that its own markers leave out (`runTargets`: `unsupported-targets`, a result block for another target, a facility the target's system lacks), so a row for a test that only one recording host runs is never scoped. The spec step prints how many of the listed rows are scoped (`2 of the 10145 listed rows are scoped`) and the full gate (`check`, not `--focused`) also prints each scoped row with its scope, so a pass that only some platforms have seen stays in view until the others record it. **Recording x64-linux on Windows** (`recordOnLinux` in `gate/specs/run.maxon`, the step `specs on x64-linux`): the Windows gate's record paths (`gate specs`, `gate specs --record`, the regeneration of `specs/` of a focused gate, and `gate check --record-specs`) end, once the host's own run has recorded, with a run for `x64-linux` of the spec tests of the scoped rows that lack `x64-linux` and of no other test: `maxon spec-test specs --target=x64-linux --record-passed --only-scoped-elsewhere`, the executables started through WSL as the corpus's `x64-linux` lane starts them (`--target` on the spec files compiles for the target and runs through `runnerFor(target)`; a target with no runner on the host is refused, as before, unless `--compile-only`). Each test that passes adds `x64-linux` to its row's scope (the scope drops when that covers every recording host that runs the test), and one that fails stays as it was, its `FAIL` line printed; the step adds no row and touches no row that every target holds, and a row that already names `x64-linux` is not run, since the Linux gate holds it. Its line says how many rows lacked `x64-linux`, the counts, how many gained it and how long it took. Without WSL or a distribution it prints one line and skips, and a Windows host with no row to record prints that. `--only-scoped-elsewhere` leaves out every test but those of the rows that the list holds under a scope that leaves the run's target out (counted as `not a row that specs/passed.txt scopes to other targets`), and keeps the others' rows as they are. `arm64-linux` still never records. The landing's merge of a conflict in the list (`gate passedrows union`) is the union of the rows as before, a row both sides hold having the union of their scopes in the order of the hosts, and a row that is unscoped on either side being unscoped; a row a side deleted stays deleted. Scopes are written by the runner alone: a row is never scoped, unscoped or widened by hand, except to rescope rows that a host recorded and other platforms fail (a deliberate manual change, said so in its commit message), because a pass recorded under no scope on a platform that cannot reproduce it makes CI lose it.
+
+**`bin\` cleans itself.** Every command of `gate/` that takes the machine's lock (every one but `land`, `passedrows` and `selftime union`)
+starts with `cleanBin` (`gate/bindir`), once the lock is held and not in a process that runs under its holder, which
+removes from `bin\` what no tool of the repository owns and what a step left behind, one line naming each (`bin: removed t.exe: ...`); it
+touches nothing outside `bin\` and never `maxon-bin\.maxon\maxon.exe` or its stamp, the compiler that `gate suites` is given, or the
+cache root `MAXON_RUN_CACHE_ROOT` names. `owners` in `gate/bindir` is the one list of what is owned, each name with the tool that writes
+it: the compiler and its stamp, `gate` and its fingerprint, `envrun`, the spec results and the stamps, the caches, and the benchmarks' programs are kept; the compilers of a
+chain (`c0` to `c3`), the seeds of a renewal, `selftest-<target>`, the spec runner's scratch (`specs-layout`,
+`specs-fix-stage`, what a spec test writes beside the compiler) and `selftime-*` belong to a step, which removes them when it passes; one
+that fails leaves its compilers to be looked at, and the next command removes them. A tool that writes a new name in `bin\` adds it to the list.
+The caches hold one generation: `bin\specs-fixed\` replaces what it kept for a spec file when the file's key changes, and a regeneration
+removes what is kept for a spec file that is gone and a text or key whose other half is missing (`evictUnreachableFixes`); `bin\specs-layout.cache`
+is written whole, with only the layouts the run used, under the one key of the formatter. A profile built to `bin\prof.exe` is scratch, and the next gate removes it.
+
+
+There are three kinds of test. **Corpus tests** run whole programs through `maxon corpus`. **The compiler's own
+tests** belong to the modules they test, so a change to one module is tested by compiling that module, the modules it names
+and the runtime, never the whole compiler (`test maxon-bin/table` compiles `table` and the runtime). A module's tests may use only
+what the module may name; a test that needs a module above its own is a layering fault, kept in the lowest module that may name
+all it needs: the tests of the IR verifier on hand-built IR (`maxon-bin/interp/verify.maxtest`) and of SSA construction and the fold
+pass (`maxon-bin/interp/ssa.maxtest`, `fold.maxtest`) run their IR on the interpreter and through the backend, so they are
+`interp`'s; the declare's and the bodies' tests (`maxon-bin/driver/declare.maxtest`, `bodies.maxtest`) and the chain of 200000
+terms (`maxon-bin/driver/codegen.maxtest`) compile source through the front end, so they are the driver's, as are its timings.
+Helpers that the tests of several modules use have one home, the lowest module that may name all they need
+(`maxon-bin/table/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
+what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
+call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `gen/`
+and `gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`); the
+encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
+
+Each `tests/**/*.maxon` is one program, except under `tests/modules/`, where each directory is a project and its files,
+at any depth, carry the directives. A case of `tests/modules/` one of whose files (its `.maxproj` or `.maxtasks` file among them) has a line `// build: [words]`,
+`// run: [words]`, `// test: [words]` or `// execute: [words]` is a run of that command (`maxon-bin/driver/buildcase.maxon`): the runner copies it to a
+directory of its own (a directory below one that holds no source, so that the project around it is the case alone, whatever the
+temporary directory holds), runs its own compiler's `build`, `run`, `test` or `execute` with the words there, for the host only, and holds the
+exit code to `// expect-exit:`, standard output to the `//>` lines or, where it has any, to hold the text of each
+`// expect-stdout:` line, standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
+must fail included, because some errors come after type checking (lowering refuses what has no native code yet), in
+the same process; the runtime is loaded, checked and compiled once per run and frozen, and each test is added to a copy of
+that project and linked with its code, which every compile only reads (`SharedRuntime` in `maxon-bin/driver/compile.maxon`, which a run of many spec tests extends with the standard library, see `maxon spec-test <specs-dir>`; the
+link lays the frozen units out between the program's own, `backend.LinkUnits`). The corpus and the spec tests run on
+the lanes of a parallel loop, on every core (`maxon-bin/driver/runner.maxon`): a lane asks the board, a service, for work and is
+given a test to compile, one execute of the task graph per test, or a compiled test whose executable it runs, and rests on a
+signal the board ends when it has none to give; the board keeps a slot for each test's result, starts tests while
+fewer than twice the workers are under way, lets at most a cap of executables run at once (half the workers, at least 1 and
+at most 8, or `--executables=N`; a lane waits while the executable it runs runs, so the cap keeps the others
+compiling, and the machine's load bounded, since each executable may start a worker per processor), and takes the results in, in the
+order of the tests, as soon as every one before them is in: the lines print as the run goes and are, with the summary, the
+same at any number of workers (`MAXON_MAX_PROCS`, which the executables inherit). A program under `tests/check/` is only
+compiled: one that expects no error must compile clean, and none is run. Any other program that compiles is run twice, as the executable and under the tracking interpreter
+(see "The interpreter"), from the IR that the native build lowered, and both must give the stdout and the exit code the
+directives say; the interpreter must also find no violation of the memory model, and the executable, built with
+`--count-allocations`, must end with no heap box live (a program that traps skips that check). A program that schedules behaviours runs under 20 schedules of the interpreter
+(seeds 0 to 19), and every one must give the same stdout and exit code and no violation, as must the executable, whose
+workers schedule it as the machine does, so the directives of such a program must say an output that does not depend
+on the schedule: print only from messages that a service puts in order, such as one chain, or messages to one service.
+A program that schedules so many behaviours that 20 schedules of the interpreter would cost seconds says how many it
+runs under (`// schedules: N`).
+
+A program that runs the scheduler runs natively more than once, each run another schedule, and every run must give
+what the directives say: the runner knows it does from the link, which gives the scheduler only to a program whose code
+reaches it (see "Main with or without the scheduler"), a test of the runtime that runs it by hand among them. It runs 2 times in a
+run of the corpus, under the worker count of the runner's environment, which every executable
+it starts inherits (`MAXON_MAX_PROCS`, else the machine's processors). `--repeat=N` makes each program N jobs, `file#1` to
+`file#N` in the RUN, PASS and FAIL lines, each of which runs the executable once: the first copy compiles, and the others queue a
+run of its executable, so the one compile serves them all, and the runner's window of executables runs the copies side by side, as
+N hand-made copies of the program would. It combines with a path (`corpus tests/runtime/x.maxon --repeat=50`), with a directory
+and with `--behaviours` (then it repeats the runs of each program's behaviours, under each worker count). The summary adds
+`N runs of each, F failed runs`, and a failed copy's message is listed as any failure's is. A program that says `// runs: alone`
+is not run beside anything: its copies run one after another, so `--repeat` is there for repetition and not for load. The
+25-copy batch of `tests/runtime/green-preempt-runtime.maxon` is what this was made for: it reproduced in minutes a failure of a
+per-processor timer that the gates had seen once. `--compile-only` compiles every program and runs none, for any target (the gate holds `tests/bench/`, the corpus for the targets the host does not run and the spec tests for one of them, to the compiler with it). `--runner-records` (with `--runner=`, for the corpus) says that the runner only keeps each run for another machine to make and gives no result of it, so a run that fails does not end the runs asked for after it. `--behaviours` runs only those programs, and
+only natively, which is how a program meets other worker counts: the gate runs the corpus with the machine's count,
+which holds every program to the interpreter too, and then `corpus --behaviours --worker-counts=1,2,4 --env-runner=bin/envrun`:
+the programs are compiled once and each executable is run under each count in turn (twice each), with `envrun/` giving the
+executable its `MAXON_MAX_PROCS` for itself alone (and `WSLENV` naming it, for WSL) and ending it a second before the runner's
+deadline, so the runner keeps its own width; so the gate runs each such program 8 times natively under four counts; it compiles only the
+programs that have one of the words `async`, `sleep`, `Scheduler`, `parallel`, `spawn`, `post`, `notifyAfter` and `Timer` in a file, or are tests of the runtime, and
+leaves out the rest uncounted. A soak
+is the same flags with `--repeat=300`, which runs 300 copies of each program under each count. A failure names the copy and the worker count. Programs of
+`tests/library/` hold one path of the runtime each to it (a frozen value shared into messages to many services, services
+spawned from services to a depth, `Process.setExitCode` ordered by one service's messages).
+
+A program under `tests/library/` is staged in the library tier, as maxon's spec runner stages a case marked `tier: stdlib`,
+so it may go through the doors of maxon's raw surface (see "Modules"), the buffer cursor of "Borrowing values" among them;
+it is run as any other program is, natively and under the interpreter.
+
+A `.fix` file under `tests/fix/` is a case of `maxon fix`: the program, fixed, must check clean in at most two rounds and be the text
+of the `.fixed` file beside it. A file of `// --- file: <path>` sections is a project; when its first line is `// spec test expects: <code>`
+it is the program of a spec test that expects that compile error, fixed as `fix specs` fixes one (the names of another directory's
+declarations written with their module first, the fixes halting at the expected error), and it must be left with that error first
+instead of clean; when its first line is `// tier: library`, its files
+are the standard library's instead, each at its path below the library's directory, so that the first directories are modules or group directories of the library
+and the fixes only a library module gets apply (the function `<module>Anchor` that names another module, which a module needs to call a member of that module's extension, is added once,
+to the module's first file, whichever of its files call: `library-anchor-once`). A `.md.fix` file is a spec file, whose tests are fixed as `fix specs` fixes
+them, on the host's targets alone: one run must make the `.md.fixed` file beside it, and a second run over that must change nothing,
+since fix fixes each test again as its fixes left it until a pass changes nothing.
+
+A program under `tests/ir/` holds the optimized IR of its functions to claims, so that a regression in generated code fails the
+gate (`maxon-bin/driver/irexpect.maxon`). It must compile clean and is never run. Its `// expect-ir:` directives each name a function by
+the symbol the IR text gives it (`sum`, `Counter.bump`, `first[Count]`) and say one of `<function> has no <op>`, `<function> has some <op>`,
+`<function> has <N> <op>`, `<function> calls <symbol>` or `<function> does not call <symbol>`, where `<op>` is an IR operation as
+`--emit-ir` prints it after the optimizer (`bounds`, `length.array`, `add.u`; written without its dotted ending, as `add` or `cmp`, it
+is every operation that begins so) and `<symbol>` a function of the program or a runtime entry (`rt.array.elem`). The runner reads the text
+of the IR that the program's own compile made, in memory (`Options.keepsIrText`, `ir.moduleIrText`), with no file written, and always
+for the host's target, so that no result depends on the target: a run for another target leaves these programs out as unsupported on this target.
+A directive that names a function that the IR does not have, an operation that the printer has no name for (`ir.printedOpNames`,
+generated from the IR table), or a symbol that is neither a function of the program nor a runtime entry (`ir.rtTexts`) fails the test,
+as does a program of `tests/ir/` with no directive, or a directive outside `tests/ir/` and `tests/runtime/`. A directive reads only the names of operations and symbols, never a
+register, a block, the order of the lines or their layout, so that a change in how code is generated that keeps what a test is about does not
+fail it: a test says `has no`, `has some`, `calls` or `does not call` where it can, and an exact count only where the number is the property,
+which a comment in the test says. The gate needs no step of its own, since `test` runs every program under `tests/`. `maxon ircount <file.ir>
+(op=NAME|call=SYMBOL)...` counts operations and calls in an `--emit-ir` file by the same code, which `gate selfab` uses for its counts of `bounds` and of calls of
+`rt.panicEmptySlot`. A directory under the corpus (`corpus tests/ir`, `corpus tests/modules`) runs the jobs the whole corpus has in it, under the same
+names and tiers, its projects of `tests/modules/` included; only `tests/bench/`, which the corpus leaves out, and a directory under no
+`tests` directory are a root of their own.
+
+A program under `tests/runtime/` is a test of the runtime: it is
+compiled as one more file of the runtime's module (`compileRuntimeTest`), so it may call the runtime's functions and the
+`__Raw` intrinsics, and holds `main`; it is run natively only, since the interpreter does not run the runtime's source. It may
+carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
+the runtime's (so a claim may be about code only the runtime can write, such as a vector's); a run for another target runs it
+without them.
+`tests/runtime/scheduler.maxon` tests the scheduler alone: it builds behaviour records by hand. A test executable runs under a 10 second deadline (30 on every host for a spec test with a `deadline` line, see `spec-test specs`), and a program
+that outlives it fails the test with `timed out`. A run under the interpreter (each of a corpus program's schedules, and a spec test's under `--interpret`) has the same 10 seconds, of the wall clock, which `maxon-bin/interp` reads every 65536 instructions (a step count would not follow the machine's load or the cost of an instruction, and the step limit, 500 million, would take 90 seconds): a run past it fails as `timed out (interpreted)`, and a spec test that does so says `native` in `maxon-bin/driver/skips.tsv`, where a program of the corpus that does so is shrunk or says `// runs: manual`. The summary is `N passed, M failed, K unsupported on this target`, the
+failures are listed, and the exit code is 0 when nothing failed. With `--verbose` a `RUN` line comes when a test starts, so a crash of the compiler, which ends the run, names the tests that were under way; those lines fall between the others as the timing does.
+
+`maxon spec-test <specs-dir|file.md> [--verbose] [--skip-passed] [--record-passed] [--env-runner=<envrun/>] [--network]` runs maxon's spec tests of `specs/` (`maxon-bin/driver/spec.maxon`; the format is that of maxon's `docs/SPECS.md`, see `specs/README.md`) in the same process, as behaviours, as the corpus runs. A test is compiled from memory (a multi-file test as a project of files held in memory, `project.loadFilesInto`) and run once, from an executable of its own in the temporary directory. A compile-error test compares the errors one for one by code and place, after the fragment's path is made `<fragment>` (and, for a multi-file test, its lines the merged block's): the messages, the notes and the lines that continue a message are left out (see "Where it differs from Maxon" in DIFFERENCES.md), an error that maxon reports at no place matches its code at any place, and the line and column are compared only when the test has no `<!-- positions: moved -->` line; a run test compares the exit code when a block gives one and always stdout and stderr, trimmed (a block that is not there asserts the stream is empty), as maxon's runner does, with the line number of a panic in a file that is not the program's own left out (see "Where it differs from Maxon" in DIFFERENCES.md: A panic inside the library reports this library's file, line and message). It prints one line for each failed test (`FAIL file: test: what differed`), the counts, and the skipped tests by reason, the most first; `--verbose` also prints a line for each test (a `RUN` line when it starts and its result in order, so a crash names the tests under way) and every reason. A test is skipped, with a reason it counts, when its source has a `<!-- skip: kind -->` line (the conversion's), when a directive needs what the runner or the compiler lacks (a `tier` other than `stdlib`, the trace directives, `unsupported-targets` naming `x64-windows`, `network: live` in a run not given `--network`, as maxon's runner leaves those out by default, a `stdin` line other than `after "<line>"`, an `env` line that names a variable the runner sets itself, and `procs`, `preempt`, `env` and `stdin` in a run not given `--env-runner=<envrun/>`), when a result block is a trace or is for another target. A test whose block has a `// --- stdlib-overlay: <file>` section, which maxon's runner writes at the top of that file of its library for the length of the test, or a `// --- runtime-file: <file>` section, which it adds to its runtime as a new file, is compiled against a copy of that tier of its own (`maxon-bin/driver/spectiers.maxon`, maxon's `SpecTestRunner.stageSourceTiers`): the copy is of the files a compile reads (the source and the ignore markers), made beside the test's executable, so tests at once share none, and removed after the compile; the compile is pointed at it by a home of the test's own (`ast.Home`), the other tier staying the run's, so a library section compiles on the run's runtime and a runtime section has its runtime compiled anew, whose errors are the test's. A copy rather than a view of the tier: every reader of a library or runtime file (the parse, the scan of the library's names and their index, the runtime's digest) reads the overlaid text where it reads any other, and the build cache, whose keys hold a module's text and never its directory, gives each unchanged module's unit as for any program and never an unchanged one for an overlaid module. A diagnostic in a staged section is reported at `<fragment>` and its line in the merged block, as maxon's runner maps it; the conversion names the file of this library that a section overlays (`overlayTargets` in `convert/spec.maxon`: maxon's `Builtins.maxon`, its library's root file, is the core's `Interfaces.maxon`) and skips a test that overlays a file this library does not have; the regeneration's `fix` checks the program of such a test against its staged library too and mends the program's files alone, so a section of maxon's library code that minimaxon refuses for a recorded difference (arithmetic with no `try`, an `export` that reaches only the library here) is skipped under that difference's entry. `specs/passed.txt` lists the tests that have passed (one row per line, sorted by test: `file.md: test name`, which every target is held to, or `file.md: test name @x64-windows,x64-linux`, which only the targets it names are held to; see "Tests", scoped rows). `--require-passed` runs every test and fails the run when a listed one does not pass, printing `LOST file.md: test: what` for it (a failure, or `skipped: reason`) in place of its `FAIL` line, the count of them at the end, and `NEW file.md: test` for a test that passes and is not listed. `--skip-passed` leaves out, without compiling them, the listed tests (skipped under the reason `passed before (specs/passed.txt)`), runs the others, and prints `NEW` lines too; it cannot be given with `--require-passed`. A missing list is an error for both. `--require-passed` holds the host to the rows that are unscoped or name it, and a scoped row outside its scope is kept and never lost. `--record-passed` writes the list, and starts it when there is none (it is refused on a host that does not record, arm64-linux): the tests that passed in the run, a new one scoped to the host and a scoped one gaining it, and the listed tests that the run left out, failed or skipped for a reason of the runner, so a regression stays listed and goes on failing the gate; a listed test that the conversion now skips (a `<!-- skip: -->` line, which a language change or the conversion put there) is dropped, with a `DROPPED file.md: test: reason` line. The gate runs `--require-passed`, and `gate specs` ends with a full run that records. Every program runs in `.spec-run-<pid>` beside the specs directory, the checkout's root, as maxon's runner runs every test (`Subprocess.runInDirectory`), and so does its run under `--interpret`, which reads each relative path the program names against that directory (`maxon-bin/interp/os.maxon`, `anchored`; the interpreter has no working directory of its own to change), so that a test that writes a file by a relative path leaves nothing in the checkout: a test's relative paths are written against that depth (`../stdlib` is the checkout's library), so nothing depends on the runner's working directory or what lies beside the checkout; the runner makes it empty at the start of the run and removes it at the end. An entry that the system refuses to list or delete there (a directory that a test denied itself and that its deadline ended before it restored it) is given its access back (`icacls /reset`, `chmod u+rwx` elsewhere) and removed; one that stays is named in a line on standard error, with why, and the run goes on to print its counts. A test that a directive or a result block keeps off the host's target (`unsupported on <target>`, `a result block for the target <target>`) is skipped for the host: a listed one was recorded on another system, and is kept in the list rather than lost. `--save-results=file` writes what became of each test (a header, a line for each test in the run's order and a trailer that counts them, so that a file of a run that did not end is refused), and `--replay-results=file` takes the results from such a file instead of compiling and running the tests, then counts and prints them as a run does, so that `--require-passed` and `--record-passed` apply to them as to a run; both are for a run of every test (not with `--skip-passed`) and the gate decides when a file may be replayed (see "Tests"). A spec test that a `native` row of `maxon-bin/driver/skips.tsv` names (`native`, the spec file, the test's name or `*` for every test of the file, the reason, apart by tabs) gets a `<!-- native: reason -->` line after its marker from the conversion, never by hand: it is for the tests of a compute-heavy library (bignum arithmetic, curves, key schedules), which the interpreter runs for longer than a test's 10-second deadline, and it runs natively only, so `--interpret` does not run it under the interpreter too and the run says nothing of it. A spec test that a `target` row of the same file names (the name of the file and of the test, then the targets, a colon and the reason) gets a `<!-- skip-on: targets: reason -->` line the same way, which the runner reads as it reads `unsupported-targets`: the test is skipped on those targets alone, its row of `specs/passed.txt` kept there and never lost, and runs on every other (a race of one system's own, as macOS's acceptance now and then, under load, of a write to a pipe whose reader closed it). A spec test that a `deadline` row of the same file names (the name of the file and of the test, or `*` for every test of the file) gets a `<!-- deadline: reason -->` line the same way: it starts Windows PowerShell, whose start on a machine whose cores are shared takes most of a test's 10 seconds, so on Windows alone its executable has `slowToolDeadlineMs`, 30 seconds, and any other run, and any other test, 10; a run that has such a test pass ends with one line, `PowerShell starts: `, that gives the time of the run of each, in the order of the tests, so that the first of them, which starts PowerShell cold, is read from a log (the gate prints it). `spec-test specs` alone reads and writes nothing. The compiled program inherits the runner's standard input, and its environment but for what a directive sets for it alone through `--env-runner` (`envrun/`), as maxon's runner does: `procs: N` sets `MAXON_MAX_PROCS=N`, `preempt: off` sets `MAXON_PREEMPT=off` and `env: NAME=VALUE` sets the variable as written, the three in the one list of assignments that `envrun/` is given, so nothing sets a variable twice (an `env` line that names `MAXON_MAX_PROCS`, `MAXON_PREEMPT` or `MAXON_TRACK_DESCENDANTS` is skipped, as maxon's runner refuses it); the gate always gives it. `Args: ...` gives the program its arguments, split as maxon's runner splits them (a space separates, a double-quoted run is one argument and may be empty). `stdin: after "<line>"` has `envrun/` give the program a pipe for its standard input, write maxon's line `hello` to it once a line of the program's standard output is `<line>`, and close it (`--feed-after=`, `--feed=`). `runs: alone` runs the test's program after every other test's, with nothing else under way, as a corpus program that says `// runs: alone` runs. A test with `Args`, `stdin`, `env`, `procs` or `preempt` runs natively only under `--interpret`. `process: own` needs nothing, since every test's program is a process of its own. On macOS a program whose link reaches a Mach task-port call of the sampler (a `profileMach*` row: `backend.Linked.drivesOtherProcesses`, maxon's `CompileProduct.drivesOtherProcesses`) is signed again before it runs, with the `com.apple.security.get-task-allow` entitlement (`backend.resignedWithGetTaskAllow`, maxon's `MachOWriter.resignedWithGetTaskAllow`: the ad-hoc signature written again with the entitlement's plist and DER blobs in special slots 5 and 7, deleted and written anew as maxon's `resignInPlace` does), since `task_for_pid` gives the task of a child only to such an image; a child case runs the program itself as the child, so one signature serves both, and an image that cannot be signed so is a failure, `driver failed: ...`. Each test is compiled alone, so there is no batch for such a test to be kept out of, as maxon's `SpecBatch` keeps a `SampledProcess` case apart. The macOS lanes of CI enable the developer tools first (`DevToolsSecurity -enable`), as maxon's do. A test marked `<!-- tier: stdlib -->` is compiled with its modules in the library tier (`ast.Module.stagedInLibrary`), as maxon's runner compiles it as a file of `stdlib/`: it may name maxon's raw surface (see "Modules"). A test marked `<!-- tier: stdlib/<directory> -->`, a directory of maxon's library (`stdlib/helpers/tls`), is compiled in the library tier as a file of the library module that `stdlib/files.txt` puts that directory's files in (`net/tls`; `ast.Module.stagedModule`), so it sees that module's unmarked declarations too, as maxon's runner compiles it as a file of that directory; the table is `maxon-bin/driver/librarydirs_gen.maxon`, which `gen/library` writes from the listing, and a directory whose files go to several modules (maxon's root, `helpers/crypto`) is no tier, whose tests stay skipped. **The library is compiled once for a run of many tests.** A run that names at least `sharedLibraryFromTests` (100) tests has the standard library compiled once, after the runtime (`SharedRuntime.prepare`, `prepareLibrary`): its modules are added to the runtime's project, checked and compiled to their units (and, under `--interpret`, their IR as lowered is kept for the interpreter), and the project and the units are frozen. Each test is added to a copy of that project (`Options.sharesLibrary`) and linked with those units, so no test adds, parses, resolves, declares or checks a library module, which is nearly all of what a compile of a spec test did. What a library module's stages read is the library's source, the runtime, the target and `--count-allocations` (which the build cache's key of a module holds too, `cacheSetupOf`), and never a program, so what they make is one value for every program of the run: there is no entry to key, and no test can read a stale or foreign one. A test whose compile cannot use that project is compiled as before, on the run's own build cache (`compileSpecSource`): one with `<!-- DebugInfo -->`, whose library would need the spans it keeps, and one that stages a library or runtime of its own (above). A run that verifies the IR (`--verify-ir`) shares the library too: the runtime's and the library's functions pass the verifier once, as they are compiled for the run (`SharedRuntime.verifiesIr`; the program stage verifies the optimized IR of units as of an executable), and each test verifies its own. A library that does not compile leaves the run with none shared, and a test that names the broken module meets its error as it would without it.
+
+**The spec tests on a library of their own each.** A run of 100 spec tests or more (`sharedLibraryFromTests` in `maxon-bin/driver/spec.maxon`) compiles
+the standard library once, fully parsed, and every test on it, since that saves some fifteen milliseconds a test; so the reach that a
+program's compile gives the library's scan (which library modules the words of the program reach, `maxon-bin/project/libscan.maxon`,
+`reachedLibrary` in `maxon-bin/driver/tasks.maxon`) never applied to a test of a full run, and a change of it that left a program without a
+module it needs passed the gate and CI, and failed the same spec file run alone (fewer than 100 tests) and the programs of a user.
+`--no-shared-library` has the runner compile each test on the library its own reach scans however many tests the run has (one decision, `SpecOptions.sharesLibraryFor`), as a user's
+program is, and `--only-errors` leaves out, as `--skip-passed` leaves out the passed ones (skipped under `expects no compile error`), the tests with no
+`maxoncstderr` block: a module the reach lacks shows in a test that expects errors as an error that is missing or another, and the tests
+that expect one are a sixth of the tests. On this 12-core machine the full run on the shared library takes 69 s, the errors alone on a library each 39 s and every test on a library each 234 s.
+The step `specs unshared` of the spec lane, in every gate and in CI's full gate, is `spec-test specs --require-passed --no-shared-library --only-errors`: about 39 s here, and about 70 s on Linux, 150 s on Windows and 140 s on macOS added to CI's spec step,
+which takes 2 to 4.5 minutes on the shared library. Only the focused gate runs it over every test (no `--only-errors`, about 234 s here), and only when the scan itself changed (`reachChange` in `gate/check/focused.maxon`:
+`maxon-bin/project/libscan*` and `maxon-bin/driver/libindex*`); the plan names which it chose. CI never runs the full unshared run, which would add about 7, 15 and 14 minutes on Linux, Windows and macOS. It is that narrow since the ordinary programs that a wrong reach would break are
+compiled on a library of their own by the corpus already (`tests/errors`, `tests/run`), so the errors-only step and the corpus cover the class, and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run. The corpus compiles
+every program on a library of its own already (`tests/errors`, `tests/run`).
+
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, and a
+recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
+the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
+as a `work ns` line. `.\bench.ps1 [-Compiler maxon-bin\.maxon\maxon.exe] [-Target x64-windows|x64-linux] [-Runs 7]` builds each with
+the compiler and prints a table of the executable's code size (`.text` bytes, read from the PE section header, or the ELF
+code segment, by `textsize.ps1`), the best time of its work and of its process over the runs, each with the spread of the
+runs, and reports a program whose output is not its checksum; it is how a change to the code generator is measured. The
+process is started with `CreateProcessW`, its output going to a file, and for `x64-linux` from a copy in WSL's `/tmp` by a
+shell there, so neither PowerShell nor the start of WSL is in the time. `.\gate.ps1 selftime` (`.\selftime.ps1`) records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
+
+Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports minimaxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` has how to run it and the latest tables.
+
+Directives in comments say what the program must do:
+
+| Directive | Meaning |
+|---|---|
+| `//> text` | one expected line of stdout, in order (none means stdout must be empty) |
+| `// expect-exit: N` | expected exit code (default 0; a panic exits 1) |
+| `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
+| `// expect-error: E3102` | compiling must fail with this code; `E3102 at 7:5` also pins the line and column. A program may have several, and each must be reported |
+| `// expect-free: label` | the interpreter must free the program's values in the order of these lines, one value each, as `maxon interp --frees` prints them (`string "a1"`, `array`, `record`, `slot map`) |
+| `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
+| `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
+| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (files, the environment, children, a debuggee), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot) |
+| `// runs: alone` | the program's executable runs with the machine to itself, as a spec test of maxon's with `runs: alone` does: the runner starts it once every other test has ended (no executable and no compile of another test goes on beside it), and each program that says so after the one before it, so that the run drains once for all of them and not once for each. For a program that holds every processor, as the preemption tests of `tests/runtime/` do: beside it a program whose run is a chain of short waits on the system, such as `green-events-children.maxon`, which starts a hundred children one after another, waits a scheduling slice at each and outlives its deadline |
+| `// runs: manual` | a test that is run by hand: it runs for longer than the gate may spend on one test (over 2 seconds a run on a quiet machine, on any target, which `--slowest=N` finds: it ends a run of the corpus or of the spec tests with the N tests that passed and took longest, the milliseconds of a run of each one's executable, the runs it had, and the interpreter's milliseconds, so that each machine finds its own list by measuring), so no run of a directory runs it unless it is given `--manual`, and the gate gives none. The run names what it left out in its summary, `1477 passed, 0 failed, 16 unsupported on this target, 4 manual, left out: runtime/a.maxon, ...`, so that a test that is never run is never one that nobody knows is not. A run of its own path (`maxon corpus tests/runtime/a.maxon`) runs it, in the corpus that holds it, and so does `corpus --compile-only`, which runs nothing. Run them when a change touches what they test (the subprocess rows, the process tree, the runtime's timers) |
+| `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input through `__Builtins.runWithInput`, and the interpreter reads the same text |
+| `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20; for a program of thousands of behaviours |
+| `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it |
+
+**Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
+a manual test, which the default runs and the gate leave out, and which is run by name or with `--manual` where a change touches what it tests.
+One mechanism marks them for every kind of test. A program of the corpus says `// runs: manual` (table above). A file of a module's tests
+(`.maxtest`) is named `<name>.manual.maxtest`, and `selftest` and `test <module dir>` leave it out unless they are given `--manual`; the
+report ends with a line of minimaxon's own under maxon's summary, ` 1 manual files, left out: <file>` (maxon has no manual files of tests). A spec test of maxon's is named by a `manual` row of
+`maxon-bin/driver/skips.tsv` (`manual`, the spec file, the test's name, the reason, apart by tabs), which the conversion writes into the spec file as a
+`<!-- manual: reason -->` line after the test's marker, never by hand: the test is fixed as any, a run of the spec files leaves it out unless it
+is given `--manual`, and the summary names it (`9436 passed, 0 failed, 5906 skipped, 2 manual, left out: sha2.md: sha2.a-million-letters, ...`).
+A manual spec test that `specs/passed.txt` lists is left out, listed and not lost: `--require-passed` does not count it among the tests that did
+not pass, and `--record-passed` keeps it in the list. A run that leaves a manual test out never leaves it out silently, so a test that nothing runs
+is always one that the output names. `test --compile-only` and `check maxon-bin --tests` still compile every manual test, which costs no run. Run the
+manual tests when a change touches what they test; the manual tests of the timers' latency (a ticker's ticks on their grid, a late handler's
+skipped ticks) are the ones to run on Windows, and on every target, whenever the event wait or the timed wait of the runtime is touched, since the
+tests that stay in the gate hold only what does not depend on how late a wake comes.
+
+### Errors
+
+A diagnostic is `error E….: file:line:col: message`, the layout of the current Maxon compiler, and compiling stops at the
+first error in each function. An error raised at a node is located, given its file, line and column, when the compile
+reports it. A diagnostic is a property of the program; any other failure of the compiler is a `panic` in `maxon-bin/`, a
+bug in minimaxon and not in the program.
+
+## Philosophy: assume the source is correct
+
+The compiler assumes the program it compiles is correct, so a phase never waits on another module for a check. A check that
+needs another module's results is deferred to the latest point where the compiler actually needs the answer, and done there
+quickly. For example, a module that calls a function its own module does not declare assumes the function exists in another
+module; when the call is finally needed and no matching function is found, that is the error. Correct programs pay nothing for
+the checks, and an incorrect one is still refused before it produces an executable.
+
+The compiler is single-threaded today, and the principle decides where each check sits. Name resolution reads only the module's
+own declarations, the standard library and the declarations of the modules the module names, because another module's names are
+always qualified. A call into another module is typed from the callee's declared return type and recorded (`check.PendingCall`);
+the verify stage binds its arguments to the callee's parameters (`check.verifyCalls`), and the bounds of a type argument wait the
+same way (`check.verifyBounds`). The range analysis and the ownership pass run in the verify stage, after those, on each function
+whose body the check found sound and that reaches nothing an error refused (see "Errors" below). Each stage of a module is a task that waits only for the module's stage before it and for the
+stages of the modules it names (see "The modules phase"); the deferral is what lets a module go on to its next stage as soon as
+the modules it names have finished theirs, which is what parallel compilation, planned, will use.
+
+## Modules
+
+A module is a directory. The project root is the root module, and every directory under it that holds source, at any
+depth, is a module of its own. `main` may be declared in any module: a project has one, in whatever directory, and a
+second `main` anywhere is `E3006`, reported at the later one in the byte order of the files' paths, as maxon reports two. The program's link name for it
+is that of its module (`app::main`), and a project with no `main` in any module is `E3001`.
+
+- **The path given to `build`, `execute` or `check` is the project's root**, as maxon's: only what lies beneath it is compiled, and
+  no project file above it changes that. A `.maxproj` file marks a project and is a program of its own, which `build` with no
+  path runs (see "Project files"). A directory of the walk,
+  the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
+  `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
+  that holds a `.maxonignore` file is left out of the walk, with everything below it, unless it is the root of the compile. A
+  project held in memory (the spec runner) has no `.maxproj`: its files are the project. The compiler finds `runtime/` and
+  `stdlib/` from its own executable, so none of this changes where they are looked for.
+
+- <a id="project-files"></a>**Project files.** `build` with no path builds a target of the one `.maxproj` file of the working
+  directory, as maxon's does (`maxon-bin/projectfile`, after maxon's `Run/ProjectDescription.maxon`); two in one directory
+  are refused, naming both. Its targets are its functions marked `export` or `public` at the left margin, read off its tokens
+  without compiling it, but those whose name starts with `__`. With no word a project file of one target builds it, and one of
+  several lists them, one word a line on standard output, and is refused; a lone word that names a target builds it, a `-` in it
+  read as `_`, and any other word is a path. The project file is compiled for this host whatever `--target` says, with the
+  target as the function it starts in (`ast.ProgramEntry`): every exported function of it is then held to the shape of an
+  entry, no parameters, an `ExitCode` and no `throws` (`E3225`, `E3002`, `E3054`), with maxon's message that names the fix of a
+  helper. It runs in the working directory with `MAXON_BUILD_DESCRIPTION`, the file the library's `Build` describes the build
+  to, and `MAXON_COMPILER`, this compiler, set, after a line `Compiled the build runner (<file>)` on standard output, and the
+  build is read back as JSON with the library's `Json`. The description's refusals are maxon's plain `error:` lines with exit 1:
+  more than one build described, a missing `output` or `sources`, a field of the wrong kind, a stated empty `directory` or
+  `target`, `inputs` that name a directory, a `directory` beside `sources` or `rebuild_with_output`, and a delegation more than 8
+  deep; a target that exits other than 0 says so and exits with its code. A `directory` delegates the build to the project file
+  of that directory, run there, its `target` or its one target, and its relative paths read against it. The build compiles the
+  one source root (see "Where it differs from Maxon" in DIFFERENCES.md) to `--output=`, or the stated `output`, or `.maxon/<project file's name>`, with
+  the target's executable extension where it does not end in it; `debug_info: false` writes no debug info whatever the command
+  line says. A stated `version` is maxon's `ProductVersion`: dotted decimal components, refused on every target where one is no
+  number, and where the target's executable has a version field, refused where it has more components or a larger one than the
+  field holds (a Windows version resource four of 16 bits, a macOS `LC_SOURCE_VERSION` a24.b10.c10.d10.e10; a Linux ELF has
+  none), each refusal maxon's sentence. As maxon's `PeWriter`, every Windows executable carries a `.rsrc` section, last, of a
+  `VS_VERSIONINFO` (its version fields the stated version's components, 0 where none is stated; `ProductName`, `InternalName`
+  and `FileDescription` the stem of the executable's file and `OriginalFilename` its name, empty where the stem is not ASCII;
+  `Comments` `Built with minimaxon`) and an application manifest whose one statement is `requestedExecutionLevel
+  level="asInvoker"`, the IDs ascending (`maxon-bin/backend/peresources.maxon`), and every macOS executable an `LC_SOURCE_VERSION`
+  after its `LC_BUILD_VERSION`, 0.0.0 until a version is stated. A described build's `defines` are `--define`s (see "Use"), applied before those of the command
+line, so the command line's win; an entry that is not a `NAME=VALUE` pair is refused with maxon's sentence. A build
+  that states `rebuild_with_output: true` is its first stage: once it has written its program, it says `Repeating this build
+  with the program it just wrote, <path>` and runs that program with this compiler's own arguments and `MAXON_SECOND_STAGE=1`,
+  its streams the compiler's, and exits with its code; a build for a target this host does not run says `Not repeating this
+  build with the program it wrote: ...` instead, and a build that `MAXON_SECOND_STAGE` marks already as a second stage repeats
+  nothing, as maxon's `repeatedWithOutput`. `run <task> [args...]` runs a task of the one `.maxtasks` file of the working
+  directory, maxon's `TaskCommand`: its tasks are read off its tokens as a project file's targets are, the task is compiled as a
+  target is and run with the words after its name as its arguments (after a `--` where one starts with `-`), and with no
+  `Compiled the build runner` line; a task that describes no build exits with its own code, and one that does is built as
+  `build` builds a target's. `run` with no word lists the tasks, one a line on standard output; a word that names no task
+  lists them and is refused, and a directory with no `.maxtasks` file is refused with maxon's usage. `test [target]
+  [dir|file.maxtest]` reads the project file of the directory as maxon's `projectInputs` does: with no word, a directory with
+  no project file, or one whose project file declares no target, has the tests of its modules run; one target is run (silently)
+  and the tests under the source root it describes are run; several are listed and refused. A lone word that names a target of
+  the working directory's project file is that target, any other is a path; a target word with a `.maxtest` file, a path that
+  is neither a directory nor a `.maxtest` file, and a third word are refused with exit 2, and a `.maxtest` file runs its own
+  tests alone. The corpus holds the cases of maxon's `tests/buildManifest` and of its `run` and `test` commands that apply as
+  `tests/modules` cases whose files say `// build: [words]`, `// run: [words]` or `// test: [words]` (see "Tests").
+- **Another module's names are always qualified**, by the module's path read from the root: `geometry.area()`,
+  `7 as geometry.Length`, `net.http.parse()`, `geometry.Shape.circle(2)`. The root module's own declarations are
+  `export.X` (`export` is a name only as the start of a qualified name), and `stdlib.X` is a built-in. A value cannot qualify a type, so a
+  module's name before a type of the module names the module where a local, a parameter or a field of that name is in scope,
+  in a type, in a static member of the type (`url.URL.parse(url)` with a parameter `url String`) and in the head of a spawn
+  (`spawn sub.Calc.create()` beside a local `sub`); where that name's own
+  type has a member of the type's name too, the name is refused as ambiguous (`E3964`). A chain is read longest first, as
+  maxon's: where the module `sub` declares a type `Calc` and has a module `sub.Calc` too, `sub.Calc.Inner` names the
+  declaration `Inner` of the module `sub.Calc` unless `Calc` has a member `Inner` (`resolve.passesDeclToModule`).
+- **A bare name** is a local, a field, a type parameter, the module's own declaration, a built-in or, last, a public
+  declaration of any module of the standard library (below), and nothing else; a built-in or a library declaration of a
+  name that another module of the program declares where the module sees it gives way to that declaration, which is written
+  qualified (see "The standard library" below), so a name the library has never captures one the program declares, and
+  resolving a module reads of the others only the names they declare. A bare name that only
+  another module declares is unknown (`E3004` for a call, `E3011` for a type, `E2004` for a value), and the message names
+  the qualified spellings; where the visibility of each such declaration keeps it from the module, it is `E3008` at the
+  name instead, as maxon refuses a declaration it may not name, except for a module-level `let` or `var`, which stays
+  unknown (`E2004`) as in maxon.
+- **The standard library** is Maxon source in `stdlib/`, found as `runtime/` is (the `stdlib` directory of the nearest
+  directory, from the compiler's executable's upward, that has one). Every program gets it but the runtime's source and the
+  library's own, the compiler's `maxon-bin/` among them (see "Packages"). It is laid out by what a programmer uses, which maxon's
+  `stdlib/` is not, in modules and group directories, and the root holds no file, nor does a group directory (a `.maxon` file in
+  either is `E3928`, which for the root names the module to move it to), so they list only modules. The modules are
+  `core` and `_helpers` and `math` and `services` (the overload policies, minimaxon's own) and `testing` (`TestFailure`) at the
+  root, and in five group
+  directories:
+  - `crypto`: `aead`, `aes`, `chacha`, `poly1305`, `sha2`, `curves`, `rsa`, `der`, `pem`, `x509`, `random`;
+  - `net`: `net`, `http` (`HttpClient` and `HttpServer`), `tls`, `url`, `urlsyntax` (a URL's parse into parts, its hosts and its percent-encoding, which `URL` and `FilePath`'s file URLs share, so a program that resolves a path compiles no `URL`, `CharacterSet` or `Set`);
+  - `text`: `string`, `character`, `characterset`, `generalcategory` (the general category of a code point, and the whitespace and newlines that `CharacterSet` and a URL's parse trim), `unicode`, `ascii`, `parsable`, `base64`, `json`, `lineif` (`writeLineIfs`: Maxon text in `fmt`'s layout with its block ifs in the single-line form where that says the same, minimaxon's own, for the programs that write Maxon as text, `convert/` and `gen/`);
+  - `collections`: `array` (the methods of `Array` and its sorts), `list`, `map`, `set`, `range`, `slotmap`, `cell`;
+  - `system`: `file`, `filepath`, `directory`, `process`, `subprocess`, `console`, `clock`, `sleep`, `heap`, `stream`, `log`, `build` (maxon's `Build` and `BuildConfig`, which describe a build as JSON to the file `MAXON_BUILD_DESCRIPTION` names, or to standard output when it is unset), `commandline` (maxon's option helpers of `CommandLine`: `readOptionalIntArgument`, `optionValue`, `getOptionValue`).
+
+  Files of maxon's library with no module of their own here: `Print.maxon` and `PrintError.maxon`, since `print` and
+  `printError` are built in (see "The subset" in SUBSET.md); `helpers/string/views.maxon`, since `ByteView`, `CodepointView` and `UTF16View`
+  are built-in records (`maxon-bin/ast/builtins_types.tsv`); `OwnerLatch.maxon`, a close flag over a `SharedValue`, which goes with
+  it (see "There is no `SharedValue`"); and `helpers/stream/contentLengthFrame.maxon`, the Content-Length framing of a
+  stream that maxon's language server reads, which comes with the language server, after the cutover.
+
+  **A group directory is a namespace for naming and nothing else.** A module of the library is named, by the library's own
+  code, by the last name of its path (`chacha` for `stdlib/crypto/chacha`: `chacha.Key`) wherever no other module of the
+  library ends its path with it, and by its whole path below the library's root (`crypto.chacha.Key`) anywhere; the library
+  has no other qualified names (a program names the library's declarations bare). The last name comes first: `net` is the
+  module `net/net` and not the group, and `net.http` is the module `http` of the group where `net` declares no `http`. A last
+  name that two modules have is `E3970` where it is written, which lists the whole paths, and only the whole path names one
+  of them. The library's modules are named the way they were when the directory was flat, so moving a module into a group
+  rewrote no reference: `fix` writes the last name, or the whole path where the last name is ambiguous, and the function that
+  names a module for a call of a method of its extension is `<last name>Anchor`, never dotted. A static member that a module's
+  extension adds to a type it does not declare (`Clock.elapsedNanos`, `Process.isAlive`) needs no anchor: another module of
+  the library that writes it after the type's name depends on that module as a program does (`resolve.noteLibraryMember`),
+  as maxon's library, one program, reaches it, and the scan reaches the module by that `Type.member` (`project.staticWord`). A module's identity is its
+  whole path: it is what the link names, the build cache's keys and the sidecars of debug info hold
+  (`stdlib.crypto.chacha::...`), so two modules with one last name stay two. And `export` in a library module reaches the
+  whole library, as it did when the directory was flat: a group is no parent for visibility, since the modules of one
+  group use what the modules of others export (`der` of `crypto` uses `character` of `text`), and `ast.isVisibleFrom` reads
+  the library's root as the tree of an `export`. `stdlib/files.txt` and `stdlib/split.txt` name a module by its whole directory under `stdlib/` in slashes
+  (`crypto/chacha`). The `core` holds the
+  interfaces, the conformances that the built-in types need to meet them and the hashing: a module sees an `extension
+  <built-in> implements I` only when the module that writes it declares `I` (see "Extensions" in SUBSET.md), so each conformance of
+  `Array`, `String`, `Character`, `FilePath`, the integers and the floats is written in the module that declares the
+  interfaces, and what a type has beside them is in its own module (the core also holds the two iterators that those
+  conformances return, `ArrayIterator` and `StringIterator`, and `FilePath`'s `comparisonSpelling`, which
+  its `equals` and `hash` read). The `core` is the one module that every program reaches, and every other module of the
+  library depends on it (`resolve.noteCoreDependency`), but for `_helpers`, which is the library's own: the helpers that the
+  core names (`slotScan`, `ByteOrder`), whose every declaration is `export`, so no program names one. The names of the modules
+  that the compiler itself looks for are constants in one place (`ast.libraryCoreModule`, `libraryMapModule`,
+  `libraryRangeModule`, `libraryHelpersModule`), and `ast.libraryModuleNamed` finds each by its last name: the core holds the interfaces that a
+  payload-free enum is a key by, the `map` the type that a map literal makes and the `range` those that a range value makes.
+  The library is converted from maxon's `stdlib/` by the converter but for the files that have graduated (below) and the files that are minimaxon's own (`Map.maxon`,
+  `Set.maxon`, `Stream.maxon`, `Console.maxon`, `Character.maxon`, `Parsable.maxon`,
+  `IntText.maxon`, `FloatText.maxon`, `BoolText.maxon`, `CharacterText.maxon`,
+  `InitableFromArrayLiteral.maxon`, `Option.maxon`, `Overload.maxon`, the log library `system/log` (see "The log library" in SUBSET.md) and `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where maxon's `NistCurves.maxon` has the generic field alone; see "Where it differs from Maxon" in DIFFERENCES.md), which no
+  conversion touches; maxon's `StringBuilder.maxon` is left out, since an interpolation builds a String here.
+  `stdlib/files.txt` lists the files converted so far, each with the library module it goes to (its directory under
+  `stdlib/`, group included) and, where two files of one module would share a name, the name it takes (`StringHash.maxon`), and the word `graduated` last on the line of a file that has graduated; `stdlib/split.txt`
+  is the record of the declarations of a converted file that went to another module than the file's, which the converter's `--split`
+  moved while a file with such a line was converted (the conformance halves of `String.maxon`, `Array.maxon` and
+  `FilePath.maxon` are the core's, the methods stay): each of those files has graduated, so no run reads
+  the table and the flag is gone. Its lines stay as the record of the layout the conversions gave (the conformance halves are
+  `stdlib/core/String.maxon`, `stdlib/core/Array.maxon` and `stdlib/core/FilePath.maxon`, the methods
+  `stdlib/text/string/String.maxon`, `stdlib/collections/array/Array.maxon` and `stdlib/system/filepath/FilePath.maxon`). `.\stdlib.ps1 <maxon's stdlib directory>` (`gate stdlib`,
+  on every host) regenerates them, then applies the compiler's `fix` to them as `specs.ps1` does to the
+  spec tests (a `let` that is changed becomes a `var`, a name of another library module is qualified, and a call of a member
+  that an extension of another library module adds makes the caller name that module, by a function that has a parameter of one of its types);
+  none is edited here, and a declaration of a name the compiler builds in (`BytePos`) is left out. `gate stdlib --check
+  <maxon's stdlib directory>` fails when a regeneration differs from what is committed, a graduated file apart, and puts the files back; the gate runs
+  it as the step "library regenerates" when `MAXON_STDLIB` names that directory, and skips it otherwise, since it cannot
+  assume where maxon is checked out.
+  **Graduation.** Conversion is part of implementing a file, not an ongoing process: a converted file that is complete
+  (every name of maxon's file that minimaxon can have is there, and the specs that fail do so for what is outside the
+  file) graduates, one group directory of `stdlib/` at a time. The word `graduated` ends its line of `stdlib/files.txt`,
+  and from then on the file is minimaxon's own and edited by hand: `gate stdlib`, `stdlib.ps1` and the step "library
+  regenerates" neither convert it nor write it nor compare it, and a conversion rule that is keyed to a type or a function
+  name is deleted once the last file it acts on has graduated, its effect being the file's text from then on. The line
+  stays in the listing, because the rule for `export` (`convert/library.maxon`) reads the listing as the files that
+  are converted and present, and a file that left it would count as not converted yet, so the files still converted would
+  export what only it names. The compiler's `fix` still compiles the whole library, graduated files among it, and the
+  regeneration puts a graduated file back as it was if `fix` would change it. The group `crypto/` has graduated (`aead`,
+  `aes`, `chacha`, `curves`, `der`, `pem`, `poly1305`, `random`, `rsa`, `sha2`, `x509`: 22 files) but for
+  `crypto/curves/CombTables.maxon`, which stays generated by the same step (`gate stdlib`, `gate/library/combtables.maxon`: it runs the build
+  code of the graduated `NistCurves.maxon` and `Curve25519.maxon` and of minimaxon's own `P256.maxon` and writes the limbs as data), and the step compares it
+  with what is committed as before. The group `text/`
+  has graduated too (`ascii`, `base64`, `characterset`, `json`, `string`, `unicode`: the 8 files `Ascii.maxon`,
+  `Base64.maxon`, `CharacterSet.maxon`, `Json.maxon` with its `utf8.maxon` and `utf16.maxon`, `String.maxon` and
+  `Unicode.maxon`) and maxon's `helpers/string/unicodeCategory.maxon` (in `text/generalcategory`) and
+  `helpers/string/grapheme.maxon` (in `text/unicode`), each with every name of maxon's file (`unicodeGeneralCategory`, its
+  `GeneralCategory` and `GC_MASK_*`; `graphemeBreakProperty`, `isExtendedPictographic`, `findGraphemeEnd`, `findGraphemeStart`,
+  `countGraphemes`, `byteIndexToGraphemeIndex`, `graphemeOffsetToBytePos` and the state of the break rules); the generated
+  `unicodeCategory_gen.maxon` that `unicodeCategory.maxon` replaced is gone, and its tables are the ones `gen/unicode`
+  writes to `runtime/ucdtables_gen.maxon` for `__Builtins.ucdByteAt` and `ucdI64At` (see "Text" in SUBSET.md). What the group holds besides (`character`, `parsable`) was never converted.
+  `String.maxon` is a pair, since its conversion was split: `text/string/String.maxon`
+  and the conformance half `core/String.maxon` graduate together, and what only survived the regeneration as files of its
+  own is in the file of the type it extends: `String`'s `Comparable` and its iterator in `core/String.maxon`, `split` in
+  `text/string/String.maxon` and `trim` by a `CharacterSet` in `text/characterset/CharacterSet.maxon`. The group
+  `collections/` has graduated as well (`array`, `cell`, `range`: the 9 files `Array.maxon` with the six sort files of
+  maxon's `helpers/sort/` that it calls (`insertionSort`, `smallSort`, `mergeSort`, `driftQuicksort`, `driftsort`,
+  `pdqsort`), `Range.maxon` and `Slot.maxon`, which is `Cell`), and with it `_helpers/slotScan.maxon`, whose only users are
+  `map` and `set`; what the group holds besides (`list`, `map`, `set`, `slotmap`) was never converted. `Array.maxon` is a pair as `String.maxon`
+  is: `collections/array/Array.maxon` and the conformance half `core/Array.maxon` graduate together, and the two files that
+  only survived the regeneration are in the half they extend: `Array`'s `Cloneable` conformance (`ArrayCloneable.maxon`)
+  and its element-wise `equals`, `contains` and `containsSequence` (`ArrayEquals.maxon`) are in `core/Array.maxon`.
+  The files at the library's root have graduated too: the `core`'s `Interfaces.maxon`, `Hash.maxon` (maxon's
+  `helpers/hash/Hash.maxon`), `Hasher.maxon`, `PrimitiveExtensions.maxon` and `StringHash.maxon` (maxon's
+  `helpers/string/hash.maxon`), `_helpers/ByteOrder.maxon` (which `Hasher` and the crypto use) and `math/Math.maxon`: 7
+  files, with `_helpers/slotScan.maxon`, the whole of `_helpers/`. What the root holds besides (`core/Character.maxon`,
+  `core/InitableFromArrayLiteral.maxon`, `services/`) was never converted. The group `system/` has graduated, the files
+  that were complete first (`clock/Clock.maxon`, `sleep/Sleep.maxon`, `directory/Directory.maxon`, `process/Process.maxon`,
+  `subprocess/Subprocess.maxon`, `file/fileWriter.maxon`, which is maxon's `helpers/file/fileWriter.maxon`, and
+  `subprocess/osErrorCodes.maxon`, which is maxon's `helpers/file/osErrorCodes.maxon`: 7 files); what it holds besides (`console`, `stream`, `file/managedFile.maxon`,
+  `file/fileStreamReader.maxon`, `subprocess/childOutputReader.maxon`) was never converted. `FileWriter`'s `close` that
+  throws and its `sync` are in the file as the conversion left them. `Process.maxon` has every name of maxon's file that
+  minimaxon can have, or has it built in (`ExitCode`, `ProcessIntrospectionError` and its three cases, and `Process`'s
+  `executablePath`, `id`, `enterBackgroundPriority` and `environmentVariable`, which the file leaves to the built-in record);
+  it is an extension of the built-in `Process` and holds `isAlive`, `namespace`, `endDescendants` with `descendantsIn` and
+  `descendantOf`, `DescendantProcess` and `DescendantProcessArray`, the environment walk (`currentEnvironmentEntries`,
+  `envEntryName`, `envEntryValue`, `envNameKey`) and its constants. Its `endDescendants` passes its report to
+  `__Builtins.processEndDescendants` as `report.managed`, where maxon's file writes `report.managed.toCString()`.
+  `Subprocess.maxon` has every name of maxon's file that minimaxon can have, or has it built in (`RunProcessError`, the
+  error of `__Builtins.runProcess`, is the compiler's own), and its `Pid`, which maxon's file declares, is built in, as `Process.id()` gives one. The five types that the compiler also builds in
+  are written with the prefix `Mx` in the file (`MxSubprocess`, `MxExecutable`, `MxCollectedOutput`, `MxSubprocessError`,
+  `MxWaitDeadline`), a field and parameters of maxon's file that are named `stream` are `which` (a module's name is not read
+  past a name of that spelling), its `for (iter, argument) in arguments.withIterator()` is `for (iter, argument) in
+  arguments.enumerated()`, its `path.toString().cstr()` is `path.path.cstr()`, and the declarations that the conversion
+  made `export` (`StreamingHandle`, `BlockedPasses`, `StdinWatch`, `ChildOutput`'s and `ChildInput`'s members, `queueStdin`,
+  `stdinWatch`, `pushQueuedStdin`) are as it left them. The group `net/` has graduated but for
+  `http/HttpClient.maxon`: `urlsyntax/urlHelpers.maxon` (maxon's `helpers/url/urlHelpers.maxon`), `url/URL.maxon` (whose parse, hosts and origin forms are in `urlsyntax/urlSyntax.maxon`, which throws its own `UrlSyntaxError` that `URL` throws as the `URLError` of the same name),
+  `net/TcpClient.maxon`, `net/TcpListener.maxon` and `http/httpHelpers.maxon` (maxon's `helpers/http/httpHelpers.maxon`),
+  5 files, each with every name of maxon's file. `httpHelpers.maxon` is the HTTP codec: its `public` names that nothing
+  outside the library names are `export`, as the conversion made them, and the parsers and what they give that a program
+  calls (`HttpUrlScheme`, `HttpConnectTarget`, `HttpRequestHead`, `HttpResponseStatus`, `httpConnectTargetOf`,
+  `httpBuildRequest`, `httpResponseStatusOf`, `httpParseRequestHead`, `httpDeclaredBodyLength` and `httpBuildResponseHead`,
+  which maxon's HTTP spec tests and `bench/http` call) stay `public`. The files that existed only because those were
+  regenerated are folded into them, every declaration and comment kept: `net/keepalive.maxon` (`setKeepAlivePeriod`) and
+  `net/sending.maxon` (the read into a lent buffer, the vectored send and `sendFile`) are in `TcpClient.maxon`, and
+  `net/readiness.maxon` is split between `TcpClient.maxon` (`notifyReadable`, `notifyWritable`, `readAvailable`, `trySend` and
+  `ReadAttempt`) and `TcpListener.maxon` (`notifyAcceptable`, `tryAccept` and `AcceptAttempt`). What `net/` holds besides
+  (`net/managedSocket.maxon`, `net/resolver.maxon`, `tls/Tls.maxon`, and the files of `http/` but `httpHelpers.maxon` and
+  `HttpClient.maxon`) was never converted.
+  The last three files of `system/` have graduated as well, and each has every name of maxon's file that minimaxon can have,
+  or has it built in. `file/File.maxon` has maxon's `FileSource` (whose `close` is a destructor that throws), `openForWriting`,
+  `FileFailure`, the failure mappers and `File`'s `openRead` and `createText`; the five errors, `FileInfo`, `FileSize`,
+  `Timestamp`, `ByteArray`, `FilePermission` and `File`'s `readText`, `readBinary`, `writeText`, `writeBinary`, `exists`,
+  `delete`, `rename`, `renameNew` and `info` are the compiler's, so the file is an extension of each (the errors' `failure()`,
+  `FileInfo.create`, which takes a `FileCreatedTime`). `filepath/FilePath.maxon` with `core/FilePath.maxon`, its core's half
+  (`canonicalForCompare`, `comparisonSpelling`, `equals` and `hash`), is an extension of the built-in record, which has
+  `from`, `init` and `toString`; its `resolveFileURL` names its local `address` where maxon's is `url` (a module's name is not
+  read past a local of that spelling), and `resolvedPhysically` calls the library's `__ManagedDirectory`
+  (`filepath/managedDirectory.maxon`). `heap/HeapStats.maxon` has every reading of the heap's counters, and leaves out what has
+  no counterpart (see "Where it differs from Maxon" in DIFFERENCES.md): `HeapCensusMode`, `SlabUsage`, `SlabCensus`, `slab()`, `census(mode)` and the raw
+  allocations. The rules of the converter that acted on them went with them (`extendedBuiltinRecords`, `extendedBuiltinEnums`,
+  `builtinParamTypes`, `fileEndings`, `localsHidingModules`, `dropUnprovidedMembers` and the split machinery, `--split`). `http/HttpClient.maxon` graduated last of the
+  HTTP files, written by hand from maxon's (its `send` folded in from the `clientSend.maxon` that held it, and its https
+  path, `secureTransportOver` and `clientHandshakeFault`, with it), and the rules that only it needed went with it
+  (`handWrittenMembers`, the converter's narrowing of the status numbers, the merge and open-range rules of `convert/tls.maxon`). The
+  TLS helpers of `net/tls` graduated after it, the seventeen files of maxon's `helpers/tls` at once, and the rules that only
+  they needed went with them (the trust store's `dropTlsSessions`, `requireServiceOfTlsInterfaces`,
+  `orderSuitesByHardware`, `addHandshakeEntropy` and `addLibraryVerifyErrors`); `convert/tls.maxon` keeps the spec conversion's
+  `pinMaxonSuites`. `testing/Testing.maxon` graduated last: it keeps `TestFailure`, `AssertedReal`, `Tolerance` and `Expect`, which minimaxon's tests use, and `TestScratch` and `TestScratchError`, which `maxon test` gives its directories to, and has none of `__TestReport` and the cown torture, which speak to `maxon test`'s runner, where minimaxon's writes its protocol itself; `providedDeclarations` went with it, and with it every file of `stdlib/files.txt` has graduated. `SharedMemory.maxon` (`system/sharedmemory`) came in graduated, converted and finished by hand in one change (a segment has no `close()` and is released by its drop, see "The OS" in SUBSET.md), and so did `Build.maxon` (`system/build`), converted and finished by hand in one change (its text is built by interpolation, as a String has no `append`), and so did `CommandLine.maxon` (`system/commandline`), which the conversion leaves empty since `CommandLine` is a built-in record: its option helpers are an `extension CommandLine` written from it. The conversion of a `StringBuilder` that only gathers text into a String (`convert/builders.maxon`) stays
+  for the spec conversion.
+  `Debuggee.maxon` (`system/debuggee`) and `Sampler.maxon` (`system/sampler`) graduated last, so every file of the listing
+  has: `Debuggee.maxon` is maxon's debugger surface, `ScratchPages`, `RegisterBlock`, `DebugPort` (the Win32 debug API), `ProcessTrace`
+  (ptrace) and `signalProcess`, `continueProcess` and `stopProcess` (POSIX signals), over the rows of `runtime/profile.maxon`
+  and the library's own `managedPages.maxon` and `managedHandle.maxon` beside it, which minimaxon declares where maxon's
+  compiler does; its `DebuggeeError` and `DebugDisposition` are the built-in ones the compiler's debugger uses, and
+  `Sampler.maxon` is maxon's sampler (`SampledProcess`, `SampleTimer`), over the same rows and, on Linux, `MachinePin`. Both are
+  edited by hand from then on; the rule that kept `Debuggee.launch`'s `Executable` the compiler's went with them.
+  What the spec conversion still uses of what the graduated files needed: the five
+  types written with `Mx` where a program runs a child through the library (`libraryBesideBuiltins`, `besideBuiltinPrefix`,
+  `libraryOnlySubprocessTypes`), `WaitDeadlineMs` as a `Count` (`typeNamesHere`), maxon's `withIterator()` loop as
+  `enumerated()` (`rewriteWithIterator`), a spawned type as a `service` (`spawnedTypeAfter`), a buffer of bytes and the label of a
+  `readAppending` argument where a program names `__ManagedFile` or `__ManagedSocket`, or declares a field of the bare buffer
+  and fills one with bytes (`toByteArray()`, `bytes()`, `__ManagedDirectory`, a create of the element size 1) (`rewriteFileBuffers`;
+  a bare field of a program that says nothing of what it holds is skipped, since a raw buffer has an element type here) and the cast
+  of a raw buffer, never a declaration's `as` (`dropRawBufferCasts`).
+  `Aes` and `AesGcm` take maxon's hardware backing (`AesHardware.maxon`,
+  `AesGcmHardware.maxon`, on runtime/aes.maxon) where `__Builtins.cpuHasAes()` says the processor has the instructions, and
+  `AesBitsliced` otherwise and in the interpreter; `Sha2`'s SHA-256 compresses its blocks by `__Builtins.sha256Blocks`
+  (runtime/sha.maxon: the SHA instructions, or on x64 without them the schedule on vectors, 222 to 304 MB/s on an i7-8700 at 16 KiB, and
+  short messages and HMAC 27 to 42% faster) where `__Builtins.cpuHasSha()` (also named `cpuHasSha256()`, beside `cpuHasSha512()`; `cpuHasSha()` is maxon's name) says the processor has a tier, and by its software rounds otherwise; its SHA-512 and SHA-384 by `__Builtins.sha512Blocks` (runtime/sha512.maxon, arm64's SHA-512 instructions, as Go's arm64 routine does it) where `__Builtins.cpuHasSha512()` says the processor has them (macOS's `hw.optional.arm.FEAT_SHA512`, Linux's HWCAP_SHA512; never x64), and by their software rounds otherwise; its SHA-1 (`sha1`, `Digest.createSha1()`) by `__Builtins.sha1Blocks` (runtime/sha1.maxon, minimaxon's own: x64's SHA extensions as Go's blockSHANI does it, with sha1rnds4, sha1nexte, sha1msg1 and sha1msg2, and arm64's SHA1 instructions as Go's sha1block_arm64.s does, sha1c, sha1p, sha1m, sha1h, sha1su0 and sha1su1; a block's twenty groups of four rounds written out) where `__Builtins.cpuHasSha1()` says the processor has them (x64's SHA-NI bit, the one of SHA-256's; macOS always; Linux's HWCAP_SHA1, which the runtime's probe keeps as `featureSha1` apart from SHA2's), and by its software rounds otherwise and in the interpreter; `ChaCha20.xorKeyStream`
+  XORs the key stream of four blocks at a time on the processor's vectors by `__Builtins.chacha20Xor` (runtime/chacha.maxon,
+  minimaxon's own: NEON on arm64, SSSE3 and SSE4.1 on x64) where `__Builtins.cpuHasChaCha()` says so, and by its portable
+  rounds otherwise and in the interpreter (`ChaCha20.xorKeyStreamPortable`, library-internal, is those alone). The graduated crypto files are written for values that have one owner: AEAD's `aeadSharesOutput` is the constant `false`
+  (maxon's `nonce is output`), since a call cannot borrow an array it writes as another of its arguments here, and for the same reason `limbCarryChain` and `limbBorrowChain` have a form beside them for each set of operands that are the workspace the call writes (`limbCarryChainSharingAB(ws, dstBase: d, aBase: x, bBase: y, ...)`), which reads the written array where the operand was read, as maxon's shared array does, with no copy of the workspace (`stdlib/crypto/curves/LimbWorkspace.maxon`). maxon's `CombCache` keeps the curves' fixed-base tables and Montgomery moduli in its program-wide registry, built at the first use; here they are constants of the module `curves` (`stdlib/crypto/curves/CombTables.maxon`, about 86 KB of limbs as data: 12 KB for P-256, in its four 64-bit words, 54 KB for P-384, 20 KB for ed25519, in its five 51-bit limbs; the moduli are P-384's alone, since P-256's and Curve25519's arithmetic keeps its own as constants), which the library's regeneration computes once by running maxon's own build code, which the generator holds, over the library (`gate/library/combtables.maxon`), and the curves call `combTable(curve)` and `combModuli(curve)` where maxon calls the cache. The ciphers of
+  maxon's `helpers/crypto/` (`Aes`, `ChaCha20`, `Poly1305`, `Aead` and their errors) stay public, as programs name them. `Poly1305`'s `mac` keeps the accumulator and the key in limbs of 64 bits with `__Builtins.mulHigh`, as Go's `sum_generic.go` does, where maxon's five limbs of 26 bits hold 16 words at once in the loop, more than x64 has registers for (`E5001`). Maxon's driftsort grows its merge scratch with `resize`, which no tier may do to an array of a type parameter
+  here, and then writes it as a prefix from slot 0 before it reads it; the graduated sort files (`stdlib/collections/array/`)
+  make the resize a `reserve`, and a function that stores to the scratch by index empties it first (`truncate(0)`) and
+  pushes each element instead, as the conversion did. The conversion still does the same for an array that a program resizes and then fills from 0 in a loop over a counter, as some of maxon's
+  spec tests of the library tier do: the resize is a `truncate(0)` and a `reserve`, and each store a push. maxon's `x.managed.toCString()`, the address of a byte array's own buffer
+  that a row writes into (a spec test of the managed buffer writes one), is `x.managed`, which the row takes `mutates` (`dropBufferCStrings`). The modules are layers, as a program's are: maxon's library names any of its declarations from any file, so
+  the layout puts files that name each other in one module and each other module above the ones it names. Every program is
+  compiled with it (`project.addLibrary`): its directories are modules after the program's, flagged `isLibrary`, the root's
+  path being `stdlib` and each one under it `stdlib.<path>`, so no program module shares one, and `Project.library` names the
+  root. A program names the public declarations of every library module bare (`Unicode.isWhitespace(32)`), after its own
+  names and the built-ins, so the layering is the library's own, unless another module of the program declares the name
+  where the module sees it: then, as in maxon, the name is the program's, written qualified (`lib.CivilMonth`), so a name the
+  library adds never captures one the program declares. A built-in is a declaration of maxon's library (`Builtins.maxon`)
+  and gives way the same: beside a program module's export of `Byte`, `FullRangeInt` or `StringArray`, the bare name is
+  unknown in the modules that see the export, which write it qualified (`lib.Byte`, as `fix` and `qualify` do), and the
+  built-in is still `stdlib.Byte`; a public name is declared by one library module only (`E3006` at the
+  later one). A library module names the library's other modules qualified from the library's root (`_helpers.X`, `core.X`),
+  as any module names another, and its `export` reaches the tree rooted at its parent within the library, which for a
+  top-level module is the whole library and never a program. A program sees nothing of the library short of `public`. A
+  module is the unit that a program reaches and pays for whole (its check and its lower), and an extension or a conformance is
+  seen only from the modules that name the one that declares it, so a library module that calls a member of another module's
+  extension names that module. Each directory of maxon's `stdlib/helpers/` is a module of the library
+  (`files.txt` maps each file to it) and a helper's `public` is `export` (the conversion made it so, before the helper files
+  graduated), so a helper is the whole library's and no program's, but for the names that a program calls (the HTTP codec's,
+  in `stdlib/net/http/httpHelpers.maxon`), and but for maxon's `helpers/tls`, whose record layer and codecs keep maxon's
+  `public` (spec tests name them); a `public` member of another converted library file whose parameters or typealias
+  target name a helper's type of another directory is made `export` by the conversion (its result may name one). Where maxon's unmarked declaration is visible to the
+  library's tree, here it is the declaring module's, so the conversion makes an unmarked declaration `export` when a file
+  of another module of `files.txt`, or a file of maxon's library that is not converted yet, writes its name, within the
+  directory maxon makes it visible to (`convert --listing`, `library.maxon`), together with the types of the file that
+  its signature names (`E3167`); it reads names as words, so a word that such a file writes for something else exports a
+  declaration that nothing names, which reaches no program. A program the spec runner stages in the library is
+  compiled as a file of the core, so it sees the library's `export` declarations too, bare. Only the library modules a program
+  names, directly or through others, are compiled past their resolve (`reachedModules`), so a program pays for no other, and
+  resolves only those it reaches: in a program's compile the library's resolves wait for the program's, and a library module
+  resolves only when a module of the program names it or names a library module whose source may name it, directly or
+  through others (`resolvesModule`). A library module that the program does not reach is not parsed either, with the build
+  cache or without it: what reaches a module is read from the text of its files by a scan of their lines that lexes and parses
+  nothing (`project.scanModule`, `libscan.maxon`; the layout says what a line declares, since a declaration starts a line, its
+  members are the lines one tab deeper and a branch of a `#if` is one tab deeper than its directives). The scan is a stage of
+  each library module (`scan`), which waits for nothing and so runs beside the program's parses, and it gives the module the
+  words that reach it: its top-level names that it marks `public` or `export`, which is how a program names a type, a
+  function or a constant of it (a name with no mark is the module's own, so a program's local or a built-in that shares it,
+  `exchange`, `Waiting`, reaches nothing; a program that names one is told it is hidden, E3008, as maxon tells it, by a scan
+  of the library's unparsed modules for the names they hide, which only a compile with an error of an undeclared name makes,
+  on the way to its diagnostics, and which never decides the reach of a compile that succeeds; a name marked `export`
+  reaches the module only from a program compiled in the library tier, `tests/library` or a spec case staged there, since
+  only such a program can name it, and a program of its own tier that names one is told so the same way: a compile that
+  fails with an undeclared name that a module it did not reach hides, in an error of any stage, is done once more with
+  every such module added to its reach, `Options.reachesAlso`, from the project as it was before the first, and the
+  retry's errors, which are maxon's, are the compile's, `driver.hiddenModules`; the modules the retry reaches change no key
+  of the build cache, and the failed compile writes no entry), and the exported members of its extensions of a type that the module does not declare (a
+  built-in type, or a type of another module), which a program calls without naming the module: a method by its name, and a
+  static function, a static let or a typealias by the name of the type it extends, which a program writes to name it
+  (`FilePath.create`, where `create` would reach the module from every call of a create), but for a primitive's, which a
+  program names after an alias of the primitive (`Integer.fromString`). The members of a type that the module declares are no words: a
+  program that has a value of the type got it from a module that names this one, or wrote the type's name. The lines of every
+  branch of a `#if` count, whatever the target. The scan also gives the modules its source may name (each module whose
+  qualifier's first name it writes before a dot and a name, comments included, and the core, a superset of what its resolve
+  records), and keeps the text it read for the module's parse. The
+  library's names index (`libindex.maxon`) is a cache of these scans, kept under the digest of the compiler and the path, size and time of last write of every file of
+  the library (a stat, not a read; the index holds the file system's time when its compile began and is taken only when every file was last written two seconds before it, since a file system's time has a coarse resolution): a compile that finds it takes each module's words and names from it in place of reading the files, and one that
+  scanned them all writes it. A program's parse gives the names its code writes, its interpolations' included and its comments
+  and the text of its strings not (`ast.ParsedModule.nameUses`, from the tokens it parsed), and the module's words of the
+  library are read from those (`programWords`, with the name of the type that a map literal or a range value makes), for which
+  its parse waits on the scans. A library module's parse
+  waits for the program's parses and for the scans of every library module, and runs only when a word the program's code
+  writes reaches it, closed over what those name (`reachedLibrary`, the one rule of reach, the same whether the scans read the
+  files or the index), the core being reached always (its parse waits for its own scan only), a superset of what the resolves
+  name (a known over-reach: a word is of a module whatever type the program writes it for, so `FilePath`'s member words `join`,
+  `parent`, `isEmpty`, `empty`, `resolve`, `startsWith` and `separator`
+  still reach the `filepath` module in a program that uses no `FilePath`). A library file that nothing reaches is no error
+  of a build, even with a syntax error in it, since the scan reads the first words of its declaration lines only; a file the
+  scan cannot read is reached always, so that its parse reports it. Each parsed module is a module of the build cache like
+  any other, with its own key, and is compiled for the compile's target. A project that is the runtime's source or `stdlib/`
+  itself is compiled without a second library, and the compiler's
+  own source, `maxon-bin/` (found as `runtime/` is, `project.isCompilerDirectory`), without any: it names nothing of the library, so
+  its build never reads `stdlib/` and a library file may use syntax that the compiler building `maxon-bin/` (the seed) does not
+  parse once that compiler has this rule; a seed from before it still parses every library module when it builds `maxon-bin/`. A
+  compile of `stdlib/` compiles every module of it, which is how the gate checks the library.
+- **The raw surface is the library tiers'.** Maxon's library is written on a raw surface that reads and writes memory past the
+  ownership model's bookkeeping: the static functions of `__Builtins`, the type `__ManagedMemory` and its methods, an
+  array's `.managed` (see "Primitives" in SUBSET.md) and a promise's `.inner` (see "Coroutines: async and await" in SUBSET.md). Only a module of the runtime or of the library, a program the spec runner stages
+  in the library, or the compiler's own source, may go through one of these doors (the compiler reads its standard input with
+  `__Builtins.readStdin` and runs a test's executable with `__Builtins.runWithInput`, what maxon's `Configuration` with an
+  `InputSource.bytes` runs, until maxon's Subprocess converts); anywhere else each is `E3185` at the door, in maxon's words, with
+  what a program uses instead (`Process.id()` for `__Builtins.currentProcessId()`, the `Array` methods for `.managed`),
+  as a table of the built-ins says. A refused type stops the declaration that names it, so its body reports nothing
+  more of it. `__Raw` is narrower still: the runtime's alone (`E3152`). A raw buffer has an element type here, so the
+  library's `__ManagedMemory.create(capacity, elementSize:)`, maxon's empty buffer with room for `capacity`, takes it from
+  the call, a typealias of the instance or where the result goes, where maxon's buffer has none and is laid out by
+  `elementSize`; an `elementSize` other than the bytes an element takes in the buffer (1 for a byte, a word for a word, a
+  String's two words) fails `__ManagedMemoryError.invalidAllocation`, and it may be given by its place, as maxon's library
+  writes `create(most, 1)`. A static is called through a typealias of an instance, so the converter writes maxon's bare
+  buffer in a file over `__ManagedFile`, whose rows read and write bytes, as `__ManagedMemory with Byte`, and its create of
+  the element size 1 through `ByteMemory`, the alias the library declares beside `__ManagedFile`.
+- **Visibility has three levels**, for a declaration, a field or a method:
+  - no modifier: the declaring module only;
+  - `export`: the tree rooted at the declaring module's parent, as Go's `internal/`. An `export` in `app/net/http` is
+    visible to `app/net` and every module under it (`app/net/tcp` too), not to `app` or `app/ui`. In a top-level
+    module or the root module that tree is the whole project. It never reaches past the project;
+  - `public`: everyone, programs that use the project as a library included.
+
+  Naming a declaration from a module its visibility does not reach is `E3008` (`E3014` for a field), and the message
+  says which modifier would reach.
+- **A signature may not name a less visible type, except in a result** (`E3167`), in a program: the standard library's
+  own signatures are held to no such rule, as maxon's are not (`declaredByTheCorpus` in `maxon-bin/resolve`, maxon's predicate),
+  so a library module's public type may implement an unmarked interface of its module. The exemption covers every
+  signature of the library, which is broader than maxon's (its type declarations, conformance clauses and generic
+  constraints), since the conversion's export by words exports members such as `TlsRecordState.create`, whose signatures
+  name unmarked helper types such as `TlsAeadKind`. In a program, each type that the parameters,
+  `throws` clause, `where` clause or `implements` clause of an `export` or `public` declaration name, the type of a
+  field (at the narrower of the field's and its type's visibility), a payload (at its union's), a typealias's target
+  (the result of a function type too) and the type of an `export` or `public` constant, whether written or inferred
+  from its value (`export let BIG = Status.big`), must be at least as visible. A method is held to its own visibility, a requirement of
+  an interface to the interface's. The result of a function, a method or a requirement is not held to it, as a function
+  of Go may return a type that is not exported, and neither is a type nested in the result (`returns Array with
+  Hidden`, `returns (Hidden, Count)`, `returns borrowed Hidden`, `Promise with Hidden`). A module that the type's
+  visibility does not reach holds such a value like any other: it binds it by inference, passes it on to a generic
+  function or to a function whose bound it meets, and uses the members of the type that are visible to it (a member that
+  is not is `E3008` or `E3014`). It cannot write the type's name (`E3008`), so no declaration of its own can name it in
+  a signature or a field.
+- **One namespace per module:** a name declared twice across the module's files is `E3006`, and `E3061` where both are
+  typealiases. Two typealiases of one name in two files are each its file's own type to the file's code, as in maxon, so the
+  check goes on past `E3061` and a value of one at a place of the other is `E3005`, whose message names each with the file
+  that declares it (`'Small (declared in b.maxon)'`) and offers no cast.
+- **No import cycles:** module A depends on B when A names one of B's declarations. A cycle is `E2012`, reported at
+  where the last module of the cycle names the first, the one that closes it, as maxon reports a cycle of constants. A module that the root names therefore cannot name `export.X`.
+- A directory whose name is not an identifier, or a top-level one named `export`, `stdlib`, `runtime` or
+  `scriptlib`, is `E3182`.
+
+A module is named by a handle, `diag.ModuleID`, its index in `ast.Project.modules`: the root, then each module's children in
+name order, depth first (`project.loadProjectInto`; a directory with no source and no module below it is no module). A single
+`.maxon` file is a project of one root module. In a `build` or `execute` the runtime (see "The runtime") is module 0 and the
+project's root follows it.
+
+## Packages
+
+The compiler is `maxon-bin/`, a project of Maxon modules, one directory each, and each a phase or a layer, so each can be changed
+and tested on its own. Dependencies only point down the list, and the compiler refuses an import cycle (`E2012`), so the
+layering cannot erode. `maxon-bin/` is compiled with the standard library as any program is (`project.getsLibrary`), and is a
+library tier besides (`ast.Module.isCompiler`): a module may name a library module, and only the library modules it names,
+and what they name, are parsed and compiled into the compiler, so a `maxon-bin/` that names none builds the bytes it built
+without the library. Such a module must compile with the seed, which builds C1 from `maxon-bin/` with the library too:
+
+| Module | Holds | Imports |
+|---|---|---|
+| `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | — |
+| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; `Digest`, `Hasher`, `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | — |
+| `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`), its writer (`MxdbgWriter`) and its reader (`MxdbgReader`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
+| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128` | `diag`, `table` |
+| `syntax` | the grammar (`Maxon.g4`), the generated tokens and parser, the lexer loop, the layout rules, the formatter (the parser in a mode that writes the layout instead of checking it) and the edits that rename a keyword | `ast`, `diag`, `table` |
+| `project` | loading a project: discovery, finding the runtime's source (see "The runtime") and the standard library's (see "Modules"), reading and parsing each module, the declaration tables, the module graph and its import-cycle check | `ast`, `diag`, `syntax`, `table` |
+| `resolve` | name resolution, into the module's `Resolution`: which declaration each name and type reference names, which type parameter each constraint binds, which modules the module depends on, visibility | `ast`, `diag`, `table` |
+| `check` | the stages of the type checker (`stages.maxon`), the generic bounds, the range analysis that decides what arithmetic can fail, the ownership pass, and what a behaviour may capture, into the module's `Typing` | `ast`, `diag`, `table` |
+| `ir` | the IR (fixed-size records, with the printer and the visitors generated from the IR table), the graph algorithms (reverse postorder, dominators, natural loops) that its flow and the machine IR share, what its arithmetic computes (`evaluate_gen.maxon`, generated from the IR table: `evalBin`, `evalCmp`, `evalGuard` and the rest, one per operation that computes a word from its operands, which the interpreter and the fold pass both call; `evaluate.maxon` has the algorithms the table names: the 64-bit wraps, the wide product, the shifts, the overflow tests and the float conversions), its builder, finding the generic instances a module needs, lowering (the primitives' operations, where each value is dropped, the body of each behaviour), which reads the `Typing` of every module it follows a call, a constant or a field's default into, and the runtime's symbol names | `ast`, `diag`, `table` |
+| `opt` | the optimizer: leaf and body inlining (`Leaves`, `InlinePlan`, `Inliner`, `maxon-bin/opt/inline.maxon`), its analyses (`Analysis`: over `ir.Flow`, the dominator tree, dominance frontiers, loop nesting depth and use counts per register), the rewrite rules' matcher generated from `maxon-bin/opt/generic.rules` by `gen/rule` (`rewriteInstr`, reading the definitions of `ir.Defs`) and the helpers the rules call; SSA construction (`Ssa`, `maxon-bin/opt/ssa.maxon`: the slots nothing takes the address of become registers and block parameters, and the slots that only copies of helpers took the address of, made loads and stores first by `SlotAddrs`, `slotaddrs.maxon`) and the fold pass (`Fold`, `maxon-bin/opt/fold.maxon`), which `optimizeModule` (`maxon-bin/opt/optimizer.maxon`) runs in that order on every function a native build compiles; after leaf inlining, loop rotation (`Rotator`, `rotate.maxon`), loop-invariant code motion (`Licm`, `licm.maxon`) and common subexpression elimination (`Cse`, `cse.maxon`), over what may be merged or moved of each operation (`motionOf`, `motion.maxon`), the loops' facts (`LoopFacts`, `loops.maxon`) and the edits they share (`Editor`, `edit.maxon`) | `ast`, `ir`, `table` |
+| `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon`) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the instructions of `routine_asm.maxon`, which each architecture's assembler writes, naming its registers by their roles), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, with the ad-hoc code signature `codesign.maxon`, which hashes with the library's `sha256`) | `ast`, `diag`, `ir`, `mxdbg`, `table`; the library's `crypto/sha2` |
+| `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `ir`, `table` |
+| `fuzz` | the random program generator the `fuzz` command runs | `table` |
+| `debugger` | the debugger, maxon's (`maxon-bin/Debug/`): the Windows host over the debug port (`host_windows.maxon`), the engine that plants traps, runs, steps and walks lines (`engine.maxon`), where the sidecar places code and the frames of a stopped thread (`symbols.maxon`), values (`values.maxon`), the commands (`commands.maxon`), the answers and their JSON events (`replies.maxon`) and the batch session (`batch.maxon`) | `mxdbg`, `table` |
+| `commandline` | the command line's surface, maxon's (`maxon-bin/Main.maxon`): the roster of the commands, the roster of the options with the commands that take each, their spellings, the refusals of a command line before its command runs and the list of the commands they print; the reference that `help` prints, each command's description and each option's, and `version` (`reference.maxon`) | — |
+| `projectfile` | a project's `.maxproj` file, maxon's `Run/ProjectDescription.maxon`, `init`, which makes a project (`init.maxon`), and the defines of a build (`defines.maxon`): the project file of a directory, the targets its tokens declare and the one a build names, running a target's program (which the driver compiles) under `MAXON_BUILD_DESCRIPTION` and `MAXON_COMPILER` through the library's `Configuration`, and reading the build it describes with the library's `Json`, delegations and the refusals included, into the source root, output and settings the driver compiles, and the second stage of a build that asks to build again with its output (`repeatedWithOutput`); the tasks of a `.maxtasks` file that `run` runs (`taskStep`) and the sources a `test` of a project tests (`testPlan`). A build of a project file is a series of `Step`s: a run of a target or a task, which the driver compiles and hands back, until one is the described build | `ast`, `commandline`, `diag`, `project`, `syntax` |
+| `driver` | the commands (`driver.maxon` reads the command line and dispatches it); `compile.maxon` runs the pipeline as the task graph of `graph.maxon`; `cache.maxon` is the build cache, `unittests.maxon` the compile of a module's tests; the corpus and spec runners, `interp`, `fuzz`, `fmt`, `rewrite`, `qualify`, `rename` and `update_positions` | all of the above |
+
+`main.maxon`, in the root module, runs `driver.run`. Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `gen/`, the gate is another, `gate/`, `sample/` is the profiler, a Maxon program of its own, and the converter is a Maxon program of its own, `convert/` (see
+"Use"); so is `envrun/`, which the runners start every executable through (`--env-runner`) to set its environment for it
+alone, feed its standard input after a line and end it at a deadline, and which the gate builds with the compiler of the run
+into `bin/envrun` (step `envrun`); and so is `fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
+the gate builds in the same way (step `nightly fuzz runner`); and so is `benchrun/`, the comparison with Go (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+
+### Generated code
+
+Code that only restates a fact is generated from the one place that fact is written, so it cannot drift from it or be
+written wrong. Each generator reads its table and writes Maxon files that are checked in and carry a `DO NOT EDIT` header.
+The generators were ported from Go to Maxon, so that no Go is left at the cutover: each is a module of `gen/`, one Maxon program
+(`gen/README.md` has its layout and the pattern of a port). `.\gate.ps1 generate` runs them: `gen`, built by
+the seed, so that it uses only what the seed compiles. `maxon-bin/.maxon/maxon` is built from the generated files the generators write
+again, so it cannot build them: a rebase that kept main's copy of a generated file in conflict leaves `maxon-bin/` naming what only
+the merged tables give. The gate's step `generators` hashes every `*_gen.*` file
+before and after the generators run and fails when one changed. A port is proved byte for byte against its Go generator before
+the Go is deleted (`gen/README.md`). The tests of `gen/` run in the step `generators'
+tests`.
+
+| Generator | Source of truth | Writes |
+|---|---|---|
+| `gen/grammar` | `maxon-bin/syntax/Maxon.g4` | `maxon-bin/syntax/parser_gen.maxon`, `maxon-bin/syntax/tokens_gen.maxon`, `maxon-bin/ast/nodes_gen.maxon`, and the keywords the converter reserves, with those an operand may be (`convert/reserved_gen.maxon`) |
+| `gen/builtin` | `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv` (the built-in functions and methods, each with its intrinsic), `maxon-bin/ir/runtime_entries.tsv` (the runtime's units, entries and the functions of `runtime/` that define them), whose headers say what each kind of row holds, which it reads and checks (the types each row names, a row's receiver, columns, spans and twin, the rows of one intrinsic agreeing, each entry's unit, role and effect on arrays, each runtime function's signature, each native drop of a library type and an internal entry, each library file declaring what its rows name), the interpreter's entry functions (`maxon-bin/interp/*.maxon`, whether each throws), and the runtime's files the interpreter and the lexer share | `maxon-bin/ast/builtins_gen.maxon`, `maxon-bin/ast/builtins_record_gen.maxon` (the `Builtins` record, its `empty()` and `isCapability`: a field for each type row, function handle and primitive of the table, and the few fields the `extraField` rows list), `maxon-bin/ir/runtime_gen.maxon`, `maxon-bin/ir/intrinsics_gen.maxon`, `maxon-bin/check/builtins_gen.maxon`, `maxon-bin/interp/builtins_gen.maxon`, the top-level names of the built-ins, which the converter leaves out of a converted library file (`convert/builtins_gen.maxon`), and `maxon-bin/interp/textops_gen.maxon`, `maxon-bin/syntax/textops_gen.maxon`, `maxon-bin/interp/ucd_gen.maxon`, `maxon-bin/interp/hashfold_gen.maxon` |
+| `gen/diag` | `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv`, `maxon-bin/driver/skips.tsv` (the code pairs and the tests `fix specs` skips; it names codes of the first) | `maxon-bin/diag/codes_gen.maxon`, `maxon-bin/diag/messages_gen.maxon`, `maxon-bin/driver/skips_gen.maxon` |
+| `gen/library` | `stdlib/files.txt` | `maxon-bin/driver/librarydirs_gen.maxon` (`libraryModuleOfDirectory`, the spec runner's tiers of the library's directories) |
+| `gen/ir` | `maxon-bin/ir/ops.tsv`, the IR table, whose header says what each kind of row holds (the effects, the enums and what their cases compute, the flags, each instruction and terminator with its operands and what it computes); `gen/rule` checks the rewrite rules against it | `maxon-bin/ir/ir_gen.maxon`, `maxon-bin/ir/evaluate_gen.maxon` |
+| `gen/x64` | `maxon-bin/backend/x64.tsv` | `maxon-bin/backend/x64_gen.maxon`: the encoders, `X64Register`, `X64Form` and `x64FormID` (the form's FormID), the `choose` functions and `encodeMachineForm`; `maxon-bin/backend/x64_golden_gen.maxtest`: what the golden test asks of the table |
+| `gen/arm64` | `maxon-bin/backend/arm64.tsv` | `maxon-bin/backend/arm64_gen.maxon`: the encoders (`encodeArm64<Form>`), `Arm64Register`, `Arm64Form` and `arm64FormID`, `arm64LogicalImmediate` and `arm64IsLogicalImmediate`, the `arm64<Form>Holds` predicates of the offsets, `encodeArm64MovImm` and `encodeArm64MachineForm`; `maxon-bin/backend/arm64_golden_gen.maxtest`: what the golden test asks of the table |
+| `gen/target` | `maxon-bin/backend/targets.tsv`, the target table, whose header says what each kind of row holds: each operating system (an `os` row: its name, its format of executable, its reach, its executable suffix, its path separator and the variables of its directories), which `ast.TargetSystem` has a case for whether or not a target runs it; the parts of the library a system lacks (`facility`, none now); each processor (`target`: whether instruction selection is written for it, its stack alignment and its reserved registers), its register file (`registers`, by class in the order of their numbers), named lists of its registers (`list`, which a convention names as `@name`), the systems it runs (`system`: the thread's read of its context there, and whether the backend compiles for it, so that a system held pending has its declarations written and `knownTargets` leaves it out), and its conventions (`convention`: the internal one, and each system's host convention and, for a system whose programs call the kernel themselves, its system call convention): argument registers in order, result, error flag, a system call's number, callee-saved and caller-saved, checked to split the register file; arm64 (maxon's register roles and internal convention, AAPCS64 hosts, Apple's passing every variadic argument on the stack) on Linux and on macOS. A target that is not compiled (none now) has its declarations written and no architecture of the target model names it until instruction selection is written for it (its instruction set is to be added to `gen/machine` beside the others) | `maxon-bin/ast/targets_gen.maxon` (`TargetArch`, `TargetSystem`, `ImageFormat`, `SystemReach`, what each system is asked, `knownTargets`); `maxon-bin/backend/regs_x64_gen.maxon` (`x64Reserved`, `x64InternalArg`, `x64InternalResult`, `x64InternalError`, `x64InternalCalleeSaved`, the `x64WindowsHost...` ones for Win64, the `x64LinuxHost...` ones for System V and the `x64LinuxSyscall...` ones for a Linux system call, `x64Host...(system)` and `x64Syscall...(system)` by the system compiled for, `x64ThreadContext`, `x64FirstVector`, `x64RegisterFileSize`, `x64StackAlignment`, and `...VariadicOnStack` of each convention); `maxon-bin/backend/regs_arm64_gen.maxon`, the same of arm64 |
+| `gen/machine` | the instruction tables, `maxon-bin/backend/x64.tsv` and `arm64.tsv` (their forms and their `named` rows, the forms the target-neutral passes write), and the register files of the target table | `maxon-bin/backend/machine_gen.maxon` (`MCond`, the constraints of every form by FormID, each architecture's register file and the forms the target-neutral passes write: `jumpForm`, `exclusiveOrForm`, `classMoveForm`) |
+| `gen/rule` | `maxon-bin/opt/generic.rules`, `maxon-bin/opt/pressure.rules` and the selection rules of each instruction set (`maxon-bin/backend/x64.rules`, `arm64.rules`), checked against the IR table, the commutative cases of `maxon-bin/ir/commutative.tsv` and a selection rule against its instruction set (`gen/x64`, `gen/arm64`) | `maxon-bin/opt/rewrite_gen.maxon`, `maxon-bin/backend/lower_x64_gen.maxon`, `maxon-bin/backend/lower_arm64_gen.maxon` |
+| `gen/abi` | `maxon-bin/backend/abi.tsv`, the ABI table, whose header says what each kind of row holds: the named numbers (a `const` row: its value, in words or plain, the files that get it, and for a Linux row the arm64 kernel's value or its lack of the call: the runtime's file has those under `#if arch(arm64)`, and the backend's by their names after `arm64`), the arm64 kernel's calls x64's lacks (`arm64`), the event entry's words on Windows and elsewhere (`entry`), and the libSystem functions a macOS executable may call, with the words each variadic one fixes (`import`; a test of `gen/abi` checks that every libSystem name the runtime and the entry stub call by a literal is listed. A PE needs no list: its import table holds the DLL functions its live code calls, which the link collects from the calls' names) | `runtime/layout_gen.maxon`, `maxon-bin/ir/layout_gen.maxon`, `maxon-bin/backend/layout_gen.maxon`, `maxon-bin/backend/imports_gen.maxon` (`rtDll`, `macosImports` and the variadic ones) |
+| `gen/unicode` | `runtime/ucd/*.txt` (Unicode 16.0.0) and `runtime/unicode.tsv`, the grapheme cluster classes and maxon's numbers of the General_Category values | `runtime/unicode_gen.maxon`, `maxon-bin/interp/unicode_gen.maxon`, `maxon-bin/syntax/unicode_gen.maxon` (the grapheme table), `runtime/ucdtables_gen.maxon` and `maxon-bin/interp/ucdtables_gen.maxon` (the two tables `__Builtins.ucdByteAt` and `ucdI64At` read, which the parser does not) |
+| `gen/cache` | the `type`, `union`, `enum` and `typealias` declarations of `table`, `ast`, `ir`, `opt` and `check` themselves, from the types the build cache stores of a module's checked state (`ast.TypeSlot`, `FuncSlot`, `ModuleTables`, `Tree`, `Typing`, `ir.IrFunction`, `opt.Leaves`, `check.ModuleChecked`) through every type their fields reach; a field of a type it cannot store fails generation, naming it | `maxon-bin/<module>/cache_gen.maxon` of each of those modules (the stored types and the fields they leave out are `maxon-bin/driver/cache.tsv`): `store<T>` and, for a record, a `cacheLoad` that an extension adds (only a record's own methods make one), for a union or an array `load<T>` |
+
+**The grammar.** `Maxon.g4` is a subset of ANTLR 4 notation that its header explains. It says how each construct is written
+and which AST node it builds: a label such as `cond=expr` is a field of the node, `@ast::Node { ... }` adds the fields later
+phases fill in or, written `Name Slot[Counter]`, says that the nodes of that kind are numbered from a counter after the
+parse, `@ast::Structs { ... }` names the nodes that are declarations (a struct each) and says by leaving the rest out that
+every other node is a record in the module's tree, and a rule whose alternatives are nodes, such as `stmt` or `expr`, is a
+closed set of them. From it:
+
+| File | Holds |
+|---|---|
+| `maxon-bin/syntax/parser_gen.maxon` | a recursive-descent parser with one function per rule, and a stack for each kind of list the parser builds; operator precedence comes from the order of `expr`'s alternatives. A parse function takes the parser and fails with `SyntaxError` after recording the error; every choice is an `if` chain |
+| `maxon-bin/syntax/tokens_gen.maxon` | the token kinds and the lexer's DFA: every token rule and keyword compiled into one table over byte classes, its tables held as strings (a string literal is in the executable's data, so reading one allocates nothing) |
+| `maxon-bin/ast/nodes_gen.maxon` | the kind of every node, a constructor, a getter and a setter for each field of each record (`newIfStmt`, `ifStmtCond`, `setIfStmtCond`), the struct of each declaration with its constructor (a field named by a keyword takes what it holds as a suffix: `typeRef`, `whereList`, `isNoncopyable`), `numberSlots` for the `Slot[Counter]` fields (nothing calls it yet; see "The AST"), and the reserved words |
+
+The parser decides with one token of lookahead, or two where one is not enough. Where two alternatives start with the same
+rule, as an assignment and an expression statement both start with an expression, it parses that rule once and the token
+after it decides. A syntax error names what the grammar allows at that point, such as `Expected newline but got ')'`; where it
+allows an expression and finds none, the error is maxon's `E2004`, `Expected expression but got ')'`.
+The loop that runs the DFA, the scanner for a string literal (`-> scan`, since interpolations nest), the loop over a module's
+declarations and the conversion of a token to a field that is not its text are hand-written in `maxon-bin/syntax` (`lexer.maxon`,
+`parser.maxon`, `lists.maxon`, `source.maxon`).
+
+The lexer takes the longest token at each position: a keyword wins over a name of the same length, and an earlier token rule
+over a later one. It never backs off to a shorter match, so input that stops partway through a token, such as `0x` or an
+unclosed `/*`, is an error naming the token from its `/** */` description ("incomplete integer"). The generator rejects a
+token rule that matches the empty string or that an earlier token always beats.
+
+Code that handles every member of an IR instruction or terminator implements a generated visitor (`ir.InstrVisitor`,
+`ir.TermVisitor`, below), so a row added to the IR table fails the build wherever it is not handled. The tree's node sets
+(`Stmt`, `Expr`) have no generated visitor; the code that handles them dispatches on `NodeKind` and ends in a `panic`.
+
+**The built-ins** have their tables: `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ir/runtime_entries.tsv` (the
+runtime entries with the unit that defines each, and the functions of `runtime/` that define the entries, its `function` rows),
+and the functions and methods on the types with their signatures and the intrinsic each lowers to, in three tables by subject:
+`maxon-bin/ast/builtins_functions.tsv` (the methods of the built-in types and the free functions, whose header describes every
+column), `builtins_library.tsv` (the static functions of `__Builtins` that the library's wrappers call) and `builtins_raw.tsv`
+(the `__Raw` intrinsics). From them `gen/builtin` writes the declarations
+(`maxon-bin/ast/builtins_gen.maxon`), the `Intrinsic` and `Rt` enums, and the dispatch from each intrinsic and entry to its
+hand-written body: `checkIntrinsicArgs` in `maxon-bin/check` calls `check<Intrinsic>Args` for an intrinsic the table marks checked,
+`ir.intrinsicCall` calls `lower<Intrinsic>`, and `interp`'s `runtimeEntry` calls `entry<Entry>`. A dispatch names a function
+for every row, so a row added to the table fails the build wherever its body is missing. Three columns say what a call needs
+and does to a count, per intrinsic (the rows of one intrinsic that say it agree): `Requires` (argument 0 below the count, or
+the receiver not empty), `Count` (kept, grown, shrunk, by one or by an unknown amount; a method that mutates its receiver
+and says nothing changes it), and `Measure` (a method that reads the count, or whether it is 0). `Proven` on a row names the
+row that does the same where the call has proved `Requires`, with no failure exit: `Array` and `FixedArray` each have one for
+`get` and `set`, which share an intrinsic each, `Array` one for `first`, `last`, `pop`, `remove` and `swapRemove`, and `ast.provenTwin` finds
+it. The generator holds a twin to its row; a twin may say its row's `shrink` exactly, `shrinkOne`, since the row's failure
+exit changes nothing and the twin has none.
+
+**The error codes** are a table, `maxon-bin/diag/codes.tsv`: each row is a constant, its code, the case of maxon's
+`ErrorCodeRegistry.maxon` that has that number (or `-` for a code of minimaxon's own, numbered from `E3900`) and what it
+refuses. The text of a diagnostic that carries a maxon code is maxon's, so that a spec's expected stderr matches byte for
+byte: `maxon-bin/diag/messages.tsv` holds it, one row per situation maxon words alone (a function name, the code constant and
+maxon's message with `{placeholders}`), and `gen diag` writes a function per row (`diag.typeReferenceCycle(name, path:)`)
+that returns the text while the raise site still chooses where the error is. A situation that only minimaxon refuses, or
+that maxon words for a rule minimaxon changed, keeps its own text at the place that raises it.
+`bin/gen diag --maxon=<maxon repository>`, run at the repository's root with `gen/` built (`maxon-bin/.maxon/maxon build gen --output=bin/gen`), checks
+every row against maxon's registry instead of writing.
+
+**The IR** has one table, `maxon-bin/ir/ops.tsv` (its header says what each kind of row holds): a row per instruction and terminator with its operands (each a name, a
+kind such as register, slot, block, flag or pool index, and the field of the record that holds it), what it gives (a register,
+an optional one or nothing), its effects (reads or writes memory, calls, allocates, frees, leaves the function; one with a
+failure block may also fail) and the template the printer writes it by, plus the small enums (`BinOp`, `CmpOp`, `GuardKind`,
+`RawWidth`) and the flags. A row also says what the operation computes from its operands' words (its `computes` cell, in the closed forms the header lists, each of which `gen/ir/eval.maxon` writes the code of): nothing (`none`: memory, calls, addresses, control), a hand-written function (`call`), or what the case of its enum operand says, each case stating its own (wrapping with the functions that say whether the exact result fits, a quotient or a remainder, a bit operation, a shift, the orders a comparison holds for, a function of doubles, a range of a bound); a row that says nothing fails the generator, and a case of an enum that an operation computes by without semantics does too. The generator, `gen/ir`, writes `maxon-bin/ir/evaluate_gen.maxon` from it, and `maxon-bin/ir/ir_gen.maxon`: the `Opcode` and `TermKind` enums, the `Instr`
+and `Term` records, a constructor and a getter per operand (`binLeft(x)`), the printer (`instrText`, `termText`) and the
+visitors. The pools and the texts of a function's parts stay hand-written (`maxon-bin/ir/function.maxon`).
+
+**The ABI layouts** (what a box of each kind holds, at which offset) have one table, `maxon-bin/backend/abi.tsv`, so the
+runtime, the backend and the lowering cannot disagree. Each row is a name, its value and which of the files below get it:
+
+| File | Holds |
+|---|---|
+| `runtime/layout_gen.maxon` | the word, the empty box, the string, array and byte array boxes, and the first capacity of each buffer, as `Count` constants |
+| `maxon-bin/ir/layout_gen.maxon` | `wordBytes` and `tagOffset`, which lowering sizes records and unions with |
+| `maxon-bin/backend/layout_gen.maxon` | `wordBytes`, the string length offset and the array box, which the drop and copy routines read |
+
+A byte array's box is an array's box (length, capacity, buffer address), so one set of offsets serves both.
+
+**The x64 encoder** is generated from an instruction table, `maxon-bin/backend/x64.tsv` (its header describes its rows). A row is a form, one instruction with
+one shape of operands, named as maxon's `X64Backend.maxon` names its encoders (`MovRegReg`, `LoadRegBaseDisp`, `PushReg`):
+
+| Column | Holds |
+|---|---|
+| `name`, `mnemonic` | the encoder is `encode<name>`, and the case of the `X64Form` enum is the name with its first letter lowered |
+| `operands` | in assembly order, each a register, a memory operand `[base + disp]` or, through a SIB byte, `[base + index*scale + disp]` (an element of a buffer: a word at `index*8`, a byte at `index`), a `[rip + disp]` operand, an immediate (`imm8`, `imm32`, `imm32U`, `imm64`), a `rel32` or a condition code, and the part of the encoding that holds it: the reg or r/m field of the ModRM byte, or the low three bits of the opcode (`+r`) |
+| `prefix`, `rexW`, `opcode` | the mandatory prefix (`rep`), REX.W, and the opcode with its `0F` escape; a condition code is added to the last opcode byte |
+| `vex` (`pp`, `mmmmm`, `L`) | a VEX form: its prefix is a VEX prefix, which holds what the mandatory prefix, REX and the escape bytes hold (`pp` the implied prefix 0, 66, F3 or F2, `mmmmm` the map, 1 for `0F`, 2 for `0F 38` and 3 for `0F 3A`, `L` the vector length), `rexW` is its W bit and `opcode` the one byte after it; an operand in the field `vvvv` is the register a three-operand form reads beside its r/m operand (`andn`, `shlx`, `vpxor`), at most one, a register only, and a form with none writes the field as 1111, or, for `mergesDest`, as its destination's register (a scalar form whose upper lanes come from vvvv). The generated helper `emitVex` writes the two-byte form (`C5`: R, vvvv, L, pp, for the map `0F` with W clear and no X or B bit) or the three-byte one (`C4`) by the registers the call has, as `emitRex` chooses its byte, and writes R, X, B and vvvv inverted; a memory operand goes through `writeMem` and `writeMemIndex` as it does for any form, VEX having no alignment rule |
+| `modrm`, `digit` | no ModRM byte, one the operands fill, or one whose reg field is the form's `/digit` |
+| `setsFlags`, `readsFlags`, `readsMemory`, `writesMemory` | what instruction selection asks of a form; columns of the machine IR's tables (`machine_gen.maxon`) of the same names |
+| `access` of each register operand | read, written, or both (a two-address form, whose definition reuses the operand's register); the base and the index of a memory operand are read |
+| `fixedUses`, `fixedDefs`, `clobbers` | the registers a form reads, writes a result to, or leaves holding nothing, that no operand names (`idiv`: rdx:rax in, rax and rdx out; `mul` and `imul` of one operand: rax in, rdx:rax out; a shift by `cl`: rcx; `rep movsb`: rsi, rdi and rcx) |
+| `vector` of a register operand | the register is an xmm one: the SSE2 forms name xmm registers in their ModRM fields as the general forms name general ones, the encoder takes one as the general register of its encoding number, and `vectorOperands` says which of a form's machine operands are xmm registers |
+| `call`, `ret` | a call clobbers what its calling convention does not keep, and a return reads the convention's result registers |
+
+A register that is used as an 8-bit register is marked, and its encoder writes a REX prefix whenever the register is `rsp` or
+above in number, since `spl` to `dil` exist only under one. The displacement of a memory operand is none, a byte or a
+doubleword (a base of `rbp` or `r13` takes at least a byte; one of `rsp` or `r12` takes a SIB byte), and `rip` and `rel32`
+operands take a displacement that the backend writes as 0 and patches (`lastField32`, `rel32To`, `patch32`, `patchRel32`). A
+choice picks the first of several forms whose immediate holds the value (`AddRegImm`: a byte, else a doubleword;
+`MovRegImm`: an unsigned doubleword, a sign-extended doubleword, else a quadword), and a sequence is forms the backend always
+emits together (`SetccRax`). The generated file holds the register enum (`X64Register`); a condition is the machine IR's `MCond`, whose cases are in the order of x64's condition codes, which the generator checks,
+the immediate types, the helpers the encoders share and one encoder per form, choice and sequence, taking a `mutates code
+ByteArray` first. `maxon-bin/backend/golden.maxtest` holds the shipped encoders to real bytes (see "The golden test" below):
+every form, choice and sequence that the Go compiler's x64 assembler wrote, at registers `rax` to `r15`, displacements from
+none to 32 bits, bases of `rsp`, `rbp`, `r12` and `r13`, immediates at the limits of each kind and every condition code
+(`maxon-bin/backend/testdata/x64.golden`), and the forms added after that assembler was removed (the indexed and atomic forms, a
+word load and store at a base plus an index, `or` and `xor` with an immediate, the three-address `imul` with an immediate, the
+shifts by a constant, `cmp` of a register with memory, the 32-bit zeroing `xor`, `leave`, and the forms of the VEX prefix,
+BMI2 and the search of bytes: `rorx`, `shlx`, `shrx`, `sarx` and `andn` of 64 and of 32 bits, `vzeroupper`, the VEX twins of
+the xmm forms (below), `pcmpeqb`, `pmovmskb` and `xgetbv`) at encodings written from the Intel manual and read back with
+LLVM's disassembler, the VEX, BMI2 and search forms at the bytes LLVM's assembler, clang 22, wrote for them
+(`maxon-bin/backend/testdata/x64.literal`); `maxon-bin/backend/pe.maxtest` holds some of them as well. A rule picks among its immediate
+sizes by a condition (`fitsImm8`), since a choice is compared with the golden file at every value.
+
+**The VEX twins** (`gen/x64/forms.maxon`) are made of the legacy xmm forms and never written by hand: every form with an xmm operand but the
+SHA extensions' (`legacyOnly`: SHA-NI has no VEX encoding) has a twin named `V` and the form's name (`VpxorRegRegReg` for `PxorRegReg`, a register more where the
+twin takes the old destination as an operand), whose prefix is the legacy form's mandatory prefix as `pp`, whose map is its `0F`, `0F 38` or `0F 3A` escape, whose W bit is
+its REX.W and whose `L` is 0 (128 bits, or a scalar). A twin has the machine operands of its legacy form in the same order, so that a machine instruction becomes
+its twin by changing its form alone: a two-address form (`paddd`, `xorps`, `addsd`, `pshufb`, `palignr`, `pinsrq`, the AES rounds, `pclmulqdq`: a destination that is read and
+written) becomes a three-operand one with a result of its own and the old destination as the vvvv operand, which the machine IR reads where it read the reused register
+and so reuses none; a shift by an immediate takes its source in r/m and its result in vvvv, as the VEX forms do; a scalar form that keeps the lanes above its result
+(`sqrtsd`, `roundsd`, `cvtsi2sd`, marked `merges`) names its destination in vvvv (`vexSpec.mergesDest`), as the legacy form keeps the destination's lanes; every other form, a
+move, a load, a store, a conversion to a general register, `pmovmskb`, is the plain VEX encoding with vvvv written as 1111. `checkTwins` refuses a table whose twin has
+other register operands, classes, effects or fixed registers than its legacy form, or reuses a register. The machine IR's tables carry the pairing (`isa.Form.VexTwin`;
+`gen/machine`): `hasVexTwin(form)` and `vexTwin(form)` of `machine_gen.maxon`, the second a match over the forms that have one, and `isExclusiveOr` holds the twin of
+`xorps`, whose three exchange two registers as the legacy one's do. `maxon-bin/backend/golden.maxtest` holds every twin to the bytes LLVM's assembler wrote for it
+(at least one line of each in `x64.literal`, and lines that cover both prefix lengths, each map, each `pp`, W, each register field, memory, indexed and rip operands, and immediates), and all of them, over every
+register, index, displacement and immediate of their spreads, to their legacy form field by field on the shipped encoders (`'the x64 VEX twins encode as their legacy forms'`: pp, map, W, R, X and B, the opcode, the vvvv
+register, and the ModRM, SIB, displacement and immediate bytes, which are the same). gen/x64 refuses a `legacyOnly` form that is no SHA form and a SHA form with a twin.
+
+*The 256-bit forms.* The forms that the SHA-256 and SHA-512 routines of AVX2 are written with (read from Go's `crypto/internal/fips140/sha256` and `sha512` for amd64; a form is added with its first user): the twins of
+the moves, `vxorps`, `vpxor`, `vpor`, `vpand`, `vpaddd`, `vpaddq`, the shifts of 32-bit and 64-bit lanes, `vpshufb`, `vpshufd` and `vpalignr` (the `wide` rows of the table) have a counterpart with `vexSpec.long` set, named
+with `Ymm` after the mnemonic (`VpxorYmmRegRegReg`, `VmovupsYmmRegBaseDisp`), which the generator makes of the twin as the twin is made of the legacy form (`wideTwins`): the same operands in the same order, so a form and its
+counterpart differ in the length bit alone, which `'the x64 256-bit forms encode as their twins with the length bit'` of `golden.maxtest` holds them to over every register, displacement and immediate of their spreads. Four forms of AVX2 have no legacy form to be
+a counterpart of and are rows of their own: `Vperm2i128YmmRegRegRegImm8`, `Vinserti128YmmRegRegRegImm8`, `VpblenddYmmRegRegRegImm8` and `Vbroadcasti128YmmRegRip`. No form reads a 32-byte constant: the
+constants are 16 bytes, a 256-bit one is made of its halves (`vbroadcasti128` of the 16 bytes in both). Every one is compared with the bytes of LLVM's assembler (clang 22, read back with `llvm-objdump`) in
+`maxon-bin/backend/testdata/x64.literal` (at least one line of each, and both prefix lengths), and some are in `maxon-bin/backend/pe.maxtest`. The machine IR's tables know a twin's counterpart (`isa.Form.WideTwin`: `hasWideTwin` and `wideTwin` of
+`machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has 258 forms and `isa.FormRange`, the FormIDs each
+instruction set has, is 512 (arm64's range starts there).
+
+The allocation columns are what the machine IR asks of a form (see "The machine IR"), and the generator refuses a table in
+which they contradict the operands: a register operand with no access, two written operands, more than three register operands
+in machine order, a fixed `rsp` or `rbp`, a register both a result and a clobber, an immediate after a field a reference
+patches, or a form marked commutative that is not two-address with two uses. The table gives them to the other generators as
+an instruction set (`gen/x64`'s `instructionSet`, an `isa.InstructionSet`): its forms' constraints, the shapes a selection rule names, and the forms
+the target-neutral passes write (its jump, its trap, its system call, the exclusive or of each class and the moves between
+the classes). `gen/machine` writes from every instruction set (`gen/x64`, `gen/arm64`) one table per column indexed by
+`FormID` (`machine_gen.maxon`: `machineOperandCount`, `definesOperand`, `reusesOperand`, `commutesOperands` (add, and,
+or, xor and imul, whose uses the allocator may swap), `isCall`, `isReturn`, `hasPatchField`, `isJump`, `isTrap`,
+`isKernelCall`, `isExclusiveOr`, the effects, `vectorOperands` and the masks `fixedUses`, `fixedDefs` and `clobbers`, a
+`RegMask` over the register file: the general registers, then xmm0 to xmm15 from `x64FirstVector`), each instruction set's
+forms in a range of FormIDs of its own (x64's from 0), so that no question of a form names its architecture. gen/x64
+writes `x64FormID`, `x64RegisterOf` from a number, a `choose` function per choice that names the form an immediate selects
+(`chooseAddRegImm`), and `encodeMachineForm`, which encodes an x64 form, by its FormID, from the fields of a machine
+instruction.
+
+**The arm64 encoder** is generated the same way from an instruction table, `maxon-bin/backend/arm64.tsv` (its header describes its rows), whose opcodes are maxon's
+(`Arm64Backend.maxon`'s `Arm64Op` words). Every form is one 32-bit word: its `opcode` with each operand's field added at its
+bit, a register (whose 31 is `sp` where the operand names the stack, `stack`, and the zero register elsewhere), an unsigned
+field given as its value (`Arm64Imm12`, `Arm64Imm16`), an offset in bytes that its field holds in units of the access
+(scaled `imm12`, unscaled `simm9`, a pair's `imm7`), a logical immediate given as the word (`arm64LogicalImmediate`, maxon's
+algorithm), a condition (the machine IR's `MCond` mapped to arm64's codes: `below` is `lo`, `parity`, the unordered of a
+float comparison, is `vs`; `cset`'s field holds the opposite), and the fields a reference patches: a branch's distance in
+words (`imm19`, `imm26`), adr's and adrp's split `immhi:immlo`, and the low 12 bits of an address after an adrp. The forms
+are the integer, logical, move-wide, bitfield and conditional-select instructions, loads and stores of 8 to 64 bits and of
+d registers at a scaled, an unscaled and a register offset, adrp and the page offsets, the branches, the scalar double
+operations and conversions, `ldar`, `stlr`, `ldaxr`, `stlxr`, `casal` (of x0, as x64's `cmpxchg` is of rax), `ldaddal` and
+`swpal`, the barriers, `brk`, `svc`, and the reads and writes of `tpidr_el0`, `tpidrro_el0` and `nzcv`. A direct form (the
+pairs `ldp` and `stp` at an offset, pre-index and post-index, `madd` and `msub` of four registers) is one only hand-written
+code writes: it has an encoder and is no case of `Arm64Form`. `encodeArm64MovImm` (and its steps, `arm64LadderInverted`, `arm64LadderSkips`, `arm64LadderFirst`) sets a register to any word in the fewest
+`movz` or `movn` and `movk`; it is the encoder of `MovRegWord`, the one form of more than one word, which the machine IR holds
+as one instruction that makes its result from its immediate alone, so the allocator writes it again before a use rather than
+spill it. arm64's forms are the FormIDs from 512. `maxon-bin/backend/golden.maxtest` holds every form's shipped encoder,
+at the registers 0, 1, 30 and `sp`, the limits of each field and every condition, to the words that the Go toolchain's arm64
+assembler wrote (`maxon-bin/backend/testdata/arm64.golden`); the words no assembler syntax gives (adrp, adr, a write of `sp`) are
+written from the Arm manual and the search of bytes is LLVM's (`arm64.literal`), and `arm64IsLogicalImmediate` is held to
+logical immediates of every element size and to words that are none. `selftest` runs the generated Maxon on a set of them
+by name as well (`maxon-bin/backend/arm64.maxtest`).
+
+**The golden test**, `maxon-bin/backend/golden.maxtest`, is the one proof that the encodings are right and not only consistent
+with the tables: it compares the shipped encoders, `x64_gen.maxon` and `arm64_gen.maxon`, with bytes that no part of this
+repository computed. A line of `maxon-bin/backend/testdata/*.golden` and `*.literal` is a key, ` = ` and the bytes in hex: `form
+<name> [<values>]` (or `choice`, `sequence`) with the values of the form's parameters in the table's order, or `branch <name>
+pad <n> cc <c>` for a branch back over a pad to its label. What the test asks of a table (the encoder of a form by its name,
+the forms with the kinds of their parameters, the twins and the 256-bit forms) is generated with the encoder
+(`x64_golden_gen.maxtest`, `arm64_golden_gen.maxtest`), so the test names no form. Its check that every form is compared
+with something fails a form added to a table without a golden or literal line, so a new form comes with its bytes:
+
+- write the instruction in Intel or Arm syntax and take its bytes from LLVM's assembler, the version named with the other
+  lines (clang 22: `clang -cc1as -triple x86_64-pc-linux-gnu -show-encoding`, or `llvm-mc -show-encoding` with
+  `-triple=aarch64`), and read them back with its disassembler (`llvm-objdump -d`); the Intel manual (vol. 2) and the Arm
+  Architecture Reference Manual are the reference where they disagree or where no syntax gives the encoding (adrp, adr);
+- add a line of each shape that matters (both VEX prefix lengths, a register of r8 and up in each field, memory, an index and
+  rip operands, an immediate at its limits) to `x64.literal` or `arm64.literal`, the values in the order of the form's
+  operand rows, an imm8 written as the signed byte;
+- the `.golden` files are not written again: the x64 one was captured from the Go compiler's own assembler, deleted with that
+  compiler (commit 750979c2), and the arm64 one from the Go toolchain's arm64 assembler, by a capture that commit 20d3cb9b
+  is the last to hold, with the Go syntax of every form.
+
+The test also holds every VEX twin to its legacy form and every 256-bit form to its twin, field by field over the spreads, on
+the shipped encoders. It adds about half a second to `maxon test maxon-bin/backend`.
+
+**The rewrite rules** are written in a small language after the Go compiler's `_gen/*.rules`, one file per target:
+`maxon-bin/opt/generic.rules` rewrites IR to IR, and an instruction selection file (`maxon-bin/backend/x64.rules`) rewrites IR
+to x64 forms. A rule is a pattern, a condition after `&&` if it has one, and after `=>` what the instruction is rewritten to;
+a line that starts with `&&` or `=>` goes on with the rule before it, and `//` starts a comment:
+
+```
+(bin.add x (const [0]))                                   => x
+(bin.mul.!checked x (const [c])) && isPowerOfTwo(c)       => (bin.shl x (const [log2(c)]))
+(bin.div.!unsigned.checked x (const [-1]) [fail])         => (neg x [fail])
+(loadField obj [off])                                     => (LoadRegBaseDisp r obj [off])     // x64.rules
+(bin.add.unsigned.checked x y [f])                        => (AddRegReg x y) (JccRel32 [MCond.below] [f])
+(branch c [yes] [no])                                     => (TestRegReg c c) (JccRel32 [MCond.equal] [no]) (JmpRel32 [yes])
+(bin.mul.unsigned.checked x y [f])                        => (Copy rax x) (MulReg y) (Copy r rax) (JccRel32 [MCond.below] [f])
+(call)                                                    => (emitCall)
+```
+
+- An operation is its name in the IR table with the first letter lowered (`bin`, `loadField`), then suffixes: the case of
+  its enum operand as the printer writes it (`.add`, `.lt`), and each flag it must have (`.unsigned`, `.borrow`, and
+  `.checked` and `.throws` for the flags that say a failure block or an error register is there) or must not have
+  (`.!checked`). A flag the pattern does not name may be either.
+- The operands follow in the table's order, leaving out the enum and the flags. A register is a variable, `_`, or the
+  operation that defines it, which `name:` binds the register of; every other operand is in brackets: `[_]`, a variable or a
+  number in a pattern, a Maxon expression of the rule's variables in a result. Operands left off the end of a pattern match
+  anything; a result leaves off only an optional one (a failure block, an error register, a routine), which is then absent.
+  A terminator's pattern names its targets and never its edge arguments (`jump`'s `Args`, `branch`'s `TrueArgs` and
+  `FalseArgs`, `switch`'s `FallbackArgs`): they are no operands of a rule, and follow the edge that the rule keeps.
+- A variable named twice matches only the same register or value. A condition is a Maxon expression of the variables that
+  calls the helpers in `maxon-bin/opt/rules.maxon` and `maxon-bin/opt/division.maxon`, which may read `fn` and `defs`, the function and where it
+  defines each register. A variable named twice of a generic rule matches two reads of one parameter too (`opt.sameValue`),
+  since lowering reads a parameter again at each use and only common subexpression elimination, after the fold, merges them.
+- `bin` with add, mul, and, or or xor and `cmp` with eq or ne are commutative: each rule over them is also tried with the
+  two register operands swapped.
+- A generic rule rewrites to a register of its pattern, which then replaces the instruction's register, or to one
+  instruction, whose nested operations become new instructions before it, each defining a new register. A nested
+  operation that `name:` binds may be read again by the operands built after it (operands before their operation, left
+  to right), as `(bin.sub x h:(bin.mulhi ...))` and then `h` do. The instructions
+  the pattern matched below the root stay for dead code removal, so a check they make still runs; `generic.rules` states the
+  invariant its rules keep (a rewritten program fails exactly where and as it did).
+- An instruction selection rule rewrites to a sequence of x64 forms and choices of the instruction table, each with its
+  operands in the order of its encoder's parameters, and `(Copy dst src)`, the machine IR's copy; or to one name in
+  lowercase, a hand-written helper of `maxon-bin/backend/isel.maxon` called with the selector, the function and the instruction
+  (the calls and their argument passing, the operations whose code branches, the boxes). A register operand is a variable or
+  a register's name (`rax`, `rbp`): a form defines a new register for the variable it writes, and a two-address form one
+  for the variable it reads and writes, which the variable names from there on; the operation's result is the last
+  definition, or the last definition of the variable that `d:` binds the result to. A `rel32` given a block of the pattern
+  goes along that edge, with the arguments the IR passes it; any other bracket is a Maxon expression, which may name the
+  selector (`sel`), the function (`fn`), the instruction (`ins`) and the backend's constants and the helpers of
+  `maxon-bin/backend/rules.maxon`. A sequence of forms that fixes registers (`SetccRax`) is none a rule names: it writes the
+  copies to and from them. The rules of a target must match every IR operation with every case of its enum and every
+  value of its flags: for each, some rule with no condition matches any operands. The instructions a selection pattern
+  matched below the root are selected at their own place all the same; a rule that makes one's value itself, as a branch
+  does a comparison it alone reads right before it (`sel.fuses`), leaves that one's code with no reader, which the machine
+  IR's dead code removal takes out (see "The machine IR"). So `x64.rules` fuses a comparison into the branch on it (`cmp`
+  and `jcc`, `test` against 0, a constant as an immediate), takes a constant as an immediate where a form has one (`add`,
+  `sub`, `and`, `or`, `xor`, `cmp`, the three-address `imul`, the shifts), makes an address that a load or a store alone
+  reads, a base plus a constant or plus a register, the access's own `[base + disp]` or `[base + index + disp]`, an element of a word at a constant index (an `elemat`, or an access of an `elemaddrat`) the displacement of the access with no register for the constant, an element access at an index that is a register plus or less a constant (`generic.rules` made the constant the access's displacement, in elements) the access's own displacement beside the index on x64, as `a[i - 3]` is `[base + 8*i - 24]` (arm64's register-offset access takes no displacement beside the index, so arm64 adds or subtracts the constant from the index first, one instruction, as before the constant moved into the access), and
+  `emitBounds` compares an index with the length in the box where the check alone reads it.
+
+`gen/rule` refuses, naming the rule and its line, a rule that names an operation, a case, a flag or an x64 form the tables do
+not have, gives an operation the wrong number or kind of operands, names a variable that its pattern does not bind, or can
+never fire because an earlier rule with no condition matches everything it matches (with the swaps of commutative
+operations). It writes `maxon-bin/opt/rewrite_gen.maxon`: `rewriteInstr(fn, at, defs, out)` dispatches on the opcode to a
+function per operation that has rules, which tries them in the order of the file, each a function of flat `if`s that
+returns at the first thing that does not match. It reads the operands in place through the generated getters and the
+defining instruction of a register from `defs` (the `ir.Defs` of the function's `ir.Flow`), allocates nothing until a rule fires, and leaves the result
+in a reused `opt.Rewrite`; the fold pass (`opt.Fold`) applies it to each instruction it visits. `selftest` runs it on instructions built by
+hand (`maxon-bin/opt/opt.maxtest`).
+
+It writes, for each instruction set (x64's and arm64's), `maxon-bin/backend/lower_<isa>_gen.maxon` from `<isa>.rules`
+(`lower_x64_gen.maxon` from `x64.rules`), every name of it after the instruction set's, so that two share the module:
+`x64SelectInstr(sel, fn, ins)` and `x64SelectTerm(sel, fn, ins)`, which the selector calls for the architecture compiled
+for, dispatch on the opcode to `x64Select<Op>`, which tries the operation's rules in the order of the file and ends in a panic
+that the rule with no condition never lets it reach; each rule is a function of flat `if`s over the instruction and the
+instructions that define its operands (`Selector.definedBy`, `defOf`) that returns false at the first thing that does not
+match, and otherwise writes the machine instructions (`newTarget`, `newCopy`, a `choose` function for a choice) into the
+selector's function, its own register for every IR register (`vregOf`) and a new one for every other definition.
+
+`arm64.rules` selects arm64 the same way, in its three-address forms of one word each. A physical operand `sp` in a form whose
+operand names no stack is the zero register (a store of 0, a negation), `x29` is the frame pointer, and a value is the
+result of a rule by being the last definition, or the definition of the variable the root binds (`r:(bin.mul.checked ...)`,
+whose product comes before the high word that says it fits). The address of a symbol or of data is `adrp` and the add or
+the load after it, each with its reference, which the link patches by its kind (`page21`, `pageOffset12`,
+`pageOffset12Word`), and a branch's distance `branch19` or `branch26`; an immediate or an offset that no field holds goes
+through a helper of `isel_arm64.maxon` (a constant by the ladder of `movz` or `movn` and `movk`, a wide addition by an `add` of its
+high 12 bits and then its low ones, an access at an added address). The IR writes a constant again at each reader, which costs
+nothing where the reader takes it as an immediate or one move sets it; a word that needs the ladder and is written at more than
+one place, or inside a loop, is made once (`WordSharing`): at the start of the segment that dominates each place it is written
+and that no loop holds, with a copy at each place. Where the registers do not allow it to be kept that far, the allocator writes
+the ladder again before the reader, which is the code of a ladder at each place; x64's `mov` of any word is one instruction,
+so x64 writes each constant in place. Unsigned conditions are x64's after a comparison, and an
+unsigned add's carry is `aboveEqual`; after `fcmp` the negation of an ordered condition holds for an unordered pair. A
+checked signed division is the one that branches, for -1, since `sdiv` does not fault; a shift by a count branches past
+the word as x64's does, since `lslv` counts modulo it; `casal`, `ldaddal` and `swpal` are the atomics; and on Linux the
+thread's context is `tpidr_el0`.
+
+## Pipeline
+
+`maxon-bin/driver/compile.maxon` runs the pipeline for `build`, `execute`, `check`, the interpreter and the test runner as the task graph
+of "The modules phase" (`maxon-bin/driver/graph.maxon`): the `build` and `check` commands as messages of services, on every core
+(`buildPath`, `maxon-bin/driver/executor.maxon`), and `execute`, the interpreter, the test runner and the tools that read the compile's
+result on one thread (`execute`; the test runner runs many such compiles at once, one per test, as behaviours: see "Tests");
+both make the same executable and the same diagnostics, whatever the number of workers. The
+errors reported are those of the first stage that has any, from every module. A `check` stops short of code generation but
+runs the stages that can report an error.
+
+| Step | Module | Work |
+|---|---|---|
+| runtime | `driver`, `project` | for a `build`, `execute` or test, the runtime (`runtime/`, see "The runtime") is loaded as module 0, run through the steps below on one thread and emitted once (`prepareRuntime`); a test run keeps it frozen and adds each program to a copy of the project (`SharedRuntime`) |
+| discover | `project` | `discoverProjectInto` scans the directory tree (names in sorted order; `E3182` for a directory that is no module name) and makes a `Module` for each directory; a single file is one root module. Then the standard library's modules follow (see "Modules"). Its errors count as the parse's |
+| parse | `syntax`, `project` | `parseModule` reads a module's files into one buffer, lexes it and parses it into the module's `Tree` and `decls`; a lexical error ends the module's lexing, and a syntax error abandons only what it is in, as maxon's parser does: an error in a function's body refuses that body (`Tree.refusedBodies`), which the check reads nothing of, and the function keeps its signature; an error anywhere else abandons its declaration, which is kept by its name alone (`Tree.abandoned`) so that a use of it is a consequence of the error, and the parse goes on at the next line that starts a declaration (`syntax.recoverDeclaration`). A parse that recovered (`TaskState.recovered`) lets the check run and stops what follows it: its errors are reported beside those of the check, and the passes of the verify that follow values do not run. A resolve whose only errors are signatures that name a less visible type (`E3167`) is recovered too, since the signature still names its type, so the modules that read it are checked beside it, as maxon reports both. A compile for `fix` stops at the first syntax error, as before. Then `buildModuleTable` gives the module's declarations their names (a duplicate is `E3006`, recovered from, with both declarations abandoned) and a shell type (a `TypeID` with no members yet) for each type declaration |
+| resolve | `resolve` | `resolveModule` binds every name, struct literal and type reference to its declaration, and each `where` constraint to the type parameter it names (`E3916`), into the module's `Resolution`; it records the modules the module depends on, checks visibility (`E3008`, also for a name that a module of the library declares short of public, which the program cannot see, as maxon refuses it) and that no signature of a program names a less visible type (`E3167`; the library's are exempt, `declaredByTheCorpus`), and rewrites a qualified name in place (see "The AST"). It reads only the module's own declarations, the standard library and the declarations of the modules the module names |
+| module graph | `project` | `newGraph` turns each module's recorded dependencies into edges; `checkAcyclic` sorts the graph (Kahn's algorithm, linear in the edges) and reports `E2012` where the last module of a cycle names the first; `topoOrder` is the order every later stage visits the modules in, and the driver adds the tasks of the stages below |
+| aliases | `check` | `moduleAliases`: the bounds of each type's type parameters, the typealiases that the module's extensions declare under the types they extend, each type written `Type.name` bound to the typealias that the type's body or an extension the module sees declares, then each typealias of an instance, after the typealiases it names (a cycle is `E2012`) |
+| declare | `check` | `moduleDeclare`: the module's fields, cases, function signatures, type parameters and the interfaces its types implement, into the module's slots of the `TypeTable` and `FuncTable`; the declare finds `main`, in the first module that declares it (`E3001` when none does, a task of the project: `projectEntry`; `E3006` for a second) |
+| constants | `check` | `moduleConstantOrder`, then `moduleConstants`, two stages: types the top-level `let`s and the raw values that enums and unions write that are no literal (see "Raw values" in SUBSET.md), each after the constants and raw values of its module that it names (a cycle is `E2012`) |
+| bodies | `check` | `moduleBodies` types every type declaration and function body, a generic one once against its bounds, and the body of a behaviour as a function of its own that captures the variables it uses. A call into another module is recorded, not bound (`PendingCall`); a call that needs an instance of a generic is recorded on its function (`callers`) |
+| verify | `check` | `moduleVerify`: binds the recorded cross-module calls (`verifyCalls`) and checks every type argument against its parameter's bounds (`E3017`); then, for a module that found no error in this stage, the range analysis, which decides how each operator and cast can fail and requires a `try` around what can (`E3057`, `E3059`; see "Checked arithmetic" in SUBSET.md), and the ownership pass: moves, conventions, borrows, exclusivity, initialisation, frozen values and what a behaviour takes (`E3102`, `E3900` to `E3904`, `E3197`, `E2013`) |
+| lower | `ir` | once the module's verify ended, which made its typing its product and waited on the verify of each module it names, `lowerModule`: it reads of other modules only the typings of those its calls, constants and instances reach, so it waits on no other module's stage. It first finds the instances of generic functions that the module needs (`findInstances`: it starts from the calls recorded by its functions that are not generic, and follows each instance's recorded calls, whichever module declares the generic, with the type arguments bound, until no new instance turns up; `E3906` if the type arguments grow without end), then lowers the module's functions that are not generic, in source order, and the instances, in the order found. A `check` only finds the instances. A module of the standard library that the program reaches is lowered whole too, with the build cache or without it, and its lower waits for its own verify alone, as a module of the program's does: what nothing calls of it is lowered, optimized and emitted, and the link drops it (`backend.markLive`). A place that needs something the backend cannot run yet is noted as a refusal, and the driver reports the first of each function (`E9000`, for example) before the backend, in a task of the project that first holds the runtime to the functions the compiler calls (`checkRuntimeFunctions`) and writes `--emit-ir` |
+| optimize | `opt` | for a native build, in the task that lowers the module, right after it: `opt.optimizeModule` puts each function in SSA form and folds it (see "The IR"); then the module's inline (`inline`, a stage of its own that waits on the module's lower and on the inline of each module it names, since it reads their optimized code and leaves): `opt.findLeaves` finds the module's leaves and `opt.inlineModule` replaces the calls of leaves, its own and those of the modules it names, by copies of their bodies and folds again what got one (see "Leaf inlining"), then turns the conditional updates of each function into unconditional ones, rotates its loops, moves what does not change out of them and merges what is computed twice (see "The passes after inlining"); `--emit-ir` and `--verify-ir` see the result. A test keeps the IR as lowered for the interpreter (`Options.keepsLowered`), which tracks borrows by the loads of slots and reports a drop of a register that holds nothing |
+| emit | `backend` | `emitModule`: IR to x64, one code unit per module, in module order, calls between units symbolic; an instance that several modules need is emitted by each, and the link keeps one. The emit then makes in the unit the drop and copy routine of every type its code asks for, and of every type those reach (a record's fields, a union's payloads, an array's elements), in the order they are first asked for (`backend.carryRoutines`), so a unit asks the link for nothing and holds no handle, which is what lets the build cache keep it; a routine that several units make is kept once, as an instance is. In the link (`linkProgram`) the entry stub and the runtime's unit come first; `emitTypeRoutines` makes there, in waves, only what units made without the driver ask for (the backend's own tests) |
+| link | `backend` | `link` keeps only the sections of code and the pieces of data that the entry reaches through symbol and data references (every function is compiled; what nothing calls is dropped here), lays the units out in order, patches the references and `writePeImage` writes the executable. A symbol is its link name (see "Link names"); the one symbol that may be defined more than once is an instance of a generic function, and the table keeps the first unit's definition, so the copies are never reached and drop out like any dead section. Any other symbol defined twice is an internal error |
+
+**Errors.** Each task's errors are kept with its stage, and the compile reports those of the earliest stage that has any, from
+every module; a task one of whose inputs failed in an earlier stage, directly or through the tasks it waited on, or was
+skipped, is not started (`Outcome.mustSkip`), since its errors would not be reported. The one exception is the check: a
+stage of the check (aliases to verify) runs past a failure of an earlier stage of the check, of its own module or of a module
+it names, and its errors are reported beside the earliest. The verify's passes that follow values, the range analysis and the
+ownership pass, run on every function of a module with no error, and on a module with one (in an earlier stage, of its own or
+of a module it waited on, or in the verify's own checks before them) only on each function whose body is sound
+(`check.soundBodies`): no error of any stage of the module's check stands in it (`check.Checker.unsoundBodies`, from the sites
+of the stages' errors, `Checker.errorSites`: an error in the function's text, consequences included, or in the declaration of
+its type or extension outside every method, a conformance, a field or a where clause, which refuses what the methods read),
+nor did the range analysis before the ownership pass find one, it has no expression that a refusal left with no type (a call of
+a function whose result an error refused) nor an argument the check left untyped for a refused parameter, its signature was not
+refused, and each of its locals has a type whose declaration no error refused. A module with a syntax error, a body or a
+declaration its parse abandoned, runs neither, as maxon runs no semantic pass on a program its parser refused. The values of
+declarations and the tries the analysis finds needless are judged only in a module with no error, and the provisional findings
+of a module with one are dropped, as maxon prints a dropped promise only while no other error stands. The range analysis reports
+each operation or cast whose known value its type does not hold and goes on past it, with the value as any of its type's, where
+another failure ends the walk of its function. A failed declaration is marked, not fatal: a parameter whose type an error refused
+is a refused spec (`ast.ParamSpec.refused`), so a call of its function is still checked for its arity and its other
+arguments (`ast.FuncEntry.paramsKnown`); a declaration whose name another took first is refused with it, each standing by
+its name alone, and a typealias declared twice refuses the type that owns it; and an error that refuses nothing the check
+reads (a duplicate, a reused block label, an illegal bit width) is recovered from, so the check runs past it. Within a
+body the check goes on past an error, statement by statement, until an error halts the body: a code whose column `halts`
+in `maxon-bin/diag/codes.tsv` says so (`diag.codeHalts`, the default for a code not judged otherwise) leaves the check no sound
+state to go on from, as maxon abandons a body at a refusal it throws, and ends the check of the function body it is in
+(or, in a signature, of the declaration); a code that goes on refuses nothing the rest of the body reads, as maxon goes on
+past what it records. The use of what an earlier error refused (a call of a function whose signature was refused, a
+member of a type whose members were, a type whose declaration was) is a consequence of that error (`diag.pushConsequence`):
+never shown, and it halts the body. A compile whose every error is a consequence reported no refusal they follow from, which is a bug
+of the compiler: `ast.locateAllErrors` keeps them then, the first begun with `fatal: a refusal was hidden`, so the compile fails with
+something to read, as it never makes code past an error of any kind. The verify checks only bodies the check found no error in, so what a body with an error
+left for it is dropped. The ownership pass of the verify ends what it reports of a function at the first halting
+error in it, as the check ends a body; a halting error in an arm of a `match` leaves what the arms cover unknown, so the
+match is not judged exhaustive or not, and a destructuring whose value an error that goes on refused declares its names
+with no type, as a `let` does. An error at a site where maxon throws although it records the code's other refusals halts its body even
+though its code goes on (`CompileError.halts`): an assignment of a value of another type. A type of the raw surface that a typealias
+outside the library tiers names (`E3185`) is refused there and kept, so a use of the alias is not refused again and each use
+of its surface is refused at its own door, as maxon keeps it; such a door halts its body. A refused member typealias
+refuses the type that declares it, as a refused field does, and a cycle of types (`E4014`) is reported once, at the first
+of its types. A use of a moved value (`E3102`) is all the ownership pass says of its site, as maxon says: a borrow found
+there too (`E3186`) is of a value that is gone, and a value that must be ended (one with a destructor) stays moved past
+such a use, so the end of its scope does not refuse to drop it (`E3919`). Some errors are provisional (`CompileError.provisional`): maxon raises them only in its semantic check, which a refusal of its
+parser keeps from running. A call of a function nothing declares (`E3004`) is dropped from a body that halted, and the ownership
+pass's dropped promise (`E3213`, `E3212`) and value that cannot be dropped (`E3919`, an owner of a service included) are dropped from a module whose pass found
+an error that halts, as a borrowed promise moved (`E3141`), and from a module the pass runs on past an error, as maxon
+prints its dropped promise only while no other error stands. A function or type that an end of another label closes
+before its body does is refused by the parser (`E2008`), the indented lines after it being the rest of its body. A clean body pays one compare of the error count per statement. A compile for `fix`
+(`Options.reportsAll`) halts nothing, recovers from a syntax error and runs the stages of the check past a failure as a compile
+does, the errors found before its stages (a load's parse) counting as the parse's, failed or recovered (`Outcome.start`), so
+the fixes mend what the passes that follow values find in sound bodies beside the earliest error. Fixing a spec test that
+minimaxon refuses with the code it expects beside other errors mends those (every fix but of an expected place or code, and the
+missing tries and ends of owners but of an expected place) and keeps the result only when the runner's own compile of it gives
+what the test expects (`fixAroundExpected`, `passesAsRun`). Lower and emit still run only on a program with no error. Which tasks run is decided by their
+inputs alone, never by what else has run, so it is the same for every executor and number of workers. Within a stage every
+module is visited, so one run reports the errors of all modules. Of the lower, only the first module in module
+order that failed is reported, since an instance whose type arguments nest without end fails every module that reaches it. An error raised at a node is a `diag.Site` (module handle, offset); when the compile ends
+`ast.locateAllErrors` gives each its file, line and column, and then sorts them by file, line, column, code and message, so
+the output does not depend on the order the modules were visited in. A compile that finds no error never builds a line
+index. The message of an error about a bare name that was not found names the other modules that declare that name, which only the
+project as a whole knows, so it is written when the error is located (`ast.locateError`). A `panic` that is not a
+`diag.CompileError` is an internal compiler error.
+
+`interp` runs the same stages through lower, with no runtime module (`lowerForInterpreter` in `maxon-bin/driver/interp.maxon`), and
+gives the IR to the interpreter instead of the backend.
+
+### The modules phase
+
+The driver runs each module's stages, from parse to emit, as tasks of one graph (`maxon-bin/driver/graph.maxon`), as Go's build
+does. A task is a stage of one module (`Task`: the stage, the module and a range of the graph's flat list of inputs), or a
+stage of the project as a whole: in a program's compile each library module's `scan` (words that reach it, modules it may name; no segment) runs beside the parses, which the library's parses wait on, `parsed` joins the parses, since resolve may read the declaration table of any module that a
+qualified name passes through, and in a program's compile the resolve of each module of the standard library waits for the
+program's resolves too, and runs only for a library module the program reaches (`resolvesModule`); `order` makes the module graph and refuses a cycle, and only then adds the tasks of the check
+and after it, since a module's dependencies are known once it is resolved; `entry` reports a program with no `main`;
+`endCheck` waits on every module's verify and on `entry`, and the program waits on it, so that no code is made of a program
+whose check failed, while no module's lower waits for the check of a module it does not reach;
+`program` holds the runtime and reports refusals; `link` links the units. A task waits for its module's stage before it (or the task of the project before
+it) and, from aliases to verify and for the inline, for the same stage of each module it names, which comes before it in the module order and
+covers what the stage reads of those modules: resolve reads only the declaration tables of the modules a qualified name passes
+through; declare needs only the type objects of other modules' types, since what it needs of their declarations is checked in
+verify; a constant waits for the constants of the modules it names; a check reads the declarations and constants of the modules
+it reaches; the lower of a module reads of other modules only the typings of those it reaches, which its verify waited on,
+directly or through the verifies of the modules it names, so it waits for no other module's lower; the inline of a module
+reads the optimized code and the leaves of the modules it names, directly or through others (`markNamedClosure`, the set the cache's order
+checks and lowers for a module that is not settled, so none is a module the compile did not reach), whose calls it inlines.
+A module that another names by its typealiases of instances at its top alone (`Resolution.aliasDeps`, which the resolve
+records) is read by that one only for the types its aliases stage gives them, and for what the declarations their targets name
+are: so the stages of the namer from the declare on wait, in place of that module's, on the stages of the modules those
+declarations belong to (`ast.stageReads`, from what the named module's resolve recorded of each target, `AliasReach`), and its
+key and summary take that module's shown text in place of its summary. A target that names another declaration of its own
+module, or a module that extends a type or an interface it does not declare, which code in the namer would see, is waited on
+whole. Naming a shared typealias of another module costs a module what naming its own does. A lower that runs while the check of
+a module it does not reach fails reports nothing, since the errors of the earliest stage are the ones reported. A task
+that waits for one that failed in its own stage still runs, as every module of a stage is visited; one whose inputs failed in
+an earlier stage, directly or through the tasks they waited on, or were skipped, does not (a module whose dependency failed
+stops; see "Errors" in "Pipeline").
+
+**What a stage is given.** A stage of a module takes its module's state `mutates`, the project `p` read-only, and the error
+list of its task: the parse (`project.parseModule`), the resolve (`resolve.resolveModule`) and the lower (`ir.lowerModule`,
+`ir.findInstances`) an `ast.ModuleState`, a stage of the check (`check.moduleAliases` to `check.moduleVerify`) a
+`check.ModuleState`, which holds one (`unit`) with the checker's state of the module. An `ast.ModuleState` holds what the task
+writes of the model, which the driver lends it out of the module's home for the task and takes back when it ends
+(`ast.lendHome`, `ast.returnHome`). A module's home (`ast.ModuleHome`) is its slots of the tables, its tables, its record and
+its resolution and typing, which a compile takes out of the project for each module it compiles when it begins and gives back
+when it ends (`ast.takeHome`, `ast.putHome`), and holds in the module's work meanwhile (`ModuleWork` in the driver, with the
+check the module's stages carry from one to the next and what its lower and its emit make), so that the project holds no part
+of a module that a task writes; `ast.lendModule` and `ast.giveBack` lend the same out of the project, for work outside the
+tasks. The task is lent its module's slot of each table (`ast.TypeSlot`, `ast.FuncSlot`: the nominal types, the shapes and their
+index, the functions and the cache of instances), the only slot it can make or fill an entry in, so that no stage can write
+another module's types or functions; the work of the project holds slot 0 (`ast.lendProject`), the built-ins' and the
+standard library's, which only it and what runs before the tasks write. While a task runs, `p` is its view of the project
+(`taskView` in the driver, `ast.viewFrom`), made only of shares, which is what a behaviour that runs the task captures: of what
+ran before the compile, which nothing writes while it runs, frozen when it begins (`ast.baseOf`: the built-ins, the standard
+library, the index of paths and the modules an earlier compile compiled), and of the products of the stages it waited on
+(`ast.ModuleProducts`, `ast.publish`): of each module, its record with the tree the latest of those stages made, its
+declarations if it waited on the parse and the parts of its tables it waited on (`ModuleTables.viewOf`, `ast.Module.viewOf`),
+its resolution if it waited on the resolve and its typing if it waited on the verify; of the tables of types and functions, of
+every slot but its own a share of each frozen list of the segments it waited on and of each later list the shell the last of
+those stages left (`ast.typeListsSeen`, `ast.viewTypes`, `ast.viewFuncs`). What a stage it did not wait on made is not there. Every read of an entry goes through one accessor
+family that takes the slot the task holds and the project's table, and finds the entry in one or the other:
+`ast.typeEntry(ms.types, reads: p.types, t: t)` and `ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)`, functions that return
+a borrowed place (see "Ownership" in SUBSET.md), and `ast.typeKind`; a write indexes the task's own slot,
+`ms.types.listAt(ast.typeList(ms.types, t: t)).get(ast.typeIndex(ms.types, t: t))` or
+`ms.funcs.listAt(ast.funcList(ms.funcs, f: f)).get(ast.funcIndex(ms.funcs, f: f))`, whose accessors stop the compile with an internal
+error for an entry of another slot or of a segment that is complete (below). Every function of `ast` and of the stages that
+reads entries takes the pair (`tt`, `reads`; `ft`, `funcReads`), and one that makes entries takes the slot `mutates`. The task
+also holds the module's `ModuleTables` (the type, function and constant of each declaration, the locals its bodies bind, the
+typealiases a type written `Owner.member` names, and what its extensions add to types, each in the part of the stage that
+decided it); the resolve alone holds its `Resolution`, which every later stage reads in the project as the resolve's product
+(`ast.resolutionOf`, and `ast.nodeDecl` for what a name or a type is bound to); and what else of the module its stage writes
+(`ast.Lent`): the module it makes for the parse (`source`, what the parse writes being an `ast.ParsedModule` in `ms.parsed`),
+the tree and the resolution for the resolve (`resolution`), the tree for the check (`tree`), nothing more for the lower, the
+inline and the emit (`tables`). A stage reads its module's tree through `ms.tree()`: the resolve, which rewrites qualified names, and the
+bodies, which desugar, write a copy of the tree the stage before made (`ms.ownTree`, `ast.lendTree`), and every other stage
+shares that tree, frozen. A stage reads its own module's lent parts in its state and every other module's in the project,
+through the accessors of the module tables (`ast.declType`, `ast.declFunc`, `ast.paramType`, `ast.nodeFunc`, `ast.declConst`,
+`ast.rawTypeOf`, `ast.receiverLocal`, `ast.paramLocal`), of the extensions (`ast.extensionMethod` and the rest) and of the
+modules a module names (`ast.namedCount`, `ast.namedModule`), each taking the state; the tables a project holds while a task
+holds them refuse a read (`ModuleTables.requireHeld`), and a setter refuses a module other than the state's (`requireOwn`).
+Every function that writes takes the state `mutates` (`ms`) and the project read-only; one that only reads takes the state
+read-only. What runs outside the tasks and reads the tables (the IR printer and verifier after the lower, the interpreter,
+`ast.typeLinkName`) passes `ast.TypeSlot.none()` and `ast.FuncSlot.none()`, the slots of no module, with the project's
+tables, which then hold every slot; work outside the tasks that makes an entry lends the slot it makes it in
+(`ast.lendProject`, `ast.makeType`, `ast.makeFunc`), in a segment after every one the slot has (`ast.laterSegment`), which
+`makeType` and `makeFunc` keep open for the next entry (`ast.outsideSegment`, `ast.keepTypeSlot`). The emit
+(`backend.emitModule`) takes its module's state as the lower does, and the link the state of the project. The order reads its
+view of the products of every module's resolve, as a task of a module does, and decides how each module's check starts
+(`CheckStart`: the slots whose shapes its stages read, and what its declare does about `main`), which the module's work takes
+in (`ModuleWork.startCheck`); the program and the link read the project whole, which then holds every module's home: each
+module's last task before them gives them its home (and the emit its unit), and the program gives each home back to the
+module's emit. The code of the stages of the project is `orderTask`, `holdProgram` and `linkUnits` in
+`maxon-bin/driver/tasks.maxon`, and of the stages of a module `moduleTask`, which both executors run.
+
+**What a stage makes.** Each stage's product is a set of values that are complete when its task ends and that no later
+task writes, and each is frozen then, so that a task that waited on the stage shares it. A slot's entries are kept by segment
+(`ast.Phase`: one for each stage of a module, at the phase's ordinal; in slot 0 the built-ins' and, from `Phase.project` on,
+one for each task of the project that made entries): a list of the nominal types, one of the shapes and one of the functions
+whose entries the stage completes, which a handle names in its bits 48-55. The lists of the segments that are complete are
+frozen (`TypeSlot.sealed`, `FuncSlot.sealed`): a slot is sealed up to the segment its task writes when it is lent, and up to
+the end of that segment when it is given back (`returnTypeSlot`, `returnFuncSlot`), and a compile seals slot 0, the standard
+library's tables and the slots and tables of the modules an earlier compile compiled when it begins (`ast.sealProject`); the
+lists after them (`lists`) are the ones the holder may still write. A stage makes its entries in its own segment, except the
+parse, which makes the shell of a declared type, and of its type parameters, in the segment of the stage that fills it in
+(`ast.allocShell`: the declare, or the aliases for a ranged, bits or float alias), so that no write reaches an entry of a
+segment whose stage has ended (`requireOpen`, an internal error). What the parse leaves of those later segments is its
+product too: at the end of each task the slot keeps a frozen copy of each later list as the task left it (`ast.Shell`,
+`returnTypeSlot`), which a task that waited on the parse and not on the declare reads in its place, as the aliases of a module
+read the shells of the generics of the modules it names. A module's `ModuleTables` are kept by part, one for each stage at the
+phase's ordinal, which only that stage writes and which is frozen when it ends (`ModuleTables.sealed`, `sealWritten`), and a
+read finds the latest part that holds the entry. The parse's product is the module's files, tree, declarations, their names
+and nested typealiases (`Module.takeParsed`), the resolve's its resolution and the tree it rewrote, the bodies' the tree they
+desugared, each frozen in the module's record (`ast.Module`: `files`, `tree`, `decls`, `names` and `nested` are `frozen with`);
+the typing is the verify's, which its task makes its home's when the module's check ends (`check.endModule`, which also gives
+the functions and the callers the lower reads, and the entry function the link reads); `p.resolutions` and `p.typings` hold
+frozen values, and so do `p.builtins` and `p.byPath`, which only the making of the project and the discovery write. At the end
+of each task of a module the products of its stages up to the task's are published (`ModuleWork.product`, `Product` in the
+driver: the module's `ast.ModuleProducts`, its code and leaves once its inline ended, and the entry function if its check found
+it), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
+(`keepEarliestErrors`), so the diagnostics do not depend on the order the tasks ran in, and a refusal of the register
+allocator that two modules' instances of one generic meet is kept once (`refusedAlready`). What a task knows (`Known` in the
+driver) is, of each module the compile compiles, the product of the latest of its stages that the task waited on, directly or
+through the tasks it waited on, or what the module held when the compile began (the parse's, for a compile of modules parsed
+already: `Compile.begun`): each task that ends gives the tasks that wait on it what it knew, with its own product, and whether
+it or a task before it failed or was skipped (`Outcome`), and a task merges what its inputs gave it (`Outcome.merge`). The
+segments of each slot that it waited on follow from it (`ast.Inputs`, `inputsOf`); its slot's index of shapes takes in the
+shapes of those segments when the task is lent its slot (`importShapes`), so a read is one probe. `--verify-reads` names the
+reader of an entry of the tables of types or functions that its view does not hold, where a read past the view stops the
+compile anyway. The project's `byPath` is written only by the discovery, before the tasks; a module's home only by its tasks;
+the project tasks `order`, `endCheck`, `program` and `link` run after every task they read (barriers), and the link's drop and
+copy routines make their shapes in a segment of slot 0 of their own.
+
+Two executors run the graph. `execute` (`maxon-bin/driver/graph.maxon`) runs the tasks on one thread, one at a time, in the order
+they were added: stage by stage, and within a stage in the module order (the dependency order from the check on, module order
+for parse, resolve and emit), so every task's inputs have run when it starts; the interpreter, `execute`, the test runner (whose
+tests run at once, each its own execute) and the tools that read what a compile made (`frontEnd`, `lowerLoaded`) use it, since
+they go on from the compile's result. The `build`
+and `check` commands run the tasks as messages of services (`startCompile`, `maxon-bin/driver/executor.maxon`), on every core: each
+module the compile compiles has a service whose state is its work and the gate of each of its tasks (`Station`), and the
+project has one whose state is the project, the gates of the tasks of the project and what became of every task
+(`ProjectStation`). A task that ends sends its state and errors to the project (`taskEnded`, whose handler only keeps them),
+then sends each task that waits on it its outcome (`Arrival`, with the module's home or unit where the task is the program or
+the link) in a message to that task's service (`arrive`), which takes it in at the task's gate and runs the task there when
+its last input arrived; so a task's counter lives in its own service and the decision is ordered by the service, not by
+timing. No send is awaited: a message sent from a message runs next on the processor that sent it, and one that a station
+sends itself (its module's next stage) runs in the same turn on the same green thread, so a module's next stage stays on the
+core that has its data, and the report goes first so that the last send, the work, is what runs next. The messages read one
+frozen context (`Context`: the compile, the graph and who waits on each task, and the services' handles), which the order
+replaces by one of the graph it extended. The compile's caller owns the services (`CompileRoot`, linear for the owners it
+holds), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
+(`finishCompile`): every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
+to do it exits the process there, and else it keeps what the caller does next (`CompileEnd`: the exit code and the count of
+tests to run, or, where a module mispredicted its summary, to compile again) and ends a service that runs nothing
+(`CompileSignal`), which is what the caller waits for, since the compiler's own source names no library module and so no
+`ReplyStopped` for a deferred reply to name. The caller then asks the project for that result, shuts every service down and
+waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
+`MAXON_MAX_PROCS=1` and every number of workers give the bytes and the diagnostics that `execute` gives.
+
+### Reading a module
+
+A module's files are read into one buffer, a string allocated once at the sum of their sizes (`syntax.parseModuleFiles`):
+an offset in it is where a byte is in the module's text, and `ast.FileSpan` says where each file starts and ends. A token is its kind,
+its start offset and its length (`syntax.Token`) and carries no text, value or position; the parser reads them from the
+buffer when it needs them, so lexing copies no text and needs no intern table. Offsets are 32-bit, so a module's source is
+at most 4 GB (a larger one is an internal error asking to split the module); a token is at most 16 MB.
+
+A node's place is its token's offset and its module's handle (`diag.Site`, from `Tree.posOf`). The line and column are found by
+scanning the file's text from its start when something asks (`ast.locateInFile`), so a program that compiles never computes
+one. The lexer works on the raw UTF-8 bytes, so a column counts bytes.
+
+One lexer pass covers the whole buffer, file by file: at each file boundary it resets the bracket depth and the indentation,
+so no token spans two files, and emits a `fileEnd` token. It reads a file line by line: it checks each line's indentation and
+emits `indent` and `dedent` where it changes, checks blank lines and comment lines, and runs the DFA over each code line,
+stepping over the one space between two tokens without a round of the DFA. Comments are `-> skip` token rules, so the lexer
+drops them. One parser reads the module's stream, naming each file in its diagnostics. A syntax error abandons the rest of its
+file (`E2007` for a declaration left open at the end of a file), and parsing resumes at the next file, so each file reports its
+own first syntax error. The same parser, in a mode that writes the layout instead of checking it, is the formatter
+(`syntax.formatSource`).
+
+### The AST
+
+A module's tree is its `ast.Tree`: its nodes are fixed-size `Record`s in one `Array`, and what a record does not hold itself is
+in one `Array` of 32-bit list words and in the module's text. A phase never writes a node to tell another phase something:
+what it finds out is a table it owns, indexed by `NodeID`. Nothing adds a node after the parse except resolution (below).
+
+**Handles.** A reference is an index, never a shared pointer, so each part of the model has one owner:
+
+| Type | Is |
+|---|---|
+| `diag.ModuleID` | a module: its index in `Project.modules`; `diag.stdlibID`, -1, is the standard library, whose declarations (the built-ins) are `Project.stdlib` |
+| `ast.NodeID` | a node of one module: its index in `Tree.records`, counted from 1 in the order the parser makes them; 0 is no node |
+| `diag.Site` | where a node is: its module and the byte offset of its first token |
+| `ast.DeclRef` | a top-level declaration: its module and its `DeclOrdinal`, its index in `Module.decls` |
+| `ast.TypeID`, `ast.FuncID` | a type or a function. A nominal type's handle and every function's is a word whose bits 32-47 name its slot of the `TypeTable` or `FuncTable`, bits 48-55 the list of the slot it is in (by segment, see "The modules phase") and bits 0-31 its index there: slot 0 holds the built-ins, the stdlib and what the stages of the project make, and slot 1 + m the types and functions module m declares, the closures and behaviours its bodies make and the instances of generic functions its stages ask for, which only m's stages make, so their handles depend on m's source alone. A structural type's handle (an instance, a range, a constant, a function type's origin, a tuple's record and its type parameters) has bit 62 set, its `TypeKind` in bits 57-61 and a 57-bit hash of its structure below (`ast/shapes.maxon`), so it is one word in every module. Each slot holds the shapes its stages made or took from another slot, and a lookup goes through the task's own slot, slot 0 and the slots of the modules it names, directly or through others, which it waited on (`TypeSlot.reads`): when a task is lent its slot, the slot's index takes in the places of the shapes of the segments of those slots that the task waited on (`ast.Inputs`, `importShapes`), so a read is one probe and what a later stage of another module makes is never seen, and a kind is read from the handle (`ast.typeKind`); a task holds only its own slot `mutates`, so it cannot write another. Two structures under one hash are an internal error that names both. 0 is none (`noType`, `noFunc`) |
+| `ast.LocalID` | a local variable: its index in the module's `Typing.locals`; 0 is none |
+
+A node's index depends only on its module's text, so a module that did not change keeps its indexes and tables. What is
+project-wide is the module handle and the type and function handles.
+
+**Records.** A node that is not a declaration is a record:
+
+```
+Record { kind NodeKind; flags Byte; aux U16; start U32; a U32; b U32 }
+```
+
+`start` is the node's offset. The grammar says everything else, and the generator lays each node out from its fields: a bool is
+a bit of `flags`, a choice among literals (an operator, a convention) a value of `aux`, a name, a label or the start of a
+string one word that holds its offset in the module's text plus one (a name runs as long as its identifier characters do, a
+label to its closing quote, so a record holds no length), an integer of up to 64 bits two words, a child the `NodeID` of its
+record, and a list or a block the index of its count in the list array, with 0 the empty list. A node with up to two such words
+keeps them in `a` and `b`; a node with more keeps the first in `a` and the rest in a block of the list array that `b` points
+to. The list array holds the lists in the order the parser finishes them, each its count followed by that many words, and the
+blocks. A string literal's parts are pairs of words: an interpolated expression, a run of the text, or a text that an escape
+made (kept in `Tree.strings`). Code reads and writes a record through the generated functions of its kind
+(`ifStmtCond(tree, id)`, `setIfStmtCond(tree, id, value)`) and asks `tree.kindOf(id)` what a node is.
+
+**Declarations are values.** The declarations (`@ast::Structs` in the grammar: functions, constants, the type declarations and
+what only they hold, such as parameters, fields, cases, bounds, type parameters, constraints and interface signatures) are
+structs, held in the `ast.Decl` union in `Module.decls`; each has the `NodeID` of its record, and holds `NodeID`s of the records
+it has and never a pointer to one. A function that checking makes, the body of a closure, has a `FuncEntry` and no
+declaration.
+
+**Resolution rewrites in place.** `a.b.c(x)` where `a.b` is a path of modules parses as members, and resolution makes the member
+that ends the path the name of the declaration, by changing its kind in place (`Tree.becomeName`): it keeps its `NodeID`, so the
+member of `c` above it still holds it, and the module has no node more than the parser made. A closure that captures a variable
+of the function around it reads it through a node that stands for the name where the closure is made
+(`Tree.appendCaptureRefs`, one copy of the name for each closure around it, after the last record). Resolution is the only
+phase that adds a node, and every phase after it finds the tree complete.
+
+**Side tables.** A table is owned by the per-module result and filled by one phase. `Project.resolutions[m]` (`ast.Resolution`)
+is what resolve decided about module `m`: which declaration each name, struct literal and type reference names, which type
+parameter each type reference and constraint binds, the modules the module depends on (sorted by handle, each with the first
+place it is named), the variables each closure captures and the bare names no declaration has (`unbound`, which `qualify`
+reads). `Project.typings[m]` (`ast.Typing`) is what the check decided about the bodies. The type of every node is a flat array
+indexed by `NodeID` (`NodeTypes`, `noType` where nothing was recorded); the facts that only some kinds of node have are
+`table.IntMap`s keyed by `NodeID`:
+
+| Table | Node | Entry |
+|---|---|---|
+| `arith` | a binary or unary operator, a cast | the operand and word types, and how the operation can fail, which the range analysis decides (`failOverflow`, `failDivZero`, `failShift`, `failRange`, `failBelow`, `failAbove`) |
+| `names` | a name written as an expression | what it stands for: a local, a constant, or a field of `self` |
+| `members` | a member access | the kind (field, enum case, union case, ...), the field, the case, the method |
+| `calls` | a call | the kind, the target `FuncID`, its type arguments, the parameters with their conventions, the arguments in the order of the parameters, the union and case a constructor builds, the intrinsic |
+| `structLits` | a struct literal | the record type and the field values in order |
+| `patterns`, `arms` | a match pattern, a match arm | the case and a `LocalID` for each binding; the kind of arm |
+| `iterations` | a `for` over a type with the iteration protocol | the calls of `createIterator()`, `current()` and `advance()`, and the cursor's type |
+| `indexes` | a `for (i, x) in xs.enumerated()` | the `LocalID` of `i`, which the lowering stores each pass's index in |
+| `drains` | a `for x in xs.drain()` | that the loop moves each element of the array out to its variable |
+| `nodeLocals`, `locals` | a `let`, a `for`, a `try` | the `LocalID`, and the `LocalEntry` it indexes (name, type, `var` or parameter, convention, its slot in the function's IR) |
+| `jumps` | a `break`, a `continue` | the `NodeID` of the loop or match |
+| `consumed` | an expression | set by the ownership pass where the value changes owner; lowering reads it and nothing else |
+| `funcUses`, `fieldUses` | a function, a field's default | the calls in it that need an instance of a generic, which `findInstances` follows, and the `for`s whose protocol calls do |
+
+The grammar's `Slot[Counter]` fields (`Local`, `Jump`, `Pattern`, and the members, calls, operators, names and struct
+literals) generate `numberSlots`, which numbers the nodes of each kind from 1 so that a table for those kinds could be a dense
+array; no table uses it yet. Reading an entry that does not exist (a node of a kind with no table, or an expression that was
+never typed) is an internal error and not a default.
+
+The `Typing` of a module is read with the module of the node: lowering follows a call into another module's generic, a constant
+into the module that declares it, and a field's default into the record's, and reads each through `ir`'s accessors (`exprType`,
+`callInfoAt`, ...), which take the module handle. Every module a module reaches has finished its check before the module is
+lowered. `consumed` is written by the ownership pass while it verifies the module, and lowering only reads it.
+
+**Types and functions.** A type is a `TypeEntry` in the `TypeTable`: its kind (`record`, `enumTy`, `unionTy`, `intRange`, the
+built-in collections, `typeParam`, ...), name, declaration, fields, cases, methods, bounds and type arguments. An instance such
+as `Box with Count` is one type wherever it is written: its handle is the hash of its origin and arguments
+(`instantiateType`), and it reads the declaration's fields, cases and methods and substitutes the arguments. Integer ranges
+are hashed by their name and bounds. A function, a method and an instance of a generic function are `FuncEntry`s in the
+`FuncTable`; an instance is interned in the slot of the module that asks for it, by its origin, arguments and conformances. Declare fills them in; every later phase reads them.
+
+### Allocation
+
+In compiled Maxon every record, union and `String` value is a heap box and an `Array` holds words, so a copy allocates and the
+compiler's own data is laid out to keep copies down (`.claude/skills/write-self` has the measurements):
+
+- A module's nodes are small fixed-size `Record`s in one `Array` and its list words in another, referenced by index, and the
+  text of a name or a string is a part of the module's buffer that the node points at, not a copy. A list in the grammar
+  (`stmts+=stmt`, `args+=arg`) is pushed on a stack of its own as it is parsed and moved out once into the list array.
+- A fact that every node has is an array indexed by `NodeID`; `table.IntMap` and `table.StringMap` are for sparse keys.
+- A value is read in place where it can be: `ast.declName` and `ast.declLevel` read one field of a declaration where it is,
+  and a map lends its value, since every record is a box of its own: `get(key)` lends it and throws `MapMiss.keyNotFound` for
+  a key it holds none of, `getOr(key, fallback:)` lends it or the fallback, which the caller lent, and `find` and `valueAt`
+  name its slot; `copied(key)` is the one copy, as an `Option`, for a caller that keeps it as one. The accessors of a list
+  of records lend the record where it lies too (`IrFunction.instrAt`, `blockAt`, `caseAt`, `MirFunction.instrAt`), and a
+  caller that keeps one writes `.clone()`.
+  A map's slots hold no `Option`: the slots without an entry are empty, in a `__SlotArray`. A pass that writes a list of
+  instructions in another order moves them in place with `table.arrange`, and one that rewrites them in order drains them
+  (`for x in old.drain()`), rather than copying each. Hot paths take `mutates`
+  parameters and borrow.
+- A function's IR is one list of fixed-size `ir.Instr` records and a few pools, and a block is a range of that list.
+
+### Link names
+
+A code unit names the functions it defines and calls, the data it defines, and the routines it asks for by text, never by an
+address or by a number that counts the project's modules, so a unit means the same in any compile. That text is a **link name**
+(`ast.funcLinkName`, `ast.typeLinkName`). It starts with the module that declares what it names: its path, `export` for the
+project root (a directory cannot be called that), `runtime` for the runtime and `stdlib` for the standard library. So two
+modules may each declare a `helper` or a `Counter`, and an instance applied to one of them is not the instance applied to the
+other:
+
+| Names | Link name |
+|---|---|
+| a function | `geometry::area`, `export::helper`, `app::main` |
+| a method | `export::Counter.inc`, `(export::Box with stdlib::Count).make` |
+| an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
+| an instance given a conformance outside its type argument's module | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using` |
+| an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
+| a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)` |
+| a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree` |
+| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by` |
+| the word that names a type at run time | `type export::Square` |
+| a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
+| a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |
+
+An integer type is named by its alias and its range, since the code for it depends on nothing else. The kinds of symbol cannot
+meet: a function's name has `::` before any space, and a routine's starts with `drop ` or `copy `, a table's with `table `,
+the name of a type with `type ` and a constant's with `const ` or `raw `. The text of a function in
+the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
+
+## Build cache
+
+`build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
+(`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
+the directory `modules` of maxon's cache root, which is the first of these whose variable names a directory the compiler can make,
+as maxon-bin's `Run/CacheRoot.maxon` chooses it: `<MAXON_RUN_CACHE_ROOT>/maxon`, `<USERPROFILE>\.maxon\cache` on Windows and
+`<HOME>/.maxon/cache` elsewhere, `<LOCALAPPDATA>\maxon` on Windows, then `<TEMP>\maxon` on Windows and `<TMPDIR>/maxon` elsewhere
+(`cacheRootRows`, with the variables of each system from the target table, `maxon-bin/backend/targets.tsv`). Every row is a directory a variable names, never a
+default such as `/tmp`, which every user of the machine can write. maxon's own caches in that root are directories named for its
+commands and its library cache (`build`, `run`, `project`, `library`), so `modules` collides with none of them, and an entry starts with
+a magic of its own (`maxon module cache entry`) and its key holds the compiler's own identity, so neither compiler takes the other's files. A host where no row
+can be made compiles without the cache, as maxon's library cache does, and `maxon cache` names the variables to set.
+`MAXON_RUN_CACHE_ROOT=off`, a value that names no root, compiles without the cache, for the compiler's development (the gate,
+`selfab` and CI's cross-builds set it; `selftouch` and the cache's test name a root of their own). One directory serves every project, since a key names what made its entry. `check`, `execute`, the corpus runner and a compile with `--emit-ir`, which needs every module's IR, use none. A compile with `--verify-ir` has entries of its own (its key holds the flag), each written only after the verifier passed every function of the module, since the program stage, which verifies the optimized IR, runs before every emit: a module it takes from the cache was verified when it was made. The spec runner keeps a cache of its own in the run's directory (`.spec-run-<pid>/.build-cache`, emptied at the run's start and removed at its end, `MAXON_RUN_CACHE_ROOT=off` turns it off), for the compiles that the run's shared library does not serve (see "Tests").
+
+- **Digests.** `table.Hasher` makes a 128-bit `table.Digest`: two lanes of 64 bits read the same words, each with xxHash64's
+  round under its own constants and rotation, and each is finished by MurmurHash3's fmix64 with the length. For inputs nobody
+  made to collide, two of n entries share a digest with a chance of about n² / 2^129, so a digest is taken for what it stands for.
+  It is the compiler's own because no hasher of the library is both stable across processes and as fast: the library's map
+  hash is seeded per process, and its SHA-256 made a cached rebuild of `maxon-bin/` 4 to 5% slower.
+- **A module's digests** are made by its parse (`ModuleDigests`): its *source* (`project.sourceDigest`, which the module keeps as
+  `Module.sourceDigest`, so that a program's compile holds the runtime's source in its base after the runtime's body was
+  taken), its path and each file's name and bytes; and its
+  *shown text*, the same without its comment lines and without the body of each function, method or test that no other module
+  copies (`publicDigest`): one that has no `uses` and stands in no `uses` type, no `interface` and no `extension`. The layout is
+  part of the language, so a header is one line and its body the lines below it to the `end` at the header's indentation.
+- **The summary** of a module, made by its inline, is the digest of its shown text, of the IR of its leaves (`opt.findLeaves`; the
+  IR printer's text, which names functions and types by link name) and of the summaries of the modules its stages wait on
+  (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
+  module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
+  folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
+  names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
+  fold in). Editing any other body changes the module's key and not its summary.
+- **The key** of a module (`keyOf`) is the digest of the compile's base (the compiler's identity, the target,
+  `--count-allocations`, and for a program the runtime's source), the module's path, its source and the summaries and shown
+  texts the summary holds of other modules. Handles, the project's directory, the schedule and the number of workers are in no key.
+- **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
+  (`loadedRuntime`) reads the files of the runtime's directory, makes the digest of their source (`project.sourceDigest`, the one
+  the parse makes) and looks for the entry under the key the runtime's own compile finds its unit under (`unitKeyHasher` of the
+  base, `runtime` and that digest; the runtime names no module). On a hit it links that unit and keeps the runtime's module as a
+  shell: its flags, directory, the names of its files and the digest, which the program's keys hold, and no text, declaration,
+  tree, resolution or type, since nothing after the runtime's compile reads them. The files are read and hashed on every build,
+  never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
+  compile of the same compiler whose `program` stage (`checkRuntimeFunctions`) passed, so a hit has nothing to check. On a miss
+  the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir`, `--debug-info` and `--verify-cache` (which compiles it
+  to hold its unit to the entry), and its entry is written. `gate/cachetest`, the gate's cache step, holds a warm build's `--timings` to report no
+  compile of the runtime.
+- **The compiler's identity** (`compilerIdentity`) is its build ID, Go's: the link writes into every image that holds the
+  build ID's field (the text `maxon build id ` and 32 zeros, which only the compiler's source declares) the digest of the image
+  as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
+  instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
+  holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
+- **An entry** (`<key>.entry`) holds a magic text, the layout's version, the key, the module's summary, the digest of the unit's
+  bytes and the unit (`backend.writeUnit`: its code, fixups, data, pieces, pointers, symbols and sections, each array written
+  straight). A unit carries its drop and copy routines (`backend.carryRoutines`), so it holds no handle and nothing is relocated
+  when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
+  and only where nothing is there yet (`writeWhole`), so a reader never meets half of one and a file a reader found is replaced
+  under it only when two compiles wrote it at once; a file that is no whole entry of this layout under its key is no entry, and one whose unit's bytes differ
+  from their digest stops the compile, naming the file to delete.
+- **Eviction** is Go's: a file's time on the file system says when a compile last used it. A compile that reads an entry, a
+  checked state, a summary or the library's names index whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
+  most once an hour, a write; the end of a compile that used the cache, when `trim.txt` is a day old, writes `trim.txt`
+  first and then deletes every entry, checked state, summary, names index and temporary file unused for five days (`trimWhenDue`; the periods are named
+  constants of `cache.maxon`). Every time is the file system's own: a compile reads "now" as the time of a file it writes
+  and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe, as the Go command's are:
+  a file is replaced only by the write that sets its time (`rewriteWhole`), every read goes through `readCacheFile`, which reads
+  again for up to two seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio
+  does), a delete that meets a file another process holds open, or one that is gone, is left, and a checked state that cannot be
+  read, or is no whole one of its key, is a miss whose module runs its own stages (`moduleTask`); at worst a compile misses an
+  entry and makes it again. `maxon cache` reports, `cache trim`
+  trims now and `cache clear` deletes everything.
+- **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is and the
+  cache holds an entry under its key, whose summary it then has. A module that is not settled, and every module it names,
+  directly or not, read what one another's check, lower and inline made, since it may instantiate a generic or inline a leaf of any
+  of them: one of those that is settled and whose checked state the cache holds loads it (`Reach.restored`), and the others
+  run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
+  check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
+- **The checked state** of a module (`<key'>.checked`) is what its stages after its constants made, as its inline left
+  them: its slots of the type and function tables whole (every segment's lists and the shells each stage left), its
+  `ModuleTables`, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR
+  (a function of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its
+  leaves alone). `publish` cuts a slot by segment and picks shells by stage, so the home as the inline left it gives each of
+  those stages' products exactly: the order only finds the file (`findChecked`, which writes again one that `markUsed` would,
+  so that no trim takes it first), and a restored module's bodies read and load it on the module's own core (`restoreChecked`:
+  its head, sizes and digest before any value, a file that fails them being a miss, and each value against its type), its verify gives what its check
+  ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. It is written only by a settled module
+  that ran its check because a module that names it did not settle, the one place it is needed, so a compile of new source,
+  one with an empty cache among them, writes none. Its values are stored by the functions `gen/cache` generates from
+  the types' own declarations (`cache_gen.maxon`, over `table.CacheWriter` and `CacheReader`: each integer in the bytes its
+  range takes, a string as its place in the entry's table of strings, a map as its slots' states, its counts and its occupied
+  entries; an array, or a map's entries, of values that each take the same bytes (integers, flags, enums and records of only
+  those) is one block that its load finds room for once and reads each value of at its place, `cacheLoadAt`, every field
+  still checked against its type's range, into an array made with room for them all),
+  and loaded as the same frozen values the stages publish. A handle names a module by its place, so the key adds to the
+  module's key the paths of the modules before the compiled ones and the place and path of the module and of each module it
+  reaches (`checkedKey`): a state is read back only where every place it holds is the same, and nothing is relocated; adding
+  or removing a module moves the places after it, and a module whose layout moved runs its check again. Two fields are no
+  part of the state, as their values are no function of the key: a slot's index of shapes and what it imported, which also
+  hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes its own shapes
+  (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
+  the modules it names have their summaries, and links the entry if there is one, or emits and writes one. A module whose stages
+  found an error never gets one, and every stage that can report an error, before the bodies, always runs.
+- **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
+  lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
+  were what they are (`speculationKey`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
+  lower then makes another summary (the IR of a leaf changed), the compile is done again without speculating (`finishCompile`),
+  and its output is that second compile's.
+- **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
+  cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
+  `--reverse-modules`. `--verify-cache` checks every module and holds the unit and the summary it makes to the entry under its key,
+  and the checked state it makes to the one under its checked key, byte for byte, an internal error naming the module where
+  they differ.
+
+What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the front of every
+module and the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
+`check`'s check and lower need those of `ast`, `diag` and `table` again; an export added to `diag` 1.83 s, everything. `test
+maxon-bin/ir` takes 1.1 s with an empty cache and 0.34 s warm. What is not cached yet is a module's checked state and lowered IR: with
+them, a module that an unsettled one names would load its check and lower instead of running them, so an edit in a middle module
+would cost its own module and no more. A language server needs the same: a module's products kept while it does not change (its
+tables are indexed by `NodeID`, which depends only on its text), its diagnostics under its key, and its summary to tell whether
+the modules that name it have to be looked at again.
+## Debug info
+
+The debugger is commands of the compiler, as maxon's is (`maxon debug`): it reads a sidecar that the build writes
+beside the executable, maxon's `.mxdbg` format, and drives the unmodified executable from outside. What is here is its first
+part: the source positions carried from the lowering to the machine code, the sidecar with its line table, its types and
+where each local is, `debug --symbolize` and `--dump-info`, which read it, and the debugger's batch mode on x64 Windows.
+
+- **Only with the flag.** `build --debug-info` writes `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
+  byte the one a build without the flag makes: every input of the sidecar is an observation of code already laid out, and
+  nothing of it reaches the code, the data or the headers. A build without the flag keeps no position anywhere: the columns
+  below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
+  build of `maxon-bin` takes the time it took before, within the noise (1,545, 1,520 and 1,620 against 1,523, 1,528 and 1,606 ms, best of nine in three interleaved rounds, with the names of locals; with the flag it takes about 1.8 s and writes a sidecar of 10 MB). A build with it compiles without the build cache, whose units keep no lines.
+- **Spans in the IR.** The lowering gives every instruction the span of the statement it lowers (`positionAt` in
+  `lowerStmt`), and the code of no statement (the parameters taken, the return at the end) the declaration's, through the
+  builder's `pos`, which `Builder.emit`, the one place instructions are made, writes into the column. A span is one word
+  (`ir.spanOf`): the module, the offset in its text, and the inline site, 0 for the function's own body. The passes carry the
+  column where they lay instructions out again (`ir.keepSpan`, `ir.takeSpans`): SSA construction, whose zeros of slots have
+  no span; the fold, whose rewrites keep the slot and whose instructions put before another take that one's span; the
+  expansion of the primitives, whose operations and trap block take the call's; leaf inlining; and the `opt.Editor` that
+  rotation, code motion and elimination share, where an instruction put in place of another takes its span and one appended
+  to a block takes the span of what it moves or copies. So **hoisted code keeps its own line**, a **merged** one (CSE) keeps
+  the line of the one that stays, which dominates it, and a rotated test is the header's line, as maxon's observing emitter
+  reports them; `--verify-ir` holds the column to the instructions' count.
+- **Inline sites.** Leaf inlining makes the copy of a callee a site of the caller (`ir.inlineInto`): the callee and the
+  span of the call, whose site field is the site the call is in. The copy's instructions keep the callee's spans, their sites
+  moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
+  site says where it was called from.
+- **Spans in the machine IR.** Selection gives what it writes for an IR instruction that instruction's span
+  (`MirFunction.pos`, written by `MirFunction.emit`), and the passes after it carry the column as they lay the instructions out
+  again (`keepSpan`, `padSpans`): the classes' legalization, the dead code removal, the layout, block parameters in memory,
+  spilling's edits and the rewrite out of SSA. What allocation adds (a spill, a reload, a copy, the parallel copy of an edge)
+  has no span, so it is the code of the statement around it, maxon's rule.
+- **Rows.** The encoders note a row where the span of the code changes (`CodeUnit.noteSpan`); the function's first row is at
+  its start, so its prologue is its first statement's code. The link places each unit's rows with its live sections
+  (`describeLines`), and the sidecar writer places each span in its file by the module's line starts (`writeSidecar`).
+- **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
+  in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
+  it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
+  passes go. Lowering names the slot of each local and the place of each parameter; SSA construction names each register a
+  store to a promoted slot gives it and each block parameter it places for one, and renumbers the slot of each that stays in the
+  frame (each run of it, as later passes make slots and run it again); the
+  fold, CSE and copy elision rename those registers with the instructions that read them. A register of a value that a
+  pass removes names nothing. Selection makes the registers the virtual registers (a String's two, a parameter's the copy
+  its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
+- **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it: a
+  value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or
+  over a block it is live through, and in its spill slot where no register holds it and a reload or a restore of it is
+  still ahead; a reload is the value it reloads, and a bracket has the value out of its register. Where two values of
+  one name are live, the name is the one defined last in the layout, which is the order of dominance. A slot that stays in
+  the frame, and a parameter on the stack, hold their local from the prologue's end to the function's. A local that is
+  nowhere is optimized out over the whole function. The encoder notes where each instruction's code starts, and the link
+  places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
+  caller's stack pointer, its parameters, and where its prologue ends.
+- **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
+  fields, cases and elements, numbered in the order of their names: a value is a word and a String two in place (`stringValueBytes`,
+  kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
+  offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type), a union held as a word
+  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), an enum
+  its case index (its cases' offsets), an integer alias 8 bytes and signed when its range is, a bool one byte. **The layout
+  table is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
+  table asks `ir.holding` (`maxon-bin/ir/layouts.maxon`) for a value of a type in a holder (`ir.Holder`: a variable, a field, an
+  element, a payload, a capture) and matches on every `ir.Holding` it answers (a word, a String's two words, the address of
+  a box, the address of the words of a record held in place, the words of one inline among the holder's, a packed byte), with
+  no default arm, so a new way of holding fails the build of the debug info until it is described. Offsets and sizes come
+  from the table's own functions (`ir.recordFieldOffset`, `ir.recordBoxBytes`, `ir.caseBoxBytes`, `ir.holdingBytes`). A
+  record held in place inline (a field of an in-place record type, an element of an array of them) has an entry of its own
+  beside the struct's, kind `inPlaceStruct` (shown as `Struct`, and `(in place)` in the dump): its fields are the bytes at its
+  place, where a struct's place holds the address of its box, which is what a variable of it holds as well. An array's size is
+  its elements' stride in its buffer (`ir.holdingBytes` of how the buffer holds an element: a word, a String's two words, the
+  words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
+  variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
+  whose location holds the address of the caller's place that holds the value.
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`): a 160-byte header (the target, the build id, the root,
+  the image base, the compiler), the files (the runtime's as `runtime/<file>`, the library's by its module's path, the
+  program's relative to its root), the functions with their code ranges, frames, windows of rows and of locals and origin
+  (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement` and `line-entry`
+  flags), the types and their fields, the locals (a register by its number in the target's register file, a slot by its
+  displacement from the frame pointer, `indirect` for the address of a box), the inline sites and the disjoint code ranges
+  under each, and the layout figures `ImageTextRva` and `ImageTextBytes`. The build id is the
+  first eight bytes of the SHA-256 of the code, maxon's, which `debug` takes again of the executable's code (in a PE image
+  the section at `ImageTextRva`, in an ELF or Mach-O image the file at that offset) and refuses a sidecar of another build.
+  "Where it differs from Maxon" lists what v1 leaves empty.
+- **`debug --dump-info`** prints the sections as maxon's does: each function with its frame and its locals (a register by
+  its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such) and the
+  types with their fields. A spec test with `<!-- DebugInfo -->` is built with `--debug-info` and its sidecar walked as
+  maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
+- **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's
+  `sample` prints `load address ... + 0x720`, and the code starts after the Mach-O header, 0x400 in: the sidecar records where),
+  or the `rip=0x<address>` of a fault line (from the image base the sidecar
+  records: on Windows the loader may move the image, so an address maps only when it was loaded there) and prints maxon's line
+  for each, `0x1290  main.maxon:6:2  (in export::down)`, and under it each inlined call the code is in, innermost first,
+  `  inlined export::square called at main.maxon:12:3`.
+- **The debugger** (`maxon-bin/debugger`, maxon's `maxon-bin/Debug/`) drives an executable that a build with `--debug-info` made
+  from outside it, on x64 Windows: `debug --batch --commands=<cmd;cmd;...|@file> [--stop-timeout=<seconds>] <exe> [-- <args>...]`
+  launches the program under the debug port (`Debuggee`) from a green thread pinned to its machine, parks it at the loader's
+  stop before any of its code runs, answers the commands in order with one JSON object per line, maxon's events
+  (`breakpoint`, `stop`, `backtrace`, `locals`, `value`, `exit`, `crash`, `timeout`, `error`, with maxon's keys and their order),
+  and ends the program with the session. The program's output and error both go to the debugger's error. The session exits 0
+  when it completed, the program's exit code being data of its `exit` event, and 1 when it timed out (`--stop-timeout`, 10
+  seconds by default), saw a crash, or could not start.
+  - **Commands**, maxon's names and aliases: `break` (`b`) and `clear` of `file.maxon:LINE`, a bare `LINE` in the file of
+    `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
+    prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
+    `line-entry` rows, past the prologue of a function whose first row it is, and a function the inliner copied into its
+    callers every copy's start; code of the runtime or that the compiler synthesized is refused `inside-runtime-symbol`.
+    `run` (`r`) and `continue` (`c`) run to the next stop; `step` (`s`) and `next` (`n`) walk a line one instruction at a
+    time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
+    of a function of the program's it calls and `next` running every call to its return; a step that returns from its
+    frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` runs the frame to
+    its return. `backtrace` (`bt`, `where`), `locals`, `print` (`p`) of a local or a dotted path of fields, `help` (`?`,
+    `commands`) and `quit` (`q`, `exit`).
+  - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its output and
+    error its own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
+    `__Builtins.readStdin`, as the compiler's modules read it), answering each through the batch's commands in maxon's text (`DebugText`, `textLines`):
+    `breakpoint set at locals.maxon:32 in export::named (1 site(s))`, `stopped (breakpoint) at ...` with the source around
+    the line (`->` at the current one), frames as `  #0 export::named at locals.maxon:32`, locals and values as
+    `name : Type = display` indented by their depth, `error: <message>` for a command that fails. A blank line only prompts
+    again. When the input ends, or after `quit`, it prints a newline, clears every breakpoint and lets the program run to its
+    end (64 stops at most, maxon's), printing what it still answers (`the program exited with code 0`), and exits as a batch
+    does.
+  - **Traps.** A breakpoint is int3 written over the code; resuming from one restores the byte, steps the thread with every
+    other thread suspended and writes it again, and a stop of another thread at a trap meanwhile is put back on it for later.
+    A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there: the
+    stack pointer the return leaves, so a recursive call, or another green thread through the same code, runs on; the green
+    thread may return on another thread, which the step then follows.
+  - **Frames** are unwound by the frame pointer: the top frame by the code of its function (`push rbp; mov rbp, rsp`, or
+    the pushes of a leaf with no frame counted from its prologue or epilogue), the callers through rbp, each with the inline
+    sites at its code as frames of their own, innermost first. A stop carries the source around its line (two lines either
+    side, read from the sidecar's root) and its backtrace.
+  - **Values** are read by the sidecar's locals and types: a local in a register of the stopped thread (an xmm register for a
+    double) or a frame slot, one of a name with no record at the stop `not-live-here` and an optimized-out one
+    `optimized-out`; a String from its two words, as `"text" (len=N)`; a record's box, or its words held in place, with its
+    fields as children, an enum's case, a union's case with its payload, an array's count with its first 32 elements each
+    at the array's stride, a double from its bits; a `byRef` parameter from the address its location holds.
+- **Verified.** `--verify-ir` on a build with the flag holds every span of every function to the source of the function it is
+  in, from its header's line to its end, and a span in an inline site to its callee's (`verifySpans`). The gate's
+  `debug info` step builds programs on the four targets with and without the flag, compares the executables, verifies the
+  spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds the dump of a program's locals to a register, a frame
+  slot, a String's second word and a record's fields on each target, on x64 Windows holds a batch session of that program
+  to its events (a breakpoint on a line and on a function, the backtrace, a local in a register and one in a slot, a step
+  over a line, a String local, a record's fields, a step out and the run to the exit) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
+  Windows, x64 Linux and arm64 Linux to its line. A second program (the holdings program, `tests/check/debug-info-holdings.maxon`, which `gate/suites/debuginfo.maxon` builds)
+  has one value of each way `ir.holding` keeps a value in each holder: its dump on each target holds the in-place marks, the
+  offsets and the strides the table gives, and on x64 Windows the debugger reads back what a local, a field (two levels
+  deep), an array's element (a record held in place, a word, a String, a box, a packed enum), a union's payload, and a
+  parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. The values are asserted, so a change of how a
+  holder keeps a value that the debug info does not follow fails the step. The debugger drives x64 Windows alone; the sidecar
+  of the other three targets is held by the dump alone. The sidecar is the only debug info any target writes (no PDB or
+  CodeView, no DWARF); a closure's capture, and the locals and parameters of an inlined callee, are not described. The
+  locals of a function copied into its caller, at the copy (a function every call of which was copied has no locals of its
+  own in the sidecar), and a record whose box became a slot per field, which is optimized out, are described after the
+  cutover ("After the cutover: debug info for an inlined callee's locals and a box split into slots" in "Where it differs
+  from Maxon"). A local the optimizer
+  takes out of memory has no location, as any local promoted to registers: a box made a slot per field, a frame area made
+  a slot per word (a tuple or a record that a copied factory fills in place), and a slot whose address only a copied
+  `mutates` helper read and wrote.
+## The IR
+
+The checker works on the AST, which mirrors what the author wrote. Everything after it works on the IR in `maxon-bin/ir`, which is
+what a later pass such as reference counting or an optimization changes.
+
+- A function (`ir.IrFunction`) is a list of basic blocks, each a run of instructions ending in one terminator (`jump`,
+  `branch`, `switch`, `ret`, `trap`, `throw`). The instructions of every block are one list (`instrs`), block after block, and
+  a block is the range of it that it holds (`Block.first`, `endAt`) with its terminator beside the range.
+- Instructions read and write virtual registers (`%3`), each defined once: by one instruction, or as a parameter of a block.
+  A block's parameters are a range of the function's `blockParams` pool (`Block.params`, `paramCount`), printed after its
+  label (`b1(%2, %3):`); every edge into the block passes one argument for each, of the same kind, and sets them all at once,
+  so an edge that passes `(%3, %2)` to `b1(%2, %3)` swaps them. An edge's arguments are a range of `args`: a `jump`'s
+  (`jump b1(%0)`), a `branch`'s two (the true edge's `targetArgs` from `args` on, then the false edge's `otherArgs` right
+  after), a `switch`'s fallback in the terminator's record and each case's in its `SwitchCase`; `newJump`, `newBranch` and
+  `newSwitch` make edges that pass none, and `Builder.jumpWith`, `branchWith` and `switchWith` edges that pass some (a `switch` that
+  the `Indexed` flag of its terminator is on is printed `switch.table` and has a case for each value from its first case's on:
+  native code makes an indexed jump of it, and the interpreter, which runs the IR as lowered, an equality search as of any
+  `switch`). Lowering puts locals, and
+  every value that it carries from one block to another, in numbered slots (`s0`), and makes no block parameters. For a
+  native build, SSA construction (`opt.Ssa`) then promotes every slot that no `addr` names and that each instruction naming
+  it loads, stores, moves or drops whole, of its own kind: pruned SSA, a parameter at each join of the iterated dominance
+  frontier of the slot's writes where the slot is live, then renaming along the dominator tree, linear in the function plus
+  the live range and frontiers of each slot, on arrays kept from one function to the next. A slot holds nothing until its
+  first store and after a `move` or a `dropslot`; a read of such a slot is a register that holds 0 (a `const 0` at the
+  entry), its `dropslot` is removed, and the `dropslot` of a slot that holds a value is a `drop` of that value, so a value
+  that is empty only on some paths reaches its drop as a 0, which drops as nothing. An entry block that a back edge enters
+  gets a new entry that jumps to it, since the entry takes no parameters. The slots that stay are numbered again from 0,
+  so selection reserves and zeroes only those. On `maxon-bin`, 17,784 of 17,923 slots are promoted.
+- **Jump threading** (`maxon-bin/opt/thread.maxon`, maxon's `threadConstantBranches`) runs next, and again with the fold after leaf
+  inlining: an edge that passes a constant to a block that holds nothing but a branch on its own parameter goes to the side
+  the constant takes, as does an edge of a branch on a register that passes that register, whose value the branch decided
+  (the short circuit of `a or b` and `a and b`, which becomes the branches on its operands alone), an edge into a block that holds nothing but a jump goes where it jumps, and a block whose jump goes to a
+  block that holds nothing, takes no parameters and branches takes that branch. A `match` that gives a bool which
+  an `if` tests, and an inlined predicate, become one compare and one branch. A `match` on an enum, a union or a bool with no
+  `default` arm takes its last arm untested, since the checker holds it to name every value.
+- The fold pass (`opt.Fold`, `maxon-bin/opt/fold.maxon`) runs next, on every function of a native build: one worklist that
+  folds constants (by the IR's own meaning, `ir.evalBin` and the rest in `maxon-bin/ir/evaluate_gen.maxon`, which the interpreter
+  runs too), propagates copies, applies the rules of `generic.rules` (and, run again past a function's source form, those of
+  `pressure.rules`, which may make an instruction hold more values at once than the one it replaces: maxon's
+  `strengthReduceDivision`, where a division or a remainder by a constant other than 0, 1 and -1 is a shift for a power of
+  two, with the bias that makes a signed one truncate, and otherwise the high word of a product with a multiplier that
+  `maxon-bin/opt/division.maxon` derives, shifted: `bin.mulhi`, `mul` or `imul` of one operand on x64; an unsigned divisor of
+  2^63 or more is a comparison), turns a `branch` or a `switch` on a constant, and a
+  `branch` whose two edges are the same, into a `jump`, decides the guards and checked operations whose operands are
+  constants, removes the `drop` of a register that holds 0, and makes a block parameter that every edge passes one value
+  (or itself) that value, and one that every edge passes the same constant a `const`; then it removes the blocks nothing
+  reaches, the parameters nothing reads and every instruction whose value nothing reads that has no effect in the IR table
+  and cannot fail. Its invariant is that a folded program fails exactly where and as it failed before: a check goes only
+  where its constants pass it, an instruction whose constants fail its check becomes the jump to its failure block (and
+  what followed it in its block goes), an operation with no meaning on its constants (a division by 0, a negative shift
+  count) is left to its guard, and nothing that can fail or has an effect is removed, moved or merged. It is linear in the
+  function plus its rewrites: a register is learnt constant or a copy at most once, only its readers are visited again,
+  through use lists that a copy splices into its value's, and an edge is dropped at most once. On `maxon-bin` it takes 287,030
+  instructions to 269,402, folds 816 branches and removes 786 parameters; it decides no check there, since the range
+  analysis leaves none whose operands are constants.
+- **The expansion of the primitives** (`maxon-bin/opt/expand.maxon`) runs after the fold, on each module, before leaf
+  inlining and on every function first, so every copy of a leaf is expanded alike: the calls that read a length or an
+  element become the operations of their common case (see "The primitives in the IR"). Right after it, each function that
+  holds a division or a remainder (`opt.mayRaise`) is folded again with the rules of `pressure.rules`.
+- **Leaf inlining** (`maxon-bin/opt/inline.maxon`) runs after the expansion, on each module: a call of a leaf is replaced by a copy
+  of its body. The policy is maxon's leaf rule (`InlineLeaves`): a leaf calls no code of the program on its hot path (its
+  blocks that do not end in a `trap`); a call of a runtime entry, a `drop` and a `copy` stay one call in the copy; it has at most `maxLeafOps` (24) instructions and
+  terminators on its hot path, a parameter's read aside, or `maxColdArmLeafOps` (28) when it has cold blocks, which hold
+  at most `maxLeafColdOps` (12); a slot it keeps after SSA construction is renewed on every pass through it, holds no closure or behaviour body and
+  no refusal. A frame zeroes its slots once, at its entry, so a copy in a loop of its caller would meet what the last pass left
+  in a slot; a slot is therefore renewed (`opt.slotsRenewed`, `maxon-bin/opt/slotcopies.maxon`) when, on every path from the
+  function's entry, it is stored before anything reads it (a load, its address, a move, a drop), and, where a store gave it
+  a value it owns, it is moved out or dropped, which leaves it empty, on every `ret` and `throw`; its address goes only to
+  the arguments of the function's calls (of the program or of the runtime), never to another instruction or an edge. The
+  proof is a scan of each slot's stores, reads and exits to a fixpoint over the edges, back edges among them, and any slot
+  it cannot show renewed keeps the copy refused. The copy's slots are appended to the caller's frame (`ir.relocationInto`
+  shifts their numbers), a set for each call site copied, so a site in a loop reuses one set on every iteration, and the
+  frame grows by at most the slots of what `maxCopiedOps` (2000) lets a function copy. SHA-2's digest readout, which fills
+  a local through `appendOrderedWord`'s `mutates` parameter in a loop of words, is copied where its width is a constant, so
+  the dispatch on the width folds away. Calling nothing, it is never recursive. The leaves are decided on the bodies as the fold left them and a call
+  is replaced only outside a cold block; a function whose calls were all copies is a leaf from then on (maxon's
+  `followPromotedLeaves`), so a module's functions are inlined into callees first (`opt.calleesFirst`), and a predicate over
+  a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy of one block that returns a
+  value it makes goes into the caller's block with that value made in the call's register; any other copy is blocks of
+  its own after the function's (`ir.relocationInto` appends the callee's pools, and the generated `relocateInstr` and
+  `relocateTerm` move each operation's registers, blocks and pool indexes), entered by a jump that ends the call's
+  block, and its `ret` and `throw` jump to a new block holding the rest of it, passing the call's value and error (0
+  for the one that is not there), so a throwing callee joins the caller's failure handling where the call did. A module's
+  calls of the leaves of the modules it names, directly or through others, are inlined as its own: its inline task waited for theirs (see "The modules
+  phase"), which a generic's instance in the module needs, since its code calls into the module that declares the generic and what that names. On `maxon-bin`, 7,226 calls are inlined, and the build of `maxon-bin` by itself takes about 6% less time.
+- **Inlining of bodies** goes beyond the leaves, in the same pass, where the call makes the copy cheap. A *body* is a
+  function of a leaf's shape (no slot that is not renewed, no closure, behaviour body or refusal, and no `CalleeStackDepth`, whose meaning is its
+  own frame) over a leaf's size or with calls of its own, with at most `maxBodyOps` (300) on its hot path, a call of code
+  of the program counted `callOps` (4) more, and `maxBodyColdOps` (128) in its cold blocks; another module copies a body
+  only where every function it names has the same handle in every compile its module's summary gives (a built-in, one of
+  the library's, or one that the module's stages up to its constants made from its declarations), so that the build cache
+  keeps the IR of the leaves and those bodies and restores them naming the functions they named; any other body is copied
+  by its own module's code alone. A call of a body is copied where a loop holds it and the copies *flatten* the loop: every call that the
+  loop's own blocks make outside a cold block is of a leaf or of a body whose calls are in turn, down to the rounds that are
+  left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, which
+  a copy whose caller lends its frame's area folds away, aside), so the loop calls nothing and its values stay in
+  registers. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
+  guard, a branch or a switch on the parameter they are passed to), so they decide it on every iteration, measured by
+  walking the body with the branches and switches that those constants decide taken (`prunedCost`), and the walk's hot
+  path is at most `siteOps` (80, Go's budget) and a leaf's size or a quarter smaller than the body; the fold after the copy
+  removes what the constants decided. Where the constants of a call in a loop decide at least `minDispatchTests` (3) of the
+  body's branches and switches, a body that picks its code by them (a width and an order) is copied up to `maxDispatchOps`
+  (160) when the walk leaves it smaller. A body that itself loops is copied at a call that no loop holds where the constants
+  it is passed make a dispatch of a function it calls in a loop of its own (`forwardsToDispatch`: the call is in a cycle of the
+  body's blocks, not only after an edge back, which `mayLoop` takes for a sign of one, and the walk of the callee with the
+  constants that the walk of the body knows of the arguments of that call decides at least `minDispatchTests` branches and
+  leaves at most `maxDispatchOps`), so that the next round copies that call, within `siteOps`. A call is copied too where the body returns only boxes it allocates and the caller
+  only reads the fields of what it gives, or moves them out, and drops it, within `siteOps`: the copy's box is then made slots (below). A
+  function is planned and copied into again after each fold while its copies bring calls, up to
+  `maxInlineRounds` (4) times, and its copies of bodies add at most `maxCopiedOps` (2000). A *thin* body is copied at every call
+  outside a cold block, in a loop or not and whatever the arguments: a body with at most `thinBodyOps` (24) on its hot path and
+  `maxLeafColdOps` in its cold blocks, with no loop of its own, whose every call
+  (of the program, a runtime entry, a drop) is the last thing on its path before it returns the call's result, so that it is a
+  wrapper over one call, a dispatch of two, or a reader that makes an argument of what it loads (`callsEndPaths`). The copy is
+  no larger than the call, and holds no value across a call that the caller did not hold across the call it replaces: a body that
+  tests or stores a call's result first, such as a probe that runs on its first ask, is no thin body (the processor's features are probed as the process starts, so `cpuFeatures` is a plain load and its readers are thin), since every caller of a copy
+  would save the registers for that call on every path. The 24 is what a dispatch of two tests and two calls costs as `measure`
+  counts it: two calls of `callOps` + 1 each (10), the four blocks (two that test and two that call and return) of 1 each for the
+  terminator (4), a size test of 4 instructions (a constant, the length, the subtraction, the comparison) and a test of a flag of 6 (the
+  address of the word, its load, the constant of its mask, the `and`, the constant zero and the comparison, since the bodies are measured before the
+  primitives are expanded); a third test or a third call is over it.
+  On `maxon-bin` 36,437 calls are inlined, 31 more than the 36,406 at a budget of 20. The bodies are published with
+  the leaves (`Leaves.bodies`), and a module's summary covers their IR. An address in the frame is never 0
+  (`generic.rules`), so a copy of a function that returns a tuple in place, whose caller lends it its frame's area, loses
+  the path that boxes the tuple. A call that passes an address of its caller's frame (`framearea`) is copied where the
+  callee, with the comparisons of that address with 0 decided (`prunedCost`: it is never 0), is a leaf's size and calls
+  nothing, in a loop or not: a helper that returns a pair is as cheap to call as one that returns a word, though the
+  fallback that boxes the pair, which a caller that lends no area (an `async` call) takes, counts as a call of its body.
+  A call that passes a constant is also copied into a function with no loop that a loop of its own module calls
+  (`isCalledFromLoop`), where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
+  a body in turn, down to the rounds that are left (`copiedCost`, the test of a loop's flattening), so the function calls
+  nothing out of what the call brings, and the copies into it add at most `maxStraightOps` (8000). The function runs once
+  for each trip of that loop, so a kernel of field operations that passes slots as constants is the case: each slot's
+  offset folds into the reads and writes of the copy. Which functions a loop calls is found when a function asks, from the
+  loops (`Analysis` and `LoopFacts`) of the functions of its module that name it and of no others, since a call is copied
+  before the function that holds it is (`calleesFirst`) and analyzing the loops of every function of a module for
+  the answer cost about 1% of a build of `maxon-bin`. X25519's ladder step (18 field operations) goes from 444 to 247 ns and
+  P-256's complete addition from 940 to 798 ns on x64 Windows, where the same functions written out by hand take 233 and
+  735 ns (`bench/inline-cases`; `tests/ir/a-straight-function-a-loop-calls-copies-the-field-operations-it-calls.maxon` and
+  `tests/ir/a-straight-addition-a-loop-calls-copies-its-wrappers-and-word-helpers.maxon`), and the compiler is 1% smaller
+  (8,161,280 to 8,082,944 bytes). Not yet: a kernel that a loop of another module calls keeps its calls, since the callers
+  are looked up in the function's own module (the summary that the inliner keeps for bodies would carry the fact across
+  modules); `p256FieldMultiply` (388 operations on its hot path) and `p256AddPoints` (315) are over `maxBodyOps`, so the 14
+  field multiplications of an addition and the addition itself stay calls (raising `maxBodyOps` to 600 made the addition
+  slower, 827 ns); and a function with a loop of its own has the rules of its loops alone.
+- **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
+  words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its words names,
+  whose words are each of one kind and no vector, and whose frame boxes no other area, string bytes or interface value
+  share, becomes a slot for each word, and SSA construction runs again and makes them registers; so the elements of a
+  tuple that a copy returns are registers, not a store and a load each. ChaCha20's block loop, whose quarter round returns
+  four words, goes from 9.8 to 5.9 ns/B at 64 KiB.
+- **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
+  address (`addr`) only word and byte reads and writes of the slot's own kind name, and each managed slot (a local array that
+  a helper reads or writes the elements of) whose address only `loadat`s name (`loadat`, `storeat`, `loadbyteat`,
+  `storebyteat`: the places of a local that a `mutates` parameter lent, now read and written by the copy of the callee
+  alone) becomes loads and stores of the slot, the `addr` a constant for the fold to remove, and SSA construction runs again
+  and makes the slot registers, so a `var` that an inlined helper updates is a register as one the caller updated itself
+  (`tests/ir/a-local-an-inlined-helper-mutates-stays-in-a-register.maxon`). A slot whose address goes to a call that stays,
+  a store, a block's argument, a return or a field address stays in the frame. P-256's field multiply written with `mutates`
+  word helpers went from 56 to 38 ns on x64 Windows, and X25519, whose field multiply accumulates through `mutates`
+  helpers, from 6,557 to 7,782 operations a second. Not yet: a pair returned in registers by a call that stays (it is
+  written to the frame area its caller lends, though the result registers of the convention could hold two words), and
+  any of these promotions (frame areas, boxes, slot addresses) in the bodies of closures and message handlers.
+- **Boxes made slots** (`maxon-bin/opt/boxes.maxon`): after the copies into a function, each box it allocates (a record's,
+  once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` of a
+  `fieldaddr` that nothing else reads, which becomes a `moveslot`) and its drops names,
+  directly or through a block's parameter that every edge passes that box or 0 (the join after the copy of a function
+  that throws), becomes a slot for each field, and each drop becomes the drop of each field that holds something to drop,
+  as the record's drop routine does (`ir.recordDrops`: no destructor, no promise, no field that is an instance over the
+  record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws
+  (`Label.checked("abc")`, `tests/ir/a-record-a-caller-only-reads-has-no-box.maxon`) that reads the record allocates
+  nothing, and a `for` over `text.bytes()` walks the String in place: the view and the iterator are such boxes, and so is
+  the box a record held in place is passed in to a `consumes` parameter, once the call is copied.
+- **Arrays made frame areas** (`maxon-bin/opt/arrayframes.maxon`): after the boxes, each array or byte array that a function
+  makes (`rt.array.new`, `rt.bytes.new`) with a room of one constant count (the `reserve` that `create(n)` and a
+  `FixedArray`'s `create()` lower to) of at most `maxFrameArrayBytes` (1024) bytes of elements, that nothing but element
+  reads and writes, its length, a call of an entry that only reads, the one `fill` of at most the room and its drop name,
+  and whose elements have nothing to drop, is a frame area (`framearea`) of its three words and its buffer: the words are
+  written where the allocation was, the drop and the reserve go, and the fill, which finds its room, never moves the
+  buffer. An array that is passed to a call that stays (which may free it or replace it through the place it was lent),
+  stored, returned, pushed to or passed on as a block's argument stays on the heap. A SHA-2 digest's message schedule, whose
+  helpers are copied into `Digest.compress`, no longer allocates a box and a buffer for each compression
+  (`tests/ir/a-fixed-array-that-only-its-elements-name-is-a-frame-area.maxon`). The exception is a call of a function
+  whose parameter there leaves the array where it is (`maxon-bin/opt/paramframes.maxon`): its body only reads the array's
+  length and elements, writes its elements, calls entries that leave the box alone, and passes it on only to parameters
+  with the same fact. The fact is found on the IR of a module's functions once they are expanded and before any copy, in
+  arrayframes' own terms, for each array that a declared function takes `let` or `mutates`: the box, or for `mutates` the
+  address of the caller's place and the boxes loaded from it, may be named by nothing else, so an assignment, a push, a
+  resize, a move, a drop, a store anywhere, a return, a block's argument, a closure's or a behaviour's capture, a spawn, a
+  send, or a call through an interface value, a function value or a generic instance refuses it. A function's facts come
+  from those of the module's other functions round by round from none (so one that passes the array to itself is never
+  proven), and from those of the modules it names that the compile lowers; they are kept in the module's leaves
+  (`opt.Leaves.framed`), which the build cache keeps and the module's summary digests, not in the function's entry, whose
+  segment is sealed when the declare ends, before any body is lowered. A local array passed `mutates` is held in a slot
+  whose address goes to the call: a slot stored to once with the array, which nothing but its loads, its address passed
+  to such parameters and its drop names, is the array as its allocation is, and its drop goes. A view parameter
+  (`ArrayView`, taken `let`) has the same fact, as every read-only byte parameter of the library is a view: the body
+  reads the view's words (its source box, its start, its count) and the elements through the box, and passes the view,
+  or a view it makes of the same array (a frame area whose first word, lent, is the box: a `slice` of it), only to such
+  parameters; a view stored in a record, returned, captured or written to refuses it. On the caller's side the view an
+  argument makes of a frame array, a frame area holding the box as its first word, may be read, have its start and count
+  written and be passed to such parameters, and a read of its first word is the array again. A ChaCha20-Poly1305
+  record's one-time key, which the seal or the open makes, whose stream `ChaCha20.xorKeyStreamInPlace` writes and which
+  `Poly1305Aead.start` reads as a view, is a frame area
+  (`tests/ir/an-array-lent-through-two-calls-that-stay-that-only-write-its-elements-is-a-frame-area.maxon`; a helper that
+  pushes keeps it on the heap: `tests/ir/an-array-lent-to-a-call-whose-helper-pushes-to-it-stays-on-the-heap.maxon`; as
+  a view, `tests/ir/an-array-lent-as-a-view-through-calls-that-stay-that-only-read-it-is-a-frame-area.maxon`, and kept by a
+  callee that returns it in a record,
+  `tests/ir/an-array-lent-as-a-view-to-a-call-that-keeps-it-in-a-record-stays-on-the-heap.maxon`).
+- **The passes after inlining** run on each function of a module once every call of a leaf in it is replaced, in this
+  order. What each may do with an operation is decided in one place, `opt.motionOf` (`maxon-bin/opt/motion.maxon`), which names
+  every operation: a constant, a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
+  the function's own writes and calls change, a read of memory another thread may write (a runtime global, a raw word, the
+  thread's context: never merged or moved), an operation that changes nothing a read sees (an allocation, a copy, a box, a
+  closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), and a clobber (a store, a
+  move out of a place, a `dropslot` or `dropat`, an atomic operation, a frame box, and every call but of a runtime entry that only
+  reads, such as `rt.streq`, which is quiet: a `mutates` argument is
+  the address of the caller's place and a push or an insert is a runtime call that changes its array's length and buffer,
+  and the IR keeps no types or conventions to say which box a call may change, so a call ends every read).
+  - **If-conversion of conditional updates** (`maxon-bin/opt/select.maxon`) turns a branch one side of which only adds,
+    subtracts, ors or xors constants into values it passes on to the block the other side goes to (`if c 'x' n = n + 1
+    end 'x'`) into the updates made on both ways with an amount of the constant where the condition holds and 0 where
+    it does not (the comparison's 0 or 1 itself for a constant of 1, else the constant and'ed with its negation), and a
+    jump. A branch on data the processor cannot predict costs mispredictions and a taken branch per iteration; on
+    arm64 the scan of `tests/bench/array-indexing.maxon` went from twice Go's time to Go's. A checked update keeps its
+    check, which an amount of 0 cannot fail, so it fails exactly when the side it came from would have.
+  - **The split of the element accesses** (`maxon-bin/opt/buffers.maxon`) makes each element read, element address and byte
+    read of a byte array the read of the array's buffer (`buffer`) and the access at the index of it (`elemat`,
+    `elemaddrat`, `byteat`, each with a displacement in elements, which a rule of `generic.rules` (`displaces`: as far as x64's 32-bit field holds it, and never of a sum that is itself a sum of a constant, so that a rule rewrites an access once) makes of the
+    constant that the index is the sum or difference of, applied to the accesses the split made once the flow says where each index is
+    defined, so that `a.get(i - 3)` is `elemat %buf, %i shl 3 disp -3` and the sum that was is left to nothing), so the buffer is a value that the passes below merge and move as any read: in
+    `a.set(i, value: a.get(i) + x)` the buffer is read once for the read and the store, and a loop that writes no memory reads it in its
+    preheader. A byte read of a string needs no split: a String's first word is the address of its bytes, which the
+    access indexes as it is. A store of an element changes no array's box, length or buffer (`opt.storesElement`), so
+    the passes below keep those reads across the stores of elements: in nbody's inner loop, which writes only elements,
+    each array's box, length and buffer are read once an iteration for its two elements' reads and stores.
+  - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` is lowered,
+    into the test once before the loop and a copy of it at the end of each iteration, so an iteration ends in one
+    conditional branch instead of a jump back to the test. It copies only a header of one segment and at most
+    `maxRotatedTest` (8) operations that can be computed again, entered from the loop only by jumps, so a loop grows by at
+    most `maxRotationCopies` (16) operations; the header's parameters become parameters of the block it entered the loop by
+    and, where the code after the loop reads them, of the exit, each read renamed by the region of the dominator tree it
+    is in, and a loop with a read anywhere else is left as it is. `for` loops are lowered rotated already.
+  - **Loop unrolling** (`maxon-bin/opt/unroll.maxon`) copies an innermost loop that runs a constant number of times, at most
+    `maxUnrolledTrips` (16), once for each time before the loop, each copy's way back going on to the next and the last
+    one's to the loop; SSA construction and the fold then know each copy's counter and decide its test, so nothing
+    reaches the loop: `for i in 0 upto 4` that pushes the bytes of a word keeps no counter and shifts by constants. The
+    count is found by running the test of the one block that goes back on the header's parameters that enter as constants;
+    a copy whose test the fold cannot decide goes on, and the loop runs what is left, so nothing rests on the count but
+    the growth, at most `maxUnrolledInstrs` (384) operations a loop. A value the code after the loop reads goes through a
+    slot from each copy's definition, a block parameter's from the top of its block; a loop whose such value owns what it holds (a word or a vector does not), that holds a switch or a loop,
+    or that may fail to a block outside it (a failure is the one way into its block), is left as it is. At most `maxUnrolledLoops` (4) loops of a function are unrolled in full, since each is a round of the analyses over the whole function (`encodeArm64MachineForm`, a dispatch of 715 blocks whose cases each write their bytes in a loop of 4, took 32 rounds when nothing capped them, 1.5% of a build of `maxon-bin/`). The loops of a function that are split or peeled (below) add at most `maxRepeatedInstrs` (2048) operations in all, whatever their number: a loop whose copies would pass what is left is left as it is and a later one that adds less is still copied. (A cap of 4 on the loops of any kind left the round loops of SHA-1 as written in `hashBlocks`, where the other hash functions' loops, inlined beside them, had used it up: SHA-1 went from 104, 254 and 287 MB/s at 64 B, 1 KiB and 64 KiB to 121, 307 and 347 on an i7-8700, where Go's portable code runs 181, 369 and 395.)
+    A loop whose count is known (up to `maxCountedTrips`, 256) but too large to unroll, and whose header parameters move along (each takes
+    the one before it on the way back, as the working words `b = a, c = b, ...` of a hash round do, which moves in registers every trip
+    however they are coloured), has its body repeated in it instead (`splits`): by the length of the chains together where several chains each start with a
+    word the body makes (a hash round's `a` and `e` take each other's registers, so the registers go round both and 8 copies leave no move,
+    where 4 leave a shuffle of every word), or else by the least factor of at least the longest such chain
+    (at most `maxSplitFactor`, 8) that divides the count and keeps the copies within `maxUnrolledInstrs`. The copies are chained after
+    the loop's blocks, each test of the latch but the last copy's becomes a jump (the count says it never leaves there), and each copy
+    reads what the one before made, so that the way back moves nothing: SHA-512's 80 rounds are 10 trips of 8, and SHA-256's 64, whose 8 copies pass `maxUnrolledInstrs`, 16 trips of 4.
+    A loop it does not unroll, of at most `maxPeeledInstrs` (256) operations and with a logical shift right, has its first iteration peeled (one copy)
+    where a parameter of its header that enters with a word not known to fit in 32 bits gets one that fits on the way back:
+    after the copy it fits on every edge, which a rule asks of a turn of 32 bits (`fitsLowWord`). That fact of a block
+    parameter is the greatest set of parameters that every edge in gives a fitting value (`findLowWordParams`), sound over
+    loops as an invariant: the first value of each fits, and each next one fits while the others do.
+  - **Loop-invariant code motion** (`maxon-bin/opt/licm.maxon`, maxon's `LoopInvariantCodeMotion`) leaves in place a sum of a register and a constant that only the access right after it reads as its address, which selection makes the access's displacement, and moves to a loop's preheader
+    (the block that enters it, or one made on the edges that enter its header) a pure operation whose operands do not
+    change in the loop; a read, when the loop holds no clobber, or holds only stores of elements and the read reads no
+    element (a length, a buffer, a slot, a word of a box: `opt.readsBeyondElements`), and the first iteration runs it anyway (its segment
+    dominates every exit and every edge back), when a read of the same array's box moved before it, or when it reads one
+    of the function's slots or the place a parameter lends, which are always there to read; the read of a place moves too
+    from a loop whose only writes are pushes, inserts and reservations of room to the array that place holds
+    (`opt.boxWritePlace`): they write the array's box and buffer, never the place, since a box never holds itself; and a check or a
+    division only from the prefix, the operations from the header on before the first that stays and has an effect or can
+    fail, through the blocks a jump or a guard goes on to, so it fails in the preheader exactly when it would have at the
+    start of the first iteration, and only when its failure path reads nothing the loop defines (and, after a store of an
+    element, only fails, since no read sees the store once the program stops). A guard, a branch in the prefix on a
+    condition the loop does not change whose other edge only fails (the check of 	ry a.get(0) otherwise panic(...)),
+    moves too: the preheader becomes a chain of blocks, each ending in a guard, what moved before a guard in the block
+    before it and the rest after it, and the loop goes on by a jump. Loops are taken innermost first, so a value leaves a
+    whole nest; a constant is copied, not moved.
+  - **Common subexpression elimination** (`maxon-bin/opt/cse.maxon`, maxon's `CommonSubexpressionElimination`) walks the
+    dominator tree with a scoped hash table: an operation that computes what an operation dominating it computed goes, a
+    check that an identical dominating one passed goes with its failure block, and a read is merged only with one that
+    sees the same version of memory, a number that changes at each clobber, at a join whose ways in disagree and at the
+    header of a loop that holds a clobber, so no read is merged across a write on any path; the memory outside the
+    elements of arrays has versions of its own, which a store of an element does not change, and a read of no element is
+    keyed by those. An operand that a constant
+    gives is keyed by its number, since constants are never merged and two uses of one number read two registers. A
+    block that only one side of a branch enters knows the branch's condition everywhere it dominates, so a branch below it
+    on the same condition becomes a jump to the side it takes, and the blocks only the other side reached go. What the
+    walk knows also proves an index below a length, as unsigned words: a branch's comparison on the side that says so,
+    and a block parameter that every edge into it gives a value so proven below one length defined above the block, as a
+    counted loop's index is at its header (below the length at the guard and at each iteration's test); a bounds check
+    of a proven index against its length goes with its failure block. A branch on `index <= length - n` (`n` a constant,
+    no wrap) where the path also holds `length >= n` proves the index below the length by `n`, so `index + c` is below it for
+    each `c` under `n`; a branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
+    and `==`, `!=` with 0 where unsigned, each in either order and on either side of the branch) puts the value at least `n` on
+    the path, whatever the test's form, so a constant index below `n` is proven below that value
+    (`if needle.byteLength() == 0 then return 0` proves `needle.byteAt(0)`); an unsigned `<` of such an index and the length is decided, and a fold after the pass removes the
+    branches it decided and the joins of constants they leave. A read of an ordered word that the library's fit test
+    (`readOrderedWord`) has passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21
+    instructions a word.
+  - **Elements kept in registers** (maxon-bin/opt/elements.maxon): an innermost loop that holds nothing that can fail, no
+    call and no store but of words to elements of one array at constant indices, which it reads only there, reads each
+    such element once before the loop into a slot, works on the slots, and writes each element it wrote back on every way
+    out; SSA construction then makes the slots registers, so ChaCha20's sixteen words of state stay in registers across its
+    rounds. Each element is read or written in a segment that runs on every iteration before any way out, so the read
+    before the loop reads an address the first iteration reads anyway; at most maxPromotedElements (32) per loop.
+
+  - **Carry pairs** (`maxon-bin/opt/carries.maxon`) run after copy elision, last: each carry or borrow out is put just after its
+    word, the carry instruction of the same three words or, for an in of 0, an add (either order) or a subtract of its two
+    words that cannot fail, which becomes the word; the later of the two moves beside the earlier and reads its words. Then
+    what stands between the links of a chain (a constant, or a pure operation that is no carry instruction) goes above the
+    chain where it reads nothing the chain defines, so the backend's pairs and chains (`carry.sum` below) are found in a
+    source that writes the out first, as P-256's arithmetic does, or the word as `a + b`.
+  - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (read by an operation that keeps nothing,
+    or by a runtime entry that only reads, `ir.onlyReads`) and dropped on every path, with no clobber and no drop of anything
+    else between, is the value it copied, as a `let` bound to `Array.get` that is only compared is; and a copy of a field
+    that the field's assignment then drops is a move, as `let old = field.clone()` before `field = new` is. A copy of a datum, the frozen words of a module constant, that is only lent (to an operation that keeps nothing or to a call) and dropped on every path to the function's end is the datum, across clobbers and loops, since nothing writes or frees it and no call took it: a `let` bound to a function that returns a module constant reads the constant where it is.
+  - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or
+    one field that the tests of a chain each made are one register: a chain of blocks that hold nothing but constants and the
+    equality of one register with one of them, and a branch on it, with the false edge the one edge into the next, however it
+    was lowered (an `if` and `else if` chain, a `match` of integers, characters, enum cases or a union's tags), and a `switch`
+    that lowering made (`selectStart`), are read as a switch of at least `minChainTests` (3) cases, grouped by where they go
+    (an edge and what it passes: an arm), the cases that go where none does left out, and the rest made runs of consecutive
+    values that one arm takes. The runs decide the code, in this order. **Constants** (`emitYielding`, from `minValueRuns` (3)
+    runs): where every arm and the fallback is a block that only gives a constant, to the one block they go on to or from the
+    function, the constant is computed, `(value - first) * step + base`, where they are a progression of the values (`rtOf`'s
+    ordinal for its code), and otherwise read at the value less the first from a datum of the span (a value table, `elemat`,
+    named by its values so that equal tables are one), behind the test that the value is in the span, which goes to the fallback.
+    **Ranges**: up to `maxRangeRuns` (5) runs are tested in turn, `value - first` below the run's length as an unsigned number for
+    a run of more than one value (`sub`, `cmp.lt.u`, `branch`), the last one's false edge the fallback: a hundred-case union
+    that three arms share in three runs has two compares. **Masks**: more runs over at most `bitTestSpan` (64) values that at most
+    `maxBitTestArms` (3) arms take are the test of the span, and for each arm, but the last when the runs leave no gap, a bit of
+    its mask (`shr`, `and 1`). **Table**: `minTableRuns` (6) runs or more with at most `tableSpanPerRun` (4) values for each
+    run (and `maxTableSpan` of them) are a `switch.table`: a `switch` whose case values are consecutive from the first one's
+    (the verifier holds it to that), the gaps the fallback's edge, which native code makes of an indexed jump (see "The machine
+    IR"). **Tree**: the rest are halves of the runs, `cmp.lt` at the first value of the middle run, down to chains of
+    `maxRangeRuns`. A chain's tests keep the order of the source, an arm's runs together; a chain of at most `maxRangeRuns`
+    tests of one value each that none of the above serves is left as it is, and the pass looks for chains only in a function
+    with as many small blocks that end in a test for equality as a chain has beyond its first (`mayHoldSwitch`). No fold follows the
+    pass: the comparison that the branch of a lowered chain's first block was on, and the constants only it read, are removed
+    by the pass (`dropTest`), and the blocks no edge goes to any more are left out by the edit that writes the function. (A
+    fold and a jump threading after each function that the pass changed, and the rewrite of chains that it left the same, made
+    a self-build, `selfab --full` with 21 runs, 1.024 times as long, of which the pass's own phase was 28 ms of 9.7 s of task time, the
+    threading 53 ms and the fold 46 ms: the compilers that `selfab` times are built by the seed, so the forms are not in
+    their code, and what it measures is the pass's work on `maxon-bin/`; now it is 1.008 times as long, pairs 0.981-1.028. A
+    compiler that holds the forms in its own code, with the pass off, builds `maxon-bin/` 2.7% faster in wall time than one that does not.)
+    The thresholds are measured on an
+    i7-8700 (x64 Windows), 20 million calls of a function of dense arms through a function value, `random` for values of an LCG,
+    `cycle` for `i mod (n + 1)`, in nanoseconds a call: a chain at 3, 5, 8, 16 and 32 arms 15.7, 16.7, 17.6, 19.0, 21.1
+    random and 8.9, 9.5, 10.0, 11.2 to 11.8, 13.5 cycle; a table 17.2 at 5, 18.0 at 8, 18.5 at 16 and 19.1 at 32 random and 9.0, 9.0, 9.1,
+    9.3 cycle, so a chain wins on values that no pattern predicts up to about 14 arms and a table on a cycle from 5, and the
+    two are level on an even mix at 5; a tree of halves (leaves of 3) is 24.7 at 32 random and 10.0 cycle, worse than the chain on
+    random values, and is used only where the values are too far apart for a table. Two arms of 8, 16 and 40 consecutive values
+    taken alternately cost 14.6 to 15.3 random as a table and 14.6 to 14.9 as masks, and 9.1 to 11.6 cycle as a table and 9.3 to
+    10.6 as masks (the same, within the noise of the runs). A
+    progression of 3 values is 10.7 random and 7.2 cycle computed against 15.2 and 8.1 tested, 5 values 10.0 and 7.2 against
+    16.2 and 8.7, and a table of 6 and 16 constants 9.8 and 9.3 random and 7.3 cycle against 17.4 and 18.4 random and 7.7 as an
+    indexed jump. `gen/ir`'s own dispatches (`instrDef`, `instrReads` and the others) stay the tree of halves of c9c3c3e9: as flat
+    chains the pass makes each one indexed jump, and a self-build (`selfab --full`, 21 runs) is 1.036 times as long (pairs
+    1.013-1.068) as with the tree.
+
+  They share one analysis, found again only after a pass that changed the function, and an edit that only removes
+  instructions moves the rest down in place. On `maxon-bin` they rotate 598 loops, move 13,032 operations out of loops (once
+  for each loop an operation leaves) and remove 62,900, for about 150 ms of the build's task time (the analyses 50, rotation
+  20, code motion 45, elimination 40), which the emit stage of the compiler they build gives back
+  in part; the instruction selection's push also reads an array's length once when the index is that length.
+- **E5001 and the optimizations.** E5001 is a property of the program as written: a hot loop that needs more registers
+  than the target has with its calls as calls. A function compiles in one of two ways, optimized or refused with E5001,
+  and an optimization never makes a loop fail: with a call, the values live across it were in memory across it (the call
+  tier of spilling), across a copy of a leaf or an expanded primitive they are not, a value moved out of a loop or merged
+  with one before it lives across the loop, and a rule of `pressure.rules` holds one more value than the division it
+  replaces. Maxon checks a pressure budget only for its wrapper and called-once rules and none for leaves. Here two steps
+  keep the optimizations within the registers:
+  - Code motion and elimination record each value they make live where the program did not hold it
+    (`ir.IrFunction.lengthened`: one moved out of a loop, one that a later computation of it was merged into), and
+    spilling reloads those first in a hot loop over its pool, before its E5001 test (tier 4 of "Liveness, spilling and
+    E5001"). A reload stands where the program computed the value, as one load in place of the program's own read or the
+    operation it took out, so a hoist or a merge that does not fit is undone in that loop alone, and the other loops and
+    the straight-line code keep theirs. That decision is the allocator's own count of the machine code, so no estimate
+    at the IR can disagree with it.
+  - Where a hot loop is still over its pool, its function's source form decides: the IR it had before the expansion,
+    the rules of `pressure.rules`, the copies and the passes after them, which `opt.sourceOf` makes where the emit asks
+    the driver for it (`backend.SourceForms`) by lowering the function again from its declaration and running the passes
+    before it, which never make an instruction hold more values at once than the code they replace
+    (`maxon-bin/opt/optimizer.maxon`) and give the IR they gave at the lower (a cache hit links a unit and runs no emit, so an
+    emit always has its module's checked state). The emit selects and spills the same body of it only as far as the
+    E5001 test, writing nothing (`HotLoops.test`, `selectOrRefuse`): where that refuses a loop, the refusal is the E5001
+    reported, which counts the program's own variables; where it does not, the optimized function is compiled with its
+    loops spilled as any other code (`HotLoops.spill`), which `--timings` counts as a function with hot loops spilled.
+
+  So a function is refused only where its source form is refused by the same test (`refuseHotLoops`), and a program that
+  compiles without the optimizations compiles with them, optimized: no other form of a function is ever compiled, and
+  the invariant needs no check of its own. `tests/run/a-hot-loop-that-fits-with-its-calls-compiles-with-their-copies.maxon`
+  is a loop whose copies of a leaf need more registers than the loop with its calls, and so is a loop of the `main` of
+  `tests/run/array-methods.maxon`, which holds fifteen values once its element reads are expanded, and the loops of
+  `tests/run/a-loop-at-the-pools-edge-divides-by-a-constant.maxon`, which fit with the division and not with its
+  multiply: each is spilled where the source form fits. On `maxon-bin`, tier 4 reloads values in the loops of seven
+  functions, and no function needs its source form.
+- Every slot and register is `scalar` or `managed`, so a pass can find every reference to a heap object.
+- Checks are explicit, and only the ones the range analysis could not rule out are there (see "Checked arithmetic" in SUBSET.md): a range
+  check, a divisor that may be 0 and a shift count that may be negative are each a `guard` with its bound, an index of an
+  array, a byte array or a string is a `bounds` against its length, and a `bin` or a `neg` whose result may not fit the
+  word is checked. Each of them names the block it goes to when the check fails, `else b4`,
+  which is the only way an instruction leaves its block before its end: there the failure drops what it leaves and goes to the
+  handler of its `try`, or returns the error with `throw`. A function that throws returns its error beside its value, 0 when it
+  returned and the error's case plus 1 when it failed (`r10` in the executable), and a `call` of one names the register that
+  receives it (`error %7`). An allocation is `alloc`.
+- An instruction is one fixed-size record (`ir.Instr`): an opcode, three registers, a small index, an immediate and two bytes
+  (`sub` and `flags`) whose meaning the opcode says (the IR table, `maxon-bin/ir/ops.tsv`, has it, and the getters of each
+  opcode such as `binLeft(x)` read the fields by their operands' names), and a terminator is a record of its own (`ir.Term`).
+  What does not fit a record (a type, a callee, a string, the arguments of a call, the cases of a switch) is in the function's
+  pools (`args`, `types`, `callees`, `strings`, `cases`), which an instruction indexes; a block, a register, a slot and a case
+  are indexes too. The opcodes are a closed set, and a pass that handles them all implements `ir.InstrVisitor` and
+  `ir.TermVisitor` (`ir.visitInstr`, `ir.visitTerm`), so an opcode added to the table fails the build there.
+- A function's IR is made by an `ir.Builder`, which collects the instructions in the order they are emitted, whichever block
+  they are for, and `finish` lays them out block after block (a block nothing reaches is dropped and the others are numbered
+  from 0). A failure edge into a block that another edge also enters, such as the two guards of a cast that share one failure,
+  gets a block of its own at the end that jumps there, so the verifier's last rule holds of all lowered IR. A behaviour's body (a service's message) and a closure's body are each an `IrFunction` of its own in `bodies` of the function around it.
+- `--emit-ir` prints a module's IR (`ir.moduleIrText`).
+- **Spans.** A build that writes debug info (`Project.keepsSpans`) keeps the source position of each instruction in a column beside the
+  instructions, `IrFunction.spans`, by instruction index, never in the record: one word, the module, the offset in its text and the
+  inline site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
+  each pass carries it.
+- The verifier (`ir.verifyIr`, `maxon-bin/ir/verify.maxon`) checks the rules every pass must keep: each register is defined once;
+  every definition dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
+  kind, and the entry has none; an edge that leaves its block before its end (an `else`) passes no arguments and is the
+  only edge into its target; and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
+  offset, an element address or a block parameter makes of one) leaves with the return: none is returned by a function that
+  lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
+  leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being
+  also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
+  `__Raw.addressOf` may make of a slot. It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
+  too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
+  result is defined only at the start of the next segment), where each register is defined (`Defs`), the edges between the
+  segments as successor and predecessor lists (`buildCsr`), the reverse postorder with the retreating edges of the same walk,
+  and the immediate dominators (Cooper, Harvey and Kennedy: `commonDominatorOf`, `dominates`). Its arrays are reused from
+  one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
+  segment (natural loops from the retreating edges, each of which must go to a segment that dominates its source: lowering
+  makes no irreducible flow, having no goto) and how often each register is read. `selftest` runs the verifier on IR built by hand
+  (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass. The interpreter and the backend read every
+  argument of an edge before they set a parameter: colouring copies an edge's arguments to the target's parameters as one
+  parallel copy.
+- What an analysis asks of every operation is generated from the IR table: the registers it reads (`instrReads`, `termReads`,
+  the edges' arguments included) and writes (`instrWrites`, a call's error register included). `SuccessorVisitor` gives a
+  terminator's edges with their arguments.
+
+| Group | Instructions |
+|---|---|
+| values | `const`, `str`, `datum` (a constant of the executable's data, see "Constants in the data section"), `load` and `store` (a slot; `store ... borrow` for a borrow), `addr` (a slot's address), `param`, `field`, `setfield` (`setfield ... borrow` for a field that borrows what it holds, a buffer cursor's, which its box neither drops nor copies), `fieldaddr`, `loadat`, `storeat`, `global` |
+| arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block), `cmp`, `neg`, `not`, `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, reads it from the carry flag, so a chain is one add and then adds with carry; an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `guard` |
+| collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat` (see "The primitives in the IR") |
+| floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
+| calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` (see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
+| function values | `closure`, `funcvalue` (see "Function values in the IR") |
+| interface values | `box`, `framebox`, `callwitness`, `istype` (see "Interface values in the IR") |
+| ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `copy` (see "Drops") |
+| the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
+
+Native code goes from the IR, in SSA form, to machine IR (see "The machine IR") by instruction selection, which the rules of
+`maxon-bin/backend/x64.rules` and the helpers of `maxon-bin/backend/isel.maxon` write; register allocation then spills where the
+registers do not suffice, refusing a hot loop that needs more registers than the target has (E5001), and gives every
+virtual register a register (see "The machine IR"). A frame larger than a page touches each page as it grows, as Windows
+requires. Calls use the internal convention of the target table (`maxon-bin/backend/targets.tsv`, maxon's): the integer arguments
+in `rcx`, `rdx`, `rax`, `r9`, `rsi` and `rdi` and the float arguments in `xmm0` to `xmm5`, each class counted apart as
+maxon counts them (the third float is in `xmm2` however many integers come before it), and the arguments past their
+class's registers in one run on the stack in the order of the arguments, pushed right to left, so that the first of them
+is nearest the return address, which the caller pops (`placeArgs`); a String argument as two words in a row, the
+address of its bytes and its word; the result in `r8`, the word of a String result in `r9`, a float result in `xmm0`, and the
+error flag of a function that throws in `r10`; `rbx`, `r12` to `r15` and `xmm6` to `xmm15` are callee-saved, and a
+function pushes those it uses. A function copies its parameters out of the argument registers in its prologue
+(`Selector.takeParams`), and reads one passed on the stack from the frame. The Win64 ABI applies only to the DLL imports
+that the runtime calls on Windows (`import`), none of which takes or returns a float, and the system call convention
+(the number in `rax`, up to six words in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, the result in `rax`, `rcx` and `r11` lost) only to the
+system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host convention is in the table for a later call of a
+shared library, which no Linux executable makes.
+
+**Floats across calls.** Which arguments of a call and whether its result are floats is its float signature
+(`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a bit for each argument by its place (an `ir.FloatMask` of 64) and a
+flag (`FloatResult`) of a `call`, a `callvalue` and a `callwitness`, which the printer writes as ` floats [0, 2] returns
+float`, and `floatParams` and `floatResult` on each `IrFunction`. The mask is no field of the instruction: the function's
+float pool (`floatStarts`, `floatMasks`) holds it by where the call's arguments start in `args`, in their order, only for
+a call that passes a float, and `ir.callFloats(f, x)` is its one reader; inlining moves it with the arguments
+(`relocationInto`). The interpreter never reads them; selection passes and takes each value in the class they say, and
+`--verify-ir` holds each call to the code it reaches where the function shows that code: a `call` to its callee's
+declaration, a `callvalue` of a closure or a named function that the function makes, and a `callwitness` on an interface
+value that it boxes, to the method of the box's table. A call and every function it can reach read them off one static
+signature: a `call` and the function it calls off the function's declaration (`ir.funcSignature`; an instance of a generic
+has its types substituted there), a `callvalue` and a closure's body off the function type, with the type arguments of
+the code around them applied (`ir.valueSignature`), and a `callwitness` off the requirement as the call sees it, the
+interface value's types bound, which the declaration of every method that meets it matches (and the value the box holds,
+never a float). A function value of a named function calls its code, whose declaration matches the function type. A
+parameter passed by address (`mutates`, `sets`) and a result that `returns borrowed` lends are words. A behaviour's body
+takes words, as its thunk passes the words of the behaviour's record, and so do a runtime entry (`runtime`), whose
+signature `check runtime` holds to words, `callcode`, the drop and copy routines, the thread start and the entry stub.
+
+Records, and unions held in a box, are heap boxes of 8-byte words (a union's first word is its case index), allocated by the running
+thread's heap (`runtime::alloc`, see "Native freeing") and freed by it (`runtime::free`) where their owner dies (see "Drops"); a box is
+zeroed when it is allocated. A String is two words (see "The IR"): a literal's bytes live in the executable's read-only data
+and are never freed, and any other string's bytes are a buffer on the heap. An enum value is its case index. A constant
+whose value is a box lives in the data section (see "Constants in the data section"). The image keeps what nothing writes
+and holds no address, the bytes of literals and of the entry stub's texts and the words of float constants, in read-only
+data: PE's `.rdata`, a read-only ELF `PT_LOAD` between the code's and the data's, and Mach-O's `__TEXT,__const`; the link
+lays out each piece of a unit's data (`DataSection.readOnly`) in one or the other, so a write through a literal faults.
+
+**The layout table** (`maxon-bin/ir/layouts.maxon`) is the one place that says how a value of a type is held and where the parts
+of a box lie: a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
+words), how many words it takes, whether its all-zero value is no value of the type (so an empty slot can be told), its
+niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
+last case, a bool's past true), and the size of a record's or a union case's box and the offset of each field and payload.
+Lowering, the drop and copy routines, the datums, a map's groups, the register kinds and the debug info all ask it, and it
+computes each answer from the declarations without allocating, so a change of layout is a change of its answers.
+
+A union is held as its form says (`ir.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
+where one case carries one integer, enum or bool that has a niche and the only other case carries nothing (`Option with
+Count`, an Option of a slot key, `Option with bool`), as that payload, with the niche standing for the other case (a `Count`'s
+-1, an enum's case count, a bool's 2; an integer's niche is the word below its least value where an immediate reaches it, so
+the test of the case is one compare); where that one payload is a record or an array (`Option with Place`, an Option of an
+array, `union Slot` of `held(thing Thing)` and `lent`), as the payload's address, with 0 for the other case (the null form,
+`ir.heldAsNull`): it is a managed word that
+drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
+the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
+holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
+no value there. Thrown, a union in the null form is held in a box of one word of its own (`ir.errorWrapped`, the box a
+one-element tuple of the union), since the error channel's 0 says no failure: the throw makes it, and the handler that names
+the error takes the union out and frees it. Otherwise a union is held as a box. A union held as a word holds nothing to drop, so it is a
+scalar of the IR: `Option.none` and an Option of a number allocate nothing, an array of them is an array of words, and a
+match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
+enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
+the word that stands for it.
+
+A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
+every element is a word of nothing to drop, is held in place (`ir.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
+that returns such a tuple, as ChaCha20's quarter round its four words, writes it to its caller's area with no box: a register holds the address of its words, a scalar of the IR that nothing drops, and every
+holder that keeps the value copies the words. A literal and a `.clone()` are a frame area of their own (`framearea`, the
+same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
+the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
+the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
+result) holds the lender's address. A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
+the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
+function whose result is held in place, and which does not lend it, takes the address of an area of its caller's frame
+after its arguments, copies the result there before its scopes end and returns the address (`resultWords`,
+`returnPlaced`); given 0, as an async call's coroutine gives it, it returns a box of the result, which its promise owns.
+An array keeps the words of each element in its buffer, the element's size apart (`arrayInPlace`, the `rt.recs` entries,
+which take that size): an element read is the address of its words, an insert opens a zeroed room and copies the words in,
+a remove copies them out to a frame area and closes the room, a swap, a store and an `exchange` copy words, and the
+array's drop and copy routines move its buffer's words and nothing else. The element's place, which a `mutates` argument
+is given, is a slot that holds the address of the words; the array's primitives take what they consume as its address,
+with no box, and the backend writes an element's address in place, an index shifted or multiplied by the size, which
+lowering gives as a constant. An array literal of such records is built where it is read, not laid out as data.
+An element whose copy is its bytes (`ir.plainElementBytes`: a byte, a word of nothing to drop, or such a record's words) is
+copied with the rest of its span in one copy of the bytes: a slice (`ir.appendSpan`) calls `rt.array.appendSpan`, which
+makes the room once, and the array's copy routine copies its buffer whole (`copyPlain`). Any other element, a String or a
+box, is copied one at a time, a slice's into room reserved for the span first. An append copies nothing: it consumes its
+argument, and `rt.array.appendMoved` moves every element in by one copy of the bytes, whatever the element, and leaves the
+argument with none, so that its drop frees its buffer and drops nothing (`ir.arrayAppendMove`).
+An append whose argument is the copy of a view made for it alone, `out.append(source.slice(a, endIndex: b).toArray())`, or
+the same under a try whose fallback leaves (`ast.isTransparent`), is the view's making, a failure of its bounds going where
+the try sends it before anything is appended, and then one span copied straight from the view's array
+(`ir.appendViewOf`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
+is fused the same way (`ir.appendSliceOf`).
+A record of any kind but a tuple keeps the words of a field held in place among its own, one after another in
+declaration order (`ir.inlineFieldWords`; `recordFieldOffset` counts them), so records nest at any depth up to
+`deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment
+and a literal copy the words in, the field's place is a slot that holds their address, the record's drop routine skips
+them and its copy routine copies them as words, and a constant record with such a field is built where it is read. A field
+declared as an instance over its record's type parameters (`Wrapper with T`) is a box in every instance. `ir.holding`
+(`Holder`, `Holding`) answers, in one place built from these predicates, how a holder keeps a value of a type, and the debug
+info takes every one of its answers from it by matching on all of them; the lowering still asks `heldInPlace`,
+`inlineFieldWords` and `ast.packsByte` directly, and must agree with it.
+Every other holder keeps the value as a managed word, the address of a box of its words that it owns, as every record was
+held before: a payload, a half of a map's pair, a capture of a closure, an argument
+of a message, the contents of an interface value or of a frozen value, and an argument that a
+parameter consumes, since a callee may keep what it consumes past the caller's frame (a coroutine, a behaviour): the value
+goes into the holder as a copy of its words into a new box (`boxed`), is read from it as the box's address, which is the address of
+its words, and leaves it, by a remove, a take or the start of a function that consumes it, as a copy in a frame area and a
+drop of the box (`unboxed`, `adoptPlaced`). `exchange` copies the place's words out and the new ones in.
+
+### Constants in the data section
+
+A constant whose value is a box built only of what is known before the program runs (a top-level or `static let`, and each
+raw value of an enum or a union whose raw values are records) is laid out once, at compile time, in the executable's data,
+and read from there (`ir.Datum`, the `datum` instruction). `ir.datumOf` (`maxon-bin/ir/datums.maxon`) is the one place that decides
+it: it lays out integers and floats that the checker knows, `bool`s, enum cases, plain strings, records and tuples (with
+their fields' defaults), cases of a union with no payload, array literals (a packed one as bytes), `.clone()` of these, the
+other constants they name (laid out again inside this one) and calls of a literal factory, whose body is read with its
+parameters bound to the arguments. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
+`Array` or a `FixedArray` (`Names.create(0)`, `Nums.create(3)`, `Buf.create(4)`, `Buf.create(3, value: 7)`), or with an empty
+literal (`Names{}`), and a case of a union with a payload (`Op.add(1)`, `Hold.owned(9)`) are static data too, as maxon's
+initializer may make them: neither calls a function the program or the library declares, so the array is laid out as
+lowering would make it (a count of zero elements, or of copies of the value, each laid out again; `create(n, zeroed: false)` is
+the empty array with room for `n`, zeros in the data, so its `capacity()` is `n`) and the case as its box, with nothing run
+before `main`. Everything else is built where it is read, as before: a number, a string or a function value
+as the whole constant (a number is a constant of the code and a string a literal already), and a constant that holds an
+interpolated string, a byte string, a map or a list, a function value or a closure, a value boxed into an interface, a
+conditional or a match, or an operator or a cast the checker does not fold. The raw values of an enum or a union are data
+only when every case's is, so a read has the same owner whatever the case.
+A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
+initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
+
+A datum is one piece of the data, its boxes laid out as lowering would build them on the heap (a record's words padded as
+`boxBytes` pads them, an array's header and buffer) followed by its strings, named `const <module>::<name>` or
+`raw <type>.<case>`; every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
+address of the piece are written by the link and listed in the image's base relocations (`.reloc`, `IMAGE_REL_BASED_DIR64`
+entries in blocks of a page, in address order), so the loader moves them with the image. The data section stays writable and a
+constant has no count and no marker: the checker refuses writing a constant or moving a part out of it (`E2013`, `E3901`), a
+read that only borrows reads the data, and so does a `let` bound to the constant, of a type that owns heap (`let names =
+NAMES`, `let origin = Pt.ORIGIN`, a module's own constant or another's): the let is lent the datum, as a let bound to `get`
+is lent an element (see "Where it differs from Maxon" in DIFFERENCES.md), and owns nothing, so a use that must own it (returned, stored in a
+field or a collection, given to a `consumes` parameter, moved) is `E3900`, which `fix` mends with `.clone()` at the use, as
+for the element. Any other read that takes the value (a `var`, a `consumes` argument, a box of an interface) takes a copy
+(`settle`), so nothing ever drops, counts or writes a datum, and the strings it holds own nothing, as every literal's word
+says. The checker knows which constants are laid out when it types each one (`ConstValue.laidOut`, `check.datumForm`, the
+walk of `ir.datumWord` over what it knows then: a field's default and a literal factory's body, typed later or in another
+module, are taken as known), so a module that reads another's constant knows it from that module's tables; a constant it
+takes for laid out that lowering builds after all is owned by the let it is bound to, still only read there. A constant
+built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
+drop of one, a store into one or a move out of one as a violation.
+
+### The primitives in the IR
+
+An `Array` (see "Primitives" in SUBSET.md) is a heap box that only runtime entries touch, so the IR holds no
+layout of them: an operation is a `runtime` call of a named entry (`maxon-bin/ir/runtime_entries.tsv`), and the interpreter and the
+runtime each implement the entries. The element is always visible in the call:
+
+- An entry that takes an element **moves it in** (`rt.array.insert`), one
+  that returns an element **moves it out** (`rt.array.remove`), and `rt.<primitive>.elem`
+  returns the **address** of an element: a borrow, valid until the next call that changes the primitive. A `get` or a `set`
+  is that call and a `loadat` or a `storeat`, and an element lent to a `mutates` argument is the address itself. A value that changes the primitive
+  is computed before the address is taken, which is what the ownership pass's exclusivity rules guarantee at the source.
+- **The expansion of the primitives** (`maxon-bin/opt/expand.maxon`, maxon's `inlineManagedPrimitives`) writes the common case of
+  the entries that read a length or an element of an array, a byte array or a string as operations of the IR, so that the
+  optimizer, instruction selection and the register allocator see loads and no call: `length.array %a` and `length.string
+  %s` read the count (`rt.array.len`, `rt.bytes.len`, `rt.str.len`), `bounds %i, %n else b7` goes to `b7` unless `%i` is
+  below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i shl 3` is the address of the element of an
+  array of words (`rt.array.elem`) and `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`), `elem %a, %i shl s`
+  reads it where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
+  as `loadat` lends it), and `byte.array %a, %i` and `byte.string %s, %i` read a byte
+  (`rt.bytes.get`, `rt.str.byteAt`). A read of an element is a `length`, a `bounds` and the read; the failure block of the
+  `bounds`, one per read after the function's blocks, makes the call that was there and a `trap`: called there, the entry
+  traps with its own message and exit code, natively and under the interpreter, so a miss fails exactly as before. An ordered word of a constant width of 2, 4 or 8 bytes (`__Builtins.readLittleEndian(bytes, at, 8)`) is lowered as a `length`, a compare and a branch for each of its first and last bytes to be below it (two branches, not a bool of both), and `word.array %a, %i, 64` (of 8, 16 or 32 bits too), one load of the bytes, which a native build splits into `buffer`, an add and a `loadraw`; a big-endian one (`readBigEndian`) then reverses them, `bswap %w, 64` (`bswap` on x64, `rev` on arm64), of the width read, which is no shift of the bytes not read: a word of 4 bytes is `bswap` of the 32-bit register on x64 and `rev` of a `w` register on arm64, whose upper half they clear, and one of 2 bytes is `rol r16, 8` and `rev16` (see "Words of bytes" in SUBSET.md); a word outside the array fails with `indexOutOfBounds` where it is, with no call and no slot (so the read is a leaf that its callers copy), and a variable width always calls `rt.bytes.readWord`, which fails with the index.
+  Selection writes a `length` as a load, a `bounds` as a compare and a branch that ends its block (`emitBounds`: an edge
+  in the middle of a block would keep what the trap block reads live to the block's end), and an element as a load of the
+  buffer's address and an indexed access (`[data + index*8]`, `[data + index]`; a string's bytes are in its box, so a
+  byte of one is the access alone). Every
+  other entry stays a call: growth, insertion, removal, the byte write, lists. Where an index is proved
+  (inside a `FixedArray` by the checker, or by the test of a `try` around `get` and `set`), lowering writes the entry's call
+  `proven` (`runtime rt.array.elem(%a, %i) proven`), which the expansion makes the access alone, with no `length` or
+  `bounds`: lowering writes calls only, so the source form holds every call the expansion takes out. A `get`, `set`, `first`
+  or `last` of an array (of words, Strings, records held in place or bytes, not of a slot array) whose `try` has a panic with a
+  constant message as its `otherwise`, the accessor of a table's `return try foos.get(at) otherwise panic("Owner.foos: ...")`,
+  is the checked element entry, carrying the panic: `runtime rt.recs.elem(%a, %i, %n) fails "Owner.foos: ..."
+  at file.maxon:12`. The failure is no field of the instruction but the function's failure pool (`IrFunction.failStarts`,
+  `failTexts`), which holds the strings of the site and the message by where the call's arguments start, as the float pool
+  holds a call's float signature, and moves with the arguments when inlining copies the call. The access is then the
+  entry's operations, which the expansion and the range analysis treat as an access's, and no length, compare, branch
+  and cold block of its own; where the index is outside, the expansion's trap block (`str`, `str`, `rt.panicAt`, reading
+  nothing of the function's, so the check of a loop's constant index still leaves the loop), the backend's slow path and
+  the interpreter's entry make `rt.panicAt` with the site and the message, as the `try` would have, instead of the entry's
+  trap. The site is the panic's own line, also in a copy of the accessor. The interpreter runs the expanded form (the driver expands the IR it keeps for it, as
+  lowered), each operation on its model of the collection: a `bounds` by the IR's own meaning (`ir.evalBounds`), as the fold
+  decides one whose operands are constants, and an element by the cell its entry's address would name, so its checks of a
+  stale or freed box and of a borrow a call is still waiting to use (`elemaddr` and `elem` open a window as `loadat` does)
+  are those of the call; none of the passes after inlining run on the interpreter's IR, so the `buffer`, `elemat`,
+  `elemaddrat` and `byteat` that the split of the element accesses makes reach only the backend. A native build expands each function after the fold, before leaf inlining; with no call left in
+  a loop, a loop that the call let compile may need more registers than x64 has, so the function's IR before the expansion
+  is its source form, whose loops decide E5001 (see "E5001 and the optimizations").
+- An array whose element is an integer that fits in a byte (`ByteArray`, `Array with Byte`) or an enum of at most 256 cases,
+  whose value is its ordinal, packs one byte to an element, so it
+  calls the `rt.bytes.*` entries instead of `rt.array.*`: `rt.bytes.get` and `rt.bytes.set` in place of the address of an
+  element, and its own `insert`, `remove`, `append` (the bytes of the array it consumes), `appendStr` and `toString`. `ast.packsBytes` decides
+  it and `arrayPacked` (`maxon-bin/ir/arrays.maxon`) is the one place lowering asks, so every array operation goes through it. A byte
+  has no word address: an element lent to a `mutates` argument is a slot that holds the byte, which is stored back into the element after the
+  call returns, on its failure path too.
+- A function that returns a borrowed place (`returns borrowed T`) returns the word its `let` borrow would be passed as:
+  the box of a managed value (for the contents of a frozen value, the box `rt.frozen.get` reads out of it), which
+  neither it nor its caller drops (`IrFunction.lendsResult`), and the value of a scalar. It is not an address, which a
+  byte of a packed array and a `let` parameter do not have beyond the call. A call of it is an ordinary call that
+  returns a word; the caller reads through the box as through a `let` parameter, and the optimizer and the register
+  allocator see nothing new. The interpreter holds such a return to giving a live value that an owner still holds, where
+  any other return must give one that nothing owns.
+- An entry that is given an index, a key or a slot key that names nothing traps. The queries that cannot miss
+  (`rt.<primitive>.len`) are what lowering tests before it calls an entry
+  that would trap, failing with the operation's error when the test fails (see "Primitives" in SUBSET.md).
+- A search over an array's elements (`contains`, `containsSequence`, `equals`) is lowered inline as a counted loop that leaves it at
+  the first element that decides the answer (`leaveLoopWhen` in `maxon-bin/ir/arrays.maxon`, the one place a lowered search stops): the
+  first equal element for `contains` and `containsSequence`, the first unequal one for `equals`. The answer is then no value the
+  loop carries, and a caller that tests it branches from the loop's exit.
+- A slot key is a word, never 0. An entry that returns one returns 0 for none, where the operation fails.
+- **The OS entries** (`rt.os.*`) take and give Strings and arrays, never a record or a union: lowering takes the String out of a
+  `FilePath` or an `Executable` and makes the `FilePath`s and the `CollectedOutput` from what the entry gives, so no entry knows
+  the layout of a record. An entry that can fail takes last the address of a word, a slot of the caller's, which it sets to the
+  case plus 1 of the operation's error or to 0, and lowering branches on it as on the error of a throwing call. The runtime
+  tells a failure from the Win32 error under it (`ir.failureOfWin32`: not found, access denied, busy, already exists, or
+  another), and each operation names the case of its own error that each failure is (`ir.failureCase`).
+- `clone()` is one instruction, `%r = copy %s T` (see "Drops"), whatever `T` is: a record, a union, a string or a primitive.
+  What it does to each part is code that depends on the type, so it is a routine of its own for each type that the backend makes
+  (below) and the interpreter does by the shape of the value; a copy of an array copies every element by its own type.
+- A `SlotKey with T` is `scalar`; everything else here is `managed`.
+
+**Native.** The array, the byte array and the OS entries have code: the entries are functions of `runtime/` (`arrays.maxon`,
+`bytes.maxon`, `os.maxon`, `subprocess.maxon`) that the program links like any other function. An array is a box of three
+words, the length, the capacity and the address of its elements, which are 8-byte words; `rt.array.insert` grows it by the growth policy
+(see "Text" in SUBSET.md) and shifts what follows, and frees the buffer it leaves (the elements moved to the new one, so only the buffer goes), and
+`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or `refill` makes or grows, and the words of a buffer of groups, are that one call, and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
+of one byte to an element; its copy and drop routines copy and free the buffer whole.
+
+**Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`, a
+literal, a slice, a buffer of groups or `Directory.list`'s, is `rt.array.newWith` (or `rt.bytes.newWith`) in place of a new
+array and its reserve, and where its elements take at most `arrayInlineBytes` (232) bytes the box and the buffer are one
+allocation, the buffer the address right after the box's three words (`arrayNewWith`, `heldInBox`), so the pair is at most 256
+bytes, the last of the heap's word-sized classes, and is never rounded up to the next one; a copy of a non-empty array is one
+allocation by the same bound (`boxWithBuffer` in the copy routines). The address stays in the box's third word, so nothing
+that reads an element changes. A buffer held in its box is never freed, grown in place or handed to the heap as a block: when
+the array outgrows it, its elements move to a buffer of the heap's (`collectionMove`) and the bytes stay in the box unused,
+and a drop frees the buffer only when it is not the box's own (`freeBuffer`, and `stringArrayPush` of the runtime's arrays of
+strings). An array made empty is a box alone until its first push, as is a copy of an empty one: in a build of `maxon-bin/` three
+quarters of the arrays made empty are dropped empty. A function's own array of a constant count stays a frame area
+(`maxon-bin/opt/arrayframes.maxon` reads the count of `rt.array.newWith`), and the interpreter, whose objects stand for boxes
+whatever their buffers, counts one allocation for an array either way
+(`tests/run/an-array-made-for-a-small-count-is-one-allocation.maxon`).
+
+### Frozen values and the engine under services in the IR
+
+A frozen value is a box with a count of owners, so it is the one kind of value that more than one place owns
+(`maxon-bin/ir/runtime_entries.tsv`):
+
+| Entry | Does |
+|---|---|
+| `rt.frozen.freeze(v)` | moves `v` into a new box with a count of 1 |
+| `rt.frozen.get(f)` | lends what `f` holds, valid while `f` is held: how every read through a frozen value begins |
+| `rt.share(f)` | the same box, with the count raised by 1: another owner, which is `share` and the `clone()` of a frozen value |
+
+Dropping an owner (`drop`, `dropslot`, `dropat` of a `frozen with T`) lowers the count by 1, and the box is freed with what
+it holds when the count reaches 0. A scalar can be held (`frozen with T` with `T` a scalar in an instance of a generic).
+
+**Native.** `rt.frozen.freeze` is a function of `runtime/frozen.maxon`: one allocation and the stores of the header and the
+value, whatever the value holds (layouts `frozen*Offset` of `maxon-bin/backend/abi.tsv`). `rt.frozen.get` is written in place by the
+backend, a load of the box's value that leaves the count alone, so a read or a borrow through a frozen value costs nothing
+more. `rt.share` (and the copy routine of `frozen with T` and of a function type, `backend.copyShared`) adds 1 to the count
+with one `lock xadd`. The drop routine of `frozen with T` (`backend.dropFrozen`) subtracts 1 with one `lock xadd`, and the
+owner that found 1 there frees the box and then drops the value with the drop routine of `T`. A string literal owns
+nothing inside a frozen value either, since dropping it is the string's drop.
+
+**The engine under services.** A service's message runs as a **behaviour** of Verona's behaviour-oriented concurrency
+(Cheeseman et al., OOPSLA 2023) on the service's record, which holds the state (see "Services" in SUBSET.md): Verona's cown, of
+which a service is the only kind.
+Every send, reply, factory run, stop and posted message lowers to one instruction, `when body service [%record]
+captures [%a, %b]` (`maxon-bin/ir/services.maxon`), which a program does not write. Each capture is a value that moves in: a managed one
+was moved out of its owner by the instruction before, so it is in flight. **The body is a function of its own**, in
+`IrFunction.bodies` of the function around it and printed after it: its parameters are the address of the state, as a
+`mutates` parameter has, then the captures, which it owns as a `consumes` parameter does and drops at its end. It returns
+nothing, and nothing waits for it. Its name is the enclosing function's with `$when` and a number, in the order the bodies
+are made (`ast.behaviourName`).
+
+The instruction allocates the behaviour's **record** (`backend.emitWhen`; layouts `behaviour*Offset` and `request*Offset`
+of `maxon-bin/backend/abi.tsv`): a link for the run queue, `run` (the address of the body's thunk) and a request slot
+`{service, next, owner}` that the runtime fills in, then the service's record and the captures, a word each, which move
+into the record. It hands the record to `rt.service.acquire` (`runtime/mailbox.maxon`): the slot is
+exchanged into the service's `tail`, and the behaviour is runnable at once when the service was idle, or else
+when the release of the behaviour ahead of it finds it linked. There is no lock word: a service's mailbox is the chain of
+request slots. The **thunk** (`run <body>`, `backend.emitBehaviourThunk`, written with each behaviour body) calls the body
+with the address of the state and the captures; then `rt.behaviour.release` hands the service to the slot linked after it
+(or sets its `tail` back to 0 by a compare-exchange when none is); then the thunk drops the behaviour's hold on the
+service, and frees the record. Messages that one thread sends to one service run in that order; messages to different
+services run in parallel.
+
+### Function values in the IR
+
+A function value is one word, the address of a **closure**: a box of a count of the values that share it, the address of
+the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, a word each
+(`maxon-bin/backend/abi.tsv`'s `closure*Offset` rows). A function named as a value is a closure too, with nothing captured and nothing
+to drop: one representation means a call through any value is the same indirect call, at the price of an allocation where
+a function is named as a value; a static, immortal box for it would save that and is not built.
+
+| Instruction | Does |
+|---|---|
+| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure changes |
+| `%r = funcvalue f` | a new closure of the function `f`, which captures nothing |
+| `%r = callvalue(%c, %x, %y)` | calls the code that the closure `%c` holds with `%c` first and then the arguments |
+
+**The body is a function of its own**, in `bodies` of the function around it and printed after it, named for it with `$fn`
+and its number among the bodies (`main$fn0`). It takes the closure first and its parameters after it, and reads what it
+captured from the closure (`field %c+24`), which keeps it for every call: a capture is a borrow in the body, and one that a
+mutating closure changes is the address of the variable, which the body reads and writes through as it does a `mutates`
+parameter. Native code passes the closure last (`emitCallValue`, and `paramPosition` in the body), after the arguments in
+the registers or farthest from the return address on the stack, so the code of a named function, which takes only its
+parameters, never reaches it: `callvalue` needs no case for it, and the interpreter skips it for one.
+
+Copying a function value (`copy %s F`, which `clone()`, a consumed place of a function type and the copy of what holds one are) adds 1 to the count and gives the
+same box; dropping one subtracts 1, and the last runs the closure's drop routine and frees the box. Every function type has
+the same two routines (`backend.dropClosure`, `copyClosure`), and the drop routine of a closure's captures is made with its
+body (`backend.emitCaptureDrop`), named `captures` and the body's symbol, since its types are the body's and no function
+type names them. Natively the count is stepped by one locked add (`lock xadd`), as a frozen value's is: a function value
+is immutable, so a copy of it may reach another thread, as the argument of a message will.
+
+### Interface values in the IR
+
+An interface value is one word, the address of a box of two words: the address of a **table** and the value, a word as any
+value is (`maxon-bin/backend/abi.tsv`'s `iface*` rows). The table belongs to the concrete type, the interface and the module of the
+conformance the value was boxed with, so its link name says all three (`table export::Square as shapes::Shape by
+export`), and it is static code in the image: an entry of a word for each of the routine that drops the value, the one
+that copies it (where the interface extends `Copyable`), the one that names its type, and then each method the
+interface requires, its own and then those of the interfaces it extends (`ast.requirementsOf`). An entry is a jump to the
+routine or the method, so calling the entry is calling it with the arguments as they are. The program is closed, so no
+table is made at run time: every module that boxes a value with a conformance writes the table in its unit, and the link
+keeps one, as it does an instance. The table of a value widened to an interface instance (see "Interface values" in SUBSET.md, "Associated types held at an
+interface") ends its link name with `widened to` and the instance with what each interface in it binds, since it calls a
+stub, named for the table it boxes the result with, where the conformance's own table calls the method. A box that owns a
+frozen value has the table of the frozen type (`table stdlib::frozen with export::Square as shapes::Shape by export`): its
+drop entry is the frozen value's drop routine, which lowers the count, its copy entry shares it, the entry that names its
+type names `frozen with T`, and each method entry jumps to a routine of its own (`frozen receiver <n> <table>`) that loads
+the contents out of the frozen value in place of the receiver, as `rt.frozen.get` does, once for each frozen value nested,
+and jumps to `T`'s method; the interpreter reads the contents the same way where a call through the box finds a frozen
+value in it. A frozen value only lent to a `let` parameter is boxed in the frame with its contents and `T`'s own table.
+
+| Instruction | Does |
+|---|---|
+| `%r = box table, %v` | a new interface value of the table and `%v`, in a box on the heap, which owns the value: one that is consumed (a binding, a `consumes` parameter, a field, an element, a `return`) |
+| `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, two words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
+| `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` or `mutates` is lent the value, as a record's is |
+| `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
+| `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
+
+A value only borrowed as an interface value is boxed in the caller's frame, so passing one to a `let` parameter allocates
+nothing: a borrow cannot outlive the call it is lent to (`E3900`, `E3925`), the frame outlives the call, and a callee that
+passes its parameter on to another borrow passes the same box. Each `framebox` has a frame box of its own, which the
+backend reserves below the function's registers (`IrFunction.frameBoxes`), and which a `framebox` reached again, in a loop,
+fills again.
+
+Dropping an interface value calls its table's drop entry with the value and frees the box, and copying it makes a box on
+the heap of the same table and the copy its copy entry makes, whichever box it copies: one routine for every interface
+type, since the table knows the type. A scalar is dropped by nothing and copied as it is. The interpreter keeps the box as
+a record of two words, the table as its index among the program's tables, and owns, lends, drops and copies it by shape,
+as it does any record. A frame box is a record its frame makes the first time it reaches the `framebox` and that ends
+with the frame: it is no heap allocation, so it is in no order of frees, and a use of it after its frame has returned is a
+use after free.
+
+### Drops
+
+The IR says where every owner dies. Lowering emits a drop wherever the rules of "Ownership" free a value, and both the
+interpreter and native code free exactly there.
+
+| Instruction | Drops |
+|---|---|
+| `dropslot s2 T` | what slot `s2` owns, if anything, and leaves it empty: a local at the end of its block, on every way out of it (fallthrough, `return`, `break`, `continue`), and the old value of a local that is assigned |
+| `dropat %a T` | what the address holds, if anything: the old value of a field, an element or a `mutates` or `sets` parameter that is assigned |
+| `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled` |
+| `%r = move s2` | reads a slot and leaves it empty: a whole local that moves (a binding, a `consumes` argument, a return, a field, a branch of a conditional) |
+| `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
+| `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each string that is not a literal, and another owner of the same box for a frozen value |
+
+The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`:
+`ast.libraryNativeDrop`) is made by an `alloc` that names that drop (`alloc 16 drop 1`, `ir.nativeDropEntryOf`): native code
+ignores the number, since the type's drop routine calls the runtime's release before it frees the box (`dropNativeRecord`),
+and the interpreter runs the same release when it frees the box.
+
+`T` is the type with an instance's type arguments applied, so the backend can call the drop routine of that type. Dropping a value
+drops what it owns, deeply by type: the fields of a record, the payload of a union, the elements of a primitive. A borrow is never
+dropped: a `let` or `mutates` parameter, a projection, and a `match` binding of a payload, which is stored with
+`store s3, %r borrow`. A place that holds nothing, because it was moved from or never assigned, drops as a no-op, so one drop at
+the end of a scope serves every path to it and no analysis of paths is needed.
+
+- **One place decides what moves.** The ownership pass marks each expression whose value changes owner (`ast.Typing.consumed`):
+  a binding, an assignment, a `consumes` argument, a return, a field or a payload, a branch of a conditional or a match.
+  Lowering reads that mark and nothing else. A consumed place is moved out of, and the pass refuses every consumed place that is
+  neither a whole local nor a field of one; a consumed fresh value goes to its new owner; a fresh value that is not consumed is a
+  temporary. The values a declaration holds outside any function, a constant and a field's default, are checked by the same pass
+  for the same reason.
+- **Scopes.** A block owns the locals declared in it, and each statement, and each branch of a conditional or a match arm, owns
+  the temporaries it makes: they are dropped when it ends, newest first, and a jump that leaves several scopes drops all of them
+  (`ir.pushScope`, `popScope`, `unwind`). A condition drops its temporaries before it branches.
+- **Sink parameters** are copied into a slot at entry (`OwnerSlot`), which owns them from there, so the callee can move on or
+  drop them like a local. A `consumes _` parameter is dropped too.
+- **A string is owned like any value.** A literal and the name of a case are never freed (its word does not own its bytes, so a drop of one is a
+  no-op), but an interpolation makes a new string, and so does `clone()` of a string that is not a
+  literal; the copy of a literal is the literal.
+
+### Native freeing
+
+The backend turns the drops into code, and the IR needs nothing more than what it says: an empty place is 0, a drop of 0 does
+nothing.
+
+- **A move empties its source.** `move` and `moveat` load the value and store 0 where it was, and every frame starts with its
+  managed slots zeroed (one store each, or `rep stosq` over the slots of a frame with more than six), so a slot that was moved
+  from, or never assigned, or whose `dropslot` has run, holds 0. Only the slots that SSA construction leaves in the frame are
+  there to zero: a promoted slot's emptiness is a `const 0` where it is read, and a `drop` of a register that a 0 reaches
+  through a block parameter does nothing. That includes a slot that a loop body declares: its `dropslot`
+  at the end of the body leaves it empty for the next pass. `dropslot` and `dropat` leave the place 0 too. A register is always
+  written before it is dropped on every path, so a frame does not zero registers; the interpreter, which runs the IR as
+  lowered, reports a drop of a register that holds nothing, which is how a hole in that would show.
+- **A routine for each type.** `drop` of a type `T` calls the drop routine of `T`, and `copy` its copy routine; each is generated
+  once for the program, for each concrete type (after monomorphization) that the code drops or copies and each type those reach
+  (`backend.emitTypeRoutines`); the link drops a routine that only unreachable code calls. A drop routine takes the value (0 does
+  nothing) and drops each managed word of it by the routine of its type, then frees the box: a record drops its managed fields,
+  a union switches on its case index and drops the managed words of that payload, an array drops each element, then frees the
+  element buffer and the header, a string frees its bytes when its word says it owns them. A copy routine allocates the box the way
+  lowering sizes it, and copies each word, a managed one by the copy routine of its type. A routine calls the routines of its
+  parts and nothing is inlined, so a type that contains itself through an array (a tree) is a routine that calls itself. A drop
+  of a record or a union with nothing managed in it is `runtime::free` itself, with no routine; a scalar, an enum and a `SlotKey`
+  have none and are never dropped. The routines are named by their type's link name and ordered by where the modules first ask
+  for them, never by a map.
+- **A String is two words**: the address of its bytes, and a word of its length shifted left by three, whether each byte
+  is below 0x80, whether the String owns its bytes, and whether it is a view of another String's (`stringLengthShift`,
+  `stringAsciiBit`, `stringOwnedBit`, `stringViewBit`). The IR
+  holds one in one register of its own kind (`kindString`), which instruction selection makes two virtual registers; a
+  place that holds one (a slot, a field, an element, a capture, an interface value's box) takes two words, and the empty
+  place is 0 and 0. A literal points at its bytes in the executable's read-only data and owns none of them, so its drop does
+  nothing and its copy is itself; the drop of a String frees its bytes only when the owned bit says so, and its copy
+  allocates only then or when the view bit says it is a view (`rt.str.view`, which instruction selection writes in place:
+  the address plus the start, and the length, the ASCII bit and the view bit), whose copy owns its bytes. A view needs its
+  bit because a copy is made where nothing says whether the String is a literal, whose copy may share bytes that outlive
+  every copy, or a view, whose copy may not: a `let` parameter is given either. The length is the word shifted right, with no access to memory. `strptr`, `strword` and
+  `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write.
+- **A String of 1 to 15 bytes holds them in its two words** (`stringInlineBytes`, `runtime/inline.maxon`): the first eight
+  in the first word, the lowest first, the rest in the second between `stringLengthShift` and `stringCountShift`, their count
+  in the four bits above, and its top bit (`stringInlineShift`) set, which no length reaches, so the word is negative. Neither
+  the owned bit nor the view bit is set, so its drop does nothing and its copy is its two words, as a literal's are, and its
+  ASCII bit is exact. Every String of so few bytes is held so, and the empty String never is: literals, data constants, slices,
+  joins and every String the runtime makes (`ownedString`, which frees the room of a short one) keep to that one form, so two
+  Strings of which one is held in its words are equal exactly when their words are, and a short Map key is hashed and compared
+  with no access to memory. A short literal is an address and two loads from a 16-byte constant of its own, and the fold pass
+  makes the length of a literal a constant. Only a few accessors know the form: the length (`length.string`,
+  `__Raw.stringLength`, `rt.str.len`: the count or the word shifted, chosen by `csel` on arm64 and `cmov` on x64), the
+  byte at an index (the word shifted down by the index's bytes, with no call), and `strbytes` (`__Raw.stringBytes`), the address
+  of the bytes, which writes a String held in its words to a frame box of the function that asks and gives that box: the
+  runtime's byte loops read through it, and only `runtime/inline.maxon`, `runtime/characters.maxon` and a few entries read the
+  words themselves (`__Raw.stringFirstWord`, `stringSecondWord`, `stringOfWords`). `rt.str.view` stays in place for a long
+  view of a String that is not held in its words, and calls `runtime::stringView` otherwise. A join, an append and a
+  concatenation of at most 15 bytes are made in the words with no allocation; a buffer that a join or an append grows is
+  made with 16 bytes of slack past the bytes, so a part held in its words goes in as its two word stores. The drop of a String
+  value tests the owned bit in place and calls the routine only when it is set.
+- **The ASCII bit** of a String's word says that every byte is below 0x80 and none is a carriage return, which a line
+  feed after it would join in one grapheme cluster: each cluster and each code point is then one byte. It is set only
+  where the bytes are examined anyway: a literal's at compile time, a String made of bytes the runtime has just written
+  (`runtime::stringOfRoom`: a `ByteArray`'s, a file read, a UTF-16 text converted), the join of two that have it, a slice
+  of one that has it, and an integer's digits. A clear bit only means nothing is known. The text operations
+  (`runtime/textops.maxon`) take their byte paths where it is set: the count of clusters, of code points and of UTF-16
+  units is the length, a cluster's index and the position of the cluster n after another are arithmetic, and a walk over
+  the clusters (trim and the iteration of characters among them) goes a byte at a time; the interpreter keeps no bit and
+  always takes the general paths, which give the same answers. A build that counts its allocations
+  (`--count-allocations`, so every run of the corpus and of the spec tests) checks the bit of each owned String it drops or
+  copies (`Project.checksStrings`, `runtime::checkSimpleBytes`), so a bit set over another byte fails the program.
+- **The heap** is `runtime/heap.maxon`, one per thread: a record that the thread's context names and its first alloc makes,
+  so `runtime::alloc` and `runtime::free` take no lock and write no word that another thread writes (the process heap's lock
+  serialized the workers, and its calls were about 40% of a build). A box of up to 8 KB is a slot of a size class (one per
+  word up to 256 bytes, then four per power of two up to 8 KB), carved from chunks of the page heap that the heap's classes
+  share (16 KB doubling to 1 MB), and a larger box is a run of the page heap of its own. A word before every box holds its heap's
+  record, aligned to 512 bytes, plus its class's key, so `free` (which skips 0) finds both from the box alone and pushes the
+  box's address on the class's stack, which `alloc` pops and zeroes; the stacks are apart from the slots, so an alloc reads
+  nothing of a slot that may have left the cache. A behaviour may free what another worker allocated: a box of another heap
+  goes on that heap's list of remote frees, linked through the dead box, and the owner takes the whole list with one
+  exchange when a class of its runs out, as mimalloc's thread-free list works; only the owner takes, and takes everything,
+  so no push meets a box taken and pushed again. The freeing thread gathers up to 64 boxes of one owner and pushes them with
+  one compare-exchange, as snmalloc batches its remote frees, since a service's messages are allocated by the sender and freed
+  by every worker that runs them, and a push per box had them all fight for the owner's word. A mask over the address would
+  save the header word, but the page heap's runs are not aligned to a chunk's size, so a large box would carry up to a chunk
+  of padding or every free a lookup in a map of the address space. A freed large box's run is kept by the freeing thread's
+  heap (up to 32 runs and 512 KB, the 64 pages of Go's per-processor page cache, the one kept longest given back to the page heap first to make room, and all of them when the
+  thread stops for want of work), and the shortest kept run that holds a large box and is at most a quarter longer serves it;
+  so a program that grows and drops buffers takes no lock for each. A large box that grows (an array's, a byte array's or a
+  String's buffer, by the one growth policy) takes the free pages after its run where there are some (`growInPlace`), so it is
+  neither copied nor faulted in again; else it moves to a new buffer. A buffer that grows, small or large, zeroes none of its
+  room past the length (`grownBox`, `allocUnzeroed`): whatever lengthens an array writes each element it adds (a push, an
+  insert, an opened room, a fill, `create(n)`, `resize` and `setLength` by zeros, a read from a socket or a file by what came),
+  and a shrink or a pop leaves old bytes there anyway, as Go's growslice leaves the capacity of a slice of plain data
+  uncleared; a reserve before a read (`readAvailableInto`'s 16 KiB) so costs the take of a box and nothing more.
+- **The page heap** is `runtime/pages.maxon`, Go's mheap without its spans, the same code on every system over three calls of
+  the system's (reserve, commit, release: `VirtualAlloc` and `VirtualFree` on Windows, `mmap` and `madvise` on Linux, `mmap`
+  on macOS): the one place memory comes from and goes back to, shared by the threads under a lock that only their slow paths
+  take (a chunk, a large box that no kept run serves, a stack of a class, a block the runtime keeps). Its memory is arenas of
+  64 MB of reserved address space, with a bitmap per arena of the 8 KB pages given out, those written since the system zeroed
+  them, those the system holds no memory for, and those freed since the last release pass; a run is the lowest free one, so
+  freed runs merge with their neighbours for nothing and are reused while still committed, and only its written pages are
+  zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system only by a release pass (Go's
+  scavenger in its simplest form), at most once a second, from a free into the page heap and from the monitor's round: it
+  gives back the free pages that were free at the pass before too, from the highest down, until the committed free pages are
+  a tenth of those in use (Go's `retainExtraPercent`). A busy program keeps its free pages and faults none in again; an idle
+  one gives them back within two seconds, so an idle service holds no more than it did.
+- **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
+  runtime is the same code whatever the build: each heap counts the slots it carves and the large boxes it holds, less those
+  it frees, and the live boxes are the sum over the threads' heaps less the slots on their stacks and lists
+  (`runtime::liveBoxes`), so a box of a class costs no count; `checkLeaks` sums them once `main` has returned with nothing it
+  started left live (else the executable says how many behaviours and green threads `main` left and exits with 99, as a leak
+  does: `mainRunCounted`).
+  `--count-allocations` changes the entry stub, which then passes `main`'s exit code to the runtime's `checkLeaks`, and the drop
+  and the copy of a String, which check its ASCII bit (see "The ASCII bit"): when
+  the count is not 0 the executable writes `leaked allocations: N` to standard error and exits with 99, in place of `main`'s
+  own exit code. `maxon corpus` and the program generator always use it, so every native run of the corpus ends with no box
+  live, a literal not being one. A panic and a trap exit at once and skip the check, because they end the program with values
+  still held; a run test that traps still shows no double free or crash, but not that it freed everything.
+- **Depth.** A routine calls itself, or the routine of a part, once for each level of nesting, so dropping or copying a value
+  nested a few million levels deep (a chain of that many nodes, each holding the next in an array) overflows the 256 MB stack,
+  with a `panic: stack overflow` line. A routine keeps only the words it uses in its frame, to push that out.
+
+### The interpreter
+
+`maxon-bin/interp` runs the IR of a whole program, with the primitives written in Maxon (an array; a frozen value and a service's record, with
+their counts) and a simulated scheduler of
+behaviours, and tracks the heap as the memory model describes it. It is for tests and development: it is never part of a
+compiled program, and the driver reaches it only from `maxon interp`, the test runner and `fuzz`. It has no types; it works
+from the shape of the values and from the drops the IR says. `maxon interp <path>` lowers the project as a build does, with no
+runtime module, and runs it (`maxon-bin/driver/interp.maxon`); the program's
+output and exit code are its own, a violation exits with 4 and a program that outlives the step limit with 5.
+
+- **What it records.** Every heap value's owner (the place that holds it) and whether it was freed; every address with the
+  version of its structure; and the borrows that a call is waiting to use. A place has one owner, so storing a value that is
+  already owned is an error, and so is overwriting a value that the place owns. A frozen value and a service's record have many owners: it
+  records the places that hold one, and a count. A cell (a place), an object (a value), a frame and a thread are handles that
+  index the columns of the `Vm`. A frame that returns gives its handle to the next call and its slots to the next frame of
+  its function, so a run holds what its running calls need and not every call it made; an address of a slot holds the
+  epoch of its frame (its call's number), so one taken in a frame that has returned is a stale borrow even once another
+  frame holds the slot. The place of an element that an array gave up goes to its next element, and the places of an array
+  that was freed to any array's; versions come from one counter, so an address older than its holder is a use after free.
+  A freed object keeps its row, for the report of a use after the free.
+- **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
+  a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
+  (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
+  another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two arguments
+  that reach one place where one of them can be changed, or a change to a place that a borrow a call is still waiting to use
+  reaches), a proven access out of range, a read of an empty slot, and three that only threads can break (below). A violation in a program the checker
+  accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end.
+- **Proven accesses.** The expanded IR (`maxon-bin/opt/expand.maxon`) reads an element or a byte with no `bounds` before it where the
+  checker proved the index in range; the interpreter keeps the length test on that read (`ElemAddr`, `ElemLoad`, `LoadByte`),
+  and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
+  (`a read of an element at index 5, count 5`) at the function, block and instruction. Every read whose check came first
+  never reaches it, so the violation is always a wrong proof. A read of an element of an array, which has no empty slot below
+  its count (see "Where it differs from Maxon" in DIFFERENCES.md, the array's slot operations), has no test for one either, and its `loadat` or
+  `elem` says so (` filled`) where an empty slot is told apart, a managed element or a String: one that finds its slot empty
+  is the violation `read of an empty slot`, which names the read and its index, so the array's invariant is tested as a proof is. The test is the interpreter's own, so it costs a compiled program
+  nothing. `spec-test specs --interpret` (the gate's spec run passes it) runs each spec test that passes under the interpreter too, but for one that sets the processor count or the preemption (`<!-- procs: N -->`, `<!-- preempt: ... -->`), whose subject is the native scheduler, or one with a `<!-- native: reason -->` line (a compute-heavy library's, which the interpreter runs too slowly),
+  compiled uncached since the cache keeps a library module as code, and fails it for a proven access out of range or a read of an empty slot alone: its output and exit code are the executable's to give, and the rules of the memory model are the corpus's to hold programs to. The interpreter
+  acts in the directory it runs in, so the gate starts the run from a scratch directory
+- **Threads.** `main` is the first thread; a message makes a behaviour that is queued on its service, in the order the
+  messages were sent, and that becomes a thread once it is first in that queue. A thread is a stack of frames
+  that a loop runs only while the scheduler has given it the turn, so exactly one thread executes at any moment and a run is
+  deterministic for a **seed**: the scheduler picks the next thread at random among every thread that has started and every
+  behaviour that can start, and a thread keeps the turn for a random number of instructions (up to 2, 8 or 64, chosen at random
+  each time), so the schedules include interleavings at instruction granularity and long runs of one thread. What is simulated is
+  the interleaving, which is where a data race would show. The seed draws from a PCG generator (`words.maxon`). The program ends
+  when `main` has returned, with `main`'s exit code: after it nothing starts but a posted message to a service that has ended, nothing that waits is
+  woken, and the threads that have begun go on until they finish or wait, and a behaviour, coroutine or message still left is then a violation (main did not wait
+  for what it started), as the native count of allocations reports it; a trap in any thread ends it at once. `maxon interp --seed=N` runs the schedule of seed N, the test runner seeds 0 up to 20 (`// schedules:`).
+- **Strands, timers and services** (`strands.maxon`), as the runtime runs them. An async call makes a coroutine, a thread of
+  the caller's strand (the first makes the caller the strand's root): a strand's members run one at a time, only the one
+  that holds it takes turns, and it gives the strand to the member that waited first only where it waits, yields or
+  finishes, never where its burst ends, so async code is never interleaved with itself while separate strands (main, each
+  behaviour) are. A wait (an await, `awaitAny`, a sleep, the wait of a drop that cancelled a promise) parks the thread at its
+  instruction, which runs again once the thread is readied and holds its strand. A promise is an object whose contents are
+  a row of the Vm: what the coroutine's function or the message's handler gave, which the await takes, and its cancel,
+  which keeps a coroutine that has not started from calling its function and ends the sleep it is in. A service is a record
+  with the runtime's gate (capacity, the messages sent and not started, closed), and its messages are behaviours. Time is a
+  **simulated clock**: a sleep sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
+  timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
+  they slept). A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
+  its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
+  takes no place in the gate, a mark counts it while it is queued, and a cancel, a reset or a rearm drops a fire that is queued
+  and has not started. Timers due at once fire in the order they are due, then in the order they were armed. Members of one
+  strand reach each other's data, and a coroutine reaches the state its root's message holds.
+  When no thread can run and no timer is set while main has not returned and a thread waits or a behaviour is queued, the run
+  is a **deadlock**: it ends as the runtime's does (`runtime/deadlock.maxon`), with `fatal error: runtime abort 92
+  (schedulerDeadlock)` on standard error and exit code 92, a quiesce waiter answered first, so that a program that deadlocks gives
+  the same under `--interpret` as compiled. The fuzz lanes fail a generated program that ends so. The tests are in
+  `strands.maxtest`.
+- **Who owns what.** A value belongs to the thread whose frame holds it, to the service whose state it is part of, or to a
+  frozen value, found by following owners up to a slot, a service's state or the contents of a frozen value; a value that
+  nothing owns yet belongs to whoever holds it. Touching a value that belongs to another thread, or to a service while the
+  thread runs no message of it, is a **data race**; changing anything that is part of a frozen value is a **change to a frozen
+  value**; and a frozen value or a service's record whose count is wrong is a **reference count** violation (freed while a
+  place or a waiting message still holds it, or lowered below 0). One that is still live at the end is a leak, as any value
+  is. Handing a message a value that its sender still owns is a data race at the send. None of this is tracked until the
+  first `freeze`, send or spawn runs, so a program without them pays a branch.
+- **The race oracle** (`race.maxon`) checks the checker's claim that an accepted program has no data race inside one owner:
+  a parallel loop's body writes only its own element, and a value lent to an async call is not used before the await. It
+  is a vector-clock detector (FastTrack's): every read and write of a place by an instruction, and every change and read of
+  an array's structure, is attributed to the thread that made it, and two accesses of one place by different threads, one
+  of them a write, with no ordering between them, is a failure, which the run makes an internal error naming the place, the
+  two threads, the instruction and the seed. What orders them is a fork (an async call, a loop's worker), after what its
+  maker did before it, and a join (the await, take or drop of a coroutine's promise, the end of a loop), after which its
+  maker has what the joined thread did; the handing over of a strand is none, so a caller that writes a place it lent
+  before the await races with the coroutine although the two never run at once. A thread, its coroutines and its workers
+  are one family; what families share is the domain rule's above, so an access from another family starts a place's
+  history again, and a family whose forks are all joined records nothing. It costs a run that forks about a tenth of its
+  time (a parallel loop over a large array: 690 ms to 740 ms) and nothing otherwise, so the test runner, the spec run, the
+  oracles of `fuzz` and `fuzz --services` run it and `interp` only with `--race`. The tests are in `race.maxtest`, on
+  traces of accesses and on IR that uses a lent place before its await.
+- **A service's finish.** A count that reaches 0 can happen deep inside freeing a record or an array that holds the reference,
+  where a call cannot be made. The interpreter takes the state out of the service's record, frees the record, and appends (finish, state) to
+  a list; once the instruction that dropped has finished, the thread that ran it calls the destructors in list order, which is
+  the order of the frees, so it is deterministic (`interp --frees` lists them, on standard error).
+- **Traps** behave as the executable does: `rt.panic`, an index out of range, a stale slot key, a collection ended with `dropEmpty`
+  while it holds an element write to standard error and exit with 1; the same
+  standard output and the same exit code. A program that uses what the native runtime does and the interpreter does not model
+  (an array's capacity, deleting a directory, a child's input) ends the run as `unmodelled`, which `interp` exits with 6 and
+  the corpus fails, and the spec run leaves as it is. A trap is not a violation (an index that a check rejects is a trap; one that no
+  check guards is a violation, above). A violation, a trap and a timeout end the run through a
+  `Halt` that every function of the run throws.
+- **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
+  mark the program `// native-only`, and never gives a result: `Directory.delete`, `Subprocess.runWithInput`, the process's
+  environment entries, a change of the process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and **file
+  streams** other than the one that a program makes and writes: the rows of an open file that the library's `__ManagedFile` is written over (`__Builtins.fileOpenRead`,
+  `fileOpenWrite`, `fileOpenWriteExecutable`, `fileReadAppending` and `fileSync`, `maxon-bin/interp/handles.maxon`), and so the library's
+  `FileWriter.open` and `File.openRead`, since its file layer reads and writes whole files and holds no descriptor. It runs the
+  rows of a file that a program makes or appends to and writes, `fileOpenCreateNew`, `fileOpenAppend`, `fileWrite` and `fileClose`, so that
+  `FileWriter.openNew`, `FileWriter.openAppend`, `writeAllText` and `File.createText` run: the exclusive open makes the file where none is
+  there (the check and the write are one step, as the interpreter runs one function at a time; a process outside the program that makes
+  the file between them is not excluded, as it is by the compiled open), the append open makes it where none is and keeps what one holds,
+  and a write adds to what the file holds; `__Builtins.writeStandard` adds its bytes to the captured output or error, as `print` does; and **sockets**, the rows of a TCP socket that the library's `__ManagedSocket` is written over
+  (`__Builtins.socketListen`, `socketConnect`, `socketAccept` and the rest, `maxon-bin/interp/socket.maxon`). It stops at the operation and not before the run, since a module is lowered whole and a program that never opens
+  a file may hold code that does.
+  `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
+- **How the tests use it.** `maxon corpus` runs every program under it, under 20 schedules when the program schedules
+  behaviours, and requires the same stdout and exit code as the directives and no violation. `maxon-bin/interp/interp.maxtest` tests it on
+  IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
+  strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
+  arrays, lists through maxon's value API (and a field of an element that get lends, written with a try before the target, often a byte-sized Small, and read again after the list changes shape), slot maps with slot keys, a borrowed place held while a later operand of the same expression changes or
+  consumes what it lies in, frozen values, and functions with a lazy parameter that read it on none, one or both of two paths,
+  or pass it on to another's, called with a place, a call or the default (an adversarial call passing for the Count the
+  function changes a place its lazy argument reads). The checker refuses most of them, since the generator leans
+  on the edges of the rules: about two programs in five are careless and break rules throughout, and two in five of the rest
+  break exactly one rule of sharing, once (a frozen value changed or taken apart or a method of it that changes it called, a borrowed
+  place held across a later operand), so that a rule
+  the checker lacked would be all that stands between that program and the interpreter. Every program it accepts must run
+  clean, and one that does not is a hole. Each accepted program is
+  also checked again with a shape planted at the start of main (`maxon-bin/fuzz/planted.maxon`): a read of a place followed,
+  in the same expression or statement, by a call that moves or replaces it while the read still holds it (an interpolated
+  part behind text, after another part, nested, of a field, an element or a `FilePath`, or appended to; a compared
+  operand; an argument; a receiver; an exchanged place; a match binding; a loop's collection).
+  The checker must refuse it with an ownership error on the shape's lines, and a planted program it accepts is a hole. A program of `fuzz --proofs` has none planted, since its library has none of the calls a shape makes. A program is a pure function of
+  its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
+  `maxon-bin/fuzz/library.txt`. The generator writes a `try` on every piece of arithmetic, and one that the analysis proves
+  cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
+  `try`s and nothing else. The command runs its seeds in worker processes, loads each program from memory
+  (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
+  allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live.
+  The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.
+  No program of this generator schedules anything (no message, coroutine or loop of several workers), so its output and exit
+  code are the same under every schedule, the executable's and the interpreter's alike.
+- **`fuzz --proofs`** writes another kind of program (`maxon-bin/fuzz/proofs.maxon`, over the library `maxon-bin/fuzz/proofs.txt`): a few
+  scenario functions that read and store at an index of an array (of numbers and of strings, in a record two deep, and a
+  `FixedArray`) under guards, in loops over a count or a bound, in `while` loops that step or drain, some of them requiring
+  that the index stays at most its bound, or below a `var` bound that only the invariant keeps at most the count, with a
+  branch that moves the bound or changes the array and continues, and at midpoints of two places with and without a guard, each mixed, at the points
+  where a fact was just stated, and reads of an end (`first`, `last`, `pop`, once or twice, under guards such as
+  `xs.count() >= 2`), with everything that must make the analysis forget it: a built-in that changes the count
+  (`pop`, `remove`, `clear`, `truncate`, `push`, `insert`, `set`), an assignment of the array or of the index, a function or a
+  method of the record that changes the array, a closure that changes the array or the index, passed, bound or nested, early
+  exits, bounds from another array's count, and divisions and conversions under the same guards. Each access is written with
+  its own handler (`try xs.get(i) otherwise 7`) so that a program the analysis does not prove still runs, and the compiler's own
+  `fix` pass then removes the handler wherever the analysis proves the access (E3944), and an invariant wherever it cannot
+  prove it (E3945), so the generator needs no model of what
+  the analysis proves. A read or a store at the index of a fact on its array is sometimes bare instead, with no handler: a
+  proven one runs with no check, and the fix gives one the analysis does not prove a `try` that panics outside. It stands under a guard
+  `within(i, count: xs.count())`, a call the analysis does not look into, so it runs only inside and is proven by the facts
+  around it alone, and the other arm makes the same access with its handler, so a wrong proof is still caught there. About
+  3% of programs end, after their checksums, in an unproven bare read outside its array (a panic that the executable must
+  end with too). Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
+  (`proven access out of range`), or an executable whose output is not the interpreter's, is a failure, which names the seed and
+  keeps the program under `--keep=DIR` (the compiler's temporary directory, in `minimaxon-fuzz-proofs`, without it). The checker
+  may refuse a program for what it knows of the code (a statically known index outside a `FixedArray`, a divisor that is 0), up to
+  a quarter of the programs; any other refusal is a hole in the generator. The run fails when the analysis proves fewer than one
+  access in eight, which says that the generator no longer writes what the analysis can prove. A run on
+  an analysis that does not forget a variable that a closure captures to change it fails within the first ten seeds, and so
+  does one whose `pop` keeps the count.
+- **`fuzz --concurrent`** writes programs over what the race oracle and the oracles of backpressure check
+  (`maxon-bin/fuzz/concurrent.maxon`, over the library `maxon-bin/fuzz/concurrent.txt`): a few scenario functions, each a fold of a few
+  pieces into one number that main prints, the pieces parallel loops of the three forms whose bodies read what is around
+  them, write their own element or call a mutates helper with it, end an iteration with `continue`, send to a service,
+  await a coroutine of their own, lend a copy of their element to one, or hold a loop of their own; loops over a grid of
+  rows; a helper whose loop throws at an index or where an element passes a limit, whose lowest index's error is folded in;
+  async calls that lend a local cell and a number to be changed, or the cell to be read, with something done before the
+  awaits; a frozen table that the iterations of a loop read and share and that messages to the service carry; and a service whose handler runs a loop of its own over its state. Every program is written to be accepted once
+  `fix` takes out the tries the analysis proves needless, so any other refusal is a failure, and to give one output under
+  every schedule and worker count: a loop's results land in its own elements, read in index order; a loop's error is its
+  lowest index's; and the service's state does not depend on the order of its messages. Each runs under six schedules of the
+  interpreter (whose loops take one to four workers as the seed says), whose outputs must agree, under the race oracle and
+  the oracles of backpressure, and with `--native` three times as an executable, under the worker count of the fuzzer's
+  environment, whose output must be the interpreter's. The gate runs 40 programs (`--count=40`); the wide run,
+  `fuzz --concurrent --native --count=2000`, takes about 14 minutes, and is repeated under `MAXON_MAX_PROCS` of 1, 2, 4 and 8.
+- **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
+  services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
+  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
+  starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges. Each graph runs
+  under the seeds 0 to 3, one for each turn of 1 to 4, and once more with main stopping one service after its first start,
+  so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). All of them
+  take about four minutes (34,490 runs, ten million messages); the gate runs 200 graphs spread evenly over them
+  (`--count=200`).
+
+### The machine IR
+
+A machine IR lies between the IR and the encoder (`maxon-bin/backend/mir.maxon`): `emitModule` selects each function into it,
+allocates it and encodes it, and `selftest` also runs it on functions written by hand. A function (`MirFunction`) is blocks
+of fixed-size instructions over virtual registers, in SSA form: a block is a range of `instrs` with a range of
+`blockParams`, a branch names an edge (`MEdge`: a target block and a range of `edgeArgs`), and the encoder lays the blocks
+out in `order`, the order they are written in. A block can be made before it is written (`addBlock`, then `writeBlock`),
+so that IR block b is machine block b and a branch can name a block that comes later; selection writes a prologue block
+first, so that a branch to the IR's first block does not run it again, and the blocks a helper's branches need where they
+are. A slot that can own a value is emptied before its first use, so that a drop finds 0 where nothing was stored, and not
+in the prologue (`slotzero.maxon`): on entry to the nearest block that dominates every instruction naming it and that no
+loop holds, which runs at most once a call and before each use, so a path that never reaches the slot pays nothing for it
+(a branch that is rarely taken, a log call that does not log) and a slot used in a loop is emptied once, before it. The
+prologue empties the slots the IR's first block names, and the rest where that block is the dominator; on x64, a prologue
+of more than six slots to empty clears all of them with `rep stosq` and no block empties one again. Every register of the IR is the virtual register of its number (`vregOf`), so a block's parameters and an edge's
+arguments are those. A conditional branch whose edge has arguments ends its block, before the jump that does; one in the
+middle of a block goes to a failure block, with no arguments, as the IR's own do. A `switch.table` is an indexed jump: its
+block ends in the jump of the value less the first case's past the last, along the fallback's edge, and then a block of the
+address of the table (`lea` of `rip` on x64 and `adr` on arm64, whose reference is `MRef.table`), the doubleword at the index
+(`movsxd` of `[table + index*4]`, `ldrsw` with the index scaled by 4), the two added, a `TableEntry` form for each case that
+names its edge and generates no code, and the jump through the register (`jmp` and `br`, which `isTableJump` says end a
+block): to liveness, edge splitting and the allocator the entries are the block's successors, as a conditional branch's edge
+is. The encoder writes the table right after the jump, on a doubleword, one entry for each `TableEntry` before it: the
+distance from the table's start to the entry's block, a 32-bit field of `FixupKind.tableOffset` that holds the negated start
+until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
+relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
+first the `fixedSlots` that selection gives the IR's slots and frame boxes, and then the spill slots allocation adds (a word for a general register's value, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
+block has a loop depth and a likelihood (`cold` for a failing check) for the passes that will read them. A virtual register's class
+(`RegClass`: `gpr` or `xmm`) is in `classes`, from `firstVirtual` (64) on;
+an operand below that is a physical register by its number in the register file, which is how selection fixes a value to a
+register: it copies the value into, say, rcx before a shift by `cl`, and the allocator sees the fixed register at the copy.
+
+An instruction (`MInstr`, 32 bytes when packed: kind, reference kind, form, condition, three register operands `a b c`, a
+32-bit `aux` and a 64-bit `imm`) is a form of the function's architecture (`MKind.target`, its `FormID`; `MirFunction.arch`) or a pseudo-instruction: `copy`, `parallelCopy` (a range
+of `copies`, every source read before any target is written), `spill` and `reload` against a spill slot, `restore` (the end of a bracket that a `spill` of the same register opened:
+the value comes back into its own register, which the instructions between were lent), and `frameSetup`
+and `frameTeardown`. A form's register operands are in one order: the register it defines, then the one a two-address form
+reads and writes (which the definition must be given the register of: `reuses`), then the ones it reads. `aux` is a
+memory operand's displacement, or what the reference of a form's last 32-bit field names (`MRef`: an edge, a symbol of the
+function's `symbols`, a data offset, an import), which the encoder turns into the same label uses and fixups as the rest
+of the backend. `machine.maxon` holds the constraints the allocator reads, never the encodings, over the tables of every
+form by FormID and of every architecture (`machine_gen.maxon`): `operandCount`,
+`defines`, `reuses`, `implicitUses` (a form's fixed uses, and the result registers at a return) and `implicitDefs` (fixed
+results, clobbers and a call's convention), the register file's masks by architecture (`classMask`, `allocatable`, `reservedMask`) and the
+calling conventions of the target compiled for (`Conventions.make(target)`, each a `CallConvention`: what a call keeps),
+built from the target table's declarations (`regs_x64_gen.maxon`, through `x64KeptBy`): the internal one, the system's host
+one for an import (Win64) and its system call's for a `syscall` (Linux's), whose form is the call of that convention
+(`isKernelCall`, `callConvention`). A call's `imm` is the
+registers its arguments are in, which `implicitUses` counts as read by it (`newCall`), and a return reads the result
+register of its function's class (`MirFunction.floatResult`).
+
+A build that writes debug info gives a `MirFunction` a column of spans beside its instructions too (`MirFunction.spans`; see
+"Debug info").
+
+Before allocation, `DeadCode` (`dead.maxon`) has every read of a virtual register that a copy of another one defines read
+that one instead (in SSA form the two hold one value wherever the copy's is live, so no point holds more values; a read of
+a parameter is such a copy), then removes the instructions whose only effect is a virtual register nothing reads, or
+flags that nothing reads before they are written again (the flags are live into a block whose first instruction that
+touches them reads them, or that touches none), and no other effect: no store, call, return, fixed register or branch. A selection rule that fuses an operation into its one reader (`Selector.fuses`: the reader is the only one, and the
+operation's instruction comes right before it in its block, so nothing between writes the flags or memory and no operand
+lives longer) leaves the operation's own code, selected at its place first, with no reader, and this pass takes it out: a
+constant made an immediate, a comparison made into a branch's flags, a length compared in its box, an address made the
+operand of its load or store.
+
+**Register classes** (`classes.maxon`): the IR keeps no types, so selection gives each IR register its class by what reads
+and writes it (`ClassChoice`): a float operation wants its operands and its result in xmm registers, a constant, a load
+and a store take either, a call's arguments and result, a parameter and a returned value the class their float signature
+passes them in, and every other operation a general one; a block's parameters and the arguments passed to them are one
+class, the one more of their reads and writes want, a tie general.
+The rules then pick the xmm forms of a constant (`movsd` from a word of the unit's data, `DataSection.wordOffset`), a load
+and a store (`movsd`) for a value in an xmm register. Before the dead code removal, `legalizeClasses` moves each value that
+an operand of the other class reads or writes after all (a float's bits that an integer operation reads, a float that a
+runtime entry takes as a word) by `movq`, so the analysis decides how many moves there are, never what the code computes. Liveness, pressure, spilling, E5001 and the colouring and its repair are per class, each against its
+own registers; a float is spilled to a word slot by `movsd`, an xmm copy is `movaps`, SSA destruction exchanges two xmm
+registers with `xorps`, and the callee-saved `xmm6` to `xmm15` that a function's values get are saved whole by `movups`
+below its slots in the prologue and restored before each return. A float argument, result or parameter is in the internal
+convention's float registers (see "Floats across calls"), and a float live across a call stays in `xmm6` to `xmm15` as
+an integer does in `rbx` and `r12` to `r15`.
+
+**arm64's frame** (`encode_arm64.maxon`) is maxon's: every function but a leaf that needs none has a frame record, `stp
+x29, x30` and the frame pointer pointed at it (a leaf with no slots, spills, callee-saved registers, stack arguments or
+calls, that names neither register, keeps both in their registers and has no prologue, as AAPCS64 allows and as x64's
+leaf has no frame); below it the room for the arguments its calls pass past the registers (`MirFunction.outgoingBytes`, which
+selection grows), at the stack pointer, where AAPCS64 has a callee find them; above it the slots, the fixed ones and then the
+spill slots, at `[x29 + 16 + slot*8]`, and above them the callee-saved registers the function's values were given. The
+stack pointer does not move between the prologue and an epilogue. A function that takes arguments on the stack has its
+prologue leave their address, its caller's stack pointer, in `x16` (`MirFunction.incomingStack`), which the loads of them
+right after it read, since no displacement from the frame pointer is known before the frame is. A frame of more than a page
+touches each page on the way down, and an offset past a scaled field goes through `x17`. A `b.cond`, `cbz` or `cbnz` reaches
+1 MB either way: one whose block is farther is left unpatched (`Asm.farBranches`), and the function is written again with
+each such branch the inverted branch over a `b`, until every branch reaches, as maxon relaxes them. A function under 1 MB is
+written once.
+
+`emitModule` allocates each function it selects with an `Allocator` the module's functions share (`regalloc.maxon`):
+spilling, then colouring, below. The frame holds, from the frame pointer down, the slots given before allocation
+(`slotsGiven`: the `fixedSlots`, then the slots of block parameters in memory and those spilling gave out), then the
+callee-saved registers the function's values were given (`savedRegs`), pushed below them so that `rsp` is 16-byte aligned at
+a call. A leaf with no slots, no spill and no call that names neither `rbp` nor `rsp` has no frame: its prologue only pushes
+those registers and its epilogue pops them. `encodeMachineFunction` writes an allocated function into a code unit, laid out
+by a `BlockLayout` (`branches.maxon`): a block that only jumps on is left out and every branch to it goes where its chain of
+jumps ends; the blocks that leave the path the code goes on along (exits) come after the others, and the cold blocks (those of
+IR blocks that end in a trap: a failing check's) after them, so the code that goes on runs straight on past a branch that is not
+taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
+not cold, the error return after a call), or that jumps only to such a block that no other branch goes to (a `throw` sets the
+error and jumps to the return), which one side of a two-way branch alone goes to, when the other side goes on (has a branch in
+it) or is longer; where both sides are such blocks of one length, or the branch is the one that closes a loop (the code after
+the loop is that loop's exit, which a loop's body goes on along), the function's order stays, since nothing says which side is
+likelier, and the other side of a branch to a cold block, a check, is never one (`BlockLayout.findExits`). Exits and cold blocks follow every block of every loop, so none lands inside the span that
+the loop's alignment measures, and a loop's body is shorter by each early return in it. A jump to the block laid out next is
+left out, and a conditional branch to it over a jump becomes one branch the other way, so the branch to an exit is the one
+that is taken to leave. Where the flags are dead after it, a constant 0 is the 32-bit `xor` of the register with itself, and a copy
+followed by the addition or subtraction of a constant to the copied register (the copy allocation makes of a two-address
+form's operand that lives on) is one `lea`.
+
+Code is placed by its lines (`align.maxon`): x64 fetches code and caches its decoded operations by 64-byte lines, and code
+that runs through one more line than its length needs costs that line each time it runs (on a Zen 3 the same loop took 150
+or 195 ms, and the same recursive function 140 or 152 ms, by where the line breaks fell). The head of a loop as the code runs
+it (a block that a hot block laid out at or after it branches back to) is padded with the fewest of the x64 table's
+recommended multi-byte nops to the start of the next line when that has the loop, from its head to the end of the last block
+that branches back, span one line fewer (`fitLine`); where that is not so, and the first 24 bytes of the loop
+(`loopHeadBytes`, what a trip runs to its first two branches) would run into a second 32-byte window of fetch (`fetchWindowBytes`),
+to the start of the next window, by fewer than 24 bytes, or to the start of the next line where the next window would cost the loop a line
+(`placeLoop`): on a Core i7-8700 the scan of a string in `stringFind` took 16.6 ns with its head 0 to 8 bytes into a window, 20.7
+with it 9 in and 23.7 with it 10 to 14 in; the window rule makes the code of `maxon-bin` 0.5% larger. arm64 pads no loop. A function with a loop is encoded twice for that, first without padding
+to measure its loops, and its section starts on a line, which the padding is computed from. The link starts every section
+on 16 bytes, and moves one to the next line when that has it span one line fewer; it starts each unit, and the image its
+code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
+the build cache keeps with it. Against none of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
+where it lands went from 48 ms to 3 ms.
+
+#### Liveness, spilling and E5001
+
+The first half of the register allocator (`liveness.maxon`, `pressure.maxon`, `spill.maxon`) brings every instruction of a
+function under the registers free there, which the second half, colouring in dominance order, needs. Every function a
+native build compiles goes through it; `selftest` also runs it on hand-built functions (`maxon-bin/backend/spill.maxtest`), which
+colouring then finishes and which run: those functions are x64's code, so on a host of another architecture they are linked
+into an x64 Linux executable and not run.
+
+- **Blocks** (`prepareBlocks`): the block laid out first, selection's prologue, becomes block 0, the graph's entry; the
+  layout becomes the reverse postorder, which keeps it first and leaves each block's instructions as they are, so a
+  conditional branch with arguments still ends its block before its jump; an edge out of a block with more than one
+  successor is split into a block of its own when its target has more than one predecessor or it has arguments; every
+  loop gets a preheader; then the instructions are written in the layout's order (`writeLayout`), so that an
+  instruction's index orders it as the layout does, which the walks along a block and the use lists read. Dominators and
+  natural loops come from `maxon-bin/ir/graph.maxon`, the graph algorithms that
+  `ir.Flow` uses too. A block is cold when it is marked so (a failing check) or a cold block dominates it; an ordinary
+  `if` arm is not, however rarely it runs, since nothing says so.
+- **Block parameters in memory** (`paramsToMemory`): a block with more parameters of a class than the class has registers
+  could neither start with them in registers nor have an edge into it read all its arguments at its jump. The parameters
+  past the registers, those whose uses weigh least by loop depth, are taken off it, each with a frame slot of its own:
+  every edge into the block stores the argument into the slot before its jump, and the block starts by reloading the
+  parameter's value from it, a value spilling takes as stored, so it stays in a register while there is room and is reloaded
+  where there is not, and a reload nothing reads is dropped. An edge of a loop that passes one of its header's memory
+  parameters copies it first, so no store overwrites a slot that a later reload of the same edge reads. So an argument goes
+  register to slot at its jump and slot to register in the block, and from slot to slot through a register.
+- **Liveness** (`Liveness`): per value, a walk back from each use through predecessors to its definition, with no
+  fixpoint (SSA: the definition dominates the uses). An edge's arguments are uses at its branch and a block's
+  parameters definitions where it starts. It gives each value's uses in layout order and each block's live-in values.
+- **Pressure** (`BlockScan`): at each instruction, the values live across it plus the larger of those it reads last and
+  those it defines (a definition may take a dying operand's register; a dead definition still needs one), or both where
+  a two-address definition, a copy of its reused operand before the instruction, may take no dying operand's register:
+  the reused operand lives on, and the form does not commute or its other use lives on too (`sharesDying`). That is per
+  class, against the class's registers no fixed value holds around it; the values live across it
+  must also fit outside the registers it writes (a call keeps only its convention's callee-saved registers, read from
+  the convention table).
+- **Tiers**, each one placement and no search: (1) a loop over its class's whole pool sends out the values it holds idle
+  (live across it, neither defined nor read on its hot path), farthest next use first, outermost loop first, so a value
+  that only an outer loop reads leaves the inner loop and is reloaded in the outer one; (2) constants over a hot point
+  are made again before their uses, but one the next instruction reads, which would be made again at the same point;
+  (3) on a hot path, the values live across a call past the registers of their class its convention keeps are spilled
+  at the call, or at a point over the whole pool before the call where their next use is past it (a later call in the
+  loop, by the layout) while more of them are in registers than the call keeps: they are in memory across the call
+  whatever the program does, so that spill code costs nothing the call does not and is no reason to refuse; (4) on a hot
+  path, at a point over its class's whole pool, the values the optimizer made live there (`MirFunction.lengthened`, from
+  `ir.IrFunction.lengthened`: moved out of a loop by code motion, or kept by elimination for a later computation merged
+  into it) are split, farthest next use first, which reloads them before their uses in the loop: the program as written
+  computed each there, so a hoist or a merge that does not fit is undone in that loop alone and no reason to refuse; (5)
+  the E5001 test, which the caller may skip (`HotLoops.spill`) where it knows that the loop as the program wrote it fits
+  (see "E5001 and the optimizations"), or ask for alone (`HotLoops.test`); (6) everywhere, a point still over its free registers spills by
+  farthest next use, constants first, then values already stored or defined outside the loop; in a cold block, a value
+  live across a call, or one the loop's hot path reads, is bracketed instead: stored before the point and restored into
+  its own register after it, which lends its register to the instructions between, so the hot path keeps it. A bracket
+  whose value nothing reads after its restore (a split whose cut lies past it reloads the value at every later use) is
+  dead, and each round's analysis deletes it before the round goes on.
+- **A split** stores the value once, after its definition, and gives each use the cut reaches a reload (or the constant
+  made again), one per block and stretch of uses, hoisted to the preheader of every loop that holds neither the cut nor
+  the definition. A reload defines a new value that dominates its uses, so the function stays SSA with no new
+  parameter. The work is in rounds of analysis and one sweep each; an analysis is reused while nothing changed, and a
+  function that fits costs one. A round's analysis after the first starts from the one before, since edits change only
+  instructions within blocks: the graph is kept and only the block of each instruction found again; the operands of an
+  instruction no edit touched, and the live blocks of a value whose definition and uses no edit touched, are taken over;
+  and only a block whose instructions or live-out values changed is surveyed for pressure again. The known limit: the sweeps
+  of constants, calls and lengthened values end by construction (the measure (U, C) that `sweepRounds` in `spill.maxon`
+  writes out), while `Relief.all` and its brackets end only by the bound on rounds, `roundLimit` (the block count plus
+  64), past which the compile stops as an internal error naming the function.
+- **The invariant** (`verifyPressure`, which `--verify-ir` holds every function to): every virtual register has one
+  definition; at every instruction each class's demand fits its free registers; no bracket is dead; and spill code in a
+  hot block lies only in loops that define or read its value (a slot is one value). So a store runs where the definition
+  does and a reload no deeper than its uses. A register is the piece of every slot it is stored to or loaded from: the value
+  a loop defines and reads after it is in a slot of its own and, if it is passed on to a memory parameter, in that one too.
+- **E5001** (`refuseHotLoops`, a `PressureRefusal` per loop nest and class, which the emit stage reports as a compile error
+  at the function's declaration, since the IR keeps no place of a loop, and an instance's at its generic's): after tiers 1
+  to 4, a point of a loop's hot path over its class's whole pool. It names the loop,
+  the target, the class's register count, the registers over at the worst point, and how many of the source's variables
+  (values joined by edges) must leave the loop: found by taking out, one at a time, the variable that relieves the most
+  excess, where a variable out of registers still needs one at each instruction that reads or writes it. That can be
+  more than the registers over: sixteen accumulators, a counter and a bound are 19 registers at the worst point, five
+  over x64's 14, yet six must go, since an accumulator in memory frees nothing at its own update. A fixed register, a
+  call or a two-address definition's register of its own never refuses (the test counts values, the larger of those
+  read last and defined); it is spilled around.
+
+#### Colouring, constraints and SSA destruction
+
+The second half (`regalloc.maxon`, `ssa_destruction.maxon`) gives every virtual register of a spilled function one physical
+register and takes the function out of SSA form; `Allocator.allocate` runs both halves, `colourFunction` after
+`spillFunction`, on every function a native build compiles. `selftest` also runs it on the kernels of
+`maxon-bin/backend/colour.maxtest` and on every function of the machine IR's and spilling's tests, each held to the checker and run.
+
+- **What a value may not be in** (`survey`, one walk back through each block): the registers written by an instruction it
+  is live across (a call's caller-saved ones, from the convention table; a division's rax and rdx) and the physical
+  registers holding a fixed value while it is live (rcx from the copy of a shift's count to the shift). Inside a bracket the
+  bracketed value is out of its register, so nothing there confines it; a value defined inside a bracket and live past its
+  restore may not take the register the bracket lends.
+- **The sweep** (`sweepBlock`): blocks in the layout's reverse postorder, the values live in in their registers, then the
+  parameters, then each instruction's definitions; a definition may take the register of a value that dies at it. Since the
+  definitions dominate their uses, the values live where one is defined are coloured already, and the sweep needs no more
+  registers than the most live at a point.
+- **The choice** (`choose`), strongest first: the fixed register the value is copied to or from; the register of a value it
+  is copied to or from (an edge's argument and its parameter, a two-address operand, a copy), so the copy disappears; that
+  partner's fixed register; then the lowest free caller-saved register that values defined in its life do not want as their
+  fixed register, and only then a callee-saved one, which a value live across a call is confined to anyway.
+- **Two-address forms** (`colourReuse`): the definition takes the reused operand's register when that operand dies there; for
+  a commutative form, the other use's when that one dies (the uses are swapped); otherwise another register, never one the
+  instruction reads but the dying reused operand's, and a copy of the operand before it, which pressure has counted beside
+  the dying operands. The dying operand's register stays one to start in when the operand was in a window there and another
+  value has it as its home: the definition then gets a home of its own and starts in a window.
+- **The repair** (`repair`): when every register a value may be in is held (the count fits, but the values about it are
+  confined to different sets: Hall's condition), first a breadth-first search from those registers to a free one, through
+  values that die in this block, each of which may move to the next register for the rest of its life in the block and
+  gives its register up to the one before it on the path. Each move is one copy before the instruction and a window in
+  which the value is in the new register.
+- **Homes and windows** (`homeElsewhere`, `relocate`, `reconcile`): failing the search, which the confinements of values
+  that live on past the block can make fail though the point fits, the value is given as its register (its home) one that
+  no value live there has, which the count guarantees, preferring one it may be in: it starts its life in another register
+  while its home is held, by a value that gave its own up, or a two-address definition takes its dying operand's register
+  though it may not be in it somewhere. A value outside its home, or whose home is a register it may not be in somewhere,
+  is watched: before an instruction that fixes or clobbers its register while it lives across it, it moves, by one parallel
+  copy with the others that must, to a free register that suits, or to the register of a value that dies there, which moves
+  out of the way; before every branch each value out of its home goes back, by one parallel copy, and a value that gave its
+  home up moves out of a home it is in. So every block is entered with every value in its home, no parameter is added, and
+  spilling's bound (the values live across an instruction fit the registers it leaves) makes every move possible: a value
+  with nowhere to go is an internal error, never a program's.
+- **SSA destruction**: each edge's arguments become one parallel copy before its jump into the registers of the target's
+  parameters (a parameter nothing reads gets none), sequenced so no copy overwrites a source another still reads; a cycle
+  is broken through a register that holds nothing the copy or the target's live values need, caller-saved first, or, when
+  every register holds one, by exchanging two registers with three xors. A copy whose source and target got one register is
+  dropped, and so is a `copy` whose two sides did.
+- **The frame**: the callee-saved registers the function's values were given are `savedRegs`; the encoder pushes them below
+  the spill slots in the prologue and pops them before each epilogue, which then drops the frame with `leave`.
+- **The checker** (`checkColouring`, one walk): it runs the coloured function beside the original on tokens: a register holds
+  a token, a copy moves one, an exchange swaps two, and what an instruction writes without a value gets a new one. Wherever
+  the original reads a value, a fixed register or an edge's argument, or a block's live values and parameters are entered,
+  the register the coloured function reads must hold the same token. That says that no two live values share a register,
+  every fixed constraint holds and every edge delivers its arguments.
+
+Measured on the kernels of the allocator study (moves and stack operations per iteration of the inner loop; Maxon's figures
+from the study's kernels, ours from the same shapes in machine IR): a counted loop 0 moves (Maxon 1, Go 1); nested loops 0;
+seven accumulators with the counter, the bound and the half, ten live, 7 moves, one per shift of an accumulator that lives
+on (Maxon 12, Go 4); the branchy loop 1 move on each arm, the test of the counter's bit (Maxon 4 and 7, Go 4 and 6); a
+division and a variable shift 2 moves; two parameters that swap at the back edge 3; a call with 2, 4 and 8 values live
+across it under the internal convention, which keeps five callee-saved registers, 0, 0 and 5 stack operations with 1, 1
+and 3 moves, the one the copy of the argument into its register (Maxon 0, 0 and 6 stack operations, 3, 5 and 14 moves), and
+under a convention that keeps nothing 3, 7 and 15 stack operations.
+
+Against the trivial allocator that every build used before (a frame slot per virtual register), the programs of
+`tests/bench` have 42 to 44% less code and run 1.0 to 2.9 times as fast (the counted loop is the division's), the
+compiler's own code is 44% smaller (3.57 MB of `.text`), and a build of `maxon-bin/` spends about 3.8 s of its emit stage
+allocating, against about 0.9 s for the whole emit stage before, which the faster code it runs on more than half repays.
+
+### CPU levels
+
+A function is compiled for a **level** of the processor (`ast.CpuLevel`): `baseline`, every x64 processor the compiler targets,
+or `avx2`, one with AVX2, BMI1 and BMI2. The runtime's source puts a function at level avx2 by making the **marker**
+`__Raw.avx2Level()` the first statement of its own body (after its `requires` lines): a call that makes no code, which the checker
+reads at the function's declaration (`levelOfBody`, `maxon-bin/check/levels.maxon`, as `newFuncEntry` makes the entry) into
+`FuncEntry.level`, so that a call of the function in any function of the module is judged against it whatever the order of the
+functions. The marker is refused (`E3979`) anywhere but there: after another statement, in a method, a message, a closure or a
+generic function (a method may be called through an interface and a closure anywhere, and a caller reads the level of what it calls from
+the declaration alone). Only a module of the runtime can write it (`__Raw`), so only the runtime has such a function.
+
+*The level reaches the code.* Lowering copies it to `ir.IrFunction.level` (`lowerFunction`, one read of the entry for each function) and
+`ir.printIr` writes ` level avx2` after the function's header, so the text that the build cache hashes for the leaves of a module
+(`leafDigest`) and every `--emit-ir` file carry it; the level is a fact of the function's own source, which the module's key
+(its source's digest) already holds, so the cache has no other key for it. Instruction selection keeps it as `Selector.level` for the
+function being selected (`Selector.prepare`), and a rule guarded `sel.avx2()` (`x64.rules`) picks BMI2's forms there: a rotate by
+a constant is `rorx` (`RorxRegRegImm8`, `Rorx32RegRegImm8`: the count that rotating left by `k` turns right by is `turnRight(k, width)`, which
+arm64's `extr` rules take as well), a variable shift is `shlx`, `shrx` or `sarx` (`shiftedBy` in `emitShift`, whose test of a count past the word
+stays, since the instructions take their count modulo the word), which need no `rcx` and leave the flags alone, and the and of a value with another's
+complement, where nothing else reads the complement, is `andn` (`AndnRegRegReg`, both operand orders). `tzcnt` (BMI1), which `trailingZeros` already
+is, needs no level (a processor without it runs it as `bsf`). A leaf of the baseline that the inliner copies into a function at level avx2 is selected at that level
+with the rest of the function. `mulx` and `adcx`, which write two results, are not forms yet. arm64 has one level, and its rules read none; the
+marker is a no-op there. `tests/runtime/a-function-at-level-avx2-picks-bmi2-instructions.maxon` holds each form's result to the baseline's, and
+`'a function at level avx2 takes BMI2 instructions'` of `maxon-bin/backend/codegen.maxtest` counts the instructions in the selected code (and finds none in the baseline's).
+
+*The VEX pass.* A function at level avx2 writes no legacy SSE instruction. After selection and before allocation, `vexify` (`maxon-bin/backend/vexify.maxon`, called by
+`selectFunction` for a function at that level alone: a function at the baseline pays one test of its level and enters nothing) gives each machine instruction that
+has a twin (`hasVexTwin`) its twin (`vexTwin`), in one pass over the instructions that changes the form of each and nothing else (see "The VEX twins"): the
+float arithmetic, comparisons, conversions and moves, and every vector operation, become `vaddsd`, `vucomisd`, `vpxor`, `vpshufb` and so on. The allocator then sees
+three-operand forms, which reuse no register, and makes no copy of the operand that a two-address form would have overwritten while it lives on (`movaps xmm0, xmm6; pxor
+xmm0, xmm7` is `vpxor xmm0, xmm6, xmm7`), so the allocator itself changed in one place alone: it is told the function's level (`MirFunction.level`, `Colourer.level`)
+for the exchange of two registers it may make by three exclusive ors, which at level avx2 is the twin's (`exchangeForm`), since colouring is where an instruction is
+made after the pass. `MirFunction.level` is the level that selection took; the SHA-NI forms, which have no twin, stay as they are (a function at level avx2 that uses
+them writes legacy SSE for them: no routine at that level does).
+
+*The code no machine instruction stands for.* The copy of an xmm register, its spill and reload, and the saves and restores of the callee-saved xmm registers in the
+prologue and the epilogue are the encoder's own code, and a function at level avx2 has them in VEX: `vmovaps xmm, xmm`, `vmovups` to and from the frame
+(`encodeVectorCopy`, `encodeVectorStore` and `encodeVectorLoad`, each a match on the level, so that a level added fails the build where it is not handled). So no function
+at level avx2 has a legacy SSE instruction in its code but the SHA-NI ones, which `'a function at level avx2 is given the VEX twins of its xmm forms'` of
+`maxon-bin/backend/vexify.maxtest` holds the allocated function to (no instruction of a form that has a twin, no copy of an xmm register where the baseline's function
+has them, the same answer from both when they run), `'the code of a function at level avx2 that no machine instruction stands for is VEX'` holds the encodings of
+the copy, the spill and the reload to, and `'the prologue of a function at level avx2 saves its xmm registers in VEX'` those of the prologue and the epilogue.
+
+*vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call, kernel call and return
+(`encodeTargetInstr`, one test of `writesVzeroupper` on a call or a return), so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
+instructions would otherwise wait on the dirty halves. The VEX forms of 128 bits clear the upper half of what they write, so only a 256-bit value dirties it: a function at level avx2 that
+holds none (the first step's) writes none, and a loop of 256-bit vectors that makes no call has none inside it and one before its return. No 256-bit value lives across a call (`E5900`), so the
+instruction loses nothing. A function at the baseline writes none, and its code is what it was.
+`tests/runtime/a-function-at-level-avx2-writes-vex-and-gives-the-baseline-results.maxon` runs the same vector and float code at both levels (bitwise and lane operations, shuffles,
+the search of bytes, AES and the carry-less product, twenty vectors live at once, floats of arithmetic, rounding and conversion, eighteen floats live at once, floats live across
+calls) and holds the results of the avx2 functions to the baseline's.
+
+*The inliner.* A function above the baseline is neither a leaf nor a body (`Leaves.classify`, as a function a link may replace is not): it is copied
+nowhere, so no copy puts its instructions in a function below its level (`opt.Preemptible` is the same shape of rule), and a copy into a function of its
+own level, which would be sound, is not made yet. Calls of it stay calls.
+
+*The call rule.* A function at level avx2 may be called only from a function at level avx2, or in the **then-branch of an `if` whose condition
+is `__Builtins.cpuHasAvx2()` itself**: a nested block or loop in that branch is covered, and `else`, an early return (`if not cpuHasAvx2() then
+return`), the answer kept in a variable or a longer condition (`cpuHasAvx2() and ...`) are not; a closure's body is a function of its own at the
+baseline, so a call in a closure made inside a guard is not covered. Any other call is `E3980`, whose message names the fix. The rule is simple because the
+guard is syntactic: `checkIf` sets `Checker.guardFn` to the function being checked for the then-branch of such an `if` (`isAvx2Probe`), and `callFunction`
+asks `refusesLevelCall`. A function at level avx2 is no function value (`E3981`: a call through a value is none that a guard can be shown to cover, and a
+method of an interface cannot carry the marker either). Only a module that has such a function judges calls and conditions (`Checker.hasLevels`), so every
+other module pays a test of that flag on each call and each `if` it checks, and a function at the baseline nothing else: the level is read once from its
+declaration, at its entry's making, and the one pass it adds (`vexify`) is not entered for it.
+
+*The 256-bit vector.* `__Vector256` is the type of a ymm register (`Vector256` of `maxon-bin/ast/builtins_types.tsv`, `ast.TypeKind.builtinVector256`, `ir.IrKind.kindVector256`: a kind of its own,
+not a width on the 128-bit one, so that the verifier can hold the operands of a vector operation to one width), nameable by the runtime alone and only in a local (`E3965`, as a 128-bit vector, in
+a parameter, a result, a field, a payload, an element or a type argument). **A function that uses a 256-bit operation must carry the marker** `__Raw.avx2Level()`: a call of a `__Raw.vector256...`
+built-in in a function that does not (a closure among them, whose body is a function of its own at the baseline) is `E3982`, whose message names the fix. The level is the call's, never the
+value's: `NeedsAvx2` of the built-in's row (`intrinsicNeedsAvx2`, which `callFunction` asks through `refusesVectorWithoutLevel`), so a value that a function only holds, which it can have got
+from nowhere else, implies nothing. The operations that the 128-bit vectors have (`VecBin`, `VecShift`, `VecShuffleDwords`, `VecAlignBytes`, `VecLoad`, `VecStore`) take their width from the kinds of
+their registers, a 256-bit one acting on each 128-bit half of its operands by itself, as the instructions of AVX2 do; the verifier checks that the operands of each agree (`Verifier.checkVectors`); optimization,
+the fold, motion and common subexpression elimination work by operation and needed no change. The operations that join and cross the halves are new: `VecHalves` (`vinserti128`; `Broadcast128` is `VecHalves` of
+one vector twice, which a constant makes one `vbroadcasti128`), `VecPermute128` (`vperm2i128`) and `VecBlendDwords` (`vpblendd`). The selection rules choose the forms by `sel.wide(r)`, whether the class analysis
+gave the register a 256-bit vector, which also asserts that the function is at level avx2. **Only what the SHA routines use exists**: the rows and forms were chosen by reading the AVX2 schedules of Go's
+`crypto/internal/fips140/sha256` and `sha512` (amd64), and a row, an IR operation or a form is added later with its first user (the search of bytes has `vector256CompareBytesEqual` and `vector256MatchMask`, below; `andNot`, the halves' `Low` and `High`, `Zero` and the rest of
+the design's list are not here yet).
+
+*Allocation.* There is **one register class**, xmm, whose sixteen registers a ymm register aliases, so a third class would allocate them twice: each virtual register has a width bit
+(`MirFunction.wide`, set from `kindVector256` by `ClassChoice.choose`, handed on to the pieces of its live range by `newVRegLike`), and pressure and colouring are unchanged by it. The width
+changes four things only. The room a spill takes: four words from the first even slot where the pair has two (`spillSlotGiven` and `spillSlotsAfter` of the width; no 32-byte alignment is asked, since
+the moves are `vmovups`, which has no alignment rule, so the frame is as it was). The instructions that move a register to and from the frame: a spill, reload or restore carries the width in its `imm`
+(`movesWide`, set where colouring writes the register over the virtual one it was made for) and the encoder writes `vmovups ymm` for it. The copies and the exchange of two registers, which in a function that
+holds any 256-bit vector (`holdsWide`) are of whole ymm registers (`vmovaps ymm`, and three `vxorps ymm` for a cycle that no free register breaks: `exchangeForm` of the width), since a ymm move also moves the
+low half of an xmm value and so no copy needs to know which of its registers holds which. And `E5900`, no vector across a call, which is the predicate over both vector kinds: no convention keeps more than
+the low 128 bits of a vector register and the `vzeroupper` before a call clears the rest. The IR's own slots (`slotWords`, two words) never hold a vector, since SSA construction turns every slot that
+nothing takes the address of into a register, and an address of a vector is never taken. The callee-saved xmm registers are saved by the prologue as 128 bits, as before: a 256-bit value lives in no register across a call.
+
+*arm64.* The type and the built-ins are the checker's and target-neutral, as the arm64-only instructions' are for x64; arm64 has no such register, and a function that holds a
+256-bit vector, compiled for arm64, is the compile error **E5901** (`reportWideVectorTarget`, in `selectOrRefuse` before anything is selected, at the function, naming the fix: write the routine under `#if arch(x64)`),
+which `'a function that holds a 256-bit vector is refused on arm64'` of `maxon-bin/backend/vector256.maxtest` holds (the corpus has no target-specific `expect-error`, and a program that must fail on arm64 alone would
+fail the lanes of the other targets, which compile it without the error, so the test selects an IR function for an explicit arm64 target); the operations that only a 256-bit vector has (`vecHalves` and the others) are
+`emitX64Operation` in `arm64.rules`, which no function reaches. The runtime's source writes its 256-bit routines inside `#if arch(x64)`, which an arm64 build never parses. The interpreter's arms of the new operations stop the
+program, as every vector operation's does.
+
+## The runtime
+
+The runtime is Maxon source: the `runtime/` directory at the repository root, beside `maxon-bin/`, one module that is compiled
+with every program, so a change to it is tested by the next compile with no rebuild of the compiler. Only what is derived from
+the program's types stays compiler-emitted: the drop and copy routines and the entry stub (`maxon-bin/backend/routines.maxon`,
+`entry.maxon`). Both are written in x64 by the internal convention: a routine takes its value in the first argument
+register, which its prologue stores in its frame, returns a copy in the result register, and works only in registers a
+call may leave holding anything, so it saves none; the stub passes `main`'s exit code to `checkLeaks`, and its result on,
+in the same registers. `runtime/README.md` lists the files and the rules a runtime file follows.
+
+**Where it is found.** As maxon finds its library tiers: walking up from the compiler's executable, the first directory
+that holds a `runtime/` directory (`project.runtimeDirectory`), so a compiler built in a checkout uses the checkout's and an
+installed one the one installed beside it. A project whose root is that directory is the runtime itself
+(`ast.Module.isRuntime`): `maxon check runtime` checks it as a library, with no `main`, and `build` and `execute` refuse
+it as a program with no `main` (`E3001`). The runtime's link path is `runtime` wherever it is compiled, so its functions
+are `runtime::alloc` and the like; `runtime` is a reserved top-level module name (`E3182`), so no module of a program
+takes it. The compiler finds it from `Process.executablePath()` and compares a project's absolute path, made with
+`Directory.currentPath()`, without case (`project.isRuntimeDirectory`), so a compiler must sit in or below the directory that
+holds `runtime/`. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
+`maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
+added after it; no module is its parent, so no program names it. The compile holds it to the table
+(`checkRuntimeFunctions` in `maxon-bin/driver/runtime.maxon`, also run by `check runtime`), and the linker keeps of it only what the
+entry reaches. A test run does this once and links every program with that code (`SharedRuntime`).
+
+**The intrinsics.** The runtime is written on `__Raw`, maxon's name for the closed set of raw machine and OS operations,
+here the static functions of a built-in record (the rows of `maxon-bin/ast/builtins_raw.tsv`). An address and a word
+are a `Count`:
+
+| Intrinsic | Gives |
+|---|---|
+| `__Raw.loadByte(address, offset: o)`, `loadWord16`, `loadWord32`, `loadWord` | the 1, 2, 4 or 8 bytes at `address + o`, zero-extended: a `Byte` for one byte, a `Count` for more |
+| `__Raw.storeByte(address, offset: o, value: v)`, `storeWord16`, `storeWord32`, `storeWord` | writes the low 1, 2, 4 or 8 bytes of `v` at `address + o` |
+| `__Raw.loadAcquire(address, offset: o)`, `__Raw.storeRelease(address, offset: o, value: v)` | the word at `address + o`, read as an acquire, or `v` written there as a release: no access after the acquire is done before it, and none before the release after it, so a thread whose acquire sees a word another thread released sees what that thread wrote before it; the hand-over of a word that threads share without a lock or an atomic operation |
+| `__Raw.wrappingAdd(a, right: b)`, `__Raw.wrappingSub(a, right: b)` | address arithmetic: the sum or the difference modulo 2^64, unchecked |
+| `__Raw.mulHigh(a, right: b)` | the high word of the 128-bit product of two words of no sign: one `mul` on x64, `umulh` on arm64 |
+| `__Raw.vectorLoad(address, offset: o)`, `vectorStore(address, offset: o, value: v)`, `vectorZero()`, `vectorOfWords(low, high: h)`, `vectorWord(v, lane: n)`, `vectorXor`, `vectorAnd`, `vectorOr`, `vectorAddLanes32(a, right: b)`, `vectorShuffleBytes(v, picks: m)`, `vectorShiftBytesUp`/`Down(v, bytes: n)`, `vectorShiftLanesLeft`/`Right(v, bits: n)`, `vectorShiftLanes32Left`/`Right(v, bits: n)` | the 128-bit vectors, of the built-in type `__Vector128`, which only the runtime module names: 16 bytes at any address, byte i of a vector the byte at `address + o + i` and lane 0 its low word; the bitwise operations, the sum of each 32-bit lane, the bytes of `v` that the bytes of `m` pick (one below 16 picks, one of 128 or more gives 0, and `m` holds no other), and the shifts of the whole vector by 1 to 15 bytes toward its high or low end of each 64-bit lane by 1 to 63 bits, and of each 32-bit lane by 1 to 31 bits (shl and ushr `.4s`, pslld and psrld), `n` a constant. Each is one IR vector operation (`VecLoad` ... `VecShift`) on a register of kind `vector`, in an xmm register on x64 (SSE2 to SSE4.1) and a q register on arm64; `vectorOfWords` of two constants (literals or named constants, or what the fold finds constant) is a `VecConst` (`vecconst`), which the fold makes of the `VecFromWords`: 16 bytes of the unit's read-only data on a 16-byte boundary (`DataSection.vectorOffset`, once for each pair of words in a unit), read by one aligned load (`movaps xmm, [rip+d]` on x64, `adrp` and `ldr q` on arm64), and of two zeros no data, as `vectorZero`; on x64 a constant operand of `pxor`, `pand`, `por`, `paddd` or `pshufb` is that operation's own memory operand, which holds no register, and a load or a store at a base plus a register that only it reads is `movups` at `[base + index]`; a vector is a local only, never a parameter, an argument, a result, a field or an element (E3965), and is held across no call (a 256-bit vector's, too): one still to be read after a call the function makes is `E5900` at the function, which instruction selection finds by the liveness of the vector registers of the IR it is given (`backend/vectorcalls.maxon`), since the switch of a green thread keeps only the low half of each vector register that arm64's convention has a call keep. `tests/runtime/vectors.maxon` holds each to its words |
+| `__Raw.vectorAddLanes64(a, right: b)` (each 64-bit lane's wrapping sum: paddq, add .2d), `vectorShuffleDwords(v, order: o)`, `vectorAlignBytes(high, low: l, bytes: n)`, `vectorBlendWords(a, right: b, mask: m)`, `vectorAesEncrypt`/`EncryptLast`/`Decrypt`/`DecryptLast(state, key: k)`, `vectorAesInverseMix(v)`, `vectorClmul(a, right: b, select: s)`; arm64's `vectorAese`/`Aesd(state, key: k)`, `vectorAesmc(v)`, `vectorSha256H(abcd, efgh: e, words: w)`, `vectorSha256H2(efgh, abcd: a, words: w)`, `vectorSha256Su0(first, second: s)`, `vectorSha256Su1(first, third: t, fourth: f)`, `vectorSha512H(gh, fg: f, de: d)`, `vectorSha512H2(sum, cd: c, ab: a)`, `vectorSha512Su0(first, second: s)`, `vectorSha512Su1(first, last: l, middle: m)`, `vectorSha1C`/`P`/`M(abcd, e: e, words: w)`, `vectorSha1H(v)`, `vectorSha1Su0(first, second: s, third: t)`, `vectorSha1Su1(first, second: s)`; x64's `vectorSha256Rounds2(state, other: o, words: w)`, `vectorSha256Message1`/`Message2(a, right: b)`, `vectorSha1Rounds4(state, words: w, logic: l)`, `vectorSha1NextE`/`Message1`/`Message2(a, right: b)` and `cpuid(leaf, subleaf: s, register: r)`; `cpuFeaturesAddress()` | the shuffles by a constant (pshufd's 32-bit lanes, lane i picked by bits 2i and 2i + 1 of `o`; the 16 bytes from byte `n`, 1 to 15, of `l` and then `high`, palignr's and ext's; pblendw's 16-bit lanes of `b` where a bit of `m` is set), on arm64 by dup, ext or tbl and by eor and and with the mask's lanes; the AES rounds as x64's instructions do them on both targets (arm64: aese or aesd with a zero key, aesmc or aesimc, and the key's eor), InvMixColumns, and the carry-less product of the 64-bit lanes that `s` picks as pclmulqdq's immediate does (0x00, 0x01, 0x10 or 0x11; pmull, pmull2, with ext for a mixed pair). The instructions of one target are refused by the other back end, so the runtime's source writes them under `#if arch(...)`: arm64's AES rounds, which take the key first, and the SHA-256 instructions of each (x64's sha256rnds2 reads its third vector in xmm0, and arm64's sha256h, sha256h2 and sha256su1, and its SHA-512 instructions sha512h, sha512h2 and sha512su1 (FEAT_SHA512), theirs in v0, which instruction selection copies it into; the SHA-512 ones are the runtime's `sha512Blocks` (runtime/sha512.maxon), the routine of the library built-ins `cpuHasSha512` and `sha512Blocks`), and x64's cpuid, the word of register `r` (0 eax, 1 ebx, 2 ecx, 3 edx), a constant. The SHA-1 instructions are the same kind of row, which the runtime's SHA-1 routine (runtime/sha1.maxon) writes out as Go's does: x64's sha1rnds4 (four rounds of A to D, A in the highest lane, with four words that have E added to the highest lane, by the round function that the constant `l` names, 0 choose, 1 parity, 2 majority, 3 parity; its own IR operation `VecSha1Rounds4`, whose `Logic` is sha1rnds4's immediate), sha1nexte (the E of the next four rounds: the second vector with its highest lane increased by the first's rotated left by 30), sha1msg1 and sha1msg2, and arm64's sha1c, sha1p and sha1m (four rounds of A to D, A in the lowest lane, with E in the lowest lane of a vector and, in v0, the four words with the constant added), sha1h (lane 0 rotated left by 30, the rest zero) and sha1su0 (its third vector in v0) and sha1su1, each a case of `VecShaOp` that only its back end selects. `tests/runtime/vector-shuffles.maxon`, `vector-crypto.maxon`, `vector-sha1.maxon` and `vector-sha512.maxon` hold them to their definitions, FIPS-197's blocks, a GCM multiply and FIPS 180-4's "abc" (SHA-512's on macOS's processors, which have the instructions, scheduled as Go's arm64 routine does) |
+| `__Raw.addressOf(word)` | the address of a local `Count`, passed `mutates`: an out-parameter of a DLL function |
+| `__Raw.stringBytes(text)`, `stringLength(text)`, `stringAscii(text)` | the address of the first byte of a borrowed `String`, its length in bytes, and whether each byte is known to be below 0x80 (false where nothing says so) |
+| `__Raw.stringRoom(capacity)`, `__Raw.freeStringRoom(bytes)`, `__Raw.stringOf(bytes, length: n, ascii: a)` | room for that many bytes that a `String` will own, zeroed; its free when no `String` took it; the `String` that owns the room, of its first `n` bytes |
+| `__Raw.stringSize()`, `__Raw.storeString(address, offset: o, bytes: b, length: n, ascii: a)`, `__Raw.stringBytesAt(address, offset: o)`, `stringLengthAt(...)` | the bytes a `String` takes in memory (an element of `Array with String`, a slot an entry fills); the `String` that owns room stored there; the first byte and the length of a `String` held there, which stays there |
+| `__Raw.heapAddress()`, `stdoutAddress()`, `stderrAddress()` | the address of a global of the entry stub |
+| `__Raw.callImport0(name)` to `__Raw.callImport10(name, arg1: a, ..., arg10: j)` | calls the library function `name`, a string literal (`E2004` otherwise), with that many words by the host convention, and gives what it returns: a kernel32 function on Windows, which the executable then imports, a libSystem function of `macosImports` on macOS |
+| `__Raw.syscall0(number)` to `__Raw.syscall6(number, arg1: a, ..., arg6: f)` | makes the system call of the number with that many words by Linux's system call convention, and gives what the kernel returns, `-errno` as a word when it failed; Linux only |
+| `__Raw.processStartAddress()` | the address of `g.processStart`, where the Linux entry keeps the stack pointer the process started with: the argument count, the arguments, a null, the environment |
+| `__Raw.atomicAdd(address, offset: o, value: v)`, `__Raw.atomicExchange(address, offset: o, value: v)` | adds `v` to the word at `address + o`, or puts `v` there, as one locked step (a full fence), and gives the word it found |
+| `__Raw.compareExchange(address, offset: o, expected: e, desired: d)` | puts `d` in the word at `address + o` when `e` is there, as one locked step, and gives the word it found: it succeeded when that is `e` |
+| `__Raw.spinPause()` | `pause`, in a loop that waits for another thread |
+| `__Raw.avx2Level()` | makes no code: the marker that puts the function it opens at level avx2 (see "CPU levels"); it is the first statement of the own body of a function that is no method, closure or generic, after its `requires` lines (`E3979` anywhere else) |
+| `__Raw.xgetbv(index)` | the low 32 bits of the extended control register `index` that x64's `xgetbv` reads (0 is XCR0, the state the operating system saves; edx is clobbered), the IR's `Xgetbv`: it faults where cpuid's OSXSAVE bit (leaf 1, ecx bit 27) is clear, so it is asked after that bit; only x64's back end selects it |
+| `__Raw.frameBuffer(bytes)`, `__Raw.frameBufferWiped(bytes)` | the address of `bytes` bytes (a constant from 1 to 4096) of the calling function's own frame, rounded up to words, on the machinery of frame areas (`FrameArea`, `ir.Builder.frameArea`): no allocation or free, the same area at each run of the call and an area of its own for each call of the function (a recursion's calls do not share one), alive until the function returns, its bytes not zeroed at the start; the wiped one is overwritten with zeros before the function returns by any way out, a throw among them (every full unwind of the lowering, `unwind`, ends in the `FrameWipe` of each such area, an operation that no pass takes for a dead store), which is how key material leaves a frame (`tests/runtime/a-frame-buffer-is-the-functions-own-area-and-a-wiped-one-is-zeroed.maxon`) |
+| `__Raw.vectorCompareBytesEqual(left, right: r)`, `vectorMatchMask(v)`, `vectorMatchStride()` | the search of bytes on the 128-bit vectors: a vector whose byte is 255 where the bytes of `left` and `right` at its place are equal and 0 where they are not (`pcmpeqb`; `cmeq .16b`, the IR's `VecBin` of `CompareBytesEqual`), a word that gathers such a vector into `matchStride()` bits for each byte, the lowest bits for byte 0, all set for a byte of 255 and all clear for one of 0 (the IR's `VecMatchMask`, defined for the result of `vectorCompareBytesEqual` alone), and that stride, **a constant of the target that lowering folds** (1 on x64, where `pmovmskb` gathers one bit a byte; 4 on arm64, where `shrn` by 4 of the 16-bit lanes and `fmov` leave four, a nibble a byte), of the built-in type `MatchStride`, an integer from 1 to 4 that goes into a `Count`'s place and whose quotient needs no `try` (`WorkerCount` is the same kind of type): the stride is part of the contract, so a caller finds the lowest match as `trailingZeros(mask) / stride` and clears it with `mask and not (unit shl bit)`, `bit` being that quotient times the stride and `unit` the `stride` low bits set. The interpreter has no vectors (the runtime's source never runs under it), so it has no stride of its own: its arms of these operations stop the program, as every vector operation's does. `tests/runtime/the-byte-search-built-ins-find-the-bytes-that-match.maxon` holds them on both strides |
+| `__Raw.vector256Load(address, offset: o)`, `vector256Store(address, offset: o, value: v)`, `vector256OfWords(w0, w1: w, w2: w, w3: w)`, `vector256Broadcast128(h)` | the 256-bit vectors, of the built-in type `__Vector256`, which only the runtime module names, and only a function at level avx2 uses (`E3982`; see "CPU levels"): 32 bytes at any address (`vmovups ymm`), byte i the byte at `address + o + i`; the four 64-bit words from the low end (two `VecFromWords` and a `VecHalves`); a 128-bit vector in both halves (`vinserti128` of it twice, or `vbroadcasti128` where it is a constant). Only the rows that the SHA-256 and SHA-512 routines of AVX2 use exist (see "CPU levels") |
+| `__Raw.vector256Xor`, `vector256And`, `vector256Or`, `vector256AddLanes32`, `vector256AddLanes64(a, right: b)`, `vector256ShiftLanes32Left`/`Right`, `vector256ShiftLanesLeft`/`Right(v, bits: n)`, `vector256ShuffleBytes(v, picks: m)`, `vector256ShuffleDwords(v, order: o)`, `vector256AlignBytes(high, low: l, bytes: n)` | the 128-bit operations of the same names on each 128-bit half of a 256-bit vector by itself, as the instructions of AVX2 do (the same IR operations on registers of the other kind): the bytes picked and aligned and the 32-bit lanes shuffled stay in their half, `n`, `m` and `o` the constants of the 128-bit built-ins |
+| `__Raw.vector256CompareBytesEqual(left, right: r)`, `vector256MatchMask(v)` | the search of bytes on 32 bytes at a time, beside `vectorCompareBytesEqual` and `vectorMatchMask` (above): a vector whose byte is 255 where the bytes of `left` and `right` at its place are equal and 0 where they are not (`vpcmpeqb ymm`, the IR's `VecBin` of `CompareBytesEqual` on registers of kind `vector256`: the form `VpcmpeqbYmmRegRegReg`, the 256-bit counterpart of the twin of `PcmpeqbRegReg`), and a word whose low 32 bits gather such a vector, one bit a byte, bit 0 for byte 0 (`vpmovmskb r32, ymm`, the IR's `VecMatchMask` of stride 1, the form `VpmovmskbYmmRegXmm`, whose `Xmm` is its legacy form's name; the upper 32 bits are 0). Only x64 has 256-bit vectors, so the stride is `vectorMatchStride()`'s 1 and the lowest match is `trailingZeros(mask) / stride`. There is no byte-spread row: the byte looked for is spread by `vector256OfWords` of four equal words (the byte times `0x0101010101010101`), made once before a loop. The forms' bytes are held to those of clang's assembler (`maxon-bin/backend/testdata/x64.literal`, checked by `maxon-bin/backend/golden.maxtest`). `tests/runtime/the-byte-search-built-ins-find-the-bytes-that-match-on-256-bit-vectors.maxon` searches buffers of 32 and of 64 bytes (two vectors a trip, tested together by `vector256Or`) for a hit at every place, the first of two hits and no hit; `'the search of bytes on 256-bit vectors is selected to vpcmpeqb, vpor and vpmovmskb of ymm registers'` of `maxon-bin/backend/vector256.maxtest` holds the forms selected. The program is `unsupported-targets: arm64-macos, arm64-linux`, which refuse a function that holds a 256-bit vector (E5901) |
+| `__Raw.vector256BlendDwords(a, right: b, mask: m)`, `vector256Permute128(a, right: b, select: s)` | what crosses the halves: the 32-bit lanes of `b` where a bit of `m` (below 256) is set and of `a` where it is clear (`vpblendd`); each half of the result one of the four halves of `a` and `b` that `s` names as `vperm2i128`'s immediate does (bits 0 and 1 the low half, 4 and 5 the high, 0 and 1 `a`'s halves and 2 and 3 `b`'s, bit 3 or 7 zeroing the half). The interpreter's arms stop the program. `tests/runtime/vector256-built-ins-give-what-the-instructions-of-avx2-do.maxon` holds every one to a lane-by-lane scalar computation, and `vector256-values-spill-and-mix-with-the-128-bit-vectors.maxon` the spills (twenty live, eighteen carried round a loop) and the mix of 128-bit and 256-bit vectors in one function; on a processor without AVX2 and on arm64 they are passed over |
+| `__Raw.copyBytes(source, target: t, count: n)` | copies `n` bytes from `source` to `t` with the copy routines' copy (`rCopyBytes`: Go's memmove plan on arm64, `rep movsb` on x64), which the entry stub's `rt.copyBytes` calls by the internal convention. The contract is the caller's to keep, and nothing checks it: `n` is above 0, so a caller that may have nothing to copy decides so with an `if` of its own and does not call; and the two places do not overlap, so it is no move within one buffer: an array's gaps move with the runtime's loops `copyForward` and `copyBackward`. The runtime's `copyBytes` calls it for a copy of more than 64 bytes (`longCopyBytes`) and runs `copyForward` for a shorter one, which a call would only slow (`tests/runtime/raw-copy-bytes.maxon` tests it) |
+| `__Raw.threadContext()` | the running thread's context: the word in the runtime's thread-local slot |
+| `__Raw.callCode1(code, arg1: a)` | calls the code at the address `code` with one word by the internal convention, as a behaviour's thunk is called with its record, and gives what it returns |
+| `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryA`, `GetProcAddress`), and on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), the systems whose programs reach the system by imports; words only, no float argument |
+| `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
+| `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
+| `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart` and `rt.asyncPreempt` (see "Green threads") |
+| `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn` |
+| `__Raw.preemptibleCodeAddress()` | the address of the link's table of the code a green thread may be stopped in, `g.preemptibleCode` (see "Green threads") |
+| `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may take below its stack pointer: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a stub's own) through the sections its symbol fixups name; a call that recurses has no bound and fails the link |
+| `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames; AES-GCM's seal and open end with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0) |
+| `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
+
+Only the runtime module may call them: a call anywhere else is `E3152` (maxon's `rawIntrinsicOutsideRuntimeTier`, with
+its message), which `callFunction` in `maxon-bin/check/calls.maxon` raises from the rows' runtime-only flag
+(`ast.intrinsicRuntimeOnly`). They lower to IR operations that only the runtime's code has: `loadraw.W`
+and `storeraw.W`, W the width in bits, at the address plus the offset; `globaladdr` of an `Rt` global; `import`,
+which names the DLL function among the function's strings; `syscall`, a call of the system call convention; `loadacquire` and `storerelease` of the word at the address plus the
+offset (a plain `mov` on x64, whose loads are acquires and stores releases, and `ldar` and `stlr` on arm64, which
+are sequentially consistent between themselves, as Go's `atomic.Load` and `Store` are, though a plain load after a
+`stlr` may be done before it); `atomicadd`, `atomicxchg` and `cmpxchg` at the address plus
+the offset (`lock xadd`, `xchg`, `lock cmpxchg`; LSE's `ldaddal`, `swpal` and `casal` on arm64); `spinpause`; `threadcontext`, which on Windows reads the slot straight from the
+TEB (`mov rax, gs:[rcx + 0x1480]`, `rcx` the slot's offset in `g.tlsOffset`) and on Linux the word that `fs` points at
+(`mov rax, fs:[0]`), maxon's thread pointer; `callcode`, an indirect call; `callhost`, an indirect call by the host convention, which
+`emitHostCall` sets up as it does an import's; and `copyBytes`, a call of the entry `rt.copyBytes`. Each
+ordered access, atomic operation and `spinpause` reads and writes memory, so no pass moves a load or a store across one;
+a plain `loadraw` or `storeraw` is ordered on x64 alone, so on arm64 a word that threads hand over without a lock
+needs an ordered access. The interpreter never runs the
+runtime's source, so it panics on each of them. The wrapping arithmetic is an unchecked `bin`, `addressOf`
+the `addr` of the local's slot. The String operations after them
+say nothing of a String's layout, so one runtime source serves a compiler of either layout, the seed's among them (the
+seed compiles `runtime/` with its own layout when it builds C1): each lowers to the loads, stores, `rt.alloc` and
+`rt.free` of the layout of the compiler compiling it, here two words (`strptr` the bytes, the length and `stringAscii` read
+from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize` two words). `maxon-bin/backend` writes them
+(`visitLoadRaw`, `visitStoreRaw`, `visitGlobalAddr`, `emitSyscall`, and `emitCallImport`, which aligns the stack itself, since a Maxon
+function's frame is not aligned, and keeps `rsp` in a value that allocation puts in a register Win64 keeps).
+
+**From an entry to a function.** The runtime entries the compiler calls are the `entry` rows of `maxon-bin/ir/runtime_entries.tsv`
+(`ir.Rt`), and its `function` rows name the function of `runtime/` that defines each one with its signature
+(`alloc(bytes Count) Count`, `write(handle Count, text String)`, ...). From it the generator writes `ir.rtFunctions` and
+`ir.rtSymbol`, which gives a mapped entry its function's link name (`runtime::alloc`) and an entry that
+the stub or the linker defines its own symbol (`rt.entry`, `g.heap`); the linker resolves `rtSymbol(x)` by that text as
+it does any call. The two calling conventions are one by construction: a `callruntime` and a `call` of a Maxon function
+both pass their arguments through the architecture's call (`Selector.callSymbol`, on x64 `callForm` of
+`maxon-bin/backend/isel_x64.maxon`) by the internal convention, a
+`callruntime` all of them as words (`Selector.callWords`), and the callee returns a word in `r8`. So a runtime function
+takes only words (an integer, a `bool`, a `String` as
+its box address), takes none `mutates`, is not generic and throws nothing, since a function that throws returns its
+error in `r10` too. `maxon check runtime` holds the runtime to the table: each
+mapped function exists with exactly that signature (`E3004` when it is missing, `E3005` when it differs) and links as
+`rtSymbol` says. A new entry is a row of each table and a function in `runtime/`. **Inside the runtime's module, a call of an entry of the
+tier Source is a call of its function**: `callOwnEntries` (`maxon-bin/ir/lower.maxon`, at the end of `lowerFunction`, so the re-lowering of a
+function for its source form has it too) rewrites each such `callruntime` of a function of the runtime's module, and of its bodies, into a `call`
+of the function `ast.functionNamed` finds by the name of the entry's link symbol, the call the runtime's source makes of any function of its
+own, so that the inliner, which copies only calls, sees it (`__Builtins.cpuHasAvx2()` in a runtime function is then a load and a test).
+The rule is by tier and module, never by entry: an entry of any other tier, one that stores a routine, one whose function passes or gives
+more than words, and every call outside the runtime's module (a program's, the library's, the interpreter's) stay a `callruntime`; the
+checker has judged the call before (the guard of `E3980` is the built-in call itself).
+
+**Globals.** The entry stub keeps the process heap and the two standard handles (`g.heap`, `g.stdout`, `g.stderr`; the runtime's heap uses no process heap, but the backend's test runtime does),
+which it sets before `main`, on Linux the standard handles, fds 1 and 2, and the stack pointer the process started with
+(`g.processStart`), and no heap. Runtime source reaches a global through its address intrinsic.
+The runtime is the same code whatever the build: each thread's heap always knows its live boxes, and `--count-allocations` changes only
+the stub and the String routines (see "The ASCII bit"), which then passes the exit code to the runtime's `checkLeaks`, which sums the live boxes of the threads' heaps;
+that exits with the leak report and 99 when
+a box is live, and gives the code back otherwise. Behaviour, exit codes and messages are maxon's runtime's.
+
+**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot. Before
+`main` the stub takes it with `TlsAlloc` into `g.tlsSlot`, panics when it is not one of the TEB's 64 inline slots (as
+maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps its offset in the TEB's slot array in
+`g.tlsOffset`, and stores the main thread's context, the global `g.mainContext`, with `TlsSetValue`; a program without
+the scheduler needs it too, since the heap is the thread's. Then it calls `rt.runMain` (see "Main with or without the
+scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
+context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
+the context in (`rbx`), keeps the fault handler's stack (`SetThreadStackGuarantee`), stores the
+context with `TlsSetValue` and calls the runtime's `workerMain` with it. The ABI table also has the layouts of a frozen
+value's box, a service's record, a behaviour's record with its request slot, the scheduler's record, a processor, a green thread's
+record, a pooled stack and a thread's block.
+
+**Threads on Linux.** The context of a thread is the word that its `fs` points at, as maxon's runtime keeps its slot block: the entry
+makes `fs` point at `g.tlsSlot`, which holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
+thread to a stack of the same 256 MB reserve that a worker has (`mmap` with `MAP_NORESERVE`, its lowest page the guard), since
+the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, stores the
+context in the stack's top word and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
+(`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
+word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
+`workerMain` with the word it finds at its stack pointer. A thread with no processor waits on a futex on its context's stopped
+flag in place of an event (`FUTEX_WAIT_PRIVATE` while the flag is 1, and a waker's `FUTEX_WAKE_PRIVATE` after it puts 0 there, so
+a wake before the wait makes the wait return at once, as a set event does), yields with `sched_yield`, and counts the
+processors by its affinity mask (`sched_getaffinity`), as maxon's does. The process ends with `exit_group`.
+
+**Green threads.** The compiler holds what green threads need of it, and the runtime schedules them (`runtime/README.md`,
+"The scheduler and Go's"). A thread's context is Go's M, the OS thread: beside its scheduler, the link of every such
+thread, its event, heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
+switch record of its scheduler, Go's g0, and the room its clock and its take of events go through), the pair of switch records a
+switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
+preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
+preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
+(`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set).
+`contextBytes` is 22 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
+link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
+
+- `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
+  the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, on Windows
+  also the TEB's bounds of the running stack (StackBase, StackLimit and DeallocationStack, which the kernel grows a stack
+  and raises its overflow by), loads the second's, and returns on its stack with the first record: to the switch that
+  left it, or to `rt.greenStart` on a stack that has not run. A switch is a call to the code that makes it, so it keeps
+  what a call keeps and no more, as maxon's `__gt_context_switch` does; the switch record's layout (`switch*Offset`) is
+  held to the convention's kept registers when the stub is written.
+- `rt.greenStart` calls the code in r12 with the word in rbx, which the runtime seeds a new stack's record with.
+- `rt.asyncPreempt` is where the monitor makes a green thread it stops return to, with the stack pointer a word below
+  the one it stopped at (Go's `asyncPreempt`): it saves the flags and every register, xmm0 to xmm15 whole, calls the code
+  at `contextPreemptCodeOffset` with the thread's context, and returns with every register as it was, through that word.
+  No code writes below the stack pointer, so the word holds nothing. The stop does not write it: it keeps the address it
+  stopped at in the green thread's record (`resumeAt`), and the code the stub calls writes it, on the stopped thread,
+  once the stub's pushes below it have grown the stack (`asyncPreempted`). The word may be in the stack's guard page,
+  and Windows grows a stack through its guard page only for the thread whose stack it is, by its TEB's bounds: the
+  monitor's own write there raised a guard page violation on the monitor's thread, which ended the process with
+  0x80000001. On Linux the stub also has `rt.preemptHandler`, the
+  handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
+  context, which may rewrite its rsp and rip to return into `rt.asyncPreempt`; on Windows the monitor suspends the thread
+  and sets its registers (`SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`, kernel32 imports). Every target's stub has
+  `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
+  the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
+  runtime to install.
+
+The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
+Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
+is a function of a program's module, or of a test of the runtime, and not when it is of the runtime's own source, a
+drop or copy routine, or the stub (`CodeSection.preemptible`, set by `ast.preemptibleFunction` and kept in the build
+cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
+(`opt.Preemptible`), whose copy would make that code preemptible.
+Code outside the image, a DLL's, never is. When live code names `g.preemptibleCode`, the link writes after the data of
+every unit the table of the preemptible code: the count of ranges, then each range's start and end as how far below the
+table they are, sections next to each other in the layout as one range, which the monitor searches with the address it
+stopped a thread at. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the table, and stops
+on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
+
+**The scheduler** (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`, `timers.maxon`, `eventqueue.maxon`) is Go's: green
+threads (G) run by threads (M) that each hold a processor (P) while they run one. There are as many processors as
+the process may use (`availableProcessors`, as Go's default GOMAXPROCS counts them, at least 1: the bits of its affinity mask, which
+a job object's own affinity is in, and on Linux no more than its cgroup's CPU quota, read only for a mask of more than one
+processor; macOS's online processors) or as `MAXON_MAX_PROCS` asks (a decimal count from 1
+to 2^31 - 1 with an optional `+`, as maxon reads it; any other value is ignored); `Scheduler.processorCount()` is that count
+(`osProcessorCount`), the same before the first behaviour as after it. A processor's record (2 KB, most of it its run queue)
+is made when a thread first takes it (`makeProc`), so a program that keeps one busy holds one; those not yet made count as
+idle. The main thread is thread 0 with processor 0 from `mainRun` on, which also starts the monitor; other threads are
+started by work, each with the main thread's 256 MB stack reserve. A behaviour is a green thread:
+`schedPush` gives its record a green thread that calls its `run` with the record, and counts it finished when that returns,
+so the code at `run` must have released and freed what the behaviour holds by then.
+
+- **Run queues.** Each processor has Go's local run queue, a ring of 256 that its owner puts at the tail of and that the
+  owner and thieves take from the head of with a compare-exchange, and runnext, the green thread readied last, which runs
+  next, so the work a green thread just made runs on the core that has its data; a full ring sends half of itself to the
+  global run queue, under the scheduler's lock, which a processor takes from once in 61 schedules (the 61st, 122nd, ... of
+  its slices that start a tick, counted as maxon counts them: the first slice of a processor, a program's main, is not
+  one) and when its own is empty. A thread with nothing to run spins, stealing half of another processor's ring (at most half the busy processors'
+  worth of threads spin), and then gives its processor back and stops on its event, or waits in the event queue when a timer
+  or an event entry is pending. A green thread readied while a processor is idle and no thread spins starts one.
+- **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
+  256 MB that the system commits a page at a time, with a guard page, never moved. A thread runs one by `rt.stackSwitch`
+  from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to
+  park, to be requeued (a yield or a preemption, onto the global queue as Go's are, with a thread woken for an idle processor
+  unless the requeuing thread has nothing else to run and takes the green thread back at once), to wait for a processor it lost in a
+  blocking call, or to finish, which its thread's scheduler then does on its own stack.
+- **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
+  to 10 ms, the sleep short again only after it took a processor (Go's sysmon), and on Windows sleeps on a high-resolution
+  waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks; asks a green thread that has run 10 ms on
+  one schedule tick to stop, and stops its thread from outside, on Windows by
+  `SuspendThread`, `GetThreadContext` and `SetThreadContext`, on Linux and macOS by SIGURG, which every thread that runs
+  green threads unblocks for itself as it starts (Go's `minitSignalMask`), when the thread is in the program's code,
+  on the green thread's stack and not in a blocking call; takes a processor from a thread in a bracketed blocking call
+  (`enterBlocking`, `exitBlocking`, Go's entersyscall and exitsyscall, around file I/O, path and directory calls, `write`,
+  the wait for a child and the clocks a program reads)
+  and hands it to another thread; and takes the events no thread has taken for 10 ms. With `MAXON_PREEMPT=off`, read once
+  before `main` runs as maxon's runtime reads it, it does neither the stop nor the taking of a processor (unset, empty and
+  `on` are the ordinary monitor; any other value is maxon's runtime abort 116, `schedulerPreemptSwitchUnreadable`). A stop asked while the thread is in
+  the runtime's code, a DLL's or libSystem's is not taken, and nothing in the compiled code takes it later, so while the tick
+  does not move the monitor asks again 100 µs later, then after twice as long each time up to 1 ms (Go re-signals every
+  round, its sleep growing): a green thread that spends nearly all its time in the runtime's calls still gives up its
+  processor within a few slices, a thread that takes its first ask costs one signal a slice, and one in a long call that
+  no signal ends gets at most about 1,000 a second; a thread whose last ask is unanswered is not asked again (its signal
+  pending, on Windows its cycle count unmoved since it was suspended, a suspension waiting for the system to run the
+  thread and spending that turn). An executable run with `MAXON_COUNT_PREEMPTS=on` writes on standard error, once
+  everything has finished, a line of the counts of preemption (`preempt: asks N, first asks N, signals N, ...`): every ask
+  and the first of each slice, the signals or suspensions sent and the asks that sent none since one was unanswered, what
+  each stop found (stopped, a thread not asked, in a bracketed call, or in code that may not be stopped), the asks taken,
+  the processors retaken, the slices and the nanoseconds the stops took (a measurement aid; off, each count reads one
+  word). A program's clock read is a system call on Linux (a signal that comes
+  during one is handled as it returns, in the runtime's code, so a loop of them takes about one ask in thousands) and a call
+  into kernel32 or libSystem elsewhere, so the runtime brackets it and the monitor takes the processor instead (Go's
+  sysretake). On Windows it holds the exit claim
+  while a thread it stopped is suspended, which a thread that ends the process takes for good first (the runtime's
+  `exitProcess`, `drainScheduler` and the stub's fault handler), so `ExitProcess` never meets a suspended thread (Go's
+  suspendLock).
+- **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on one heap under the scheduler's lock; the thread
+  that waits in the event queue waits until the earliest timer, and a new earlier one breaks its wait. The event queue is a
+  completion port on Windows (`GetQueuedCompletionStatusEx`, broken by `PostQueuedCompletionStatus`), epoll with an
+  eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry readies the green thread that
+  waits on it. An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's
+  (`eventRegister`): an fd or a HANDLE registered once, edge-triggered for reading and writing on Linux and macOS, and on
+  Windows with an OVERLAPPED of its own for each, an operation that completes at once posting nothing (so the entry is 128 bytes on
+  Windows, where it holds the two OVERLAPPEDs, and 64 on Linux and macOS, one cache line: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a
+  page of the page heap at a time, so each is aligned to its size and shares no line with a record of another kind), or a process's
+  (`eventProcessNew`), ready once a child the caller started has exited: its pidfd (`pidfd_open`, Linux 5.3) registered as a
+  handle on Linux, a kqueue `EVFILT_PROC` with `NOTE_EXIT` on macOS, and on Windows a job object that holds the child alone
+  and posts its "no process left" notification to the completion port, keyed by the entry, or an open process's exit
+  (`eventExitNew`), one entry for each wait for the end of a process that a program opened, whoever started it: a duplicate of
+  the process's pidfd registered as a handle on Linux, a kqueue of its own that holds `EVFILT_PROC` with `NOTE_EXIT` (one filter
+  for a pid is all a kqueue holds, so one in the event queue's own kqueue would serve one wait only) and that the event queue's kqueue
+  reports readable, on macOS (the entry registers the read filter alone, and its unregister deletes that one filter and no other,
+  where a handle's deletes both: `kevent` stops a changelist at its first error; the kqueue reports the exit once, so the entry's
+  wait also reads its kqueue for the event, and a pid whose filter the kqueue refuses has no entry), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket`, the calls the
+  wait timer uses) that ties the process's handle to the completion port, keyed by the entry. A wait
+  (`eventWait`) ends at an event, at its deadline (a timer of the same heap, which a wait whose event came first takes
+  off it, so a wait allocates nothing), at an eviction (`eventEvict`, which `eventForget` does before it waits out the
+  waits in progress and takes the handle off the event queue) or at its coroutine's cancel; on Windows a wait that ends
+  otherwise than by the completion cancels its operation and waits for the completion, so no operation is pending once
+  the wait returns. Descriptors are kept for good on a free list, so an event the event queue took for one that was closed
+  meanwhile finds an entry still, and is at worst a wake whose call finds nothing. `eventTransfer` reads or writes
+  through one, and `eventPipe` makes a pipe whose ends it takes (on Windows a named pipe, the one pipe that overlapped
+  I/O works on).
+
+**The event queue** is how a green thread waits for the system. Nothing in it polls: a handle is registered once
+(`eventRegister`), a green thread that waits on it parks (`eventWait`), and the kernel queues an event, a completion
+packet on Windows, an epoll event on Linux, a kqueue event on macOS. A thread with nothing to run blocks in the kernel's
+wait until an event comes or the earliest timer is due, takes what was queued (`takeEvents`) and readies the waiters; the
+monitor takes the events that no thread has taken for 10 ms, without waiting. The runtime never polls. A run of a child
+process (`runChild`, `runtime/subprocess.maxon`) is a few green threads each parked on one entry: the child's pipes are
+registered ends read (and the input's written) through `eventTransfer`, the child's exit is a process entry, and all wait until
+the run's deadline, at which the child is ended; the run's own green thread parks until they have finished, and the child, which
+has exited, is then waited for, which returns at once.
+
+**Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,
+whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one
+thread, with each of the scheduler's routines that code outside it names linked to its single-thread form, and the
+program uses the scheduler when that code reaches `rt.stackSwitch`. Running a green thread and leaving one are the only
+switches of a stack, so a send, an `async` call, an `await`, `sleep`, `Scheduler.yield()`, a run of a child process (its pipes and its exit are waited for on green threads) and whatever comes to start
+or park a green thread reach it, in whichever function or module they are, and nothing else does: printing, files,
+the environment, allocation, `Process.setExitCode`, `Scheduler.processorCount()`, panics and the leak count
+do not. `Scheduler.counters()` is a witness of its own (`rt.schedCounter`): asking for the scheduler's counts installs it,
+as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the
+exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
+processor or stop one, `Process.setExitCode`, which keeps its code in the stub's `g.exitCode` (`rt.setExitCodeAlone`)
+rather than in the scheduler's record, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
+one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
+that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
+bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls
+`rt.runMain` either way:
+
+- **Without the scheduler** it is `rt.mainAlone`, which calls `main` (or each test of an executable of tests) by
+  `rt.mainGreen` on the main thread's own stack, as the entry did before green threads, and gives its code, or the code
+  `Process.setExitCode` set last. The process has one thread; no scheduler, processor, monitor, event queue or green stack is
+  made, the main thread's context never names a scheduler, and a panic, a fault, the leak count (`liveBoxes`) and the exit
+  read nothing of one. An empty program is about 5 KB, its code about 1.3 KB.
+- **With it**, `rt.runMain` calls the runtime's `mainRun` with the address of `rt.mainGreen`, and `main` runs as a green
+  thread, as Go runs it as a goroutine, so that it can wait: `mainRun` makes the green thread and has the main thread run the
+  scheduler as every thread does, and when `main` returns, the thread that ran it ends the process with `main`'s code, or the
+  code that `Process.setExitCode` set last, and `ExitProcess` ends the other threads wherever they are, as Go's `exit` after
+  `main.main` does. In an executable that counts its allocations the stub calls `mainRunCounted` instead, which after `main`
+  starts nothing more and comes back to the entry once every processor is idle, to report what `main` left live or count the boxes. Its `main` may be
+  preempted.
+
+`main` has the same stack in both: the main thread's is the 256 MB reserve of the executable's header on Windows and the
+stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's is a reserve of the same size. A
+test of the corpus says which it expects with `// expect-scheduler: used` or `none`, which the runner holds to the link's
+answer, and runs the programs the link gave the scheduler several times, and again under one and two workers. A panic or a
+trap on any thread writes its line and exits with 1 at once.
+
+- **Strands.** The coroutines that `async` starts run in strands, as maxon's do (`runtime/strand.maxon`): a strand is a
+  green thread that started a coroutine, its root, and the coroutines it and they start, and only the member that holds the
+  strand runs program code. A member gives the strand to the member that waits to run first where it parks (an await, a
+  sleep, the event queue) or yields, and when it finishes; a preemption and a blocking call keep it. A member readied by a timer,
+  a finish or the event queue takes the strand again before it goes on, on whatever thread readied it, so a strand moves between
+  threads between its waits and its coroutines never run at once. The strand is the root's record (its holder, the queue of
+  members that wait to run and their lock), which outlives every member, since each coroutine is awaited in a frame of the
+  strand. An async call makes the coroutine's green thread with the address of the thunk of its function
+  (`rt.async.new`), writes its argument words, and queues it last in the strand (`rt.async.start`), so it runs once the
+  caller waits; the thunk calls the function with the words, keeps what it failed with (`greenErrorOffset`) and gives back
+  what it returned. The tests of `tests/runtime/` that start
+with `green-` hold the scheduler to many green threads ping-ponging, a busy loop stopped for another, a loop in the runtime's calls (the clock, allocation) giving way
+about once a slice, the float state
+across a preemption, a blocking call handed off, timers and a completion of the event queue.
+
+- **The parallel loop's fork-join** (`runtime/parallel.maxon`, `parallelRun`, which the language's parallel loop lowers to,
+  see "The parallel loop" in SUBSET.md). A loop of `count` indices is cut into chunks of consecutive indices, at most
+  8 for each processor, and one job holds a part for the caller and one for each other processor that may help, the
+  job being the loop's one allocation. The helpers' parts are queued on the caller's processor as behaviours are, so
+  an idle processor steals them as Go's steal, and a helper holds a pooled green thread and stack only while it runs;
+  every part takes the next chunk by an atomic add and runs it by the chunk code the compiler makes for the body (the
+  indices of the part, `partLowOffset` to `partHighOffset`), the caller on its own stack, so a body that never parks is a
+  call and an iteration allocates nothing. The caller parks only once no chunk is left to take, so its processor runs
+  other work meanwhile (the helpers not stolen among them), until the last helper readies it. A chunk gives 0 or the
+  word of the error of its first index that failed; the lowest index's error is the loop's, every other is dropped by
+  the job's drop code, and a chunk whose first index is past it is not run. Off a green thread, with one processor and
+  with one index, the loop is one chunk, run in the part area the caller's frame gives it: no job is made, so such a loop
+  allocates nothing and is one call of the chunk code. `tests/runtime/parallel-run.maxon` holds it to results, the lowest index's error, nesting and
+  bodies that park. Measured on a 16-thread x64 machine (Windows): a join of 8 to 512 empty indices takes 1.4 to 2.1 µs
+  across the processors and 25 ns with one, where Go's equivalent (a goroutine per helper claiming the same chunks by an
+  atomic add, a `WaitGroup` as the join) takes 2.5 to 4.3 µs and 50 to 80 ns; ten million squares written to an array
+  take 3.2 ms against Go's 3.1 ms, both bound by memory.
+  The statement itself, `parallel (i, w) in out.enumerated()` against a plain `for` writing the same elements, with a
+  CPU-bound body (100 rounds of a 64-bit multiply, add, shift and xor per element), on the same machine:
+
+  | indices x rounds | plain `for` | 1 processor | 4 processors | 16 processors |
+  |---|---|---|---|---|
+  | 1 x 1 | 1 ns | 6 ns | 6 ns | 6 ns |
+  | 8 x 1 | 7 ns | 12 ns | 735 ns | 1.16 µs |
+  | 64 x 10 | 0.43 µs | 0.45 µs | 1.45 µs | 2.77 µs |
+  | 1000 x 100 | 123 µs | 125 µs | 43 µs (2.8x) | 35 µs (3.4x) |
+  | 100000 x 100 | 12.1 ms | 12.2 ms | 3.2 ms (3.8x) | 1.11 ms (11x) |
+  | 1000000 x 100 | 122 ms | 125 ms | 31 ms (3.9x) | 9.9 ms (12.3x) |
+
+  A loop of one index, and any loop with one processor, is one call of the chunk (no job, no allocation): a few
+  nanoseconds over the plain loop. Across processors a loop pays the fork and join, about a microsecond, so it gains
+  from some thousands of nanoseconds of work up.
+
+**Log sinks.** The library's log writes through the runtime's sinks (`runtime/logsinks.maxon`, the rows `__Builtins.logStream`,
+`logOpenFile`, `logOpenRootFile`, `logWrite`, `logDropped` and `logEnd`, library tier only): a record of the runtime's for each sink,
+with a green threads' mutex (`runtime/mutex.maxon`) under which each write is made whole, named by an id that is its index and
+its generation, as a service handle is, so an id whose sink has ended is refused. The table is made with the first sink, so a
+program that never logs pays nothing, and a record is never freed: it counts what its sink drops for the life of the process. A
+write is dropped and counted where the sink has ended, where the green thread that holds its lock writes to it again, or where the
+system refuses it. The sinks of standard output and error are there from the start and never end; once a logger has joined one
+(`logStream`), `print`, `printError` and `writeStandard` to that stream take its lock too, so they never split a record, and until
+then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none, and no sink, and the
+link puts a routine that does nothing in place of the locked write, `rt.log.standardWrite`), one load of the scheduler's word of the
+logged streams and a branch. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
+the file's identity (device and inode by `fstat` on Linux and macOS, volume serial and file index by `GetFileInformationByHandle` on
+Windows, as Go's `os.SameFile` reads them), so two paths of one file are one sink, one descriptor and one lock; it is never ended,
+and the system closes it at exit. `logOpenRootFile` opens a sink of its own, which `logEnd` ends and closes. A log file is opened
+as Go's `O_APPEND|O_CREATE` opens it, read and write shared on Windows, and stays off the Linux writers' list: that list guards the
+run of a file the process wrote and closed while a cloned child still held it, and a log is never run. A panic writes without any
+lock, so its line may come between the bytes of a log record. A sink of a custom writer is `__LogSink with W`, a built-in type of
+static functions over the sink's id that only the library tiers name: `open` moves the writer into a new sink (the runtime keeps its
+box), `take` ends the sink under its lock and gives the writer back as its writes left it, and `write` is lowered to
+`rt.log.enter`, a direct call of W's own `write` on the box it lends, and `rt.log.leave` (`maxon-bin/ir/logsinks.maxon`), so the writer
+runs under the runtime's lock and keeps its state without one of its own. W must be a record that declares exactly
+`function write(mutates self, bytes ByteArray)`, throwing nothing (E3989; a type parameter meets it through its bounds, and an instance
+whose parameter is no record is refused where it is made): a requirement by name, which the table cannot state as a bound yet. The
+enter and the leave have no row of their own, so only that lowering calls them; a write by the writer to its own sink is the
+lock's holder writing again, dropped and counted, and a panic inside a writer ends the process with the lock held. Generic code
+names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. The interpreter models the sinks as rows of a table
+(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares `Logger.file`'s sinks by path, since its file layer asks no
+file its identity.
+
+**Scratch bytes.** A log record is formatted into the running OS thread's scratch bytes (`runtime/scratch.maxon`, the library-tier
+rows `__Builtins.scratchBytes` and `returnScratchBytes`), so writing one allocates nothing: a byte array with room for
+`scratchRoomBytes` (1024) that a word of the thread's heap record keeps between records. A take moves it out, empty, and leaves the
+word empty, so it is the taker's owned value until the give: whatever code it is lent to may grow or replace it, a green thread that
+parks between the two holds it on whichever thread it goes on, and a take while it is out, as by a writer that logs again from
+inside a write, makes a fresh one. A give keeps the array where the running thread keeps none and its room is still at most
+`scratchRoomBytes`, and frees it otherwise: a record longer than the room grows it onto the heap, and that array goes when it comes
+back. The runtime's code is never preempted, so the word needs no atomic, and a program that counts its allocations frees each kept
+array before it counts. The interpreter makes a new array at each take and frees it at the give.
+
+**Faults and the stack.** The executable's main thread has a 256 MB stack reserve (`peStackReserve` in
+`maxon-bin/backend/pe.maxon`): the compiler's passes recurse once per level of nesting of an expression, except down a chain of
+operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,000 terms needs no deep stack. A reserve is address space, committed a page at a time as the stack grows:
+the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
+stack starts with one page and its guard. Before `main` the stub keeps 32 KB
+past the stack's guard page (`SetThreadStackGuarantee`) and registers a vectored exception handler (`rt.fault`), as
+maxon's runtime does: a stack overflow, an access violation or an integer divide fault writes `panic: stack overflow at
+rip=0x<address>` (or `nil pointer or invalid memory access`, `integer divide by zero`, `integer overflow`) to standard
+error and exits with 1, the panic code, so a program, the compiler among them, never dies without a word. On Linux the entry
+makes the handler (`rt.fault` of `entry_linux.maxon`) the action of `SIGSEGV`, `SIGBUS` and `SIGFPE` (`rt_sigaction`, with`SA_ONSTACK` and the
+restorer `rt.sigreturn` that x86-64 requires), and each thread maps a signal stack of the same 32 KB (`sigaltstack`); a
+`SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
+within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start
+write) or the running green thread's (its pooled stack's low end), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
+calls only kernel32 and allocates nothing; it prints no backtrace, which maxon's does. Every other exception goes on to
+the system. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
+<message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call), and
+no backtrace either; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
+
+**What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a
+literal (which calls the runtime's own `panicAt`, which allocates nothing), and `String` values, borrowed as a
+parameter or owned once `stringOf` makes one. A dropped `String` goes through the compiler-emitted drop routine, which
+calls `free`, so no free comes back into the code that started it. It uses none of the primitives (`Array`, `Map`, ...),
+which the runtime implements, and throws nothing. Runtime collections are not generic: an array entry takes a
+descriptor of its element's size and layout, and only a thin typed wrapper is per type.
+
+**Layouts.** `runtime/layout_gen.maxon` holds, as named constants, the layouts that the compiler's code and the runtime
+share: the word, the string box (its length at 0, its bytes at 8), the array and byte array box (its length, its
+capacity and the address of its buffer, with a buffer of 8-byte words or of bytes), the first capacities and the empty
+box. A generator (`gen/abi`, see "Generated code") writes it, and `maxon-bin/backend`'s and `maxon-bin/ir`'s layout
+constants, from one table, so the runtime and the backend cannot disagree. The array entries
+(`runtime/arrays.maxon`, `bytes.maxon`) are thin functions over one set of routines that take the size of an element
+as a word (`collectionReserve`, `collectionExtend`, `collectionOpenGap`, `collectionCloseGap`): collections take a layout
+descriptor, and only a thin typed wrapper is per type.
+
+**Compiled once.** The runtime reads no build option, so one compiled runtime serves every program a compiler builds in a
+run: the test runner does it once (`SharedRuntime`). A `build` keeps its unit in the build cache (see "Build cache") under a key
+of the compiler's digest and the runtime's source, and a program's modules hold the runtime's source in their keys too, so an
+edit to `runtime/` rebuilds everything.
+
+## Changing the language
+
+A language change reaches the grammar, the checker's messages, every program that uses the construct (the corpus, `maxon-bin/`,
+`runtime/`, the program generator), the converter and the docs, and a difference from current Maxon is recorded in "Where it
+differs from Maxon" in the same change. A change to the syntax touches many programs, so tools do the mechanical part:
+
+- **`maxon rewrite --keyword=old=new <path>...`** renames a keyword. It lexes each file and changes only keyword
+  tokens, so a name, a label, a comment or a string's text that reads the same is left alone, and a keyword inside an
+  interpolation is renamed. Where the file parses, a keyword that stands as a name (a function or a parameter named by it,
+  a call or a read of one) is left alone too. Run it before editing `Maxon.g4`: once the grammar stops reserving the word, a use of it
+  cannot be told from a name, and the command refuses. A file the lexer refuses, such as a test of a lexer error, is
+  left alone and listed if it contains the word. In a Markdown file it renames the code: inline code spans, and fenced
+  blocks tagged `maxon` or not tagged; prose, and a span or block that does not lex (IR text, a command), are left
+  alone, and the first such span holding the word is named.
+- **`maxon rewrite --services <path>...`** writes `service` for the `type` of each type that a `spawn` starts. It
+  checks every program under the paths as far as the checker goes (a directory of the corpus of tests is a program in
+  each `.maxon` file and a project in each directory of `modules`, any other directory one project, as `self`, `runtime`
+  and `stdlib` are), takes the type that owns the static factory of each `spawn` by what the checker resolved and not
+  by text, a qualified `lib.T` declared in another module included, and writes `service` at the `type` of its header, with
+  `export`, `is noncopyable` and `implements` left as they are. It takes all the roots in one run, so a type declared in
+  one root and spawned in another is found once. A type declared in a file outside the paths, and a generic one, is
+  reported and not edited, and so is a `spawn` that the checker did not reach (a program that stops at an error, a test of
+  a library tier, which the checker takes for a program), whose type is written by hand. It changes nothing in a type
+  that is a `service` already, so a second run is a no-op.
+- **`maxon rewrite --owners <path>...`** writes the ends of the owners of services that the programs under the paths
+  (found as `--services` finds them) leave unended. It is `fix` with the owner analysis's findings reported
+  (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped (`Checker.ownersLinear`)
+  and finds every exit of a scope that leaves a local holding one (a block's end, a `return`, a `break` or `continue`, a
+  `throw`, a handler `otherwise return ...`), what it would decide as `E3919`, and the fix of each writes, in the reverse
+  order of binding, `x.handle.shutdown()` and `x.wait()` in a task, or `x.shutdown()` in a service's own code (a message, a
+  factory, a finish or a method of the service), before the exit; a return that computes its value takes it into a local
+  first. A return or a throw that is a match arm's action, which is one statement, has its ends on lines before the match
+  where every arm of the match leaves the function and nothing in it names the owners (`matchLeavingFix`). A local array of
+  owners is walked out by its drain, each element ended so, and a call of `Process.exit` ends the paths through it as a
+  panic does. A bare `spawn` statement, or a `try spawn ...` one, becomes `_ = spawn ...` in a service's code and a binding
+  in a task, and so does a one-shot `_ = spawn ...` in a task, whose end would not wait for it; the next round ends the
+  binding. That one-shot is the rewrite's preference, not what `E3919` decides: only the findings that are
+  (`reportsOwnerFindings`) are reported by a compile that does not ask for the rewrite's, in every module, the library's
+  included. An owner
+  returned, moved or ended on its own is left alone, and so is one whose handle the scope hands on to be kept (into a
+  field, an element, a return, or a built-in such as a collection's `push`): it is meant to live as long as that holder,
+  and like an owner held by a field of an owned value or by a service's state (`E3956` without `Ends`) it is listed and not
+  written, with the cause `ownerUnended`, which the conversion of the spec tests skips by (`maxon-bin/driver/skips.tsv`). A test
+  that expects a diagnostic is left alone; a test of the library tier is checked there, and one of the runtime tier as the
+  runner compiles it, one module with the runtime's files (`FixProgram.inRuntime`). The conversion of a spec test that
+  expects a diagnostic writes the ends too, leaving the errors it expects (`Kept`). The same findings are what `E3919`
+  reports.
+- **`maxon fmt [--check] <path>...`** is the tool for a layout change (a rule about spaces, indentation, blank
+  lines or comments): change the rule in the parser or the grammar, run `maxon fmt maxon-bin runtime tests docs README.md`,
+  then check. It rewrites every `.maxon` file under the paths, and the fenced blocks of `.md` files that are tagged
+  `maxon` or not tagged and parse as whole programs; other blocks, code spans and prose are left alone. `fmt --check`
+  writes nothing and exits 1 listing the files that are not in the layout. Over a directory it skips a file that
+  contains `// expect-error: E2001` or `// expect-error: E2010`: those tests are laid out wrongly on purpose, and a
+  formatter would put them right. A file that does not parse is reported and left alone (over a directory, a corpus
+  holds such files on purpose; a file named on the command line that does not parse is an error and exits 1).
+- **`maxon qualify <dir>...`** qualifies, in each project, every bare name of another module's declaration, as a
+  program must write it: it resolves each module and writes the module's path (`export` for the root's) before each
+  name that the module, the standard library and its scopes do not declare and another module does. The name is taken
+  to mean what Maxon's bare lookup finds, the root's declaration, else the one exported declaration of that name; a
+  name that two modules export is listed and left alone. It is the step after converting a Maxon project, whose names
+  may be bare. `maxon fix` writes the same qualifiers (kind `qualify`) at the errors that report such a name, so a
+  project or a spec test is qualified together with its other fixes. A spec test whose files are in several directories
+  has them written first, all at once, by the same resolution (`qualifyFirst`, over the test's files in memory), before its
+  first check: its fixes stop at the error the test expects, which comes first when it is in a file that sorts before the
+  one that names another directory's declaration, and the names after it would stay bare and be an error of their own.
+- **`maxon rename <rule>... <program>...`** changes the programs that use a built-in when the table renames it or
+  changes its signature, while the old one still compiles: it checks each program and rewrites each type name and each
+  call by the declaration the checker resolved, so `append` on an `Array` becomes `push` and `append` on a `List` stays.
+  A rule can write a call again from a template, reordering its arguments or wrapping it in a `try`, and write a call of
+  a built-in free function again as a whole (`isDir()=Directory.isDirectory({path})`); a file of cases is
+  checked case by case after its `--prelude`. What the checker does not reach, in a program that stops at an error
+  first, is listed for a hand edit; a program that does not parse has no tree to list, so `rename` leaves it alone and says
+  nothing of it.
+- **`maxon corpus --update-positions`** moves each `expect-error` whose code is now reported at another line or column,
+  as after a rename that changes a line's length. It never changes the code a test expects, so a test that now fails
+  with another error still fails.
+- **The compiler's own source.** `maxon rewrite` over `maxon-bin` and `runtime` renames keywords in the compiler, its
+  tests and its runtime. The program generator spells each keyword it writes through one constant
+  (`maxon-bin/fuzz/keywords.maxon`), so a rename edits that; the only other keyword spellings are in the generators' tests
+  (`gen/grammar/grammar.maxtest`) and the converter (`convert/`), which `maxon test convert` finds.
+- **The seed.** The pinned seed (`scripts/seed-tag`) has the language as it was when it was built, and it must compile `maxon-bin/` and `runtime/`.
+  A change that `maxon-bin/` or `runtime/` must follow therefore takes two commits: first the compiler accepts the new form while
+  `maxon-bin/` and `runtime/` still use the old one, and `.\seed.ps1` publishes a new seed and its pin is committed; then `maxon-bin/` and
+  `runtime/` move to the new form and the old one goes. A change that they do not use needs no new seed. A change of a layout
+  that the seed bakes into the code it makes and the runtime shares with it (a String's two words) needs a seed built from
+  the uncommitted change, which `seed.ps1` does not make: bring such a change to the owner before starting it.
+- **`.\check.ps1`** runs every check this repository requires (see "Tests"), writing the generated files again first
+  (a generated file that changed fails the run, named and left written for committing),
+  and stops at the first failure. The seed builds `maxon-bin/` as `maxon-bin\.maxon\maxon.exe`, which runs every later step, so a change that only the compiled
+  `maxon-bin/` shows (a symbol that two modules
+  share, a runtime behaviour) fails here. Arguments go to `maxon corpus`, so `.\check.ps1 --update-positions` works.
+
+A refactoring is a list of `syntax.Edit`s (a byte range and its new text), applied by `syntax.applyEdits`, so a language
+server can send the same edits to an editor. `.claude/skills/language-change` holds the checklist for a change to the
+language: the order of the steps above, the grammar and what it regenerates, the words the compiler says (diagnostics name the
+fix, so they quote syntax), the converter, the tests and the docs.
+
+## Adding a feature
+
+A typical change touches one file per stage. `.claude/skills/write-self` has the patterns the subset's code follows
+(handles for shared things, `consumes` and `exchange` for owned values, result unions for errors):
+
+1. **Syntax:** a rule in `maxon-bin/syntax/Maxon.g4`, listed in the set it belongs to (`stmt`, `expr`, `decl`), with an `@ast::Node`
+   block for the fields later phases fill in; then `.\gate.ps1 generate`. That writes the node, its parse function and
+   its keywords into `maxon-bin/`; a token conversion the grammar asks for is a function to write in `maxon-bin/syntax`, and the steps
+   below handle the node. A syntax error is the parser's generic one, never a diagnostic of its own.
+2. **Resolution:** the resolver (`maxon-bin/resolve`), binding any names the node holds.
+3. **Typing:** the checker (`maxon-bin/check`), and the flow of `maxon-bin/ast/flow.maxon` for a statement. Record what lowering needs in
+   the module's `Typing` (`maxon-bin/ast/tables.maxon`). Read the types and signatures of the modules the module reaches freely (the
+   stages visit them first), but never write them: only a module's declare stage writes its own declarations.
+4. **Ownership:** the ownership pass (`maxon-bin/check/ownership*.maxon`). An expression whose value goes to a new owner is passed
+   through `consume`, which is what marks it for lowering.
+5. **Lowering:** the lowerer (`maxon-bin/ir`), built from the existing instructions where it can. A value it makes that nothing
+   consumes is a temporary, and a place it declares or assigns drops what it held (see "Drops"). A new instruction is a row of
+   the IR table (`maxon-bin/ir/ops.tsv`, see "Generated code"); after `.\gate.ps1 generate`, `gen rule`
+   fails until `maxon-bin/backend/x64.rules` selects it, and the interpreter (`maxon-bin/interp`) fails to build until it handles it. A new built-in is a row of
+   `maxon-bin/ast/builtins_functions.tsv` (or `builtins_library.tsv`, `builtins_raw.tsv`), and the dispatch names the function for it in the checker, the lowerer and the interpreter.
+6. **Tests:** a `tests/run/` program for the behaviour (it runs natively and under the interpreter), a `tests/errors/` program
+   for each diagnostic, and a test in the module's `.maxtest` files only when a part needs one. A new construct that the memory model's
+   rules cover also goes into the program generator (`maxon-bin/fuzz`).
+
+A rule that is only a diagnostic, such as a new ownership or sharing check, usually needs steps 3 or 4 and a test, and nothing
+else. Before a commit `.\check.ps1` passes (see "Tests").

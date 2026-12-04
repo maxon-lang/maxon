@@ -239,7 +239,7 @@ the opaque element for every instantiation, so this is rejected uniformly (a typ
 carries no copy).
 
 <!-- test: double-move-is-use-after-move -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
@@ -839,7 +839,7 @@ supplies the owned fallback that the following `get` merges. (The concrete-eleme
 Item.create(…)` is unaffected — its element type is known, so the incref-on-get already resolves it.)
 
 <!-- test: opaque-accessor-value-otherwise-rejected -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
@@ -1375,7 +1375,7 @@ line kept as a `note:`; `specs/array-conditional-conformance-withheld.md` explai
 the blame edge once, for all four such cases.
 
 <!-- test: opaque-copy-uncopyable-instantiation-rejected -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 ```maxon
@@ -1667,7 +1667,7 @@ source — otherwise the statement drops it once and the array's element walk dr
 live record.
 
 <!-- test: push-a-popped-opaque-element -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -2961,7 +2961,7 @@ end 'main'
 ### A closure in a generic method calls a method that needs the layout descriptor through an untyped receiver
 
 <!-- test: a-closure-in-a-generic-method-calls-a-descriptor-reader-through-a-result -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The closure calls `self.make().stash(y)`; `make()` returns a typealias instance, so the receiver of `stash` is a call's result. `stash` stores a borrowed element and so reads the descriptor, which the closure takes from its environment and the method forwards from its own.
 ```maxon
 type Inner uses T
@@ -4181,7 +4181,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-in-the-default-of-a-generic-function-instance-named-over-a-range-finds-its-host -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The instance's name holds the `$` of its range-qualified type argument, and so does the name of the closure lifted out of its default helper.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

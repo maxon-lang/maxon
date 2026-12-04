@@ -22,13 +22,13 @@ closed is released when its last reference drops.
 ## Tests
 
 <!-- test: a-let-segment-is-closed-by-its-owner -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop) -->
+<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 A `let` segment is never reassigned, and the call that unmaps it writes the resource it names, so it is accepted;
 every accessor then throws `closed`.
 ```maxon
 function main() returns ExitCode
 	let segment = try SharedSegment.create("maxon-spec-raw-let", bytes: 4096) otherwise return 1
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	segment.close()
 	let refused = try segment.copyOut(0, byteCount: 8) otherwise 'closed'
 		return 0
@@ -41,11 +41,11 @@ end 'main'
 ```
 
 <!-- test: error.a-registry-segment-cannot-be-closed-by-a-reader -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 Every thread reads a registry `default`, so no thread may unmap it under the others.
 ```maxon
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default SharedSegment = try SharedSegment.create("maxon-spec-raw-registry", bytes: 4096) otherwise panic("no segment")
 
 function main() returns ExitCode
@@ -73,13 +73,13 @@ end 'main'
 ```
 
 <!-- test: a-var-segment-is-closed-by-its-owner -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop) -->
+<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 The accepted twin: the owner holds the segment in a `var`, closes it, and every accessor then throws `closed`.
 
 ```maxon
 function main() returns ExitCode
 	let segment = try SharedSegment.create("maxon-spec-raw-var", bytes: 4096) otherwise return 1
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	segment.close()
 	let refused = try segment.copyOut(0, byteCount: 8) otherwise 'closed'
 		return 0

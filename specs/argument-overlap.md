@@ -49,7 +49,7 @@ they name one record.
 ## Tests
 
 <!-- test: an-array-handed-twice-to-a-callee-that-clears-one-parameter -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 `look` reads an element out of `a` and clears `b`, and both are `x`. The element is counted, so it
 survives the clear, and both parameters and the caller see the one array emptied.
 ```maxon

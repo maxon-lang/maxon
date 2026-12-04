@@ -34,7 +34,7 @@ spawns no agents.
   (`gen/`) and the gate (`gate/`, started by `.\gate.ps1`) are Maxon programs too; the repository holds no Go but the
   benchmarks' comparison peers.
 - Compatible with current maxon (`C:\Users\Eric\Dev\maxon`: `maxon-bin/`, `stdlib/`, `specs/`, `docs/`) except deliberate
-  minimaxon changes, recorded in README "Where it differs from Maxon". Where maxon code is not converted it is still
+  minimaxon changes, recorded in docs/DIFFERENCES.md "Where it differs from Maxon". Where maxon code is not converted it is still
   the reference for behaviour, edge cases and names.
 - Maxon code and tests are reused through the converter; converted files are regenerated, never hand-edited.
 - Byte-identical output is never a goal. Gates are functional: the suites pass with 0 leaks.
@@ -65,8 +65,8 @@ spawns no agents.
    merged tree, then `git worktree remove --force`. The main tree is for merging only: every agent gets a worktree.
    Run git against a worktree with `git -C`, never `cd` into it (the shell's working directory would stay there). Then run the checks once, on the merged tree. A failure goes to a fresh subagent with
    the failing output saved to a scratch file; `opus` when the cause is not obvious.
-6. **Update the docs.** `README.md` for what the stage changed (subset, commands and flags, packages, pipeline, IR,
-   "Where it differs from Maxon"), and the stage's status in the plan, in its heading as the existing ones do
+6. **Update the docs.** `docs/` for what the stage changed (`SUBSET.md`, `CLI_REFERENCE.md`, `COMPILER.md`: packages, pipeline, IR;
+   `DIFFERENCES.md`), and the stage's status in the plan, in its heading as the existing ones do
    (for example `— implemented, uncommitted`).
 7. **Report to the user and stop.** Say what landed, what the suites showed, what is left or was decided on the way.
    Do not commit unless asked; when asked, commit directly on `main`.
@@ -91,7 +91,7 @@ A standing rule, applied after every task or workflow round and before merging.
 
 ## Brief pitfalls (from the first audit)
 
-- Give exact line ranges for every plan or README section the task needs, or paste a short digest of what matters;
+- Give exact line ranges for every plan or `docs/` section the task needs, or paste a short digest of what matters;
   never "read section X" alone.
 - Name the specific maxon files that are reuse candidates, never "check maxon-bin", and cap exploration (how many
   files, which repos).
@@ -112,12 +112,12 @@ From the repository root (Go is at `C:\Program Files\Go\bin` if not on `PATH`):
 ```
 
 It builds the compiler from the seed, regenerates, and runs
-every suite (README "Tests"); it must end with `all checks passed`. AGENTS.md's other rules still apply.
+every suite (docs/COMPILER.md "Tests"); it must end with `all checks passed`. AGENTS.md's other rules still apply.
 
 ## Self compile time
 
 The landing records how long the seed, C1 and C2 take to build `maxon-bin/`: `gate land` runs `.\gate.ps1 selftime`
-after each push that changes `maxon-bin/` or `runtime/` and pushes the row of `docs/self-compile-times.md` itself (README,
+after each push that changes `maxon-bin/` or `runtime/` and pushes the row of `docs/self-compile-times.md` itself (docs/COMPILER.md,
 "Tests"). Do not run it after a task. Report the `Landed:` line's number with the task, and say so when it says `WATCH`: a
 jump is looked into only for an algorithmic blow-up.
 

@@ -826,7 +826,7 @@ error E2013: <fragment>:41:13: 'x' is a let and cannot be passed to a `mutable` 
 ```
 
 <!-- test: witness-by-reference.error.a-narrow-var-at-an-associated-type-formal-is-refused-at-the-call -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 <!-- positions: moved -->
 A requirement formal that names an associated type declares no alias of its own, so each conformer binds it and may write any value of the type it binds, which a variable naming a ranged alias cannot be shown to hold.
 ```maxon
@@ -877,7 +877,7 @@ error E3005: <fragment>:30:17: argument type mismatch for 'n': expected 'Item', 
 ```
 
 <!-- test: witness-by-reference.a-var-read-back-through-the-interface-is-written-at-an-associated-type-formal -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 A variable whose type is the associated type itself, read back through the interface, is the type the conformer binds, so the formal takes it.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -933,7 +933,7 @@ done
 ```
 
 <!-- test: witness-by-reference.a-string-var-at-an-associated-type-formal-is-written-in-the-caller -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
 A variable that names no ranged alias has no range for a conformer's write to leave, so an associated-type formal takes it.
 ```maxon
 interface Sink uses Item
@@ -1087,7 +1087,7 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-conformance-declared-on-a-generic-instance-alias-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so the narrow var that the generic body hands to the requirement's by-reference parameter is refused in the body here, where maxon checks the body only for its one instance, which it refuses (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so the narrow var that the generic body hands to the requirement's by-reference parameter is refused in the body here, where maxon checks the body only for its one instance, which it refuses (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 An alias of a generic instance cannot declare a conformance, so no conformer is ever filed under an alias name.
 ```maxon

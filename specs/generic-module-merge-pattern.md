@@ -16,7 +16,7 @@ Exercises the full IrModule pattern from the self-hosted compiler: a generic typ
 ### Generic module merge with ops and list iteration
 
 <!-- test: generic-module-merge -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 

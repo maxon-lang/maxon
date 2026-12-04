@@ -60,7 +60,7 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-negative-id-is-not-alive -->
-<!-- skip: language difference: __Builtins.processIsAlive takes the id as a word of no sign, so a negative constant id is refused at compile time (E3005) where maxon answers false at run time (README, Where it differs from Maxon: Process.id() gives a Count) -->
+<!-- skip: language difference: __Builtins.processIsAlive takes the id as a word of no sign, so a negative constant id is refused at compile time (E3005) where maxon answers false at run time (docs/DIFFERENCES.md: Process.id() gives a Count) -->
 <!-- tier: stdlib -->
 ```maxon
 typealias SignedWord = int(i64.min to i64.max)

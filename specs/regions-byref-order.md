@@ -97,7 +97,7 @@ ok
 ```
 
 <!-- test: union-literal-argument-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A union literal takes the local and the by-reference call's result. The read runs before the write.
 
@@ -172,7 +172,7 @@ ok
 ```
 
 <!-- test: tuple-literal-element-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A tuple literal holds the local and the by-reference call's result. The read runs before the write.
 
@@ -293,7 +293,7 @@ ok
 ```
 
 <!-- test: call-field-read-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A call takes a field read of the local and the by-reference call's result. The read runs before the write.
 
@@ -644,7 +644,7 @@ ok
 ```
 
 <!-- test: ternary-condition-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A ternary wrapping the call has a condition reading the local. The read runs before the write.
 
@@ -701,7 +701,7 @@ ok
 ```
 
 <!-- test: ternary-two-levels-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A ternary wraps a ternary that wraps the call. The read runs before the write.
 
@@ -758,7 +758,7 @@ ok
 ```
 
 <!-- test: ternary-three-levels-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 Three nested ternaries, the read in the outermost condition. The read runs before the write.
 
@@ -879,7 +879,7 @@ ok
 ```
 
 <!-- test: ternary-chained-else-arm-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The inner ternary sits in the outer one's else arm, and the outer then arm reads the local beside the call: the arms are numbered in order, so the read runs before the write.
 
@@ -938,7 +938,7 @@ ok
 ```
 
 <!-- test: ternary-arms-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The arms of a ternary count in order: the arm that reads the local runs beside the arm that writes it. The read runs before the write.
 
@@ -1149,7 +1149,7 @@ ok
 ```
 
 <!-- test: nested-outer-call-writes -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The writing call reads the local in its own later operand, which runs before the write.
 
@@ -1218,7 +1218,7 @@ ok
 ```
 
 <!-- test: sibling-by-reference-calls-before -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- positions: moved -->
 Two sibling calls rewrite the local, with another read around them. The read runs before the write.
 
@@ -1356,7 +1356,7 @@ error E3186: <fragment>:21:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: read-between-sibling-writes -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A read between two sibling writes of the local.
 
@@ -1392,7 +1392,7 @@ error E3186: <fragment>:23:48: argument 'label' is read by another operand of th
 ```
 
 <!-- test: match-subject-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A match subject reads the local and then rewrites it.
 
@@ -1624,7 +1624,7 @@ ok
 ```
 
 <!-- test: two-locals-read-before-each-write -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 Each local is read before the other's rewrite, one of them rewritten twice.
 
@@ -1769,7 +1769,7 @@ ok
 ```
 
 <!-- test: field-cell-two-levels-sibling-read-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A two-level field cell is handed by reference and a sibling of its parent is read before the write.
 
@@ -1942,7 +1942,7 @@ ok
 ```
 
 <!-- test: field-cell-sibling-read-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A field is handed by reference and a sibling field read before the write.
 
@@ -2094,7 +2094,7 @@ ok
 ```
 
 <!-- test: field-cell-ternary-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A ternary condition reads the field its arm hands by reference. The read runs before the write.
 
@@ -2185,7 +2185,7 @@ ok
 ```
 
 <!-- test: field-cell-twice-between -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A read of the field between two writes of it.
 
@@ -2238,7 +2238,7 @@ error E3186: <fragment>:40:44: argument 'h.f' is read by another operand of this
 ```
 
 <!-- test: write-between-reads -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A read before and a read after the write: the one before decides.
 
@@ -2389,7 +2389,7 @@ ok
 ```
 
 <!-- test: returned-alias-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 An operand returns the local's own value. The read runs before the write.
 
@@ -2778,7 +2778,7 @@ ok
 ```
 
 <!-- test: async-holds-the-cell-by-reference -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `async` call hands the local by reference, and a reading operand precedes it in the statement: the coroutine's write is not ordered against any read of the statement.
@@ -2809,7 +2809,7 @@ error E3186: <fragment>:16:63: argument 'label' is read by another operand of th
 ```
 
 <!-- test: nested-outer-call-with-an-alias-argument -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The writing call's own later operand returns the local's value.
 
@@ -2845,7 +2845,7 @@ error E3186: <fragment>:23:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: await-of-an-async-then-a-read -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 An `async` started and awaited inside one operand, the local read by the next operand of the same statement.
@@ -3100,7 +3100,7 @@ ok
 ```
 
 <!-- test: assignment-target-after-the-write -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 The assignment target is the local being rewritten by the right-hand side.
 
 ```maxon
@@ -3209,7 +3209,7 @@ ok
 ```
 
 <!-- test: function-value-ternary-condition -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A ternary condition reads the local before the indirect call writes it.
 
@@ -3435,7 +3435,7 @@ error E3186: <fragment>:44:34: argument 'e.f' is read by another operand of this
 ```
 
 <!-- test: for-binding-field-cell-after -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 <!-- positions: moved -->
 The twin with the read after the write.
 
@@ -3650,7 +3650,7 @@ other replaced
 ```
 
 <!-- test: let-alias-source-reassigned-in-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The source of a `let` alias of a parameter is reassigned later in the loop. `h2` reads the record `start` named: the first lap reads it before the write of `h.f`, the second lap reads what that write left.
 
 ```maxon
@@ -3848,7 +3848,7 @@ error E3102: <fragment>:37:37: use of moved value 'h': its ownership moved to an
 ```
 
 <!-- test: let-alias-source-rebound-to-the-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The source of a `let` alias is rebound to the alias itself, so `h` and `h2` name one record and the by-reference write of `h.f` is read through `h2` after the write.
 
 ```maxon
@@ -3948,7 +3948,7 @@ a replaced
 ```
 
 <!-- test: let-alias-source-rebound-to-a-conditional-of-the-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The source of a `let` alias is rebound to a conditional whose taken arm is the alias.
 
 ```maxon
@@ -4652,7 +4652,7 @@ error E3186: <fragment>:15:26: argument 'type' is read by another operand of thi
 ```
 
 <!-- test: map-literal-key-reads-the-root -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A map literal's key is an operand that reads the local before the call rewrites it.
 
@@ -5057,7 +5057,7 @@ error E3186: <fragment>:33:35: argument 'self.inner.f' is read by another operan
 ```
 
 <!-- test: self-field-sibling-field-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 Another field of `self` read by an earlier operand is a read of the same root, as a sibling field of a local record is.
 
@@ -5101,7 +5101,7 @@ error E3186: <fragment>:26:28: argument 'label' is read by another operand of th
 ```
 
 <!-- test: self-field-method-receiver-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A method called on a field of `self` reads the root before a later operand's write.
 
@@ -5247,7 +5247,7 @@ error E3186: <fragment>:27:31: argument 'holder.f' is read by another operand of
 ```
 
 <!-- test: local-var-method-receiver-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A method called on a local `var` reads it before a later operand's write.
 
@@ -5340,7 +5340,7 @@ error E3186: <fragment>:21:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: leading-sibling-method-call-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A later argument that leads with the local but is not the whole local is read before the call's write; only a whole local beside a cell is the argument-overlap check's.
 
@@ -5368,7 +5368,7 @@ error E3186: <fragment>:15:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: call-receiver-write-then-argument-read -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The compiler runs a receiver call before the arguments of the method call, and the program is refused anyway: the order the rule is stated in evaluates a method call's arguments before its receiver, so the receiver call's write follows the argument's read, which no hold can protect.
 
@@ -5583,7 +5583,7 @@ error E3186: <fragment>:12:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: self-field-receiver-beside-a-field-cell -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A method called on one field of `self` reads the root before the call that takes another field of `self` by reference writes it.
 
@@ -5671,7 +5671,7 @@ end 'main'
 ```
 
 <!-- test: record-method-result-beside-a-field-cell-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A later argument that is a method call on the record whose field the call hands by reference reads the record before the write, whatever the call returns.
 
@@ -5707,7 +5707,7 @@ error E3186: <fragment>:23:18: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: captured-record-field-cell-before -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a closure that hands a capture to a mutates parameter is E3210 before maxon's exclusivity check reaches the operands (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a closure that hands a capture to a mutates parameter is E3210 before maxon's exclusivity check reaches the operands (docs/DIFFERENCES.md: Function values) -->
 <!-- positions: moved -->
 A field of a captured record is handed by reference inside a closure body and read by an earlier operand of the same statement.
 
@@ -5747,7 +5747,7 @@ error E3186: <fragment>:27:43: argument 'c.s' is read by another operand of this
 ```
 
 <!-- test: captured-record-field-cell-after -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
 A field of a captured record is handed by reference inside a closure body and read by a later operand.
 
 ```maxon
@@ -5855,7 +5855,7 @@ error E3186: <fragment>:9:13: argument 's' is read by another operand of this st
 ```
 
 <!-- test: cure-names-the-other-operand-a-sibling-field -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The cure names the operand that reads the local, which is not the cell's own path.
 
@@ -6030,7 +6030,7 @@ end 'main'
 ```
 
 <!-- test: two-cells-of-one-root-the-cure-is-a-var -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 Two `mutable` positions that name fields of one record are two cells of one root; the cure for a cell is a `var` copy stored back, since a `let` at a `mutable` position is refused.
 
@@ -6615,7 +6615,7 @@ error E3186: app/<fragment>:11:14: argument 's' is read by another operand of th
 ```
 
 <!-- test: write-based-async-callee-never-writes -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 An `async` call lends its cell only if the coroutine writes the parameter.
 
 ```maxon
@@ -6688,7 +6688,7 @@ error E3186: <fragment>:9:13: argument 's' is read by another operand of this st
 ```
 
 <!-- test: write-based-two-cells-neither-written -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 Two `mutable` positions that name one local overlap nothing when the callee writes neither.
 
 ```maxon
@@ -6712,7 +6712,7 @@ ab
 ```
 
 <!-- test: a-send-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A message operand reads a cell-resident `var`, and a later operand hands the same cell to a callee that overwrites it. The send would take the record the first operand read out of a cell that was stored into in between, so the statement is refused at the hand-over and never reaches the take.
 
@@ -6790,7 +6790,7 @@ end 'main'
 ```
 
 <!-- test: a-spawn-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 A service factory operand takes a cell-resident `var` the same way a message does, so a later operand that overwrites the cell is refused before the take.
 
@@ -6894,7 +6894,7 @@ error E3186: <fragment>:16:37: argument 'a' is read by another operand of this s
 ```
 
 <!-- test: an-async-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 A coroutine argument that reads the cell and a later operand whose callee only reads it lend nothing, so the coroutine takes the record.
 
 ```maxon
@@ -6946,7 +6946,7 @@ true ab
 ```
 
 <!-- test: write-based-generic-template-forwarding-to-a-writer-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 A template that forwards its `mutable T` parameter to a by-reference parameter its callee reassigns writes the caller's local.
 
@@ -6994,7 +6994,7 @@ true ab
 ```
 
 <!-- test: write-based-generic-template-second-position-written-through-a-forward-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 The second position forwarded to a writer is refused at the second position and not the first.
 
@@ -7298,7 +7298,7 @@ error E3186: <fragment>:18:12: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-nested-neither-written -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 Neither call writes its cell, so the nested hand-overs lend nothing and the statement runs.
 
 ```maxon
@@ -7546,7 +7546,7 @@ end 'main'
 ```
 
 <!-- test: write-based-ternary-arms-are-both-operands-of-the-statement -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 The arms of a conditional expression are numbered as operands in source order, whichever is taken, so a read in one arm and a by-reference write in the other are refused.
 

@@ -847,7 +847,7 @@ instance.
 type"*.
 
 <!-- test: closure-capture.a-bare-var-field-in-a-closure-is-written-like-self-dot-field -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A bare field name inside a closure is `self.field`: the closure writes the `var` field `held` through the call exactly as the spelled-out `self.held` does, and both are accepted.
 
 ```maxon
@@ -900,7 +900,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-bare-let-field-in-a-closure-is-written-like-self-dot-field -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The same bare spelling over a `let` field: the field is only never reassigned, so the closure writes the record it holds through the call, as it does over a `var` field.
 
 ```maxon
@@ -948,7 +948,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-self-let-field-in-a-closure-is-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The spelled-out twin of the case above, accepted identically.
 
 ```maxon
@@ -1078,7 +1078,7 @@ d=42 field=21
 ```
 
 <!-- test: error.a-captured-scalar-still-has-no-members -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ⚠ **EVERYTHING ELSE IS REFUSED.** `tagCarriesStructLayoutHere` admits a struct and an instance and nothing
 more, so a captured `int` is refused — and the message is accurate for it.
@@ -1105,7 +1105,7 @@ error E2015: specs/closure-capture/error.a-captured-scalar-still-has-no-members.
 ```
 
 <!-- test: closure-capture.a-closure-in-a-generic-body-is-returned -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A closure written in a shared generic body carries the enclosing instance's descriptor in its environment, and can be returned.
 ```maxon
 type Cell uses T
@@ -1240,7 +1240,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-closure-passed-to-async -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine owns the closure it was handed and runs it after the block that built it has ended.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1500,7 +1500,7 @@ error E3102: <fragment>:16:25: use of moved value 'word': its ownership moved to
 ```
 
 <!-- test: closure-capture.a-capture-beside-a-borrowing-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A call that only borrows `word` may take, in the same argument list, a closure that captures it: the closure
 owns the record for as long as the call runs.
 ```maxon
@@ -1523,7 +1523,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-parameter-stays-readable -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A captured parameter takes a reference of its own, so the parameter is still the function's to read and the
 caller's argument outlives the closure that was returned.
 ```maxon
@@ -1550,7 +1550,7 @@ a word padded long enough to heap allocate 1 44
 ```
 
 <!-- test: closure-capture.a-captured-self-is-shared-with-the-receiver -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A closure that reads `self` holds a reference to the receiver's record, not a copy of it: a write through the
 receiver after the closure was built is what the closure reads.
 ```maxon
@@ -1625,7 +1625,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-interface-value-keeps-its-witness -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A value held at an interface type is two words, and the environment captures both: the closure dispatches
 through the witness it was handed, and its drop releases the value through that witness.
 ```maxon
@@ -1916,7 +1916,7 @@ beta b-
 ```
 
 <!-- test: closure-capture.a-captured-self-answers-its-record-and-a-union-self-its-name -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 `self` in a struct-backed enum's method answers its record's fields, and `self` in a union's method answers
 `name` and `ordinal`, directly and captured.
 ```maxon
@@ -1970,7 +1970,7 @@ fail 1 fail
 ```
 
 <!-- test: closure-capture.self-in-a-struct-backed-union-reads-its-backing-field -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 `self` in a struct-backed union's method reads a backing field by its short name, as a binding does, directly
 and captured.
 ```maxon
@@ -2103,7 +2103,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-bare-enum-field-answers-its-members-directly-and-captured -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A bare enum field answers its accessors and methods the same way read directly in a method and captured by
 a closure inside one.
 ```maxon
@@ -2194,7 +2194,7 @@ end 'main'
 ### A closure called out of a slot it can rewrite
 
 <!-- test: closure-capture.a-field-closure-that-replaces-itself-keeps-its-captures-while-it-runs -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 The call holds a reference to the closure it reads out of a field for as long as it runs, so a body that
 replaces the field's closure still reads its own captures.
 ```maxon
@@ -2234,7 +2234,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-field-closure-replaced-by-its-own-argument-runs-as-read -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 The call holds the closure it reads out of a field before it evaluates its arguments, so an argument that replaces the field's closure does not free the one being called.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2416,7 +2416,7 @@ error E3102: <fragment>:8:2: use of moved value 'thunks': its ownership moved to
 ### A self field handed by reference inside a closure
 
 <!-- test: closure-capture.error.a-self-field-handed-by-reference-inside-a-closure -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (docs/DIFFERENCES.md: Function values) -->
 <!-- positions: moved -->
 A bare self-field name inside a closure is a capture like any other, so a by-reference parameter cannot be
 handed its storage.
@@ -2454,7 +2454,7 @@ error E2013: <fragment>:18:27: cannot pass 'n' to a function that writes paramet
 ```
 
 <!-- test: closure-capture.error.a-captured-value-handed-to-a-conformer-that-writes-it-is-refused -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (docs/DIFFERENCES.md: Function values) -->
 <!-- positions: moved -->
 A closure that calls through an interface hands the position its conformer writes the closure's own copy of `start`,
 so the write cannot reach the original and the call is refused.
@@ -2496,7 +2496,7 @@ error E2013: <fragment>:23:28: cannot pass 'start' to a function that writes arg
 ### A captured Promise
 
 <!-- test: closure-capture.a-captured-promise-moves-into-the-closure -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A capture moves the promise into the closure, so the green thread stays alive for as long as the closure does
 and runs at the next yield, after the frame that spawned it has ended. `main`'s two yields let `setFlag` run
 to completion on the strand, so the closure's `isComplete()` read answers through a promise that is still
@@ -2508,7 +2508,7 @@ typealias IntPromise = Promise with Integer
 
 typealias Thunk = function() returns Integer
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function setFlag(flag FlagCell) returns Integer
@@ -2543,7 +2543,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-promise-is-released-with-the-closure -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A closure that never runs releases the promise it captured when it is dropped.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2607,7 +2607,7 @@ error E3141: <fragment>:12:26: a promise cannot be borrowed through 'await': it 
 ```
 
 <!-- test: closure-capture.error.a-captured-promise-read-after-the-literal -->
-<!-- skip: language difference: a closure does not capture a promise (E3141), since its body may run any number of times and a promise is awaited once (README, Where it differs from Maxon: a closure does not capture a promise) -->
+<!-- skip: language difference: a closure does not capture a promise (E3141), since its body may run any number of times and a promise is awaited once (docs/DIFFERENCES.md: a closure does not capture a promise) -->
 <!-- positions: moved -->
 The capture consumed the promise, so awaiting it in the frame afterwards is a use after move.
 ```maxon
@@ -2698,7 +2698,7 @@ A closure holds a counted reference to every record it captures, so storing it i
 graphs makes a cycle no drop can release. The store is refused.
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-field-of-self-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2729,7 +2729,7 @@ error E3183: <fragment>:14:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-field-of-a-parameter-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2760,7 +2760,7 @@ error E3183: <fragment>:15:11: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-bound-first-then-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2792,7 +2792,7 @@ error E3183: <fragment>:15:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-pushed-into-an-array-field-of-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2825,7 +2825,7 @@ error E3183: <fragment>:15:19: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-set-into-an-array-field-of-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2860,7 +2860,7 @@ error E3183: <fragment>:18:28: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-union-payload-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2897,7 +2897,7 @@ error E3183: <fragment>:19:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.a-closure-stored-into-a-record-it-does-not-capture -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A closure that captures one record may be stored into another.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2929,7 +2929,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-struct-literal-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A closure inside a struct literal is held by the record the literal builds.
 ```maxon
@@ -2969,7 +2969,7 @@ error E3183: <fragment>:22:9: this value holds a closure that captures 'c' and i
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-tuple-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A tuple holds its closure as a record field does.
 ```maxon
@@ -3005,7 +3005,7 @@ error E3183: <fragment>:18:15: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-in-an-array-literal-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 An array literal holds each element it is built from.
 ```maxon
@@ -3039,7 +3039,7 @@ error E3183: <fragment>:15:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-local-array-holding-the-closure-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A container filled first and stored afterwards holds what was pushed into it.
 ```maxon
@@ -3075,7 +3075,7 @@ error E3183: <fragment>:17:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-chosen-by-a-ternary-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A merge of two closures may be either of them.
 ```maxon
@@ -3112,7 +3112,7 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-assigned-in-an-if-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3151,7 +3151,7 @@ error E3183: <fragment>:24:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-chosen-by-a-match-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3195,7 +3195,7 @@ error E3183: <fragment>:28:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-assigned-in-a-loop-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3234,7 +3234,7 @@ error E3183: <fragment>:24:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-clone-of-the-closure-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A clone of a closure shares its record.
 ```maxon
@@ -3271,7 +3271,7 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-returned-by-a-call-stored-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A callee that hands back its argument hands back the closure.
 ```maxon
@@ -3311,7 +3311,7 @@ error E3183: <fragment>:22:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-a-callee-builds-stored-into-the-var-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The closure is built by a callee that captures its argument, so this function never names a capture — the
 refusal names the record by the `var` the store is written through.
@@ -3344,7 +3344,7 @@ error E3183: <fragment>:20:11: this closure captures 'c' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-capturing-a-closure-stored-into-what-the-inner-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A closure holds everything the closures it captures hold.
 ```maxon
@@ -3381,7 +3381,7 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-handed-to-a-method-that-stores-it-into-its-receiver -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A callee that stores its argument into its receiver stores the closure there.
 ```maxon
@@ -3421,7 +3421,7 @@ error E3183: <fragment>:22:16: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-handed-to-a-method-of-the-parameter-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3460,7 +3460,7 @@ error E3183: <fragment>:23:12: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-a-closure-body-stores-into-what-it-captures -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The rule holds inside a closure body, for a record it captured.
 ```maxon
@@ -3502,7 +3502,7 @@ error E3183: <fragment>:23:45: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-capturing-a-borrowed-field-stored-into-that-field -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A captured borrow of a field is held too: storing the closure into the record the borrow names closes a cycle no drop can release, and the cycle check refuses the store.
 
@@ -3637,7 +3637,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-fresh-record-another-fresh-record-holds -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 Two records built in one function close a cycle as two handed in would: the closure captures the record that holds the one it is stored into.
 ```maxon
@@ -3684,7 +3684,7 @@ error E3183: <fragment>:35:11: this closure captures 'b' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.an-array-of-closures-appended-into-what-they-capture -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 Appending an array of function values shares its closures with the receiver.
 ```maxon
@@ -3720,7 +3720,7 @@ error E3183: <fragment>:18:10: this value holds a closure that captures 'h' and 
 ```
 
 <!-- test: closure-capture.error.a-callee-stores-a-closure-capturing-one-argument-into-the-other-handed-one-record -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 A callee that stores a closure capturing one parameter into another closes a cycle when both arguments are one record.
 ```maxon
@@ -3808,7 +3808,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-closure-capturing-one-field-of-a-fresh-record-stored-into-its-sibling -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Each field of a record built in the function holds what was stored into it, so a closure capturing one field may be stored into its sibling.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3909,7 +3909,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-the-local-it-captured -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- positions: moved -->
 Capturing a local moves it into the closure, so storing the closure into that local's record afterwards uses a moved value.
 ```maxon
@@ -3941,7 +3941,7 @@ error E3102: <fragment>:20:2: use of moved value 'h': its ownership moved to the
 ```
 
 <!-- test: closure-capture.a-closure-writing-a-captured-parameter-writes-the-functions-parameter -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
 A parameter a closure captures is the caller's record, retained: a write through it in the closure's body is a write of the parameter, so the `let` handed to `bump` is written.
 
 ```maxon
@@ -3980,7 +3980,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-parameter-written-through-a-closure-handed-to-a-callee-or-nested-in-another -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The write happens wherever the closure is called, so a closure handed to a callee that calls it, and a closure written inside another closure, write the captured parameter alike.
 
 ```maxon
@@ -4065,7 +4065,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-writing-within-a-captured-parameter-writes-a-frozen-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A closure that writes the record a captured parameter's field holds writes the graph the parameter denotes, which a frozen record is refused by.
 
@@ -4110,7 +4110,7 @@ error E3207: <fragment>:32:15: 'bump' writes 'o' (line 26: `let f = function() g
 ```
 
 <!-- test: closure-capture.error.a-captured-parameter-written-within-by-a-closure-handed-to-a-callee-writes-a-frozen-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The closure is handed to a callee that calls it; the write is the same wherever the closure runs.
 
@@ -4161,7 +4161,7 @@ error E3207: <fragment>:38:15: 'bump' writes 'o' (line 32: `let f = function() g
 ```
 
 <!-- test: closure-capture.a-closure-writing-within-a-captured-parameter-writes-a-local-let -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
 A closure that writes inside the record a captured `let` holds writes it, as the same write in the body does.
 
 ```maxon
@@ -4208,7 +4208,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.an-escaping-closure-that-writes-a-captured-parameter-keeps-it -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (docs/DIFFERENCES.md: Function values) -->
 `arm` returns a closure that captures `b` and writes it, so the parameter outlives the call; handing `arm` a `let` is accepted, and `main` reads the write.
 
 ```maxon
@@ -4293,7 +4293,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-let-captured-by-an-escaping-closure-that-returns-it-is-accepted -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (docs/DIFFERENCES.md: Function values) -->
 The closure stored in the slot hands back the record it captured, so `main` writes it through `x`; the escaping closure keeps `b`, and handing it the `let` is accepted.
 
 ```maxon
@@ -4339,7 +4339,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-let-captured-by-an-escaping-closure-read-through-another-function-is-accepted -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (docs/DIFFERENCES.md: Function values) -->
 The same closure called from `fetch`, so nothing in `main`'s body links `x` to `b`; handing it the `let` is accepted.
 
 ```maxon
@@ -4389,7 +4389,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-parameter-kept-through-a-recursive-callee-beside-a-closure-is-accepted -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 `arm` captures `b` in an escaping closure and also hands it to `helper`, which pushes it into an array; each keeps it, and the two functions calling each other changes nothing.
 
 ```maxon
@@ -4557,7 +4557,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-nested-array-literal-of-closures-pushed-into-what-they-capture -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The inner literal is an element of an array `self` holds, so the closure in it would be held by the record it captures.
 ```maxon
@@ -4593,7 +4593,7 @@ error E3183: <fragment>:16:20: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-returned-array-literal-of-closures-stored-into-what-they-capture -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The literal a callee returns holds a closure over `h`, and storing it into `h` closes the cycle.
 ```maxon
@@ -4631,7 +4631,7 @@ error E3183: <fragment>:20:12: this value holds a closure that captures 'h' and 
 ```
 
 <!-- test: closure-capture.error.a-closure-cycle-is-found-after-a-refused-function-body-first-named-a-closure-free-type -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The type `Plain`, which holds no closure, is first named inside the function body that is refused, and `Wrap`, which holds one, is the next type the file names. The closure reference cycle through `Wrap` is still found.
 ```maxon
@@ -4696,7 +4696,7 @@ error E3183: <fragment>:29:15: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-cycle-is-found-after-a-refused-function-body-first-built-a-closure-free-instance -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 The same with generic instances: `Box with Plain`, which holds no closure, is first built inside the function body that is refused, and `Box with Wrap`, which holds one, is the next instance the file builds. The closure reference cycle through `Box with Wrap` is still found.
 ```maxon
@@ -4769,7 +4769,7 @@ error E3183: <fragment>:51:16: this value holds a closure that captures 'pocket'
 Two capturing closures of one shape, `writer` and `reader`, are both bound with `let`. A call through a local `let` closure value is judged against the one closure the value names, so `reader(box)` is accepted over a frozen `box` although the sibling `writer` writes its parameter, and `writer(box)` is refused. A value that was reassigned, or that a branch or a loop merged, may name any closure of its shape, so a call through it is judged against all of them.
 
 <!-- test: closure-capture.a-call-through-a-local-closure-is-judged-against-the-closure-it-names -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `reader` only reads `box`, so `reader(box)` is accepted with the `let` `box`. `writer` writes through its parameter and is called on a `var`.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4807,7 +4807,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-local-closure-that-writes-its-parameter-refuses-a-frozen-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `writer` writes through its parameter, so handing it the frozen `box` is refused at the call.
 ```maxon
@@ -4843,7 +4843,7 @@ error E3207: <fragment>:24:16: the closure at <fragment>:21:15 writes 'b' (it ca
 ```
 
 <!-- test: closure-capture.a-call-through-a-local-closure-that-only-reads-takes-a-frozen-argument-beside-a-writer -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `reader(box)` reaches only `reader`, which reads its parameter, so the frozen `box` is accepted though a closure of the same shape beside it writes its own parameter.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4881,7 +4881,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-reassigned-closure-value-is-judged-against-every-closure-of-its-shape -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` names `reader` or `writer` depending on the branch, so the call through it is judged against both.
 ```maxon
@@ -4919,7 +4919,7 @@ error E3207: <fragment>:26:11: the closure at <fragment>:20:15 writes 'b' (it ca
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-loop-carried-closure-value-is-judged-against-every-closure-of-its-shape -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The loop assigns a writing closure to `f`, so the call at the top of the next trip may reach it.
 ```maxon
@@ -4957,7 +4957,7 @@ error E3207: <fragment>:24:20: the closure at <fragment>:25:7 writes 'b' (it cal
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-merged-closure-value-is-judged-against-the-whole-shape-even-when-only-readers-reach-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 Every closure `f` is assigned in the loop only reads, but the value is merged across the loop's back edge, so it is judged against the whole shape, including the `writer` that is called elsewhere.
 ```maxon
@@ -5001,7 +5001,7 @@ error E3207: <fragment>:26:20: the closure at <fragment>:21:15 writes 'b' (it ca
 A closure that hands its parameter to a `Holder` keeps it in an `immutable` field. A call that lands on such a closure and hands it a mutable value is refused, and the message names the closure the call reaches that keeps the argument, in the lifted closure's own name: the first closure in source order that keeps it when several do. A closure that only reads the argument is not named.
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-local-closure-call-names-that-closure -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `reader(v)` reaches only `reader`, which keeps nothing. `keeper(v)` reaches only `keeper`, the second closure literal of `main`, which keeps `b` in an `immutable` field of a `Holder`, so only it is refused and the refusal names it.
 ```maxon
@@ -5044,7 +5044,7 @@ error E3207: <fragment>:30:16: the closure at <fragment>:27:15 needs 'b' frozen 
 ```
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-merged-closure-call-names-the-closure-that-keeps-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` names `reader` or `keeper`. Only `keeper` keeps `b`, so the refusal names `keeper`, the second closure literal, though `reader` is the first member of the shape.
 ```maxon
@@ -5090,7 +5090,7 @@ error E3207: <fragment>:33:11: the closure at <fragment>:27:15 needs 'b' frozen 
 ```
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-merged-closure-call-names-the-first-closure-that-keeps-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `f` names `reader`, `keeperA` or `keeperB`. Both keepers keep `b`, and the refusal names the first of them in source order.
 ```maxon
@@ -5144,7 +5144,7 @@ error E3207: <fragment>:39:11: the closure at <fragment>:27:16 needs 'b' frozen 
 Two closures of one shape reach one call through a parameter. One of them also pushes onto a module-level `let` array, which is refused for the write, and the cycle the other closure closes through the parameter is reported once, at the call.
 
 <!-- test: closure-capture.error.a-closure-pushing-onto-a-module-let-beside-a-plain-closure-of-its-shape -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `storePlain` and `storeAndStash` share the shape `Wire`; `storeAndStash` also pushes onto the module-level `Hub` array. The cycle both close when `drive` hands them one record twice is found at the call in `drive`.
 ```maxon
@@ -5199,7 +5199,7 @@ error E3183: <fragment>:34:10: this value holds a closure that captures 'c' and 
 ```
 
 <!-- test: closure-capture.error.a-closure-pushing-onto-a-module-let-before-a-plain-closure-of-its-shape -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The same two closures called in the other order.
 ```maxon
@@ -5258,7 +5258,7 @@ error E3183: <fragment>:34:10: this value holds a closure that captures 'c' and 
 A closure that captures two parameters and is stored into a record either of them may be closes a cycle through both. The refusal names the parameter declared first, not the one the closure mentions first.
 
 <!-- test: closure-capture.error.a-store-meeting-two-records-names-the-parameter-declared-first -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 `target` is `first` or `second`, and the closure captures `second` before `first`. The store is refused once, naming `first`, the parameter declared first. The call in `main` is refused for each argument.
 ```maxon
@@ -5302,7 +5302,7 @@ error E3183: <fragment>:26:10: this value holds a closure that captures 'x' and 
 `make0` and `make1` each return a closure of shape `Op` that captures `next`, an `Op`, and calls it with the arguments permuted. Each of those closures is both a body a call through an `Op` may land on and a caller of that same set, so what one stores reaches the others one permutation at a time. The summaries settle to the same fixed point whichever of `make0` and `make1` is declared first: each closure's refusal names the same record, and only the lines move.
 
 <!-- test: closure-capture.error.closures-calling-through-their-own-shape-settle-the-same-with-make0-declared-first -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 `make0` is declared first.
 ```maxon
@@ -5363,7 +5363,7 @@ error E3183: <fragment>:43:34: this value holds a closure that captures 'x' and 
 ```
 
 <!-- test: closure-capture.error.closures-calling-through-their-own-shape-settle-the-same-with-make1-declared-first -->
-<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
 <!-- positions: moved -->
 `make1` is declared first.
 ```maxon
@@ -5428,7 +5428,7 @@ error E3183: <fragment>:43:34: this value holds a closure that captures 'x' and 
 `var g = b` and `g = b` hold the one closure `b` names, whatever the type of `b` says about its captures.
 
 <!-- test: closure-capture.a-mutates-captures-closure-held-in-a-local-let-is-copied-into-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 

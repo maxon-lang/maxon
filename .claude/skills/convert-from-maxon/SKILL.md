@@ -7,7 +7,7 @@ description: How to pull code and tests from the maxon repository (c:\Users\Eric
 
 Maxon code and tests come through the converter (`convert/`, a Maxon program of its own), not by hand (plan, "Reuse"). The converter rewrites maxon's syntax and
 layout into minimaxon's and marks what minimaxon cannot say. Where a piece is not converted it is still the reference
-for behaviour, edge cases and names, unless the difference is a deliberate change recorded in README "Where it differs
+for behaviour, edge cases and names, unless the difference is a deliberate change recorded in docs/DIFFERENCES.md "Where it differs
 from Maxon".
 
 Converted files are regenerated from the maxon repository and never hand-edited. A needed change goes to the tool (or,
@@ -20,7 +20,7 @@ file is hand-edited and the regeneration (`stdlib.ps1`, `gate stdlib`, the gate'
 writes nor compares it; keep its line in the listing, since `convert/library.maxon` reads the listing as the files
 converted and present, and a file that left it makes the files still converted over-export. Landing a graduation also
 deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `convert/convert.maxtest`),
-and the docs that describe it (README "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
+and the docs that describe it (docs/COMPILER.md "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
 <program> --emit-ir` before and after, on a program that reaches every module of the group) and that `gate specs` loses no
 test. A file that was split by `stdlib/split.txt` graduates with its other half (`String.maxon`: `text/string/String.maxon`
 and `core/String.maxon`; `Array.maxon`: `collections/array/Array.maxon` and `core/Array.maxon`; `FilePath.maxon`: `system/filepath/FilePath.maxon` and
@@ -94,7 +94,7 @@ regenerates and commits the library in the same change.
 
 - A stdlib file or a self-contained `maxon-bin/` piece goes under `maxon-bin/<package>/` (for example the PE writer and x64
   tables to `maxon-bin/backend/`, the diagnostic messages to `maxon-bin/diag/`, `stdlib/Map.maxon` in place of `maxon-bin/table/`).
-- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon`) must be
+- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon` of the old compiler, `git show 385da0e54d^:<path>`) must be
   rewritten into plain runtime source, so convert, then adapt in the tool or the compiler, not in the output.
 - Convert into a scratch directory with `--out`, read the warnings, and copy into `maxon-bin/` only a file that converts
   without a warning (or whose warnings are all for features the plan lands before that package is used).
@@ -110,7 +110,7 @@ Each warning is one of two kinds. Decide per message, not per file.
 1. **A feature minimaxon lacks.** The messages say "not supported in minimaxon": floats, tuples, closures,
    default parameters, `static let`, `test` declarations, `#if`, union errors, `default throws`, `if try`, a block
    handler (`otherwise (e) 'label'`) inside brackets, iterator `for` loops, byte strings, `CharacterSet` and a trim of one, format
-   specifiers, array/map literals, capabilities, `extends`, and so on. README "Where it differs from Maxon" lists what
+   specifiers, array/map literals, capabilities, `extends`, and so on. docs/DIFFERENCES.md "Where it differs from Maxon" lists what
    minimaxon still lacks and what it spells differently on purpose; the converter rewrites the second and warns of the
    first, and nothing else. Leave the file out, or skip
    that test, until the feature lands in `maxon-bin/`'s plan. Do not hand-edit the TODO away.
@@ -158,7 +158,7 @@ bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs   # what blocks th
   counts under each of its kinds), the files, the kind, most blocking first, then `N tests: C converted cleanly, S skipped`.
 - Triage as for any file: a feature minimaxon lacks is left (its tests stay skipped until it lands); a construct with
   an equivalent is rewritten by the tool, which regenerates `specs/`.
-- `maxon.exe spec-test specs` runs them (README "Tests"). Until Phase 3 no script runs them all: `.\check.ps1` runs
+- `maxon.exe spec-test specs` runs them (docs/COMPILER.md "Tests"). Until Phase 3 no script runs them all: `.\check.ps1` runs
   only the tests not in `specs/passed.txt`, and `specs.ps1` adds the new passes to that list. The positions in a `maxoncstderr` block are
   authored against maxon's layout of the block, which the conversion changes (blank lines, indentation), so such a
   test carries `<!-- positions: moved -->` and the runner compares codes and messages only.
@@ -167,4 +167,4 @@ bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs   # what blocks th
 ## Finish
 
 Before a commit, `.\check.ps1` passes: it writes the generated files again first, then runs every check and stops at the
-first failure. Commit only when asked, on `main`. A change to what the converter does updates the README line that describes it.
+first failure. Commit only when asked, on `main`. A change to what the converter does updates the line of `docs/COMPILER.md` that describes it.

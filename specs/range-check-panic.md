@@ -186,7 +186,7 @@ arm existed, and could not: the only frame that knows which ops moved is the one
 ## Tests
 
 <!-- test: range-check-panic.upper-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Above the maximum, and not foldable — so a runtime check is what fires, and the trace names `clamp`.
 `one * 101` is a `Percent` by name only (arithmetic adopts its operand's alias without proving it), so it
 reaches `clamp` with no cast to refuse it at the call. ⭐ The guard is `clamp`'s ENTRY guard, at the
@@ -222,7 +222,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.lower-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Below the minimum. `Natural`'s lower bound is 0, so a negative value is out of range even though it
 is a perfectly ordinary `int` — and, as above, the `Natural`-named `one - 2` reaches `check` uncast, so
 `check`'s entry guard is what refuses it, at the parameter's line.
@@ -277,7 +277,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.nested-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The stack trace goes as deep as the value does: `process` receives an in-range `Score`, computes one
 that is not, and `validate` is where it is refused — at `validate`'s parameter (line 4), the boundary
 the bad value crosses first.
@@ -375,7 +375,7 @@ error E3005: <fragment>:32:25: Value 9 is outside the range of 'ByteCount' (int(
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-an-associated-type-is-not-checked-against-a-same-named-alias -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
 A literal argument at a parameter written as an associated type is checked against the conformer's binding, not against an unrelated alias that happens to share the associated type's name.
 ```maxon
 // --- file: a.maxon
@@ -518,7 +518,7 @@ error E3167: a/<fragment>:6:22: exported field 'a.Box.item' names unexported typ
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-a-base-interfaces-associated-type -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 A literal argument at a base interface's associated-type parameter, dispatched through the derived interface, is checked against the conformer's binding, not against an alias that shares the associated type's name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -571,7 +571,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.an-interface-result-crossing-into-another-files-alias-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 An interface call's result is typed by the interface file's alias, so returning it where another file's alias is declared converts between two aliases and carries that alias's guard.
 ```maxon
 // --- file: a.maxon
@@ -620,7 +620,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-alias-beside-a-same-named-type-is-named-as-its-file-spells-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A file's own alias that shares its name with another directory's unmarked type is named in the panic exactly
 as the file writes it.
 ```maxon
@@ -666,7 +666,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-library-alias-beside-an-authors-type-is-named-through-stdlib -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
 The library's `ElementIndex` beside an author's enum of that name is named `stdlib.ElementIndex` in the panic,
 the spelling a compile-time diagnostic gives it in the same file.
 ```maxon
@@ -700,7 +700,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-hash-result-into-a-same-named-alias-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `hash()` returns the standard library's `HashValue`; returning it where the file declares its own `HashValue` converts between two aliases and carries that alias's guard.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -879,7 +879,7 @@ error E3005: <fragment>:27:17: Value -1 is outside the range of 'Idx' (int(0 to 
 ```
 
 <!-- test: range-check-panic.inner-alias-cast-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A runtime value cast to an alias declared inside an extension body carries that alias's guard.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -971,7 +971,7 @@ error E3005: specs/range-check-panic/range-check-panic.error.literal-struct-fiel
 ```
 
 <!-- test: range-check-panic.runtime-argument -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A runtime out-of-range argument is refused AT THE PARAMETER, before the callee's body runs. `by`
 excludes 0, so `a / by` is a bare divide with no `try` spellable -- the proof the elision rests on is
 the parameter's declared range, and this is the check that makes that proof true. The panic names the
@@ -1055,7 +1055,7 @@ error E3005: <fragment>:11:18: Value 2 is outside the range of 'Ratio' (float(0 
 ```
 
 <!-- test: range-check-panic.float-argument-unproven -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ A narrowed FLOAT parameter is guarded on exactly the same terms as an integer one. Shipping the
 integer half alone would have replaced *five doors of which four guard* with *parameters of which only
 the int ones guard* — a fresh instance of the very asymmetry the entry guard exists to delete. The
@@ -1112,7 +1112,7 @@ error E3005: specs/range-check-panic/range-check-panic.error.literal-argument-in
 ```
 
 <!-- test: range-check-panic.entry-guard-on-a-parameter-no-body-reads -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE GUARD IS NOT DEAD CODE, EVEN WHEN NOTHING BUT THE PREMISE CONSUMES IT.** `unused`'s body never
 mentions its parameter — it is spelled `_`, the ignore name, because a parameter no body reads is exactly
 what this case is about and E3012 refuses any other spelling of it — so the only thing the entry guard
@@ -1153,7 +1153,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.argument-through-a-function-value-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE CLAIM THE CALLEE-ENTRY DESIGN RESTS ON, AND THE ONLY CASE THAT CAN TEST IT.** The reason the
 guard belongs to the callee rather than the call is that a call-site rule structurally cannot reach every
 caller: a call through a function VALUE has no callee name at the call site to look a parameter's range
@@ -1201,7 +1201,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-of-a-reassigned-shadow-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 1 BROKEN: the returned value is not the parameter any more.** `y` starts as `x` — which mints
 no op, so at that point it IS the parameter's `ValueId` — and is then REASSIGNED, which rebinds it to the
 call's result. A `return` guard elided on "the function has a ranged parameter" rather than on the
@@ -1238,7 +1238,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-through-a-narrower-alias-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 2 BROKEN: same value, DIFFERENT alias.** `x` is a `Wide` the entry guard admits and a `Narrow`
 the return must refuse. An elision keyed on "the returned value is a ranged parameter" — without
 comparing the alias NAMES — would return `50` through a type declared `int(0 to 10)`.
@@ -1268,7 +1268,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-of-a-computed-value-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 1 BROKEN THE OTHER WAY: the value never was the parameter.** `x * 3` is a `binOp` result, so
 the entry guard says nothing about it — the parameter it was computed FROM was in range, and the result
 is not.
@@ -1317,7 +1317,7 @@ end 'main'
 
 
 <!-- test: range-check-panic.entry-guard-covers-a-return-inside-a-branch -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **CLAUSE 3, which is the one that cannot be broken by writing a program.** The entry guard splits the
 entry block before any body op, so it DOMINATES every `return` — including one inside a branch, whose own
 guard is elided. `99` is refused at `pick`'s parameter line before the `if` is even evaluated, which is
@@ -1407,7 +1407,7 @@ end 'main'
 
 
 <!-- test: range-check-panic.an-uncontained-return-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **THE NEGATIVE CONTROL, and the one that matters most.** `Wide` is not inside `Narrow`, so nothing is
 proved and the guard stands at the `return`. Off by one at the top: `101` is a legal `Wide` and
 not a legal `Narrow`.
@@ -1447,7 +1447,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.the-source-alias-keeps-its-own-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **THE ELISION MOVES NOTHING UPSTREAM.** It is the DOWNSTREAM door that proves nothing to check; the
 door the value actually entered through is untouched, and it is the one that fires. `300` is outside
 `Byte`, so `pick` panics naming `Byte` — `main`'s elided `ExitCode` check never gets a value at all.
@@ -1527,7 +1527,7 @@ f=5 e=5
 
 
 <!-- test: range-check-panic.an-uncontained-field-store-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for the field door, one value past the bound the elision would need. `Loose` is
 not inside `Wide`, so the store guards, and `1001` is what the guard is for.
 ```maxon
@@ -1572,7 +1572,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.an-uncontained-element-store-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for the array-element door, whose guard stands at the STORE rather than at
 the callee's entry — so the elision has to leave that one standing too. The pushed value carries no
 alias (`-loose()`, whose range `0 to 2000` is not inside `Wide`), because a value of another named alias
@@ -1729,7 +1729,7 @@ error E3005: <fragment>:8:15: Value 64 is outside the range of 'RegNum' (int(0 t
 
 
 <!-- test: range-check-panic.a-runtime-loop-bound-proves-nothing -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A bound the compiler cannot fold states no interval, however obvious the value is at run time — so
 the guard stands and fires at 64.
 ```maxon
@@ -1833,7 +1833,7 @@ total=3
 ```
 
 <!-- test: range-check-panic.a-runtime-limit-proves-no-ceiling -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The discriminating negative for the FLOOR: only the low bound is stated, so a target the counter can
 climb past keeps its guard and fires. `Small` admits `0` and `1`; the third trip is `2`.
 ```maxon
@@ -1868,7 +1868,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-runtime-start-proves-no-floor -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The discriminating negative for the START. A start that does not fold states no floor, so the guard
 stands — and here it fires on the first trip, at `-2`.
 ```maxon
@@ -1992,7 +1992,7 @@ total=6
 ```
 
 <!-- test: range-check-panic.a-capacity-is-not-a-count -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 ⛔ **THE RED GATE FOR THE `count` WITHHOLD.** The interval is recorded where `__managed_count` is emitted
 and NOWHERE ELSE on that arm's siblings: a `capacity()` answers a NEGATIVE SENTINEL for a buffer its record
@@ -2162,7 +2162,7 @@ t=16
 
 
 <!-- test: range-check-panic.a-wider-parameter-does-not-prove-a-narrower-one -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for that second proof: `Wide` admits values `RegNum` does not, so the caller's
 own guard proves nothing about the callee's and the spliced cascade stays. Both frames are in the
 trace, which is what says the panic is still the callee's.
@@ -2199,7 +2199,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.an-inclusive-counted-loop-past-the-unsigned-top-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠⚠ **THE DISCRIMINATING CASE FOR THE TOP BOUND.** A `to` loop runs the
 body AT its bound, steps past it and tests again — so at the top of the domain the test READS, the step wraps
 to that domain's bottom and the loop never leaves. There are two tops, because `emitCompare` picks a
@@ -2311,7 +2311,7 @@ q=2.0
 
 
 <!-- test: range-check-panic.a-guarded-float-cast-that-fails-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔ **WHAT MAKES THE PROOF ABOVE LEGITIMATE.** The same shape with `d` landing on `0.0`: the guard the cast
 emits is what stands between a bare `divsd` and a division by zero, so it must still fire — and it must fire
 at the CAST, before the divide the proof exempted. An elided guard here would print `q=inf`.
@@ -2396,7 +2396,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-guard-in-the-selected-ternary-arm-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The positive control for the case above, and the half that says the guard was MOVED rather than lost:
 the identical program with the condition TRUE panics, at the arm's own line.
 ```maxon
@@ -2464,7 +2464,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-computed-value-in-the-selected-ternary-arm-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The fourth corner, and the one that says the computed shape's guard was MOVED rather than dropped: the
 same program with the arm SELECTED and the computation out of range panics, from the arm's own line.
 ```maxon
@@ -2497,7 +2497,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.a-return-through-the-exit-cascade-is-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2539,7 +2539,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.a-guarded-return-whose-only-drop-was-promoted-away -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2704,7 +2704,7 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-sent-to-a-service-handler-is-refused-at-the-send -->
-<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation), so the lane is excluded.
@@ -2790,7 +2790,7 @@ error E3005: <fragment>:7:12: Value -1 is outside the range of 'Count' (int(0 to
 ```
 
 <!-- test: a-negative-difference-into-a-generic-cell-panics-at-the-subtraction -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: `args - 2` is a `Count` difference the compiler cannot evaluate, so the borrow is caught where the difference is computed, before the value reaches the cell.
 ```maxon
 type Cell uses T
@@ -2831,7 +2831,7 @@ Stack trace:
 ```
 
 <!-- test: a-negative-difference-sent-to-a-service-handler-panics-at-the-send -->
-<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 The run-time twin of the refusal above: the difference is unknown to the compiler, so the handler's `Count` parameter catches the borrow when the send is made.
 ```maxon
 service Sink
@@ -2863,7 +2863,7 @@ Stack trace:
 ```
 
 <!-- test: a-negative-difference-through-a-closure-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: the difference is unknown to the compiler, so the closure's `Count` parameter catches the borrow where the closure is called.
 ```maxon
 function main() returns ExitCode
@@ -2883,7 +2883,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-past-a-callees-parameter-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The run-time twin of the refusal above, and it pins the FRAME as well as the panic: the argument is a sum of two `RegNum`s, which wears `RegNum` without proving it, so the cascade is copied as it always was and the slow arm re-issues the real call — the trace names `weigh`, at `weigh`'s own parameter line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2916,7 +2916,7 @@ Stack trace:
 ```
 
 <!-- test: a-user-pop-over-a-literal-array-proves-nothing-about-its-result -->
-<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (docs/DIFFERENCES.md) -->
 A user declaration named like a library move-out door is decided by its own body, not by its name: `Picker.pop` returns its `fallback`, so nothing known about the elements of the literal array it was handed bounds that result, and `show` checks the value against `Small` where it enters.
 ```maxon
 typealias Small = int(0 to 10)
@@ -2953,7 +2953,7 @@ Stack trace:
 ```
 
 <!-- test: a-user-get-over-a-literal-array-proves-nothing-about-its-result -->
-<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (README, Where it differs from Maxon) -->
+<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (docs/DIFFERENCES.md) -->
 The same rule for a user declaration named like a library read: `Picker.get` returns its `fallback`, not an element of the literal array it was handed, so the result carries no bound from that array and `show` checks it against `Small`.
 ```maxon
 typealias Small = int(0 to 10)
@@ -2990,7 +2990,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-count-subtraction-that-borrows-panics-in-a-let -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **ARITHMETIC ON A FULL-WIDTH UNSIGNED ALIAS IS RANGE-CHECKED WHERE IT IS COMPUTED, NOT WHERE ITS RESULT LANDS.** Every 64-bit pattern is a value of `int(0 to u64.max)`, so a wrapped difference is a perfectly good pattern (`2 - 3` reads as `u64.max`) and no later door can tell it from a real count. A `let` has no door at all, so the check is on the subtraction itself.
 ```maxon
 function main() returns ExitCode
@@ -3012,7 +3012,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-count-subtraction-that-borrows-panics-in-a-for-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same subtraction as a counted loop's bound: an unchecked wrapped difference reads as `u64.max` and sends the loop over `0 to u64.max`. A loop bound is no door either, so the check is on the subtraction.
 ```maxon
 function main() returns ExitCode
@@ -3038,7 +3038,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-addition-past-the-unsigned-top-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `+` is checked for a carry out of bit 63: `u64.max + 1` is `0` as a pattern and `2^64` as a number, and the alias holds numbers.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3064,7 +3064,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-multiplication-past-the-unsigned-top-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `*` is checked for a nonzero high word of the 128-bit product: `2^32 * 2^32` is `0` as a pattern.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3090,7 +3090,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-subtraction-that-borrows-panics-in-a-full-unsigned-function -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same borrow through a parameter and a `return`, which is where a named function's own door would otherwise be the only check: the panic names the typealias and the subtraction's line.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3151,7 +3151,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-merged-operand-plus-a-value-wraps-and-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **THE OPERATION'S CHECK DOES NOT DEPEND ON WHAT THE COMPILER KNOWS ABOUT ITS OPERANDS.** A value that merges two `Slot`s through a conditional is a `Slot` by name only, so it is not recorded as unsigned; the sum is still tested for a carry out of bit 63, and a sum that wraps to a small number panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3200,7 +3200,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-merged-operand-times-a-constant-wraps-and-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A merged operand times a constant factor: `2^62 * 4` is `0` as a pattern and `2^64` as a number.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3227,7 +3227,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-counted-difference-plus-the-top-wraps-and-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `(i as Slot) - 1` over a counted loop's counter has a proven interval, so the subtraction carries no check; the sum with `u64.max` has no proof, and it panics on the trip where it carries.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3310,7 +3310,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-carry-out-of-bit-63-panics-on-the-runtime-path -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 + 2^63` is `0` as a pattern and `2^64` as a number: the two operands are each below `u64.max`, so only the carry can tell.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3352,7 +3352,7 @@ error E3005: <fragment>:6:17: The result of 9223372036854775808 + 92233720368547
 ```
 
 <!-- test: range-check-panic.a-borrow-across-the-signed-midpoint-panics-on-the-runtime-path -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 - 1` is below `2^63` read unsigned, though it is the larger number read signed: the borrow is a comparison of the operands as unsigned.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3395,7 +3395,7 @@ error E3005: <fragment>:7:25: The result of 9223372036854775807 - 92233720368547
 ```
 
 <!-- test: range-check-panic.zero-minus-the-top-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `0 - u64.max` borrows although the right operand is a negative pattern.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3464,7 +3464,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-constant-right-factor-past-its-limit-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 One past the limit of a constant factor on the right.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3490,7 +3490,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-constant-left-factor-past-its-limit-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 One past the limit of a constant factor on the left.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3516,7 +3516,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-negative-pattern-factor-admits-only-zero-and-one -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The constant `u64.max` is the negative pattern `-1`: its limit is `1`, and the unsigned comparison is what keeps `2` from reading as below it.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3542,7 +3542,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-two-to-the-32-factor-past-its-limit-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `2^32 * 2^32` against a constant `2^32` factor.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3568,7 +3568,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-product-of-two-runtime-words-over-the-top-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A product of two values neither of which the compiler knows has no constant factor to compare against, so it tests the high word of the 128-bit product: `2^32 * 2^32` has a high word of `1`.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3594,7 +3594,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-product-with-the-top-bit-set-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 * 2`, where the product's low word is `0`.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3620,7 +3620,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.the-product-of-the-top-with-itself-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `u64.max * u64.max`, the largest high word there is.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3662,7 +3662,7 @@ error E3005: <fragment>:6:21: The result of 4294967296 * 4294967296 is outside t
 ```
 
 <!-- test: range-check-panic.a-var-doubled-past-the-top-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A `var` operand: the loop doubles `acc` until `2^63 * 2`, which is the 64th trip.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3906,7 +3906,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-difference-under-the-opposite-order-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The order `a >= b` bounds `a - b`, not `b - a`: the reversed subtraction in the same arm keeps its check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3935,7 +3935,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-reassigned-operand-after-its-order-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `x` is rewritten after `x >= b` held, so the order says nothing about the value the subtraction reads and the borrow panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3966,7 +3966,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-under-a-non-strict-bound-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `i <= n` leaves `i` free to equal `u64.max`, so `i + 1` keeps its carry check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3995,7 +3995,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-order-ends-with-the-branch-that-established-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The order `a >= b` holds inside its own arm and nowhere else: after the `if` the subtraction is checked again, and a borrow there panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4066,7 +4066,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-difference-under-its-order-too-wide-for-a-narrow-alias-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The order removes the borrow check, not the range check of the alias the difference lands in: a difference above the narrow alias's top still panics at its door.
 ```maxon
 typealias Instant = int(0 to u64.max)
@@ -4097,7 +4097,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-loop-condition-does-not-outlive-a-rewritten-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `i < m` holds when the loop body starts, but the body rewrites `m` before it subtracts, so the order says nothing about the new `m` and the borrow panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4129,7 +4129,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-callee-that-rewrites-a-by-reference-operand-voids-its-order -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `x >= b` held, then a callee rewrote `x` through a `mutable` parameter. The subtraction reads the variable again, and the order about the old value does not cover it.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4164,7 +4164,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-field-rewritten-after-its-order-keeps-the-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A field is compared, a mutating call rewrites it, and the field is read again: each read is a new load, so the order established for the first read does not cover the second.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4202,7 +4202,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-disjunction-establishes-no-order-for-its-arm -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `a >= b or c` is true when `c` is, whatever `a` and `b` are, so its true arm may not assume `b <= a` and the subtraction keeps its check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4231,7 +4231,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-else-if-chain-whose-later-arm-falls-through-establishes-no-order -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Only the first arm returns, and it returns on `c`, which says nothing about `a` and `b`. The second arm falls through on `a < b`, so after the chain the subtraction can still borrow.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4265,7 +4265,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-then-arm-that-leaves-only-conditionally-establishes-no-order -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The `a < b` arm returns only when `c` holds, so control can reach the code after the `if` with `a < b` still true.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4296,7 +4296,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-of-two-under-a-strict-bound-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `i < n` leaves room for `1`, not for `2`: at `i = u64.max - 1` the sum `i + 2` carries and panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4325,7 +4325,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-nonzero-leaves-room-for-one-not-two -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `n == 0` having returned leaves `n >= 1`, so `n - 1` is proven and `n - 2` is not: at `n = 1` it borrows and panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4417,7 +4417,7 @@ error E3005: <fragment>:4:15: Value 3000 is outside the range of 'Real' (float(-
 ```
 
 <!-- test: an-integer-cast-to-a-float-alias-outside-its-range-panics-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Real = float(-1000.0 to 1000.0)
 

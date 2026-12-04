@@ -881,7 +881,7 @@ mm_free ArrayRecord #69
 ```
 
 <!-- test: allocations-by-tag.an-untraced-build-tallies-nothing -->
-<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
+<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (docs/DIFFERENCES.md: A record of words is not a heap allocation where a function holds it) -->
 This is the case that says an UNTRACED build answers 0 rather than a
 figure nobody should believe. It carries no trace-capture marker, so it is compiled without
 `--debugstream` and there is no tag to index by; `HeapStats.allocationsMade()` still moves, which is what
@@ -959,7 +959,7 @@ error E3036: <fragment>:3:20: '__Builtins.mmAllocBytesByTag' takes exactly 1 arg
 ```
 
 <!-- test: allocations-by-tag.the-public-counters-see-a-population-arrive-and-leave -->
-<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
+<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (docs/DIFFERENCES.md: A record of words is not a heap allocation where a function holds it) -->
 The totals beside the buckets, read through the surface a program outside the library tiers reads: a
 population of N widgets built between two readings raises `HeapStats.bytesAllocated()` by at least N widgets'
 bytes, raises the calling thread's `HeapStats.thread()` allocations by at least N and its bytes by at least N
@@ -1015,7 +1015,7 @@ end 'main'
 ```
 
 <!-- test: allocations-by-tag.a-scalar-reading-allocates-nothing-and-a-record-reading-allocates-its-record -->
-<!-- skip: language difference: a record of words is held in place, so a HeapActivity reading allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
+<!-- skip: language difference: a record of words is held in place, so a HeapActivity reading allocates nothing (docs/DIFFERENCES.md: A record of words is not a heap allocation where a function holds it) -->
 A counter a bracket reads must not be moved by the read. The scalar readings (`threadAllocations()`,
 `threadBytes()`, `processAllocations()`, `processBytes()`) answer a number, so two of them back to back see the same
 figure; `HeapStats.thread()` answers a `HeapActivity` record, so the second of two back-to-back readings has

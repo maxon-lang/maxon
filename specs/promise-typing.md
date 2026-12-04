@@ -198,7 +198,7 @@ error E3141: <fragment>:23:20: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.append-an-array-of-promises -->
-<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 `append` copies every element of its argument, so an array of promises appended to another would leave each
 thread with two arrays to reclaim it.
@@ -289,7 +289,7 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.filter-a-list-of-promises -->
-<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- positions: moved -->
 `filter` keeps each element its predicate accepts by copying it into a new array, so a list of promises
 filtered would give each kept thread two owners.
@@ -317,7 +317,7 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'filter': it
 ```
 
 <!-- test: promise-typing.error.clone-a-generic-array-field-instantiated-with-a-promise -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so its copy of an Array with T is refused in the body for want of a Copyable bound, where maxon refuses the instantiation that makes T a promise (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so its copy of an Array with T is refused in the body for want of a Copyable bound, where maxon refuses the instantiation that makes T a promise (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 A generic type's shared body copies an `Array with T` field without knowing what `T` is, so the copy is
 refused at the instantiation that makes `T` a promise, as every opaque-element copy is.

@@ -149,7 +149,7 @@ frozen 6
 ```
 
 <!-- test: a-local-read-before-the-isolated-position-is-not-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `print` already read the local, so it is ordinary mutable data when `consume` wants an `isolated` value.
 ```maxon
@@ -208,7 +208,7 @@ error E3102: <fragment>:19:10: use of moved value 'fresh': its ownership moved t
 ```
 
 <!-- test: a-local-an-enclosing-loop-reads-again-is-not-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The loop reads `fresh` on every lap, so the one textual read is not the first read of a value nobody else names.
 ```maxon
@@ -241,7 +241,7 @@ error E3200: <fragment>:21:11: 'fresh' is not isolated: only a clean call, a `sw
 ```
 
 <!-- test: a-local-with-a-second-name-is-not-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `alias` is a second read of `fresh`, so the read that wants an `isolated` value is not the first.
 ```maxon
@@ -315,7 +315,7 @@ consumed 2
 ```
 
 <!-- test: a-local-a-match-arm-reads-is-not-fresh-after-the-match -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The `right` arm reads `fresh`, so after the `match` it may have been read before the `isolated` parameter reads it.
 ```maxon
@@ -723,7 +723,7 @@ fin 2
 ```
 
 <!-- test: a-linear-union-with-a-plain-payload-does-not-cross-from-a-literal-over-a-live-local -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Mp.m1(b)` is no fresh value, because `b` is a local the sender writes after the send, and `Mp` is not closed: its payload `y` is a plain `Bx`.
 ```maxon
@@ -793,7 +793,7 @@ error E3200: <fragment>:52:13: 'Mp.m1(b)' crosses to the service it is sent to o
 ```
 
 <!-- test: a-linear-union-local-with-a-plain-payload-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `m` is an owned linear value, but `Mp` holds the plain part `y`, which `b` still names, so `m` is not the whole of its region.
 ```maxon
@@ -864,7 +864,7 @@ error E3200: <fragment>:53:13: 'm' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-local-whose-type-holds-a-plain-part-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Tp` is `unique` and holds the plain `Bx` field `b`; `h.k` keeps a second name for it, so `t` is not the whole of its region.
 ```maxon
@@ -921,7 +921,7 @@ error E3200: <fragment>:44:13: 't' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-parameter-whose-type-holds-a-plain-part-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A parameter is no fresh value, so `t` crosses only if `Tp` is closed, and it is not.
 ```maxon
@@ -982,7 +982,7 @@ error E3200: <fragment>:39:13: 't' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-message-parameter-whose-type-holds-a-plain-part-is-not-sent-on -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The behaviour keeps `t.b` in its own state and then sends `t` on: the message parameter is owned, but `Tp` is not closed.
 ```maxon
@@ -1053,7 +1053,7 @@ error E3200: <fragment>:48:21: 't' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-spawn-factory-argument-whose-type-holds-a-plain-part-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A factory argument crosses to the service's thread under the same rule as a message argument; a fresh `Tp` crosses.
 ```maxon
@@ -1124,7 +1124,7 @@ error E3200: <fragment>:54:30: 't' crosses to the service the `spawn` starts onl
 ```
 
 <!-- test: a-unique-reply-whose-type-holds-a-plain-part-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The behaviour keeps `t.b` and replies with `t`, which is then not the whole of its region.
 ```maxon
@@ -1196,7 +1196,7 @@ error E3200: <fragment>:48:10: 't' crosses to the sender awaiting the reply only
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-a-plain-payload-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `U` and `Link` hold each other, and `Link` holds `U` as a plain payload, so `U` is not closed. A type cycle is also E4014.
 ```maxon
@@ -1244,7 +1244,7 @@ error E3200: <fragment>:31:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-a-plain-payload-does-not-cross-when-the-union-is-declared-first -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The cycle above with `Link` declared first: the answer does not depend on the order the types are declared in.
 ```maxon
@@ -1292,7 +1292,7 @@ error E3200: <fragment>:31:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-an-isolated-payload-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Link` holds `U` as an `isolated` payload. Where the walk meets `U` again it counts `U` as holding nothing, so `U.link` is a plain `Link` and `U` is not closed.
 ```maxon
@@ -1340,7 +1340,7 @@ error E3200: <fragment>:31:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-an-isolated-payload-does-not-cross-when-the-union-is-declared-first -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The cycle above with `Link` declared first.
 ```maxon
@@ -1388,7 +1388,7 @@ error E3200: <fragment>:31:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-a-generic-instance-does-not-cross -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 `U` reaches `Link` through the generic instance `LinkArray`, and `Link` holds `U` as a plain payload, so `U` is not closed.
 ```maxon
@@ -1438,7 +1438,7 @@ error E3200: <fragment>:33:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-unique-type-in-a-cycle-through-a-generic-instance-does-not-cross-when-the-union-is-declared-first -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 The cycle above with `Link` declared first.
 ```maxon
@@ -1488,7 +1488,7 @@ error E3200: <fragment>:33:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: the-payload-of-a-message-parameter-whose-union-is-not-closed-is-not-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Parcel` holds the plain payload `b`, so the behaviour's unmarked message parameter `p` is owned plain data and its payload goes to no `isolated` slot.
 ```maxon
@@ -1680,7 +1680,7 @@ fin 2
 ```
 
 <!-- test: a-linear-union-declared-isolated-crosses-though-its-type-is-not-closed -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `m` is declared `isolated`, so it is the whole of its region whatever `Mp` holds.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1863,7 +1863,7 @@ took 2
 ```
 
 <!-- test: an-owned-linear-parameter-of-a-type-that-is-not-closed-stays-plain -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Mp` holds the plain payload `y`, which the caller's `b` still names, so `m` is ordinary data of its region.
 ```maxon
@@ -2433,7 +2433,7 @@ error E3199: <fragment>:45:3: 'g' cannot be opened: the value that holds it is r
 ```
 
 <!-- test: a-plain-part-read-out-of-a-lent-unique-parameter-is-not-a-keep -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stash` stores `t.b`, a part read out of `t`, and never `t` itself, so `q` is only lent to the call and stays the caller's to write.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2484,7 +2484,7 @@ end 'main'
 ```
 
 <!-- test: a-call-lent-a-unique-local-whose-type-holds-a-plain-part-is-not-a-clean-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `Tq` is not closed, so the lent `q` is no clean input even though nothing read it before, and the result, which holds `q.b`, cannot become isolated.
 ```maxon
@@ -2545,7 +2545,7 @@ error E3200: <fragment>:47:10: 'stash(q) as isolated Ko' is not isolated: only a
 ```
 
 <!-- test: a-call-lent-a-unique-local-whose-type-holds-a-plain-part-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The same call handed straight to a message's `isolated` parameter is refused for the same reason.
 ```maxon

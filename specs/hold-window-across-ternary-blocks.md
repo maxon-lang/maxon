@@ -126,7 +126,7 @@ ok 1
 ```
 
 <!-- test: the-range-check-in-a-short-circuit-arm-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same shape with a value past the range: the check is in front of its value, so the program stops at the
 cast instead of running on.
 

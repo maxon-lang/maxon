@@ -206,7 +206,7 @@ a=50 b=114 c=51 pad=01
 ```
 
 <!-- test: error.a-codepoint-is-a-codepoint -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
 A character literal used in integer arithmetic produces a `Codepoint`, which a parameter of another alias refuses.
 ```maxon
 typealias Score = int(0 to u64.max)

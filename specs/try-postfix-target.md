@@ -383,7 +383,7 @@ error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxo
 ```
 
 <!-- test: error.chained-non-throwing-method -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -406,7 +406,7 @@ error E3055: specs/try-postfix-target/error.chained-non-throwing-method.maxon:12
 ```
 
 <!-- test: error.non-throwing-array-accessor -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -425,7 +425,7 @@ error E3055: specs/try-postfix-target/error.non-throwing-array-accessor.maxon:8:
 ```
 
 <!-- test: error.non-throwing-builtin-static-constructor -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 
 `Array.create(0)` cannot fail, so `try` on it is E3055 exactly as `try arr.count()`
@@ -451,7 +451,7 @@ error E3055: specs/try-postfix-target/error.non-throwing-builtin-static-construc
 ```
 
 <!-- test: error.non-throwing-stdlib-print -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 
 ⚠ **THE PRODUCER IS THE ORDINARY NON-THROWING RULE.** `print` is an ordinary call to
 `stdlib/Print.maxon`'s `print(value String)`, not a compiler-recognized BARE NAME, so the program meets the
@@ -476,7 +476,7 @@ error E3055: specs/try-postfix-target/error.non-throwing-stdlib-print.maxon:3:2:
 ```
 
 <!-- test: error.throwing-argument-non-throwing-callee -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -502,7 +502,7 @@ error E3055: specs/try-postfix-target/error.throwing-argument-non-throwing-calle
 ```
 
 <!-- test: error.chained-non-throwing-after-throwing -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -563,7 +563,7 @@ bumped to 3
 ```
 
 <!-- test: a-parenthesized-try-receiver-reaches-a-method-through-a-field-as-a-statement -->
-<!-- skip: language difference: a read of an element lends it, so a method that changes what a get lends would change the element where it lies, which the read lends only to be read, where maxon's get copies the element and the change goes to the copy (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a method that changes what a get lends would change the element where it lies, which the read lends only to be read, where maxon's get copies the element and the change goes to the copy (docs/DIFFERENCES.md: A read of an element lends it) -->
 `(try boxes.get(i) otherwise fallback).inner.note()` takes the element `try` yields, reads a field of it and calls a method of that, all as one statement.
 
 ```maxon

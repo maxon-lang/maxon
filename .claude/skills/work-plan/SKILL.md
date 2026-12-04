@@ -94,7 +94,7 @@ For each stage, in order:
    - `sonnet` for the spec author, the documenter, and a contained piece whose approach the plan settles,
      which is most stages;
    - `opus` for a piece that is cross-pass or soundness-sensitive, involves performance or concurrency, or
-     leaves a design choice open; for a diagnosis; for `optimize`; and for a review.
+     leaves a design choice open; for a diagnosis; for an optimization pass; and for a review.
    **An implementer changes only what its stage names.** Every brief says so, and says that anything
    else it meets (a defect, duplication, a wrong name, code the stage leaves awkward) is reported, not
    fixed. This overrides `AGENTS.md`'s "fix what you find" for the life of the plan: the implementer
@@ -114,7 +114,7 @@ For each stage, in order:
    The same holds for a review: a finding a later stage or another plan owns is not a blocker.
 5. **The stage's own cases green, and nothing wider.** Until §2, a run is `--filter`ed to the cases the
    stage wrote or re-pinned and the cases of a spec file it edited: never a whole spec file's suite for
-   safety, a corpus, `ir-specs` unfiltered, a second target, or a lane. What a stage breaks elsewhere is
+   safety, a corpus, `tests/ir` unfiltered, a second target, or a lane. What a stage breaks elsewhere is
    §2's gates' to find, over the whole plan, once. Where the code contradicts the plan, the implementer's finding amends the
    stage in the plan file, in this commit. A contradiction with the plan's design is a `planner`'s to rule
    on, and its ruling amends the design in the plan file.
@@ -140,22 +140,22 @@ When every stage is ticked or `deferred`:
 1. **Leave `plan/<plan>-stages` as it is:** it is what a red after the landing is bisected over.
 2. **Squash the stage commits into one commit** on a second local branch cut from it after a final
    rebase (`git switch -c plan/<plan>`, then `git reset --soft origin/main`), and land that branch as
-   `/land` §9 lands a session's own branch. `main` takes one commit per landing; a branch of several is read as a bootstrap
-   chain.
+   the `land` skill lands a session's own branch. `main` takes one commit per landing; a branch of several is one landing of several commits, which `gate land --squash` makes one.
 3. **`code-review` over the whole diff**, one round, blockers only, for every plan §1 did not review
    per stage.
-4. **`optimize` only for `ownership`, `generics`, `declaration-identity` and `kept-answers`**, the plans
-   that change how the compiler's cost grows with the program.
+4. **An optimization pass only for `ownership`, `generics`, `declaration-identity` and `kept-answers`**, the plans
+   that change how the compiler's cost grows with the program (the `optimize` skill is gone: the figures are
+   `gate selftime`'s rows in `docs/self-compile-times.md`).
 5. **`documenter`**: the comments, the `docs/` sources the plan's surfaces own, the site regeneration,
    and every `## Unreleased` entry the stages recorded.
 6. **Mark the plan's "Done" cell in `plans/README.md`.** The plan file stays.
-7. **`/land` §8's gates once**, over the whole plan: the first run wider than a stage's own cases. A
-   plan changes far more than one stage did: run the whole `ir-specs` suite, not a filter, when any stage
+7. **the `land` skill's gates once**, over the whole plan: the first run wider than a stage's own cases. A
+   plan changes far more than one stage did: run the whole `tests/ir` corpus, not a filter, when any stage
    touched code generation. A red here is fixed in the squashed tree and the gate re-taken.
-8. **`/land` §9:** one commit whose message carries each stage's paragraph in order, landed through the
+8. **the `land` skill:** one commit whose message carries each stage's paragraph in order, landed through the
    door. It ends `Fixes #<class issue>` when no stage is `deferred`; with one deferred it names the
    issue without a closing word, and the issue stays open for those stages. Unreviewed rulings do not
    hold the landing: the message lists each one under "Unreviewed rulings", for the user to read after.
 
-A bounce at the door is `/land` §9's bounce: rebase by hand, re-take the gates whose inputs changed,
-submit again.
+A refusal by `gate land` is the `land` skill's: rebase by hand, re-take the gates whose inputs changed,
+land again.

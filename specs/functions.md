@@ -583,7 +583,7 @@ error E3004: <fragment>:3:9: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-call-under-if-try-discarding-the-value -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 An `if let _ = try` over a method called on the result names the CALL.
 ```maxon
 function main() returns ExitCode
@@ -730,7 +730,7 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-field-discarded-in-arithmetic -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 A discard whose right side calls nothing is refused whatever its operand is — a grouping parenthesis
 is not a call.
 ```maxon

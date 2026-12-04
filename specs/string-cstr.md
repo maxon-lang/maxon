@@ -111,7 +111,7 @@ xxxxxxxxxxxxxxxx len=16
 ```
 
 <!-- test: packed-receiver-pays-once-and-only-once -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 ⭐ **THE COST, PINNED AS A NUMBER — and the case that says not every receiver pays.** A
 String LITERAL's blob is NUL-terminated in `.rdata` by construction, so it vouches, probes, and costs

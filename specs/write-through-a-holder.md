@@ -21,7 +21,7 @@ neither write nor keep its operand or receiver (`E3187`).
 ## Tests
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-struct-is-written-by-the-holders-method -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `bump` stores its parameter into a `var` field of a struct, so it keeps the parameter, and a `let` handed to it and read afterwards names the record the holder writes.
 
 ```maxon
@@ -77,7 +77,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-struct-is-written-through-its-field-by-a-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The holder reaches a callee whole; `bump` keeps its parameter in the holder all the same.
 
 ```maxon
@@ -142,7 +142,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-tuple-is-written-by-a-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A tuple holds what it was built from, so `bump` keeps its parameter in the tuple.
 
 ```maxon
@@ -190,7 +190,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-held-by-a-record-another-function-returned-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The holder comes back from a factory function that keeps its parameter, so `bump` keeps its own.
 
 ```maxon
@@ -255,7 +255,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-attached-to-a-holder-by-a-method-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A method that stores its argument into the holder's field keeps it as a constructor does, so `bump` keeps its parameter.
 
 ```maxon
@@ -311,7 +311,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-held-two-frames-down-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The holder passes through an intermediate function; `bump` keeps its parameter in the holder all the same.
 
 ```maxon
@@ -371,7 +371,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-local-let-stored-in-a-struct-is-written-by-the-holders-method -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `Env.create` keeps its parameter in a `var` field, and `a` is read afterwards: the holder and `a` name one record.
 
 ```maxon
@@ -423,7 +423,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-local-let-stored-in-a-var-field-is-written-by-a-method-of-the-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The holder is a `var`, so it may be written, and `Env.create` keeps the `let`'s record in a `var` field while `a` is read afterwards.
 
 ```maxon
@@ -870,7 +870,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-holders-container-and-then-written-by-the-same-function-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stashAndZero` stores `b` into the container its holder parameter holds, so it keeps `b`, and a `let` handed to it and read afterwards names the kept record.
 
 ```maxon
@@ -920,7 +920,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-write-earlier-in-a-loop-body-follows-the-store-of-the-next-trip -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `stashLoop` pushes `b` into the holder's container on every trip, so it keeps `b`, and a `let` handed to it and read afterwards names the kept record.
 
 ```maxon

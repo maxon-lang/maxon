@@ -489,7 +489,7 @@ error E3008: specs/export-keyword/error.a-non-exported-types-static-is-refused-a
 ```
 
 <!-- test: error.a-non-exported-generic-type-field-read-across-files-names-its-visibility -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 ```maxon
 // --- file: lib/lib.maxon
 type Box uses T
@@ -525,7 +525,7 @@ error E3008: <fragment>:24:18: type 'Box' is not exported
 ```
 
 <!-- test: error.a-hidden-types-field-write-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 A type another file may not name hides its members from that file, so a value of it that reached the file through
 an exported field cannot be written through either. The field that carried it is refused beside the write.
 ```maxon
@@ -562,7 +562,7 @@ error E3008: <fragment>:24:10: type 'Box' is not exported
 ```
 
 <!-- test: error.a-hidden-types-method-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 An exported method of a type the reading file may not name is hidden with the type.
 ```maxon
 // --- file: lib/lib.maxon
@@ -602,7 +602,7 @@ error E3008: <fragment>:28:18: type 'Box' is not exported
 ```
 
 <!-- test: error.a-hidden-types-extension-method-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 An extension's exported method belongs to the type it extends, and is hidden with it.
 ```maxon
 // --- file: lib/lib.maxon
@@ -643,7 +643,7 @@ error E3008: <fragment>:30:18: type 'Inner' is not exported
 ```
 
 <!-- test: error.a-hidden-enums-method-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 <!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
@@ -679,7 +679,7 @@ error E3008: <fragment>:24:12: type 'Mode' is not exported
 ```
 
 <!-- test: error.a-hidden-enums-accessor-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 A case's `name`, `ordinal` and `rawValue` are members of the enum, and are hidden with it.
 ```maxon
 // --- file: lib/lib.maxon
@@ -747,7 +747,7 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-interfaces-method-is-refused-through-a-value -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 A value held at an interface the reading file may not name exposes none of that interface's requirements.
 ```maxon
 // --- file: lib/lib.maxon
@@ -790,7 +790,7 @@ error E3008: <fragment>:32:12: type 'Shape' is not exported
 ```
 
 <!-- test: error.a-hidden-types-to-string-is-refused-through-interpolation -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 Interpolating a value calls its type's `toString`, which is hidden with the type.
 ```maxon
 // --- file: lib/lib.maxon
@@ -988,7 +988,7 @@ error E3008: <fragment>:56:2: type 'Seq' is not exported
 ```
 
 <!-- test: error.a-hidden-enum-is-refused-through-a-match -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 <!-- positions: moved -->
 Matching a value reads its case, which is a member of the enum and hidden with it.
 ```maxon
@@ -1021,7 +1021,7 @@ error E3008: <fragment>:20:2: type 'Mode' is not exported
 ```
 
 <!-- test: error.a-hidden-unions-payload-is-refused-through-a-match-binding -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 <!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
@@ -1055,7 +1055,7 @@ error E3008: <fragment>:22:2: type 'Reading' is not exported
 ```
 
 <!-- test: error.a-hidden-enum-is-refused-through-interpolation -->
-<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
 Interpolating a case prints its name, which is a member of the enum and hidden with it.
 ```maxon
 // --- file: lib/lib.maxon
@@ -1182,7 +1182,7 @@ error E3008: specs/export-keyword/error.non-exported-enum-cross-file.maxon:10:10
 ```
 
 <!-- test: error.a-non-exported-unions-case-spawned-across-files -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: lib/shape.maxon
 typealias Radius = int(0 to 100)
@@ -1244,7 +1244,7 @@ end 'main'
 ```
 
 <!-- test: error.non-exported-typealias-cross-file -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 // --- file: types/types.maxon
 typealias InternalScore = int(0 to 100)
@@ -1407,7 +1407,7 @@ cannot drift unnoticed; the body-only order is pinned by
 `error.non-exported-typealias-cross-file` above.
 
 <!-- test: error.hidden-alias-const-and-body-cast -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 // --- file: types/types.maxon
 typealias Dead = int(0 to 100)

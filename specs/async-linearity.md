@@ -118,7 +118,7 @@ error E3100: <fragment>:12:11: this promise has already been awaited: 'await' is
 ```
 
 <!-- test: async-linearity.error.double-await-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 Linearity is a property of the GREEN THREAD, not of the identifier text. `let q = p` gives one green
 thread a second name; awaiting through both names awaits it twice. In the compiler `q` and `p` are the SAME SSA
@@ -144,7 +144,7 @@ error E3142: <fragment>:11:16: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.double-await-through-alias-in-branch -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The same alias, made in a DIFFERENT block from the `async` that spawned the thread. A cross-block read
 of the promise resolves to the same SSA value it was spawned as (there is no re-tag), so `p` and `q`
@@ -177,7 +177,7 @@ error E3142: <fragment>:16:17: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.double-await-alias-outlives-rebind -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 Re-arming `p` does NOT end the first thread's life while `q` still names it. The reachability walk stops
 a path only when the promise's DEFINITION is re-passed (a re-arm); reassigning `p` mints a NEW value, so
@@ -377,7 +377,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-linearity.await-aliased-in-ternary-arms -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same, through an ALIAS: `p` and `q` are one green thread under two names, and the two arms await it
 through different names. Linearity keys on the THREAD, so it sees one thread awaited in each of two
 exclusive arms — one await per path, and legal. This is the intersection of the two facts that must both
@@ -407,7 +407,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-linearity.error.use-after-await-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 ⭐ **A CONSUME POISONS EVERY NAME THAT SPELLS THE THREAD, NOT ONLY THE ONE THAT OWNS IT.** `let q = p`
 enrols no second owner — `q` simply reads `p`'s value — so a consume that poisoned only the owned-set
@@ -438,7 +438,7 @@ error E3142: <fragment>:11:18: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.use-after-cancel-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The same hole down the `cancel` road, and it is the same hole because `cancel` reaches the same consume
 door (`consumePromiseThread`) that `await` does, and the struct it would read is the one

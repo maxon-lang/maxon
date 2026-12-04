@@ -33,7 +33,7 @@ a wrong answer and not merely a slower one.
 ### A managed aggregate argument is SHARED by the record the shared body builds
 
 <!-- test: aggregate-argument-is-shared-not-copied -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -88,7 +88,7 @@ end 'main'
 ### A `String` argument outlives the container the shared body read it from
 
 <!-- test: a-parameter-held-in-a-map-field-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A record stored under the type parameter in a `Map with (String, Value)` field is shared: writes through the record read back out show in the map.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -148,7 +148,7 @@ end 'main'
 ```
 
 <!-- test: a-parameter-held-in-a-map-field-behind-a-sibling-call-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same store beside a sibling method that reads the same map.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -215,7 +215,7 @@ end 'main'
 ```
 
 <!-- test: a-parameter-replaced-in-a-map-field-releases-the-old-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Replacing the stored record releases the old one exactly once, and the new one is the record read back out.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -275,7 +275,7 @@ end 'main'
 ```
 
 <!-- test: a-parameter-read-out-of-a-map-field-by-a-generic-accessor-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same sharing through a second generic layer that holds the first and forwards to it.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -446,7 +446,7 @@ generic 1
 ```
 
 <!-- test: error.an-aliased-array-argument-of-a-mixed-instance-snapshot-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 An array type argument spelled through an alias is refused at a snapshot exactly as the inline spelling is.
 ```maxon
@@ -542,7 +542,7 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: a-closure-in-a-generic-method-stores-the-parameter-through-its-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A closure inside a generic method stores a type-parameter value through the enclosing method's descriptor, so the stored record is the shared one.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -635,7 +635,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-reading-a-parameter-out-of-a-generic-cell-keeps-it-alive -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A closure inside a generic method that reads a type-parameter field hands back the shared record, which stays alive and balanced across every call.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1220,7 +1220,7 @@ end 'main'
 ```
 
 <!-- test: a-container-of-tuples-over-the-parameter-returned-releases-its-records -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Returning the array field hands back the array itself, so an entry added afterwards is in it, and every record it holds is released.
 ```maxon
 typealias Count = int(0 to 100000)
@@ -1346,7 +1346,7 @@ a heap string long enough to allocate 1 1 1
 ```
 
 <!-- test: a-closure-in-a-static-storing-a-borrowed-parameter-takes-the-call-sites-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A closure written in a static stores a borrowed type-parameter value. The closure carries the descriptor of the body it is written in, which `StrCell.keep` receives from its call, so the record the closure builds holds a reference of its own.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -2495,7 +2495,7 @@ overwrite payload long enough to allocate xxxxxxxx
 ```
 
 <!-- test: a-closure-parameter-named-like-the-methods-parameter-is-its-own-value -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 A closure inside a static that names its own parameter like the method's parameter builds the record from the closure's argument.
 ```maxon
 type Cell uses T
@@ -2948,7 +2948,7 @@ contribute NOTHING for such an argument rather than route it into a one-argument
 replaced the diagnostic with a compiler stack trace.
 
 <!-- test: error.an-interface-type-argument-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2998,7 +2998,7 @@ The refusal is the same container-element rule as `Box with Named`, and it holds
 NOTHING for an interface argument the parser already refused.
 
 <!-- test: error.an-interface-array-element-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ```maxon
 interface Named
 	function label() returns String
@@ -3016,7 +3016,7 @@ error E2015: <fragment>:6:35: Unsupported: a container's element type declared a
 ```
 
 <!-- test: error.an-interface-array-alias-pushed-read-and-iterated-in-a-function-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 A function that takes the refused alias, pushes to it, reads it and iterates it adds no error of its own: the one E2015 stays at the alias's type argument.
 ```maxon
@@ -3060,7 +3060,7 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-alias-cloned-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 Cloning a value of the refused alias adds no error of its own.
 ```maxon
@@ -3098,7 +3098,7 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-fixed-array-alias-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 The refusal holds for `FixedArray` too, where the length precedes the interface argument.
 ```maxon
@@ -3131,7 +3131,7 @@ error E2015: <fragment>:16:36: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-list-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The refusal holds for `List`.
 ```maxon
@@ -3164,7 +3164,7 @@ error E2015: <fragment>:16:33: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-set-alias-reports-the-refusal-once-beside-its-constraint-errors -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 The refusal holds for `Set`. An interface does not satisfy `Hashable` or `Equatable`, so the alias also fails
 its two constraints; those are the alias's own errors, and the element refusal is reported once beside them.
@@ -3200,7 +3200,7 @@ error E2015: <fragment>:16:31: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-map-value-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The refusal holds for the value argument of a `Map`.
 ```maxon
@@ -3233,7 +3233,7 @@ error E2015: <fragment>:16:40: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-literal-typed-as-the-refused-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 A literal typed as the refused alias adds no error of its own.
 ```maxon
@@ -3266,7 +3266,7 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-alias-declared-in-another-file-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 The refused alias is declared in `a.maxon` and used in `main.maxon`: the one E2015 is at the alias's type argument in `a.maxon`, and the uses in the other file add none.
 ```maxon
@@ -3309,7 +3309,7 @@ error E2015: <fragment>:7:42: Unsupported: a container's element type declared a
 
 
 <!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 A generic type that builds `Array with T` and is aliased over an interface is refused once, at the alias's type argument; the call that hands the alias's member a conformer adds no error.
 ```maxon
@@ -3360,7 +3360,7 @@ error E2015: <fragment>:34:37: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-factory-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 The same generic type reached through a factory call whose argument is held at an interface type: the type argument it would infer is the interface, and the call is refused once.
 ```maxon
@@ -3411,7 +3411,7 @@ error E2015: <fragment>:33:22: Unsupported: a type argument inferred from a fact
 ```
 
 <!-- test: error.a-generic-function-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 A generic function that builds an array of its parameter's type refuses a call whose argument is held at an interface type, so no array of interfaces is built.
 ```maxon
@@ -3478,7 +3478,7 @@ error E2012: <fragment>:10:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.a-struct-literal-over-an-inner-alias-the-conformer-binds-to-an-interface-reports-only-the-refusal -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 A conformer that binds an associated type to an interface makes the extension's inner alias `Array with Named`, the same instance the alias written at the bottom is refused for. The literal in the extension body is read whole, fields and all, so the only errors are the conformer's binding and the alias written at the bottom.
 ```maxon
@@ -3539,7 +3539,7 @@ error E2015: <fragment>:39:35: Unsupported: a container's element type declared 
 No written site spells the refused instance here: the extension writes `Array with Item`, which is legal for every conformer that binds `Item` to a concrete type, and the conformer writes `Named`, which is legal where nothing stores it in a container. The refusal is the pair, and it is reported once at the conformer's binding, whatever the number of uses.
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-as-an-element-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 ```maxon
 interface Named
@@ -3592,7 +3592,7 @@ error E2015: <fragment>:29:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-is-reported-once-however-many-aliases-and-uses-store-it -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 Two aliases in the extension store `Item`, both are used, and the one conformer binding is still reported once.
 ```maxon
@@ -3653,7 +3653,7 @@ error E2015: <fragment>:36:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.each-conformer-binding-an-interface-that-an-extension-stores-is-reported-at-its-own-binding -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 Two conformers bind `Item` to `Named`: each binding is reported, at its own token.
 ```maxon
@@ -3719,7 +3719,7 @@ error E2015: <fragment>:39:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.the-reported-binding-is-the-position-the-extension-stores -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The extension stores `Second`, so the binding of `Second` is the one reported; `First` is bound to a concrete type and is not.
 ```maxon
@@ -3933,7 +3933,7 @@ end 'main'
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-in-another-file-stores-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The extension is declared in `a.maxon` and the conformer in `main.maxon`: the one E2015 is at the conformer's binding.
 ```maxon
@@ -3989,7 +3989,7 @@ error E2015: <fragment>:31:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-is-refused-though-no-body-uses-the-alias -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The refusal is the pair of the binding and the extension's declaration, so it stands when nothing reads the alias.
 ```maxon
@@ -4047,7 +4047,7 @@ error E2015: <fragment>:29:34: Unsupported: a container's element type declared 
 The member's signature reads the conformer's binding, so for a conformer that binds `Item` to `Named` a parameter `other Item` is a parameter held at `Named` and a result `Item` is a result held at `Named`. An interface parameter carries its witness beside the value, and an interface result is the fat pointer, exactly as for a plain function declared with `Named`.
 
 <!-- test: an-extension-member-taking-an-associated-type-bound-to-an-interface-runs -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 interface Named
 	function label() returns String
@@ -5891,7 +5891,7 @@ mapped 3
 ```
 
 <!-- test: a-closure-in-a-generic-method-handing-back-its-parameter-reserves-the-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Cell uses T
 	export var v as T
@@ -7443,7 +7443,7 @@ end 'main'
 The pair of a conformer's interface binding and an extension's alias is refused wherever the alias holds the associated type in a slot that is one machine word: a container element is reported at the conformer's binding, and a function type's parameter or result and a tuple element are reported at the extension's alias, once however many conformers bind an interface.
 
 <!-- test: error.an-extension-function-alias-over-a-bound-interface-is-refused-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 A function alias over the associated type, with a member taking it, is refused at the alias; the program never calls through it.
 ```maxon
 interface Named
@@ -7503,7 +7503,7 @@ error E2015: <fragment>:21:30: Unsupported: a function type's parameter declared
 ```
 
 <!-- test: error.an-extension-tuple-alias-over-a-bound-interface-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 A tuple alias holding the associated type is refused at the alias, whatever member uses it.
 ```maxon
 interface Named
@@ -7558,7 +7558,7 @@ error E2015: <fragment>:21:24: Unsupported: a tuple element declared at the inte
 ```
 
 <!-- test: error.an-iterable-conformer-binding-its-element-to-an-interface-is-refused-at-the-binding -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 `extension Iterable` in the library stores `Element` as a container element, so every `Iterable` conformer that binds it to an interface is refused at that binding.
 ```maxon
@@ -7619,7 +7619,7 @@ error E2015: stdlib/Interfaces.maxon:204:47: Unsupported: a function type's para
 ```
 
 <!-- test: error.a-generic-conformer-binding-an-interface-is-reported-once-however-many-instances -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 A generic conformer binds `Item` to an interface and is instantiated over two element types: the one binding is reported once.
 ```maxon
 interface Named
@@ -7720,7 +7720,7 @@ error E4006: <fragment>:40:14: Type 'Mode' has no method named 'collected'
 ```
 
 <!-- test: error.a-conformer-in-the-earlier-file-binding-an-interface-that-an-extension-in-a-later-file-stores-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The conformer is declared in `a.maxon` and the extension in `main.maxon`: the one E2015 is at the conformer's binding.
 ```maxon

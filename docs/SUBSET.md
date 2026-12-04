@@ -1,0 +1,3681 @@
+# The language subset the compiler implements
+
+What the compiler of `maxon-bin/` accepts and how each part works, by feature. It is the source the language reference
+is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` says so.
+
+## The subset
+
+- `function` (a body may have no statement; every other block with none is `E3082`), `type` (fields, defaults, methods, `static function`, `static let`; a function parameter may have a default, see "Default parameter values, static fields, default throws and fallthrough"), `enum` (integer, float, string, record and function raw values, see
+  "Raw values"; methods, `static function`, `static let`), `union` (payloads, methods, explicit tags, `static function`,
+  `static let`), `interface`, `typealias X = int(a to|upto b)`,
+  `typealias X = bits(n)` (see "Bit patterns"), `typealias X = float(a to b)` (see "Floats"), either range with `implements Parent` (see "Integers"), `typealias X = Box with Count` (also in the body of a type, an interface or an extension), a top-level
+  `let` constant. A function, a type and a union can be generic (see "Generics"). A `type` or a `union` can say
+  `is noncopyable` right after its name (`type Socket is noncopyable`; never an `enum`), which takes `Copyable` from it,
+  and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
+  destructors"). A `service` is a `type` written with `service` in place of `type`
+  (see "Services").
+  A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
+  of one name in an interface and one it extends are told apart by a call's argument count.
+- Function values (see "Function values"): a function type, named by a typealias
+  (`typealias Step = function(Count, mutates Box) returns Count`, also in the body of a type, an interface or an extension, and `... mutates captures` for
+  one whose closures change what they capture), a function named without a call, a closure `function(n Count) gives n +
+  offset` (its parameters' types and its result may be left to the function type it is written for), a call through a
+  value (`f(x)`, `self.op(x)`, a module-level `let`), and a cast to another function type (`h as Callback`).
+- A cast to a type that is not a number is the value itself, moved or borrowed as the operand is: to the type the value
+  has (a literal is written as the target, `[1, 2] as Ages`), or between two instances of one generic whose type
+  arguments are one type or integer aliases of one name, range and domain (the library's `Byte` and the author's), as
+  maxon retags a container. A cast to another instance is `E3131`, and to any other type that is not the value's `E3009`.
+- `extension` blocks (see "Extensions"): methods, static functions, static lets and conformances added to a type, an enum, a
+  union, `Array`, `Map`, `String`, `bool`, `int`, `float` or a built-in record from outside its body.
+- `let`, `var` (with a value, or `var x as T` without one), assignment to a variable, a field or an element,
+  `_ = call()` (a discard of a value that already exists is `E3067`), `if`/`else if`/`else`, the single-line if (`if count == 0 then return`, see below), `if let x = try call()` and `if try call()` with an `else`, `while`, `for i in a to|upto b`, `for x in xs` over an array (and `for mutates x in xs`, which lends an array's elements to change: see "Where it differs from Maxon" in DIFFERENCES.md), a `List`, the grapheme clusters of a `String`, a range value, or any value
+  whose type has maxon's iteration protocol (a type of the program, a type parameter through its bounds, an interface
+  value through what its interface requires), `for (i, x) in xs.enumerated()` over any of these with the index of each element, `for (k, v) in m` over the library's `Map`, whose iterator lends each entry, and `for c in E.allCases` (see "Primitives"), `parallel` over a range, an `Array` or its `enumerated()` (see "The parallel loop"), `match` as a statement or expression
+  (case, literal, range and string patterns, a range open at one end as maxon's `min to x`, `min upto x` and `x to max`, whose open end is the subject type's own bound, `or` alternatives, `default`, `panic` arms, `default throws E`, and `stmt and fallthrough`), `break`/`continue`
+  with labels, `return`, `await p` of a promise of a
+  function that returns nothing, and a `try` block with or without a handler (see "Checked arithmetic").
+- `async f(args)` and `await p`, `Promise with T` and `Promise with (T, E)`, `sleep(ms)` and `Scheduler.yield()` (see
+  "Coroutines: async and await").
+- A statement after a `return`, a `throw`, a `break`, a `continue` or a `panic(...)` in its block is `E3071`, once for each
+  such statement, at the statement that follows it; a call of a function that never returns does not count.
+  Code after an `if`/`else` or `match` whose every branch returns or panics is allowed and type-checked, but never compiled
+  (`ast.Live`): its calls make no instance of a generic. A `break` or `continue` inside a branch does not end the code after
+  the `if` or `match`, since a `break` can leave a `match`.
+- A block's label may not be the label of a block that encloses it, or the name of the function, method or type that holds
+  it (`E2081`, at the inner label): an `end` names the innermost one, so a repeat leaves it ambiguous. Blocks that do not
+  enclose one another share a label.
+- A block's label is a word of letters, digits, `_` and `-` in quotes that starts with no digit (`'check-exit'`); a hyphen
+  may stand anywhere in it, as maxon, which reads a label as a character literal, allows.
+- A single-line if, `if` cond `then` one statement on one line, is the block if with that statement: one `ast.IfStmt` with
+  `isLine` set and no label, end or else, so every phase after the parser reads it as the block form. The statement is a
+  call or another expression statement (a single-line `try` form among them), an assignment, a `_ =` discard, `return`,
+  `break`, `continue` or `throw`; a declaration (`let`, `var`, a destructuring, a tuple assignment), a statement with a block
+  and another single-line if are the parser's `E2010` at the statement, which names what the form takes, and an `else` after
+  it is `E2010` at the `else`. The parser tells it from a block if by the `then` on the if's line
+  (`atLineIf`). `fmt` keeps the form as written and never converts between the two; it has no line width, so a long one,
+  written by hand, is laid out as any long line is. `maxon rewrite --single-line-if <path>...` writes as a single-line
+  if every block if of the `.maxon` and `.maxtest` files and of the Maxon blocks of the `.md` files under the paths that
+  has no `else`, whose block is one statement the form takes, laid out on the one line between its header and its `end`,
+  with no comment on those three lines, whose label no `break` or `continue` in it names, and whose single-line form is at most 120 columns wide, a tab of the indent taking four
+  (`syntax.singleLineIfEdits`, `lineIfWidth`); it leaves every other if as it is, so a second run changes nothing.
+  The single-line form is the one to write for such an if, by hand as by the rewrite: the code of `maxon-bin/`, `runtime/` and
+  `stdlib/` keeps the block form only where the rewrite would, and the gate holds it to that. `--check` runs the same rule
+  (`singleLineIfEditsOfFile` is the one place that decides, for the rewrite and for the check) and writes nothing: it prints
+  `block if  <file>:<line>` for each if the rewrite would write and exits 1 when there is one. It is not a part of `fmt
+  --check`, since `fmt` keeps either form as written and the corpus under `tests/` is laid out in both. The gate's step
+  `single-line ifs` (`gate/suites`, in the focused gate too) runs it over `self runtime stdlib` and fails with
+  the command that fixes it, `maxon-bin\.maxon\maxon.exe rewrite --single-line-if maxon-bin runtime stdlib`; the converted files of
+  `stdlib/` are checked like the rest, since the converter writes their ifs by the same rule.
+  The converter writes a converted source file's ifs by the same rule (the library's `writeLineIfs`, `stdlib/text/lineif`, over
+  the text `fmt` laid out), as every generator writes the Maxon it generates (`gen/` through the same function), so the rewrite finds nothing to do in a generated file; a
+  converted spec test's program keeps maxon's block ifs, since the places its test compares are on maxon's lines.
+- A `default` arm is the last arm of its match (`E2029`, at the first arm after it), the action of an arm is one statement, so
+  a block-form `try` or a `try` with a block handler there is `E2049` as an `if` is, and the operand of a cast is no cast, with
+  or without parentheses (`E2079`, at the outer `as`).
+- Tuples (see "Tuples"): the type `(A, B)`, the value `(a, b)`, `t.0`, `typealias Span = (A, B)`, a tuple as a parameter, a result or a
+  field, `let (a, b) = t`, `(a, let b) = t` and `for (a, b) in xs`.
+- Integer, float, bool, string and byte string literals (`b"..."`, a new `ByteArray` of the characters up to U+00FF, one byte each, with `\xNN` for a raw byte; a character above U+00FF is `E1004`), array literals `[a, b]`, map literals `[k: v, k: w]` and `Type from value` over a literal (see "Primitives"), interpolation, arithmetic and bitwise operators, `shl`/`shr`,
+  comparisons, `and`/`or`/`xor`/`not`, `x if c else y`, range values `a to b`
+  and `a upto b` (see "Iteration"), `as` casts, error enums, `throw`, `throws E`, `try e`,
+  `try e otherwise ...` and `try` blocks (see "Errors of the program"), calls with Maxon's
+  positional-then-labelled arguments (a label may be a keyword: `File.rename(from, to: dest)`), parameter conventions (`mutates`, `consumes`, `sets`), `x.clone()`,
+  `.name`/`.ordinal`/`.rawValue`, `match consumes x`. There is no subscript: an element is read with `get` and written with
+  `set`, as in Maxon, and `a[i]` is a syntax error.
+- A keyword may be a name where Maxon takes one as a declared name and nothing else can stand: the name of a function, a
+  method or an interface's requirement, a parameter's name (a closure's too), an argument's label and a member after `.`, so
+  `function with(...)`, `static function int(...)`, `x.with(n)` and `Log.int(key, value: v)` are code. An operand may be
+  one too, which reads a parameter or calls a function so named, `let`, `var`, `if`, `throw`, `return`, `break` and
+  `continue` among them, as maxon's parser reads them wherever an operand stands (`return let + let`, `33 + if`): at the
+  start of a statement such a word keeps its meaning, as it does where a name follows it (`let n`), and after `otherwise`
+  a `return`, `break`, `continue` or `throw` is the statement. A keyword that starts an expression (`true`, `false`,
+  `panic`, `match`, `function`, `sizeof`, `countof`, `not`, `async`, `await`, `try`, `parallel`, `_`) keeps that meaning
+  at the start of an operand, so a parameter named by one is declared but not read. A bare read of `while`, `for` or
+  `end` is refused as maxon refuses it (`E2015`, `reading 'while' as a value here`), and a parameter named `self`, the
+  receiver's name, is refused as maxon refuses it (`E2051`). A case of an enum or a union may be named by a keyword, as in Maxon: in the case list a
+  keyword followed by the end of its line, a raw value or a payload is a case (`function`, `end`), where one followed by
+  a name starts a method, an arm names it before `then`, `gives`, `or`, `panic` or its bindings, and the list and the arms
+  are indented, so the `end` of the declaration or the match is never read as one. A variable, a field and a type are not
+  named by a keyword, as in Maxon, apart from `from` and `to`, which are names wherever a name is.
+- Built in: `print`, `printError`, `panic` (which takes a string literal or an interpolated string), `freeze`, `share`, `thaw`, `exchange`, the OS functions of maxon's stdlib (see "The OS"), the float functions (see "Floats"), the aliases `ExitCode`, `Count`,
+  `ElementIndex` (an index that a `Count` goes where one is taken, and the other way only by `as`), `TableKey` (the parent of a `Table`'s keys, see "Tables"), `FullRangeInt`, `FullRangeFloat`, `Byte`, `ByteArray` (`Array with Byte`), `ByteArrays` (`Array with ByteArray`), `StringArray` (`Array with String`), the limits of the sized integers as constants (`u64.max`, `i32.min`, ...), the `String` methods `byteLength()`, `byteAt(index)`, `sliceBytes(start, endPos: end)` and `toByteArray()` and the static `String.from(bytes)`, and maxon's `isEmpty`, `equals`, `append`, `count`, `contains`, `startsWith`, `endsWith`, `findFirst`, `findLast`, `startIndex`, `endIndex`, `slice`, `sliceLength`, `replace`, `replaceFirst`, `trim`, `trimStart`, `trimEnd`, `toLower` and `toUpper` with the type `StringIndex` (`charIndex()`, `bytePos()`) and the error `StringError`, the enums `ArithmeticError`, `ArrayError`, `MapError` and `IterationError`, the interface `Error`, and the generic types `Array`, `FixedArray`, `Map`, `List`, `SlotMap`, `SlotKey` (see "Primitives"), `Table`, `KeyRange` and `SideTable` (see "Tables") with `sizeof(T)` and `countof(T)`,
+  `frozen` (see "Immutable values"). Every built-in is public, so a public signature names
+  one. The rest of the stdlib is the library source of `stdlib/` (see "Modules" in COMPILER.md), and there is no `Option`: a
+  program that wants one declares a generic union (`union Option uses T`).
+
+### Integers
+
+Every typealias is its own type. An integer literal is an untyped constant: it fits any alias whose range
+holds it, and constant expressions fold at compile time. A `let` bound to a constant is a constant that each use fits, one
+above `i64.max` among them: a literal written above `i64.max` needs a use that admits it, as maxon's does (an argument, a
+return, an assignment or an operand beside an alias that holds it, or a cast), and is `E2011` at the literal otherwise,
+and a constant folded past it (`let high = 1 shl 63`) is refused only by a use that does not hold it; interpolated, it is
+written as maxon writes it, its 64 bits as a signed number in decimal (`-1` for `u64.max`) and as they are in hexadecimal,
+octal and binary. A value whose range is known but has no alias,
+such as a `for` variable or an intermediate result (below), fits any alias whose range contains it, and goes into
+one that does not only through `as`, which checks at compile time for a constant and is otherwise an operation that can
+fail. Mixing two different aliases is `E3005`, except at a `return`, which converts an integer to the function's
+declared integer type when the range analysis proves that it fits (below). A `var` and a constant name their alias:
+`var x = a + b` and `let Total = a + b` are errors until the value is cast, `as <Alias>`.
+
+**The type of an operation.** `+`, `-`, `*`, `/`, `mod` and unary `-` take their type from where the result goes, and
+are computed in a 64-bit word that their operands decide:
+
+- The **word** is unsigned when an operand's type reaches past `i64.max` (a `Count`), and signed otherwise. No word holds
+  a type that may be negative together with one past `i64.max`, so the operands are `E3005` and one of them is cast.
+- Where the context **expects an integer type** (the target of an assignment, an argument, a return value, a field's
+  value or default, an index, a payload, and the branches of a `x if c else y`, a `match` or a `try` that is itself in
+  such a place) the result is that type, checked at the operation: `x = x + 1` of a `Score` fails above its maximum. The
+  operands need not fit it; only the result must.
+- **Anywhere else** (the initialiser of a `let`, an operand of another operator, a comparison, a condition, an
+  interpolation, a `for` bound, an argument whose callee is generic, so its parameter's type is not known yet) the
+  result is an anonymous range: the exact interval of the operation over the ranges of its operands' types, cut to the
+  word. `a + b` of two `Score` values (`int(0 to 1000)`) is `int(0 to 2000)`, so `(a + b) / 2` returned as a `Score`
+  needs no check, and `let t = a + b` holds the whole sum. A result past the word is cut to it and the operation can fail
+  with `overflow`: `a - b` of two `Count` values is `int(0 to u64.max)` and fails below 0. A `var` and a constant (a
+  file-scope `let` or a `static let`) bound to arithmetic are the exception, as in maxon, whose arithmetic keeps its
+  operands' alias: they take the nearest alias that the alias of every operand that has one is or implements, where the
+  range (of a `var`) or the folded value (of a constant) is inside it, so `let sum = a + a` and `let up = a + 1` over a
+  `Small` constant `a` are `Small`s. A constant whose folded value leaves that alias is `E3005` (`Value 120 is outside the
+  range of 'Small'`), and one over operands whose aliases meet in none keeps the anonymous range, which a constant may not
+  have (`E3005`); a `let` in a body keeps the anonymous range, and `sizeof`, `countof` and a character literal, which are
+  bare constants (see "Where it differs from Maxon" in DIFFERENCES.md), give an operand no alias.
+- `and`, `or` and `xor` take the alias of an operand that holds the other, and where the alias of a quantity does not
+  hold the other operand, which names no alias, `or` and `xor` give the exact interval of the result's bits, as maxon's do
+  (`b xor -1` of an `int(0 to 100)` is negative); a shift the type of its left
+  operand where that is an alias or a pattern; a shift of an anonymous range is, as `+` is outside a typed context, the exact
+  interval of the shifted values, cut to the word, so `((rounds + 1) shl 2) as Count` of an `int(10 to 14)` needs no check. An `and` with a non-negative operand is between 0 and that operand, whatever the other, so it keeps the
+  alias of its one named operand wherever that alias holds the interval, though the alias does not hold the other
+  operand: `(index + 1) and mask` of two `int(0 to 2^63)` values is of their alias, as maxon's hash table writes it. Of two
+  operands of no alias, `and`, `or` and `xor` are the exact interval their bits allow, both in the typing and in the range
+  analysis: an `and` with a non-negative operand is from 0 to that operand, and of two that may be negative it is from the
+  lower of the powers of two at or below their lows; an `or` is at least the larger operand where neither is negative, at
+  least the smaller where one may be, negative where either is, and otherwise no wider than the bits of the larger; an `xor`
+  is within the power of two that holds both operands, not negative where their signs agree and negative where they differ.
+  So `acc = (acc + 1) and 7` of an `int(0 to 7)` needs no check, and `(a + 0) and (b + 0)` of two `int(-4 to 3)` may be
+  `-4`, which an unsigned alias does not hold (`E3057`). `not` keeps its operand's alias where the alias is closed under it (a pattern, or a range that flipping maps
+  onto itself, as `int(i64.min to i64.max)` and `Count`), and is otherwise typed as `-` is: by its context, or else the
+  exact range of the flipped bits, so `not b` of an `int(0 to 100)` is `int(-101 to -1)`.
+
+An anonymous range goes into an alias only if the alias holds all of it, else it is `E3005` and asks for a cast
+(`try t as Score`). A `return` of an integer of another type, an anonymous range included, converts it to the declared
+type with no cast, as `value as T` does, where the range analysis proves that it fits, as after
+`if count >= 0 and count <= 255` for `return count` in a function that returns an alias of 0 to 255; where it does
+not, it is `E3057` ("the value may not fit"), and the fix is `try <value> as T otherwise panic("out of range")`. A
+literal that does not fit is `E3005`, and an assignment, an argument and an initialiser still need the cast. Comparisons take any two integers one word holds, an alias against an anonymous range or a constant
+included; only two different aliases are `E3005`. An arithmetic operator or a comparison of an integer whose type may
+be negative with one whose type may pass i64.max computes in the unsigned word, and is `E3005` unless the range analysis
+proves the first not negative where the operation runs, by the conditions that guard it: `left + first` of a `Count` and
+`let first = column - top if column > top else 0` is accepted, as maxon accepts it. The branches of a conditional or a `match` with no type to
+take give their alias when both are of it, or one is and holds the other, and otherwise a range that holds both. A
+`try` is that of the call when its fallback is a literal, as in maxon, where a literal outside the alias of the call's
+result is `E3005` (`try score() otherwise 101` of an `int(0 to 100)`); any other fallback of an integer joins with the
+result as a conditional's branch does.
+
+**Subtypes.** A ranged typealias may name a parent after its range, `typealias BlockId = int(0 to u64.max) implements
+ElementIndex`, as maxon's does: it is then a subtype of the parent and of every alias the parent implements, and goes
+wherever one of them is declared with no cast; `as` converts the other way, with its check. Two subtypes of one parent
+are two types, but they meet in an operator and in the branches of a conditional at their nearest common ancestor
+rather than being `E3005`, and an operation whose context expects one of them is that one, as any operation is. A
+`mutates` or `sets` parameter takes exactly its type, so a subtype's variable is refused there: the callee could write
+any value of the parent. The parent is a ranged typealias, `int` or `float` (`E2003`), possibly of another module
+(`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive, a signed range
+(one that holds a negative value) only under a signed one (`E3178`); a chain that comes back to the alias is `E3091`. The
+built-in `Count` is a subtype of `ElementIndex`, and so is `BytePos`, maxon's position in a string's or a buffer's bytes.
+
+### Bit patterns
+
+`typealias Word = bits(64)` declares a raw bit pattern: a hash, a mask, an address. It is an unsigned integer alias of the
+width's range (`int(0 to 2^n - 1)`) with maxon's rules for a pattern, which differ from a quantity's where a quantity has a
+door that refuses what a pattern admits. The widths are 1, 2, 4, 8, 16, 32 and 64, and any other is `E3148`; a `bits` with
+no `(` is the unknown type it names, and a literal below 0 is `E3005` (`Value -1 is outside the range of 'Word'
+(bits(64))`).
+
+- `+`, `-`, `*`, `shl` and unary `-` over a bit pattern wrap modulo 2^n of its width and never fail, so they need no `try`
+  (the operands are one alias or a literal, as always); `/` and `mod` have their divisor's failure; `not`, `and`, `or`, `xor`
+  and `shr` keep the alias, and `shr` fills with zeros. An operation that is given another integer type to produce is
+  checked against it as for any alias.
+- A comparison of a `bits(64)` with a negative constant reads the pattern as the signed word that a cast to a signed type
+  reinterprets it as, as maxon's takes the signed reading of a pair with a negative operand: `w > -1` holds for a `w`
+  without bit 63, and `w == i64.min` for the pattern of bit 63 alone.
+- A cast to a `bits(64)` from any integer never fails and keeps the bits (`-1 as Word` of a variable is `u64.max`), and a
+  cast from a `bits(64)` to an integer type that holds every signed word reinterprets them (`u64.max as Word as Integer` is
+  `-1`); a cast to a narrower pattern or to a smaller range is checked like any other, so `bits(64)` into
+  `int(0 to i64.max)` fails for a value with bit 63 set.
+- A pattern narrower than a word wraps at its own width. Its operations are computed in the 64-bit word and cut to the width:
+  `x * y` of two `bits(32)` is the low 32 bits of the product, `-x` and `not x` those of the negation and the complement,
+  and a `shl` by the width or more is 0 (`maxon-bin/ir/lower_expr.maxon`, `cutToPattern`; the range analysis gives such an
+  operation the whole range of the width, and a `try` on it is as needless as on a `bits(64)`'s). A cast to a narrower pattern
+  stays checked (`try x as bits(32)`), and a cast of a pattern to a wider one is free; only a `bits(64)` takes every integer.
+
+### Words of bytes
+
+`Word64`, `Word32` and `Word16` are built-in typealiases of `bits(64)`, `bits(32)` and `bits(16)`: the words that a String
+and a ByteArray read from their bytes. `OrderedWord`, maxon's name of the 64-bit pattern that its library reads and writes
+by byte order, is the same type as `Word64`: a typealias of it, which stays until its uses move to the new name, so a
+value of either goes where the other is expected. A program or a module may declare a `Word64` of its own, as it may a `Count`; its
+name then means the declaration.
+
+`text.readWord64(at)`, `text.readWord32(at)` and `text.readWord16(at)` of a String, and the same of a ByteArray, read the 8,
+4 or 2 bytes from the byte `at` on as one word of the type of its name. **The word is defined little-endian, and not by the
+target's byte order: the byte at `at` is its least significant byte, on every target.** On x64 and arm64, which are
+little-endian, it is one load of that width; a big-endian target would compile it as the load and a swap of its bytes, and
+`byteSwapped()` of it as a plain load. The interpreter builds the word from the bytes in that order, never by copying the
+host's memory (`execLoadWord`), and the IR operation says the same (`LoadWord`, `maxon-bin/ir/ops.tsv`). Each
+read is a pair of rows of `maxon-bin/ast/builtins_functions.tsv`, as `Array.get` is: the checked row, which fails with `StringError.invalidIndex`
+for a String and `ArrayError.indexOutOfBounds` for a ByteArray unless `at + width <= byteLength()` (`count()` of a ByteArray),
+and its twin, which cannot fail and is one load. The twin is the call that the range analysis proves the room of, and then no
+`try` is needed (and one is `E3944`); a call it does not prove is `E3057` unless it is `try ... otherwise`, and the message says
+what it needs, as `at + 8 <= text.byteLength()`. What proves it is the facts the analysis follows of the count of a collection:
+the condition of a loop (`while at + 8 <= size`), an invariant that bounds the offset
+(`while at + 8 <= text.byteLength() requires at <= text.byteLength()`), a guard, a copy of the length in a local, the
+overlapping read of the tail at `size - 8` where `size >= 8` (and at `text.byteLength() - 8` after
+`if text.byteLength() < 8 then return`), a difference (`size - at >= 16`), one guard on the start of a block that covers every
+read at the start plus a scaled index inside it (`blockOff + 64 <= bytes.count()` for `bytes.readWord32(blockOff + wi * 4)` with
+`wi < 16`: the index lies no further above `blockOff` than the span of the added part reaches), and a `requires at <=
+text.byteLength() - 8` of the function that reads. A String's `byteLength()` is followed as an array's `count()` is (the `Measure` column of its row, `isMeasuredType`
+of a String, and `lowerPlace` reading the column in place of a method's name), so a `requires` line may state it (`E3975` before),
+and `x.byteLength() - 1` after a guard, or a sum with a byte length, needs no `try`. A held `s.startsWith("…")` or
+`s.endsWith("…")` of a plain literal puts the byte length of `s` at least the literal's (`rangeNarrowAffix`), so
+`if text.endsWith("\n") then text.sliceBytes(0, endPos: text.byteLength() - 1)` needs none either. The requirement is one that takes the width
+of its row (`requiresRoom`, `Width`: argument 0 plus the width at most the count), which a later write of a word reuses.
+Every count and length a door gives lies below 2^62, whatever its type says (`Count` is `int(0 to u64.max)`): a count is of
+elements a buffer holds, a byte at least each, and no 64-bit target addresses 2^62 bytes (`check.maxElementCount`). The
+analysis knows it of the count of a collection it follows as a place, and of the result of every call whose row reads a count
+or a length (`Measure` `count`, or `length` for `String.count()`, `Character.byteLength()` and a view's `count()`), whatever
+the receiver is (`lengthBounded`), so a sum of a length and a small offset, or of two lengths, needs no `try`, as
+`name().byteLength() + 2` or `i + 2` after `if i < text.count()`. A collection of the program or the library states its bound in
+the type its count returns, as maxon's `Map.count()` returns `EntryCount`, `int(0 to 9223372036854775808) implements Count`
+(see "Where it differs from Maxon" in DIFFERENCES.md).
+A read inside a String that holds its bytes in its two words (up to 15 bytes) reads them from the frame box that `strbytes`
+spills them to, which a loop does once, before it.
+
+`byteSwapped()` of a `Word64`, a `Word32` and a `Word16` gives the same type with its bytes reversed: `bswap` of the 64-bit,
+`bswap` of the 32-bit register and `rol r16, 8` on x64, `rev`, `rev` of a `w` register and `rev16` on arm64, the bits above the
+width staying 0. A big-endian word is read as `text.readWord32(at).byteSwapped()`.
+
+A ByteArray is written by words as well (a String's bytes never change): `bytes.writeWord64(at, value: w)`,
+`bytes.writeWord32(at, value: w)` and `bytes.writeWord16(at, value: w)` write the 8, 4 or 2 bytes of a word of that type over
+those from `at` on, its least significant byte at `at` on every target, as `readWord` reads it, and `bytes.appendWord64(w)`,
+`appendWord32` and `appendWord16` add its bytes in that order after the last; a big-endian word is written as
+`bytes.writeWord32(at, value: w.byteSwapped())`. A write is a pair of rows as a read is, on the same requirement (`requiresRoom`
+with its `Width`): the checked row fails with `ArrayError.indexOutOfBounds` unless `at + width <= count()`, testing the first and
+the last byte as a read does, and the twin, which the range analysis proves, tests nothing; each changes no count (`countKeep`).
+An append only grows the count (`countGrow`), which the analysis follows as a push's. The checker holds all six to an array of
+bytes (`checkArrayReadWordArgs`). A write is the runtime entry `rt.bytes.writeWord` and an append `rt.bytes.appendWord` in its
+little-endian order, the entry the library's ordered append calls (`maxon-bin/ir/words.maxon`), and the backend writes both in place
+where the width is a constant (`ir.writtenInPlace`, `emitCallRuntime`): a write is one store of the width at the buffer plus
+`at` (`mov` of 16, 32 or 64 bits on x64, `strh`, `str w` and `str x` on arm64), and an append loads the length and the capacity,
+calls the entry only where the length plus the width passes the capacity, and otherwise stores the new length and the word where
+the old length ended. Eight appends of a 4-byte word into a new 32-byte array take 8.2 ns where the library's
+`appendOrderedWord`, which called the entry for each, took 23.5; it now takes the same path.
+
+### Floats
+
+`typealias Ratio = float(0.0 to 1.0)` declares a float alias: its bounds are float or integer literals or `f64.min`,
+`f64.max`, `f32.min` and `f32.max`, and it includes both. `FullRangeFloat` (`float(f64.min to f64.max)`) is built in and
+holds every double, the infinities and NaN among them. A float is an IEEE-754 double, maxon's: a literal has a point
+(`1.5`, `2.0`, `1.5e3`; `1e3` is an integer), and one past `f64.max` is `E2011`.
+
+- A float literal is a constant, and constant arithmetic folds as the hardware would compute it; a constant fits any float
+  alias whose range holds it (`E3005` names the value otherwise). An integer constant where a float is expected is its
+  double, and an integer beside a float in `+ - * /` or a comparison converts; two different float aliases are `E3005`.
+- Any other float operation gives `FullRangeFloat`, which fits any alias of the whole range; a narrower alias takes it
+  through `as`, which fails with `overflow` where the value may lie outside (`try x as Ratio otherwise 0.0`), and so does a
+  `return` that converts. A float never becomes an integer implicitly (`E3009`) or by `as` (`E3009`): `trunc` does. As in maxon, a value of a float alias where an integer goes, and a float operand of a `__Builtins` intrinsic, are a mismatch (`E3005`) rather than a lossy conversion.
+- `/` is IEEE-754's and never fails, so it needs no `try`: `x / 0.0` is an infinity of the sign of x and of the zero, and
+  `0.0 / 0.0` is NaN, as constants fold and as the hardware computes. `inf` and NaN are ordinary values, and a comparison
+  with a NaN holds only for `!=`. `-x` flips the sign bit. There is no float `mod`.
+- The built-in functions `trunc(x)` (a `FullRangeInt`, toward zero, and an integer `x` itself, with its type, as maxon's:
+  there is nothing to truncate, and a double would lose the bits past its mantissa), `round` (ties to even), `floor`, `ceil`, `sqrt`,
+  `abs`, `min(a, b)` and `max(a, b)` take their arguments by place, as maxon's do (`E2067` for a label). `min` and `max` of two
+  integers are an integer (see "Where it differs from Maxon" in DIFFERENCES.md): compared in the word that holds both, as an operator's operands
+  are, two aliases with no common ancestor refused as an operator's are (`E3005`), and the result of the operands' alias or,
+  with none, of the exact range of the smaller or the larger (`maxon-bin/check/floats.maxon`, `callPick`).
+- A float prints as maxon prints one: the shortest decimal that reads back as the same double, always with a fraction and
+  never with an exponent (`100.0`, `0.1`, `-0.0`, `inf`, `nan`); a diagnostic writes maxon's notation (`2.5`, `1E+20`).
+
+The compiler has no floats of its own, so `maxon-bin/ast/floats.maxon` computes on the 64 bits of a double with exact integer
+arithmetic: a value is a ratio of big integers times a power of two, rounded once, ties to even. It reads literals, folds
+constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively by
+the same algorithm, maxon's: the exact decimal of the double rounded to 1, 2, ... significant digits, the first that lies
+between the midpoints to its neighbours. Natively a float is in an xmm register, computed with SSE2 (and SSE4.1's
+`roundsd`) on any of `xmm0` to `xmm15`, and passed to and returned from a call in one (see "Floats across calls" in COMPILER.md); it is
+a word like any other in memory, and to the integer operations that read its bits (negation, `abs`), which `movq` moves
+it to (see "The machine IR" in COMPILER.md).
+
+### Errors of the program
+
+A failure that a caller should handle is an error: a case of an enum that implements the built-in interface `Error`, or a
+value of a union that does, which carries the data of the failure. A function or an interface's method declares the one error
+it throws after its `returns`, and fails with `throw`:
+
+```maxon
+typealias Amount = int(i64.min to i64.max)
+
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+enum AppError implements Error
+	badInput
+end 'AppError'
+
+function parseDigit(s String) returns Amount throws ParseError
+	if s.byteLength() == 0 then throw ParseError.empty
+	return match s 'digit'
+		"0" gives 0
+		"1" gives 1
+		default gives -1
+	end 'digit'
+end 'parseDigit'
+
+function forms(text String) throws AppError
+	let a = try parseDigit(text) otherwise 0 // the value on a failure
+	let b = try parseDigit(text) otherwise return // or a return, a break, a continue
+	let c = try parseDigit(text) otherwise throw AppError.badInput // or a throw of another error
+	let d = try parseDigit(text) otherwise panic("not a digit")
+	try parseDigit(text) otherwise ignore // a statement drops the error and the value
+	let f = try parseDigit(text) otherwise (failure) 'refused' // a block handler, which leaves here
+		print("not parsed: {failure == ParseError.empty}\n")
+		return
+	end 'refused'
+	try 'both'
+		let n = parseDigit(text) // no try in the block
+		print("{n}\n")
+	end 'both' otherwise (e) 'failed'
+		match e 'kind' // the handler matches on the error it names
+			empty then print("no input\n")
+			invalidSyntax then print("not a digit\n")
+		end 'kind'
+	end 'failed'
+	print("{a} {b} {c} {d}\n")
+end 'forms'
+```
+
+- A call of a function that throws, and of an interface's method that does, is covered by a `try` (`E3057`). A `try`
+  covers its whole expression, and a `try` block its whole body, except what a `try` inside covers with an `otherwise`
+  of its own. A `throw` needs no `try`: it goes to the handler of the `try` block around it, or out of the function.
+- **Calls that never come back.** A function diverges when it states no `throws`, writes no `return` or `throw` anywhere (a
+  closure in it included), and every path through its body ends in a `panic`, a `Process.exit` or a call of another
+  function that diverges, of its module or of another (see "Where it differs from Maxon" in DIFFERENCES.md); it always throws when it states a
+  `throws`, writes no `return`, and its last statement is a `throw`. A call statement of the first, in any form (`fatal(9)`,
+  `cli.fail("bad")`, a sibling method's `abandon()`), or a `try` statement that passes on the failure of such a call of the
+  second (`try abandon()`), ends its block as a `panic` does: a function that ends in one needs no `return` (`E3013`), a
+  handler that ends in one leaves, and the statements after it are dead. A call of the first is also a value of any type,
+  as a `panic` is, so it can be an `otherwise`'s value (`try parse(s) otherwise fail("not a number")`). The declare stage
+  sets the facts on the function's entry (`FuncEntry.diverges`, `alwaysThrows`): what the body shows alone, then, until a
+  round finds no more, a function whose paths end in calls of ones already found (`check.inferDiverging`), reading a call
+  written with a function's name, bare or after its module's; the check of the body marks the statement
+  (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module summary and the build cache.
+- **Proven accesses.** A `get` or a `set` of an `Array` or a `FixedArray`, and a `remove` or a `swapRemove` of an `Array` (a call whose built-in
+  row says `Requires`), whose index the range analysis proves below the collection's count, and a `first`, a `last` or a `pop`
+  of an `Array` the analysis proves is not empty, and a `slice(start, endIndex: e)` of an `Array` whose run it proves inside
+  the array (`requiresRange`: `start` at least 0, `start <= e` and `e <= xs.count()`), cannot fail: it compiles to its twin
+  that cannot (`ast.provenTwin`), the access with no compare and no failure block, and needs no `try`. A proven `pop`, `remove` or `swapRemove` moves the count down by exactly
+  one, so `if xs.count() >= 2` proves two pops and `while not xs.isEmpty()` a pop each iteration, and a `push` moves it up by
+  exactly one, so a count nothing bounds is at least 1 after one; a checked one moves it down by an amount not known, which is
+  true of both its exits. The analysis follows
+  the count of an array that is a local, or a field of one to depth 2, or the element that a `get` at an index held in a
+  local reads (`lists.get(l)`, a step of the place, so `lists.get(l).count()` is `count(lists[l])` until `lists` or `l`
+  changes: `if i < lists.get(l).count() then return lists.get(l).get(i)` is proven), as a place (`count(xs)`), which `xs.count()`
+  reads, a comparison relates to an index (`i < xs.count()` gives `count(xs) - i >= 1`) and `isEmpty()` narrows; a call
+  that changes the array moves or forgets it by the row's `Count` effect, and anything else that may change the array
+  forgets it. A side of a comparison may be a place moved by a constant (`i + 1 < xs.count()` gives `count(xs) - i >= 2`
+  and narrows `i`), a binding or an assignment of one relates the local to it (`let n = xs.count()` makes `n` equal to the
+  count until either changes, `j = i + 1` puts `j` one above `i`), and `i = i + 1` moves what is known of `i` by one instead
+  of forgetting it; none of this holds of a `bits(64)` pattern, whose sums wrap. A question of how far apart two places are
+  follows chains of up to three relations (two places between), adding their gaps, and an operand of an arithmetic or an
+  index is cut by its relations to places whose spans are known: an index below a count is below 2^62, so `i + 1` cannot
+  overflow, and `n - 1` cannot go below 0 where `n` lies above an index. An index may be a place moved by a constant
+  (`xs.get(i + 1)`, `xs.get(n - 1)`). A requirement on two arguments asks how far one lies above the other
+  (`check.rangeGapBetween`): the larger of what their spans give and, where each is an exact place moved by a constant
+  and neither place changed since the arguments were evaluated, the places' least gap by the relations moved by the two
+  constants, so `slice(i, endIndex: i + 4)` and `slice(a, endIndex: b)` after `if a <= b` are ordered. A `for i in a upto b` whose bound `b` is a count or a local, or one moved by a
+  constant, that the loop's body only raises or leaves alone (a `var` it does not assign, an array it pushes to) gives its
+  body `b - i >= 1`, and a start `a` that the body only lowers or leaves alone gives `i - a >= 0`; what is known where the
+  loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). A state keeps at most 32 relations. Every rule is checked by brute force against what the operations do to
+  values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no
+  `try` covers it is `E3057`, which says what it needs (`'xs.get(i)' needs i < xs.count()`) and names the guard and the
+  `try` that would give it (`'xs.pop()' needs xs.count() > 0`); a slice names the facts of its run that are not known
+  (`a <= b`, `b <= xs.count()`). A `try` that covers nothing that can fail, as one that covers only proven accesses, is `E3944` (see
+  "Checked arithmetic").
+  A `for x in xs` (and a `parallel` one) over an array, a fixed array or a view reads each element by its proven form, as
+  `for i in 0 upto xs.count()` with `xs.get(i)` does: its index is below the count it tests at each trip, of a collection
+  the ownership pass keeps the body from changing (`arrayLoadProven`); so do the loops a built-in runs over an array's
+  indexes (`contains`, `==`, a copy of a run), so the natural spelling is the one with no check.
+- What leaves the function, through a `try` without `otherwise` or a `throw`, must be the error the function throws:
+  `E3059` otherwise, also where the function throws nothing; convert another error with `otherwise throw`. Where what
+  fails so is an operation's range (an arithmetic, a cast, an index, a conversion at a return), `fix` gives the
+  operation a `try ... otherwise panic(...)` of its own, as it does where no `try` covers one. A handler
+  that names the error (`(e)`) takes the one error its block's calls and throws fail with, must `match` on it (`E3084`) unless it is the terminal `otherwise (e) panic(...)` or `otherwise (e) throws ...`,
+  and refuses anything else that fails in the block (`E3059`), which a `try ... otherwise` of its own handles instead. A
+  handler without a name catches every error.
+- A conditional try, `if let x = try call() 'label'` (`if var x` for a binding that may be assigned) and `if try call() 'label'` for a
+  call that returns nothing, runs its block only when the call succeeds, with the result bound there. An `else (e) 'label'`
+  block, whose `(e)` is optional, runs when it fails, and `e` has the one error the call fails with, which need not be
+  matched; with no `else` the failure is dropped, and the enclosing function need not throw. `if try` over a call that returns
+  a value is `E3124`. The call is covered by the statement as by a `try ... otherwise`, but the blocks are not. Its `else` may be
+  another `if` instead of a block, a conditional try or a plain one (`end 'a' else if let b = try other() 'b'`), which names no
+  error, and a plain `if`'s `else` may be a conditional try too, as in maxon. What is tested may be an await of a promise as well as a call (`if let x = try await p 'ok'`), as in
+  maxon: the promise's failure goes to the `else`.
+- A block handler, `otherwise (e) 'label'` or `otherwise 'label'` with the block on the lines after it, ends with `end
+  'label'` and stands as a statement, as the value of a `let` or a `var`, on the right of an assignment, and after a
+  `return`. The `e` it binds has the one error the `try` covers (as in a `try` block's handler, so a second error is
+  `E3059`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
+  on every path) gives the `try` its expression's value; one that runs off its end gives none, so the `try` is a
+  statement of its own (`E3059`, as for `otherwise ignore`). A block handler inside brackets, as in an argument, and
+  in a constant, is not supported.
+- **A try before an assignment's target** covers the call that lends the place and passes its failure on before anything
+  is written: `try nodes.get(key).visited = true`, where `get` is a `mutates self` method that throws and lends the node
+  (see "Ownership"). The target is a field or an element of what the call lends; a try with an `otherwise` there is
+  `E2001`, since a handled failure leaves no place to write (a try block around the assignment handles it), and so is a
+  try before a variable, which covers no call. The value is computed as any value, with a try of its own where it can fail.
+- `throws` names an enum or a union, and not an interface or anything else (`E3113`); a value that is neither cannot be
+  thrown (`E3005`). `otherwise ignore` gives no
+  value, so its `try` is a statement of its own (`E3059`).
+- An error comes back from the call as a value: the function returns it beside its result, its case plus 1 in a
+  register and 0 for none (`rdx` in the executable), and the call is followed by one branch on it. There are no unwind
+  tables and nothing is allocated for an error of an enum; a failure drops what it leaves as any other exit does.
+- A union error is a heap box like any union value, and the register holds the box, which 0 means none: a `throw` of a
+  value moves it out of the function, and the caller owns it from the call. A handler that names it (`(e)`) owns the
+  box as a local of its block, which it may `match` on (the payloads are borrowed there), pass on, wrap
+  (`throw Outer.wrapped(e)`) or `throw e` again; every other handler (`otherwise 0`, `ignore`, a `try` block with no name,
+  an `if try` with no binding) drops it where the failure leaves. `throw` moves its value, as `return` does, so throwing a
+  field that stays in use needs `.clone()`.
+- A built-in that can fail throws maxon's error enum for it, which the stdlib declares: `ArrayError` for
+  the collections (see "Primitives"), and the errors of the OS functions (see "The OS"). Its call is covered by a `try`
+  like any other, and its failure takes the same register and branch.
+
+### Checked arithmetic
+
+An integer operation that can fail says so. Its failures are the cases of the built-in error enum `ArithmeticError`, which
+is an error like any other (see "Errors of the program"):
+
+| Case | Of |
+|---|---|
+| `overflow` | `+`, `-`, `*`, unary `-`, `shl` and `not` whose result is past the range of its type (the type the context expects, or else the 64-bit word, see "Integers"), `i64.min / -1`, and an `as` whose value is past the target's range |
+| `divisionByZero` | `/` and `mod` by 0 |
+| `negativeShift` | `shl` and `shr` by a negative count |
+
+An operation that can fail must be covered by a `try`, or it is `E3057`, which names how it can fail and a condition
+that would rule it out:
+
+```maxon
+function sums(a Count, b Count, c Count) returns Count throws ArithmeticError
+	let q = try a / b otherwise 0 // the value on a failure
+	let r = try a / b otherwise return 0 // or a return, a break or a continue
+	let s = try a / b otherwise panic("b is 0")
+	let t = try a / b // passes the failure to the caller
+	var total = 0 as Count
+	try 'calc'
+		let p = a * b // no try in the block
+		total = total + p / c
+	end 'calc' otherwise (e) 'failed'
+		match e 'why' // e is the ArithmeticError
+			overflow then print("overflow\n")
+			divisionByZero then print("division by zero\n")
+			negativeShift then print("negative shift\n")
+		end 'why'
+	end 'failed'
+	return total
+end 'sums'
+```
+
+- A `try` covers every operation in its expression, and a `try` block every operation in its body, except what a `try`
+  inside covers with an `otherwise` of its own. A call of a function that throws can fail too.
+- A `try` with no `otherwise`, and a `try` block with no handler, pass a failure to the `try` around them, or with none
+  to the caller: only a function that throws the failure's error has one (`E3059` otherwise, and in a constant, a field's
+  default and a behaviour's body), so an operation that can fail in a function that throws another error is covered by a
+  `try ... otherwise`, as `try a / b otherwise throw AppError.badInput`. A handler that names a program's error refuses an
+  operation that can fail with `ArithmeticError` (`E3059`); the handler of a `try` block whose body fails only by its
+  operations names the `ArithmeticError`. `main` cannot throw, and neither can a function with a `sets` parameter, which
+  a failure would leave set or not (`E3924`); a method throws exactly when the interface's signature does (`E3016`).
+- **A `try` that covers nothing that can fail is `E3944`**, whatever it covers: an operation the range analysis proves
+  cannot fail, an access it proves inside its collection, or a call of a function that does not throw. The code would
+  say a failure is possible where it is not, and its handler would be code that never runs. It is the same for a `try`
+  block (nothing in its body can fail), an `if try` (its call cannot), and a `try` with no `otherwise` that passes on
+  nothing. A `try` inside another that covers something that can fail does not excuse the outer one: each is judged by
+  what it covers itself, a `try` with an `otherwise` taking what is inside it. `fix` removes the `try` and its handler
+  (a try block's `try` line, its `end` and its handler, keeping the body: the handler never runs, so nothing it holds
+  is lost), and gives no fix for an `if try`, which is rewritten as a call and the code that follows. A sharper
+  analysis therefore refuses programs the older one accepted, and every commit that sharpens it removes the `try`s it
+  makes needless with `fix`, as the conversion of maxon's code does. The error is reported only for a module with no
+  other error, since the proof takes the rest of the program to be right, and not for code the analysis proves
+  unreachable. A generic body is analysed once, with its type parameters unknown, so a `try` that a body needs is
+  needed in every instance, including one whose types could not fail.
+- `maxon fix` covers an operation that can fail where no `try` covers it with a `try` that passes the failure to the
+  caller where the function throws that failure's error itself, as the program would write, and otherwise with one that
+  panics (`otherwise panic("out of range")`), a failure the program did not expect.
+- A failure leaves what it interrupts, as a jump out of it would: the temporaries of the statement and the locals of
+  the blocks it leaves are dropped, and so are the values computed for a call, a record or a union that never runs
+  (`ir.Lowerer.pending`). The ownership pass follows each failure to its handler, so a value moved before a failure may
+  be gone in the handler (`E3102`), and a value that cannot be dropped may not be in flight where something can fail
+  (`E3919`). A handler runs where its expression failed, so what that expression would have given is not in flight there,
+  and the arms of a `match consumes` take its subject apart, so the subject is not in flight in them: the handler of
+  `let b = try open(2) otherwise ...` may end an `a` opened before it with a destructor that can fail.
+
+**Guards.** The range analysis (`maxon-bin/check/ranges*.maxon`, with `spans.maxon` and `accumulators.maxon`) proves most operations safe, and those need no `try` and
+compile to no check at all: lowering emits only the checks it leaves (`ArithInfo.fails`). It is one walk over each function,
+and knows:
+
+- the span of each integer local: its type's, narrowed by what is assigned to it and by the conditions that guard the
+  code (`if b != 0`, `while i < n`, the `else` of an `if`, the code after an `if` whose block returns, breaks or
+  continues, the right operand of `and` and `or`, the branches of `x if c else y`, the arms of a `match` on ranges),
+  and a `for` variable's bounds;
+- the span of a field up to two deep (`c.n`, `self.total`, `p.pos.x`) that a condition narrowed;
+- that one place is at least another (`a >= b`, `a > b`), which `a - b` reads, and how far above it, as a constant says
+  (`a >= b + 8`, and `a - b >= 8`, a difference of two places that cannot fail compared with a constant or a span). A
+  place that a conditional expression gives, `let w = at if at + 8 <= size else size - 8`, lies as far below `size` as each
+  arm puts it, as the branches of an `if` that assign it do, so `size - w >= 8`;
+- a constant's exact value.
+
+What is known where a loop is entered stays known at its top unless the loop's body may falsify it, and a place loses
+what is known of it when it is assigned, passed to a call that may change it, or captured by a closure that borrows it to
+change it (the closure changes it whenever it is called, and the ownership pass lets nothing read it while the closure
+lives), so no loop is walked twice (but see accumulators, below); a condition says nothing of a place that it changes
+itself, as in `if a > 5 and reset(a)`. Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
+every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
+`mutates` or `sets` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
+in it), a closure made that captures a local to change it, a walk of a drain, in the loops nested in the body too; a
+call of a function value and an `await` are opaque and forget whatever may be assigned. At the top, a local the
+body writes has its type's span again; a count the body only grows keeps its lowest and the relations it lies above, one
+it only shrinks its highest and the relations it lies below; anything else the body touches, or that holds or lies inside
+what it touches, is forgotten. The effects are summed over every statement whatever path runs it, so what is kept holds
+at the start of every iteration, after the body's end and after a `continue`: one scan decides the top, with no
+iteration.
+
+A counter of a `while` loop keeps a bound at the top too (`rangeCountersAtTop`): a local integer that the condition bounds
+from above, `i + k < bound` or `i + k <= bound` (k a constant of 0 or more, the sum under a `try` that panics on a failure,
+or one side of an `and`), and that the body changes only by steps up, `i = i + c` with c a constant of 0 or more (under
+such a `try` or not), outside any loop inside it, in an if or not. A trip runs only where the condition
+held at its top, so at the top of the next the counter lies at most at the bound's highest less k, less one for `<`, plus
+the steps' constants, joined with where it was entered: `while i + 2 < toks.count()` with `i = i + 1` in the body needs a
+`try` on neither sum. A change of the counter of any other form, a step in a loop inside, or an opaque effect leaves it its
+type's span, as above.
+
+A `while` loop may state an invariant after its condition, `while lo < hi requires hi <= xs.count() 'search'`: comparisons
+joined by `and`, each with `<`, `<=`, `>`, `>=` or `==` between sides that are an integer place or a count, moved by a
+constant or not, or a constant (anything else is `E3945`). The analysis proves it where the loop is entered, at the end of
+the body and at each `continue` that repeats the loop, from what it knows there; a comparison it cannot prove is `E3945`,
+which names it and the point, and whose fix takes the invariant out. So it holds at every top, which knows it beside what
+the body cannot falsify, and so do the body and the code after a loop that ends by its condition (a `break` leaves with
+what it knows where it breaks). It is never evaluated when the program runs. A midpoint `lo + (hi - lo) / 2` of two places
+that the analysis knows have `hi - lo >= 1` lies from `lo` to `hi - 1`, so its sum cannot fail, and a binding or an
+assignment of it is at least `lo` and below `hi`; `(lo + hi) / 2` is not one, as its sum may overflow where the midpoint's
+does not. A write of a place keeps what two relations through it said of the places on either side (`hi = mid` keeps how
+far `mid` lay below a count that `hi` was at most), and a binding or an assignment `v = w + c` gives `v` each relation of
+`w`, moved by `c`. A count nothing else bounds is below 2^62 on either side of a comparison, so `i + 3` cannot overflow
+where `i < xs.count()`. A binary search, a reverse from both ends, two pointers and a stride need no `try`
+(`tests/run/while-loops-that-require-an-invariant-and-midpoints-run-with-no-check.maxon`).
+
+**A function may state preconditions** as `requires` lines before every other statement of its body, several lines all
+holding, each a conjunction like a loop invariant's: `<`, `<=`, `>`, `>=` or `==` between sides that are an integer parameter,
+an integer field of the receiver or of a parameter (two deep, `self.window.start`, or a bare field name in a method), the
+`count()` of an array parameter or field, or a constant, moved by a number, by a named constant (one at most), by both or by
+nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
+this one take it alike:
+
+```maxon
+public function sealInPlace(mutates buffer ByteArray, from Count, until Count)
+	requires from <= until
+	requires until <= buffer.count() - tagBytes
+
+	...
+end 'sealInPlace'
+```
+
+The declaration lowers the lines into comparisons of the parameters (`ast.RequireTerm`, the entry's `preconditions`), which
+callers in every module read as they read its signature: the lines are part of the module's public text, so a change of one
+recompiles the callers. The body knows them from its first statement on, as a condition that holds. Every call proves each
+comparison from what the analysis knows of its arguments where it is made, the receiver included, with the parameters
+replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
+cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A line is
+never evaluated: there is no check and no trap, and a function that states none costs a call nothing. A recursive call proves
+the lines its body knows. An `async` call proves them where it is made, as its arguments are taken there. A requirement of an
+interface states its lines indented under its signature; a method that meets it inherits them, its body knowing them and its
+callers, direct or through the interface, proving them, and may state none of its own (`E3977`), whether its type or an
+extension of its module says it implements the interface. An extension that makes a method of another module meet a
+requirement is refused (`E3977`) where either states lines: that module published the method's entry without the
+extension, so a call through the interface and a call of the method would prove different lines. A call through the
+interface proves the requirement's lines whatever conformance its value came by. A function with
+preconditions is not a function value and not a message of a service (`E3978`), since nothing would prove them there, and a
+`requires` line anywhere but at the start of a function's own body is `E3974`
+(`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`).
+
+A count a test narrowed is what a call that reads it gives: after `if buffer.count() < 16 then return`, `buffer.count() - 16`
+cannot fail, and `if length <= buffer.count() - 16` compiles after such a guard. What proves `until <= buffer.count() - n` is a
+guard that compares the place with the count, `if until + n <= buffer.count()`, whose sum cannot fail where `until` has a bounded
+type (a record's length) or is known below the count: it records how far the count lies above `until`, which is the line. So
+does a guard that compares the difference of the two with a constant, `if buffer.count() - until >= n` where the subtraction
+cannot fail, as `n <= buffer.count() - until`, `buffer.count() - until > n - 1` and the `else` of `buffer.count() - until < n` do.
+
+Not yet: a side that combines two places (`i + j`, `xs.count() - i`), a call other than `count()`, a function with
+preconditions as a function value or a message, and the lines shown where a method is hovered or documented.
+
+A divisor that is not 0 may still be -1, so a signed `a / b` needs `b > 0`, or `b != 0` and `b != -1`. Proven code is
+faster than it was before checked arithmetic, when every operation was checked.
+
+**Accumulators.** A `for i in a upto b` (or `to b`) loop runs at most `max(0, b.hi - a.lo)` times (one more for `to`),
+by the spans of `a` and of `b` where the loop is entered: `b` is evaluated once. A mutable integer local that the body
+changes only by `v = v + e`, `v = e + v` and `v = v - e` is an accumulator of the loop, and keeps a span at the top of the
+loop: where it was on entry, widened by the trip count times the most that the statements, counted as often as they can
+run in one iteration (a statement in an inner `for` runs as often as that loop's trips, and one in an inner `while` is not
+bounded), add and subtract. That span holds everywhere in the loop and after it, so a sum of small values over a loop of a
+guarded length needs no `try`, and an operation is judged against it too, which is how a sum that fits only because the
+loop is short is proven. Any other write to the local in the body (another assignment, a call that takes it as `mutates`
+or `sets`, its declaration in the body), and a `when` in the body, make it an ordinary variable again, and so does a bound
+that is not smaller than the type's. What `e` adds is found by a probe, a walk of the body from the state that forgetting
+gives, which records no error and no `Fails` and leaves no state behind; only a loop that contains such a statement, and
+that is not inside a probe, is probed, so the cost is at most one extra walk of each loop's body per loop around it. A
+`while` loop has no such bound, and neither has a loop whose `e` names the accumulator itself, since `v = v + v` has no
+span that a count of runs decides.
+
+### Ownership
+
+Layer 1 of [docs/regions.md](docs/regions.md), checked in one pass over each function after typing
+(`maxon-bin/check/ownership*.maxon`, with places in `paths.maxon` and `parts.maxon`). A value of a record, union, `String` or
+type-parameter type has one owner; every other access is a borrow that cannot outlive the call or match that made it.
+
+- **Moves.** Binding a place (`let b = a`), assigning it, passing it to a `consumes` parameter, returning it, and
+  storing it in a field or a union payload move it, and so does a conditional or a `match` arm that gives it. Using
+  it afterwards is `E3102`, said once of each move, at the first use the check meets, as maxon reports one read of each
+  (`Ownership.movesSaid`): a use on another path, such as the way out of a loop that moved it in an earlier iteration,
+  says nothing more; assigning the variable again gives it a value again. A scalar is copied and never
+  moves, and a fresh value (a call, a literal) needs no move. A conditional's or a match's value is always a fresh
+  one, so a place in a branch is moved even where the whole expression is only borrowed.
+- **Moving fields out.** A field of an owned value (a local, a `consumes` parameter, `consumes self`, or `self` in a
+  destructor) is moved out like a whole one, at any depth through fields (`a.b.c`). The local is then partly moved: a fact
+  about it lists the fields that are gone. Using it as a whole, and moving or reading a field that overlaps a gone one,
+  is `E3102`; its other fields are still read and moved. Assigning a gone field gives it a value again (nothing is
+  dropped, because nothing is there), and the local is whole again when none is gone. At the end of the local, the
+  fields that are left are dropped, so each must be `Droppable`. Where two paths meet, a local is gone on the union of
+  what either path lost, and a part that one path lost and the other still holds must be droppable, else `E3919`.
+  Lowering moves the field with `moveat` on its address, which leaves 0 there; every drop routine skips an empty field,
+  so the drop at the end of the local needs no knowledge of the path taken. A type with destructors is taken apart only
+  inside its own destructors, at every record along the path, so `let note = t.note` cannot end a `Txn` without
+  committing it (`E3922`; also for `match consumes`).
+- **Destructors.** A type that declares one (`function commit(destructs self)`) cannot be dropped, so a value of it is ended
+  by calling a destructor, which moves the receiver in, or moved on; ending a scope, overwriting it or discarding it
+  without either is `E3919` (see "Generics": Copyable and Droppable).
+- **`x.clone()`** is a deep copy that every type has, so no type may declare a method `clone`. It allocates a new
+  box for each record or union inside `x`, and a new string for each string, so that every value has an owner of its
+  own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`).
+-  **Conventions.** A parameter takes its argument as `let` (no marker: an immutable borrow), `mutates` (a mutable
+  borrow; the caller sees the change and passes no marker), `consumes` (the callee owns it) or `sets` (the callee
+  initialises it). The marker comes before the name (`consumes item T`). A method's receiver is `self` (let), `mutates
+  self`, `consumes self` or `destructs self`. A `consumes` parameter is owned but not mutable, like a `let` local: move it into a `var` to
+  change it. Assignment, and passing as `mutates`, need a mutable place: a `var`, a `mutates` or `sets` parameter, or
+  `mutates self`, through fields that are all `var` (`E2013`). `self` itself is the receiver and not a place that can be
+  replaced, so it is never a `mutates` argument (`E2013`); a field of it can be, and a method can be called on it.
+-  **Borrows are second-class.** A `let`, `mutates` or `sets` parameter, a `match` binding of a payload that is not a
+  scalar, and anything reached through one is borrowed: moving it anywhere (a binding, a field, a `consumes` argument,
+  the return value) is `E3900`. An element of a collection, which the collection owns, and a part of a frozen value or
+  of a temporary, which is dropped when its statement ends, are not moved out either (`E3901`); `clone()` is the fix for
+  all of them. A read of an element, `get`, `first`, `last` and a cursor's `peek`, lends it where it is,
+  since the collection still owns it: a copy is explicit, `.clone()`, and a value that owns nothing is read as a value
+  (`total + try a.get(i)`), so the element needs no `Copyable`. A match binding also cannot
+  be assigned, and the subject cannot be assigned, moved or passed `mutates` while the arm runs (`E3186`). There are no
+  local projection bindings (`mutates r = a.f`): borrows exist only as parameters, match bindings, call arguments, the
+  results of functions that return a borrowed place, and a `let` bound to one (below).
+- **A function can return a borrowed place.** `typeEntry(tt TypeSlot, reads TypeTable, t TypeID) returns borrowed
+  TypeEntry` gives a place of type `TypeEntry` that it borrows from its arguments, where `returns TypeEntry` gives a
+  value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
+  Every `return` of such a function names a place in what the caller lent it: a `let` or `mutates` parameter or a `self`
+  that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders
+  are such places (a scalar argument lends nothing to a place that is not a scalar). The place may be a frozen value
+  that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
+  the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
+  (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A local, a match
+  binding, the variable of a for, a value made in the function (a call, a literal, a string with parts, a conditional),
+  a `consumes` or `sets` parameter, and a place that would be boxed to be an interface it returns are `E3926`. A miss
+  inside, such as an index out of range, traps as it does anywhere. It may be a method, generic, exported and called
+  from another module, and added by an extension. It may be the `current()` of a for, which lends each element to the
+  variable (see "Primitives"). It may throw: a failure leaves before any place is lent, since the lend is the `return`
+  and nothing runs after it, so a `try` around the call gives the place only where it is lent (a `try` block, an argument,
+  propagation, a handler that leaves, `otherwise panic(...)`), and a scalar read out of it takes a value fallback
+  (`try p.counter() otherwise 0`). The checker refuses it as a function value, since a function type and a closure have
+  no syntax for a borrowed result (`E9000`: pass a closure that clones the place), and as the `createIterator()` of a for
+  or the `init` of `Type from "text"`, each of which takes a value of its own from what it calls (`E9000`: declare it
+  `returns T`).
+- **A requirement can lend a place.** `function label() returns borrowed String` in an interface is met by a method that
+  lends one, and by one that gives a value only where the value is a scalar that is not a float, the one kind whose
+  borrow and value are the same word (`E3016`, naming `returns borrowed`, for any other: a call through the requirement
+  would own nothing it could drop). A call through it, on a value of a type parameter or of the interface, is a
+  projection as a direct call is (`check.requirementCall` gives every such call the requirement's result), so it borrows
+  the receiver and the lent arguments for as long as the caller uses the place. A requirement that lends may throw, as a
+  function may.
+- **Its call is a projection**, under the rules of an element (see "Primitives"), through one notion of a place in
+  the checker (`projectionOf` and `lentPaths`, `maxon-bin/check/paths.maxon`) and in lowering (`ast.isStorage`): read, the
+  result is a `let` borrow, a base of a field, a method with a `let` receiver, and an argument to a `let`
+  parameter; binding it, returning it from an ordinary function or passing it to `consumes` is `E3901`, or `E3900` where
+  what it borrows from is borrowed itself, and `clone()` is the fix; a scalar result is copied like any scalar.
+  Assigning through it, passing it to `mutates`, calling a `mutates self` method on it and moving it on as a for's cursor
+  are `E2013` in this form, which lends a place only to be read. Which argument the place lies in is the callee's to
+  decide, so, as a `let` projection in Hylo borrows its `let` arguments, the result borrows every argument the call
+  passes to a `let` or `mutates` parameter, the receiver among them, for as long as the caller uses it: everywhere a
+  place is held (an argument while later ones are evaluated, an operand, a for over it, a match binding
+  of it) it holds each of those, and an argument passed `mutates`, `consumes` or `sets` beside it that overlaps one is
+  `E3186`. A scalar argument lends nothing to a result that is not a scalar.
+- **A lending method lends with the access its caller has to the receiver**, as Hylo's subscript has a `let` and an
+  `inout` accessor, here one body. A method with a `let` receiver whose every returned place lies in `self`, a field of it
+  at any depth or what another such call gives of one, which the checker proves from the body (`check.lendsInSelf`, kept in
+  the module's typing), lends that place at its address (`ast.lendsByAddress`, the one function that lowering, the
+  interpreter and the tables of interface values ask). Called on a receiver the caller may change (a `var`, a `mutates`
+  parameter, a writable part of either, a place lent to be changed), the place may be assigned through and passed
+  `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`);
+  called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
+  and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
+  where they lend, as before: a method that meets an interface's requirement (its table calls it as the requirement
+  lends), one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through it
+  is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
+  frozen value, an element of a collection (a byte of a byte array and a record held in place have no word of their own),
+  a place in a parameter, and a built-in that lends a view. A read through the address is the load the value's read was.
+- **A `mutates self` method lends a place to be changed** (`ast.lendsToChange`), as Hylo's `inout` accessor does: `function
+  first(mutates self) returns borrowed Cell` gives a place that the caller assigns through (`p.first().n = 10`), passes to
+  a `mutates` parameter (`bump(p.first().n)`), calls a `mutates self` method on, and reads as the form above lets it. The
+  place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, the contents of a frozen value and a
+  place that another method lends only to be read are `E3926`, while a lend of a place that another `mutates self` method
+  lends is one (`h.inner().first().n = 7`), and so is an element of a collection that lies in `self`
+  (`self.cells.get(0)`). The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
+  own), since a tuple is lent as a box of borrows, which are read-only. The call passes its
+  receiver `mutates`, so the receiver must be a variable that may change, and the place holds the receiver, and nothing
+  else, as long as the caller uses it: changing the receiver while an assignment's value or a later argument is computed,
+  and two places it lends passed `mutates` to one call, are `E3186`. The callee returns the address of the place's word,
+  whatever the place holds, a String or a float included; a read loads the value from it, and a change writes through it.
+  A record held in place is the address of its words already, which the callee returns, and the caller's place of it is
+  a word of its own that holds that address, as every place of a value held in place is.
+- **A place of a byte-sized type that a call lends by address is one byte wide** (`ir.lentInByte`): of a type that an array
+  packs into a byte (a byte range, an enum of at most 256 cases; `holding` for an element answers `heldPacked`), wherever
+  the place lies. A packed element is lent as the address of its byte, `rt.bytes.elem` as a word's is `rt.array.elem`: the
+  same entry with the same check, which the expansion makes the same bounds test and the same address, base plus index
+  with no scale (`elemaddr ... shl 0`, `byteElementShift`). A read of the place is `loadbyteat`, and a callee that takes it
+  by address is given a slot that holds the byte, stored back with `storebyteat` when the call returns, as an element of a
+  byte array passed `mutates` is. A place of such a type that lies in a word, a field that a method lends, is read and
+  written one byte wide as well, which is sound: every target is little-endian, so the word's lowest-addressed byte is its
+  low byte; the value is from 0 to 255, so that byte is all of it and the upper bytes are 0; and no byte access writes the
+  upper bytes, so they stay 0. The interpreter gives each byte address a cell of the byte array that names the byte by its
+  index, so a change of the array's structure makes it stale as an element's address is. A place of any other type is its
+  word, lowered as before.
+- **A `let` bound to a borrowed result borrows it** (`check.bindsLent`): `let t = s.trim()` or `let e = entryOf(table)`
+  binds the place, or the view (see "Text"), with no copy, and owns nothing, so nothing drops at its end. It is read as a
+  `let` parameter is: moving it anywhere is `E3900`, whose fix is `.clone()`. Until
+  its last use it holds what the call lends from, as a lend in Hylo ends at its last use: changing or moving that makes
+  the `let` stale, and the change is `E3186` only where the `let` is read again on some path, a later iteration of a loop
+  among them ("which is still used at line N", or "used again in the next iteration"), whose fix copies what the `let` is
+  bound to; binding it again (the next pass of a loop) ends that. The change is refused at once where the `let` is still
+  held: passed to the call that makes the change, captured by a closure or held by a value that holds a borrow that lives,
+  lent to an `async` call's coroutine until its await, or the subject, the collection or an operand of the code around the
+  change. The rule is the moved-value facts' (`OwnFactKind.factLentChanged`, `check.requireNotProjected`, `applyStale`,
+  `readRoot`), so nothing is computed but where a lender changes, and nothing changes at run time. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
+  same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
+  that in its place (`check.boundPaths`).
+- **A try over a call that lends a managed place, with a value on a failure, lends one or the other** (`ast.isLentTry`):
+  `let name = try shelf.name(i) otherwise "none"` binds a borrow of the element on a success and of the fallback on a
+  failure, and copies neither. The borrow holds what either may lend from, the call's lenders and the fallback's (a place
+  it names, or the local below), so changing either meanwhile is `E3186` (`check.addLentPaths`). A fallback that is a value
+  made there, such as `"#{i}"` or a call's result, moves into a local of the enclosing block that the checker declares for
+  it (`check.holdFallback`), which is filled only on a failure and dropped where the block ends; a String literal with no
+  parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
+  and a change in place goes in a try that leaves on a failure, as a try block does. Moving it out is `E3900`/`E3901`, whose
+  fix copies the whole try, `(try ... otherwise "none").clone()`; a scalar read out is a value, as it is from any place.
+- **A `var` bound to a borrowed result is a view** (`ast.LocalEntry.isView`): it borrows as such a `let` does, owns nothing
+  and holds what its binding lends from until its last use, as such a `let` does, and it may be assigned another borrowed result that lends only
+  from within what it holds or from itself, as a parser narrows what is left to read with `rest = rest.sliceBytes(n,
+  endPos: rest.byteLength())`: no copy, no allocation, and nothing drops. A result lent from another place, which the
+  `var` could outlive, is `E3927`, any other value, which would need an owner, is `E3901`, and changing it in place
+  (passing it `mutates` or `sets`) is `E2013`; each is fixed by binding the `var` to a copy, `.clone()`, which owns its
+  value. The rule is local to the function, as a re-borrow of the same place in Rust is; a projection in Hylo is never
+  rebound (assigning a `let` projection is an error and assigning an `inout` one writes through it), so a `var` view
+  follows Hylo in everything but that it may be rebound.
+- **Exclusivity.** A place is a local or parameter followed by field selections and element selections (what `a.get(i)`
+  lends, see "Primitives"), and two places overlap when one is a prefix of the other (`a` and `a.f`; `a.f` and `a.g` do
+  not; two elements of `a` do, for every index). An argument passed `mutates`, `consumes` or `sets`
+  must not overlap any other argument of the call, receiver included (`E3186`). The rule applies to every
+  argument that names a place, scalars too, except that a value a `consumes` parameter copies (a scalar or a frozen
+  value) is read there as a `let` argument is, so `m.upsert(i, value: i)` is fine, and a value that owns nothing (a
+  scalar) read for a `let` or `consumes` parameter, from a variable, a field, an element or what a lending call lends, is
+  copied into the call before it runs: it may go beside an argument passed `mutates` that holds it, so `b.assign(b.v)`,
+  `a.push(try a.get(0) otherwise 0)` and `try a.set(0, value: try a.get(1) otherwise 0)` are fine for integers, and only
+  beside its own place passed `mutates` (`raise(n, by: n)`) is it refused, as maxon decides both (`CallAccess.copiedOutOf`).
+  An argument that is a borrowed place stays borrowed while the later
+  arguments are evaluated, and so does the target of an assignment while its value is, so a call nested there that
+  changes an overlapping place is refused too (`E3186`), except for two holds that a change leaves where they are:
+  `self` whole held as an argument (`self.captureOf(try self.stop())`) and a field `self.f` held as the target of an
+  assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No call replaces `self` (it is never assigned, and is
+  passed `mutates` only as a receiver), so its box and its field's slot stay put, and the read or the store after the call sees
+  what the call left, as maxon's order has it; a move out of either is still refused (`check.keepsItsPlace`, and the
+  interpreter's windows leave out the receiver of the frame that runs). An operand is evaluated to a value before a later operand's
+  `mutates` access begins, left to right, so an operand that only reads the place first, `sum(s.byteLength(), b: put(s))`
+  or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
+- **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
+  it is `E3902`. A `sets` parameter starts without a value and must have one on every path that returns
+  (`E3903`); its argument must be such a variable, which has a value after the call (`E3904`), and not before:
+  another argument of the same call that reads it is `E3902`.
+
+### Borrowing values
+
+A cursor of a raw buffer, `__ManagedMemoryCursor with T` (see "Primitives"), points into the buffer it was made from: it
+borrows it. So does a String's, `__StringCursor` (the String's two words and the byte positions of a grapheme cluster,
+made by `create(text)`), whose `current()` lends a cluster's view, and `advance()` moves on; the library's `StringIterator`
+holds one as `ArrayIterator` and `ListIterator` hold a buffer's. So does a view of an array, `ArrayView with T`,
+which owns nothing (see "Primitives"). So
+does every value of a type that holds one: a record with a field of such a type, a union with such a payload,
+a tuple or a collection of such elements. Holding a borrow is a property of the type, structural as `Copyable` and
+`Droppable` are (`check.holdsBorrow`), as Swift's non-escapable types and Hylo's remote parts are, and it is checked in the
+ownership pass (`maxon-bin/check/ownership_borrows.maxon`), so a correct program pays nothing at run time: a cursor is the buffer
+and an index, and nothing counts references.
+
+- **What a value borrows.** A call that gives one borrows each managed place it is lent (`let` or `mutates`, the receiver
+  among them), as `names.managed.createCursor()` borrows `names`, and carries what each argument that holds a borrow
+  borrows; a record literal carries what its fields borrow. `createIterator()` and `cursor()` return one as a function
+  that `returns borrowed` returns a place, with no word for it in the signature.
+- **Where it may go.** It is bound to a local with `let` or `var`, which holds each place it borrows for the local's scope:
+  changing or moving one there is `E3186`. It is passed to any parameter, which lends it or hands it on to what the call
+  gives. It is returned only where everything it borrows is lent by the caller: a `let` or `mutates` parameter or `self`,
+  or what a parameter of a type that holds a borrow carries (`E3927` otherwise, for a local or a `consumes` parameter it
+  borrows). It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
+  borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
+  (`E3927`).
+- **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
+  data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
+  may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
+- **What it may not do** (`E3927`): borrow a temporary, which ends with its statement; be taken over by a closure or a
+  behaviour, be put in an interface value, be bound by `if try` or `match consumes`; or stand for a type parameter. A type
+  parameter stands only for a type that holds no borrow, so that code over it, checked once, may store and return its values,
+  except where that code is checked as code over a value that holds one: `Self` in an extension of an interface, and an
+  associated type that the interface's `where` bounds (`Iterable`'s `Iter`). The check of a type argument waits for the
+  verify stage, when every type's fields are declared.
+
+### Function values
+
+A function type is written with `function` and always named by a typealias, as in Maxon:
+`typealias UnaryOp = function(Score) returns Score`, with a convention before a parameter's type where it has one
+(`function(mutates Tally)`), no `returns` for one that returns nothing, and `mutates captures` at the end for one whose
+values may change what they captured (`function() returns Count mutates captures`). A function value is a value of one: a
+function named without a call (`apply(double, x: 4)`), or a closure, an anonymous function whose body is one expression,
+`function(n Score) gives n + offset`. A function type has no `throws`, so a function that throws is not a value (`E3101`),
+and neither is a generic or built-in function or a method: pass a closure that calls it. A value fits a function type with
+the same conventions whose parameters it takes at least as wide (exactly, for one passed by address), whose result
+takes what it returns, and that mutates its captures only if the type allows it (`E3005`). For integers the ranges decide,
+whatever the aliases, as in maxon: a function over an `Integer` stands where `function(int(1 to 5))` is expected and one
+returning a `Byte` where `function() returns Integer` is, and a function over an `int(1 to 5)` is refused where
+`function(Integer)` is expected. A closure written where a
+function type is expected (an argument, a `return`, the value of a typed place, a cast) may leave out its parameters'
+types and its result, which it takes from that type; anywhere else a parameter without a type is `E2015`, and a closure
+with no result takes the type its body gives, where arithmetic keeps the alias of its operands, as maxon's does:
+`function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
+alias as any value given where one is declared (`E3057` where it may leave it, without a `try`). The alias reaches through
+a conditional whose two branches keep one alias and through each element of a tuple literal (`check.keptAlias`), so
+`function(a Num, b Num) gives (a + 1, b + 2 if a > 5 else b)`, with a `try` on each sum, returns a `(Num, Num)`.
+
+**Brands.** A typealias of a function type at the top of a module is a type of its own, a brand, as in Maxon: two of one
+shape (`Handler` and `Callback`, each `function(Count) returns Count`) do not take each other's values (`E3005`, naming
+both), at any depth (a parameter of type `Handler` in a function type is not one of type `Callback`). A closure and a named
+function carry no brand of their own and fit every alias of their shape, and so does a function typealias in the body of a generic type, which
+spells the signature that its instances share; but where a brand's parameter or result is a tuple whose items carry brands
+(`typealias Visit = function((Xs, Item))`, which its declaration records as a tuple's), a named function, or a `let` bound to
+one, given as an argument there fits only if its tuple at that position carries no other brands (`E3005`, `expected
+'fn((Xs, Item))', got 'fn((Ys, Item))'`), as maxon's function types compare their tuples, brands and all. Any other position
+is compared by its type, as maxon compares an instance of a generic type whatever its typealias, so a `function(Xs)` takes a
+named function over `Ys`, and a closure is not held to the tuples' brands. `h as Callback` re-brands a value of the same shape (another shape is `E3005`), and so does
+a `return` without a cast. A `mutates` or `sets` parameter of a brand takes a variable of its shape that holds no other
+brand, since a value it writes there fits the variable. A conditional of a branded value and an unbranded one of its shape is of the brand; of two
+brands it is `E2028`. A message names a function type by its brand where only the brands differ, and by its shape
+(`fn(Count) returns Count`) where more does, as Maxon's do.
+
+**Brands of generic instances.** A typealias of an instance of a generic type at the top of a module is a brand of the
+instance, as in Maxon: `typealias Xs = Array with Integer` and `typealias Ys = Array with Integer` are one type, with one
+layout and one compiled body, under two brands, and a value of one does not reach a place of the other (`E3005` at an
+argument, a store, a struct literal's field and a payload; `E2028` at a conditional, `E3005` at a match's arms and `E3059` at
+an `otherwise`) until `xs as Ys` re-brands it, which costs nothing and which `fix` writes. A re-brand (a cast that retags,
+`Typing.rebrands`, `ast.rebrandsPlace`) is its operand's place under the other brand: it lends the place wherever the operand
+would be lent (a `let` or `mutates` parameter, a receiver, a call that lends a borrowed result) and moves it only where the
+operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and exclusivity (`E3186`) and moves (`E3102`) see
+through it. Every module's typealias and the
+library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
+What carries one: a parameter, a field, a payload and a result as declared, a local as its value, a match binding as its
+payload, a `Self` result as its receiver (or the typealias of its static call), a `Self` parameter (`equals`' operand, the
+right side of `==`) as its receiver, and a cast as its target. A literal, an instance written out, a call of a function that
+declares no typealias and a merge of values of no brand carry none, and fit any brand; any value fits a place of no brand. An
+array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's
+elements, as `push` judges it, but for an element written from a literal itself (`B from [1]`), which carries none there. A
+tuple keeps the brands of its items: a parameter, a field or a result written `(Xs, Item)` records them in declare
+(`ast.ModuleTables.tupleBrands`, `ast.tupleBrandOf`), a tuple literal carries those of its items, an item read out of one or
+bound by a destructuring carries its brand, and a tuple of other brands does not go where one is declared (`E3005`, naming
+both tuples, `'(Xs, Item)'`). A typealias of such a tuple (`typealias XPair = (Xs, Item)`) is a brand of its own, named
+`XPair` in messages, whose items' brands its declaration records. A
+`var` of no brand takes the brand of its first branded store and keeps it; where that first store is of another `var` of no
+brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
+`var` whose source is the one being settled takes the brand of its own first branded store). `return` re-brands as it
+converts. The elements of a typealias written through another, `typealias Rows = Array with Row`, are `Row`s: a `for`'s
+variable over a `Rows`, an element read out of one (`get`, `first`, `pop`) and what `push` and `set` store into one carry that brand, which the typealias records in declare
+(`ast.ModuleTables.elemBrands`), since brands share the instance. A view of a value (`xs.managed`) carries the view of its
+brand, which only a view through the same typealias meets. A slice of an array (`bytes.slice(a, endIndex: b)`, and a slice of
+that view) carries the array's own brand, as maxon's slice, which copies, returns `Self`, so a slice of a program's `Bytes`
+is refused at a built-in's `ByteArray` view (`String.from`, `File.writeBinary`, the crypto built-ins) until its array is
+re-branded, `(bytes as ByteArray).slice(a, endIndex: b)`, which `fix` writes on the receiver; a slice of an array of no
+brand carries none. A call of a `let` bound to a named function takes that
+function's parameters' brands, and a method meets an interface's requirement only where the brands both declare agree
+(`E3016`). Only the check knows brands (`ast.Brand`, the handle of the typealias's declaration): the type table, the IR, the
+instance table and the code see the instance. A typealias nested in the body of a type brands only a field declared with it, as in maxon: reading the field gives its brand and storing a value of another brand into it is refused, while a local, a parameter or a result written through it carries no brand.
+
+**What a closure captures.** A closure's body is a function of its own that sees the variables around it by capturing them when the closure is made. A closure
+never copies what it captures on its own:
+
+| Captured | Effect |
+|---|---|
+| a scalar | copied into the closure, as any scalar is |
+| a local that owns its value (or a `consumes` parameter) | **moved** into the closure, which owns it from then on: using the local afterwards is `E3102` (`its ownership moved to the closure that captures it`), and so is capturing it in a loop; a value with destructors cannot be captured (`E3919`) |
+| a borrow: a `let`, `mutates` or `sets` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
+| in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed to be changed**: the closure holds the variable's address and its writes are the variable's |
+
+In a mutating closure, what the closure owns (a scalar it copied, a local that moved in) is its own state: the body
+changes it in place, as a `mutates` parameter, the value lives in the closure, and each call sees the writes of the one
+before, so a function may return a counter (`let count = 0 as Count` and `function() gives increment(count)`). Replacing
+it drops the value it held. Such a closure borrows nothing because of that state and may escape; one that also borrows to
+change a `var` does not, and `E3925` then says to declare the variable with `let` so that the closure owns it. The body
+reads every other capture as a `let` borrow of what the closure holds, since it may be called again: it cannot move it,
+and changing it, or passing it to `mutates`, is `E3210`, Maxon's refusal of a function value that writes what it captured
+where its type does not declare `mutates captures` (in a mutating closure, of a capture it borrows, `E2013`). A field named
+bare in a closure inside an instance method (`count` for `self.count`) is a field of the receiver, which the closure
+captures as it does for `self.count` written out.
+
+**A closure that borrows does not escape.** A function value holds a borrow when its closure captured one, when it took
+over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let`, `mutates` or `sets`
+parameter of a function type, or a function value a closure captured. One that is owned (a `consumes` parameter, a field,
+an element, a call's result) holds none. A value that holds a borrow may be called, bound to a local with `let` or `var`
+(which ends with its scope, inside the scope of what it borrows), given on by a conditional or a cast, captured by a
+closure that does the same, and passed to a parameter that borrows it. Storing it in a field, an element or a payload,
+returning it, assigning it to a variable declared before it, passing it to `consumes`, copying it with `clone()`,
+and passing it where a type parameter stands (a parameter whose declared type is a
+type parameter of the callee, whatever its convention: the generic code, checked once, may store, clone or return what it
+is given there) are `E3925` at the place it escapes, naming the captured borrow and the fix: clone the
+value into a local first (`let copy = value.clone()`) and capture that. `maxon fix` writes it for a borrowed parameter of
+a type that can be copied, as `let name = name.clone()` on the line before the closure's statement, which the closure then
+owns; where the block reads the name again after the closure, which the clone moved into it, it writes nothing. A parameter of a function type that mentions a
+type parameter (`map`, `filter`, `sortBy`, `function(T) returns U`) only lends the value, so a closure that borrows may be
+passed there. For a borrowed parameter of a function type the fix
+is to declare it `consumes`, which `maxon fix` writes: a `consumes` parameter receives only values that own what they
+hold, which may be stored and shared.
+
+While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call it is an
+argument of), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced as
+a whole, which only a `mutates` or `sets` parameter could be, though its parts may change, and a variable that a mutating
+closure changes may not be read, changed, moved or captured again by anything else. Within one call, a closure argument
+that borrows a place may not be passed beside an earlier argument that passes that place `mutates`, `consumes` or `sets`,
+and one that changes it beside any earlier argument that names it.
+
+**Ownership of a function value.** A closure of a type without `mutates captures` is immutable, so its value is never
+moved: binding it, storing it, passing it to `consumes` and returning it give another value that shares the closure (the
+closure's count says how many), and the place keeps its own, as Maxon's copies share (`var g = f`, `f.clone()`). Each
+value is dropped where its owner dies, and the last one frees the closure, which drops what it owns and nothing it borrows.
+
+A value of a type that `mutates captures` has one owner, as a record has, since two values sharing its closure would be
+two names for one changing state: binding it, storing it, passing it to `consumes` and returning it move it (using it
+afterwards is `E3102`), and `clone()` of it, or of a value that holds one, is `E3918`. Calling it changes it, so the
+callee must be a place the caller may change: a `var`, a `mutates` parameter, a field or an element reached through one,
+or `mutates self`; anywhere else (a `let`, a borrowing or `consumes` parameter) the call is `E2013`, which `fix` resolves
+by declaring the `let` with `var` or the parameter `mutates`, as for a change (a `consumes` parameter is moved into a `var`
+first), and through a capture of a closure whose type does not mutate its captures it is `E3210`. A new value, a closure or a call's
+result, may be called where it is made and passed to a `mutates` parameter, which changes it for that call alone. A value
+of a type without the clause fits a mutating type; held there, it follows that type's rules, though the closure it shares
+changes nothing.
+
+The collection methods that take a closure (`map`, `filter`, `sortBy`) take it at a parameter of a function type, which
+lends it, so a closure that borrows may be passed to them. A closure's purity and capabilities are not checked beyond its
+writes (see "Where it differs from Maxon" in DIFFERENCES.md). maxon's `returns immutable` on a function type is a capability of its
+regions, which are replaced here (see "Where it differs from Maxon" in DIFFERENCES.md): a function type returns `frozen with T` where its
+result is shared.
+
+### Generics
+
+Layer 1's generics ([docs/regions.md](docs/regions.md), step 2): a generic body is checked once, against its bounds,
+and each instance is lowered once.
+
+```
+interface Shape
+	function area() returns Count
+	function grow(mutates self, by Count)
+end 'Shape'
+
+type Square implements Shape
+	var side as Count
+
+	function area() returns Count
+		return side * side
+	end 'area'
+
+	function grow(mutates self, by Count)
+		side = side + by
+	end 'grow'
+end 'Square'
+
+type Box uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Box'
+
+typealias SquareBox = Box with Square
+
+union Option uses T
+	some(value T)
+	none
+end 'Option'
+
+function total(a T, b T) uses T returns Count where T implements Shape
+	return a.area() + b.area()
+end 'total'
+
+function wrap(consumes item T) uses T returns Option with (Box with T)
+	return Option.some(Box.make(item))
+end 'wrap'
+```
+
+-  **Declaring.** A function, a `type` or a `union` declares type parameters with `uses`: after the name of a type or
+  a union (`type Pair uses A, B`), after the parameter list of a function (`function swap(mutates a T, mutates b T)
+  uses T`). A `where` clause ends the line, after `implements` or `returns`, and names the bounds a parameter must
+  meet: `where T implements Shape and Named, U implements Other`. It constrains the declaration's own parameters, and
+  for a method those of its type (`E3916` for any other), each once (`E3006`). A type, an enum or a union says which interfaces it implements with `implements`
+  too: `type Square implements Shape, Named`. An interface lists method signatures, each
+  with its receiver convention (`mutates self`, `consumes self`, `destructs self`, or none for a `let` receiver), and may name `Self`. It
+  bounds a type parameter, and is the type of a value as well (see "Interface values"), unless a requirement names `Self`
+  or is static (`E3905`); an alias, `String` or `bool` cannot implement one in its declaration. A requirement may be `static function`, which the type provides as a static function (a method in its
+  place is `E3016`, as is the other way round); as in maxon it has no receiver to dispatch on, so a call of it through a
+  type parameter, `T.make()` or `x.make()`, is `E3116`, and `T.make` as a value is `E2078`: it is called on a concrete
+  type. `a == b` and `a != b` of two values of a type parameter call the `equals` that a bound of it declares
+  (`Equatable`'s), and `<`, `<=`, `>` and `>=` the `compare` (`Comparable`'s), testing the case of the `Ordering` it
+  returns, as maxon's do; each is `E3005` where no bound declares a method of one parameter that returns `bool` or an
+  `Ordering`. Two values of one record type or one array type compare the same way through the type's own `equals` or
+  `compare`, which it need not declare a conformance for (an array's `equals` is its conformance to `Equatable`, see
+  "Primitives"), and a type without one cannot be compared (`E3005`), as in maxon; two Strings are equal by the built-in
+  comparison of their bytes and ordered by the `compare` of their `Comparable` conformance. A type parameter's name stands for the parameter in an expression, over a declaration of that name. A method
+  uses its type's parameters, and may declare its own with `uses` as a function does, as in maxon: a `static function`
+  of any type (`static function larger(a T, b T) uses T returns T` in `type MathUtil`, or in `type Mid uses T`, whose
+  static then has `T` and its own), and a method of a type with no `uses` list (`function describe(v T) uses T`). An
+  instance method of a generic type that declares its own is `E2015`, as maxon refuses it. A call infers the method's own
+  parameters as a generic function's (`t.describe(7)`, `MathUtil.larger(4, b: 9)`), a `where` on one of them bounds it as a
+  function's does, and each instance is lowered once, its link name ending with its own type arguments
+  (`Tally.describe[Count]`). Read as a value it is a method (`E2078`). `Self` inside a generic type is the type at its own
+  parameters, and a literal of it is `Self{...}`.
+- **Inheritance.** `interface Derived extends Base, Other` (before or after its `uses`) has the requirements of the
+  interfaces it extends besides its own: a type that implements `Derived` provides them all (a missing one is listed
+  `(from Base)` in `E3016`), and meets a bound of `Base`, as does a type parameter bounded by `Derived`, whose calls
+  reach `Base`'s methods. An interface that requires again a method of one it extends has two requirements of the name: a call of it through a
+  bound or a value of the interface means the one that takes as many arguments as it passes, as maxon picks it, and is
+  `E3114` where both take that many. A chain that comes back to the interface is `E3091`. An associated type of `Base`
+  is not `Derived`'s, as in maxon: `Derived`'s are its own `uses` alone, which a conformance or an instance of it binds and
+  counts (`E2056`, `E2066` for a parenthesized list, an unparenthesized argument it has no associated type for being no
+  part of the conformance), so `interface BiCursor extends Cursor` has none and `implements BiCursor with Pos` leaves
+  `Cursor`'s `Element` unbound (`E3016`). An inherited requirement reads `Base`'s at what `Derived` binds them to: the
+  `with` of its `extends` clause, `interface IntWalker extends Walker with Ints` or `extends Walker with Extra` over its
+  own `Extra` (one written with its own inside another type is `E2015`), else its own of the same name
+  (`interface Sink extends Source uses Item`), as maxon binds them (`ast.inheritedBindings`); one that it binds to neither
+  is read at what the type's conformance to `Base` binds, `implements Cursor with Pos, BiCursor`, as maxon searches the
+  clause, and else stays `Base`'s own. So `type K implements IntWalker` needs no `with`, and a bound of `T implements
+  BiCursor` beside `T implements Cursor with E` types `Cursor`'s methods by `E`. The parents are declared after the
+  interface's associated types (`check.declareParentInterfaces`). A bound or a conformance of `Derived` meets one of
+  `Base` at the types it binds there, and a call infers through it.
+- **`clone()` as a requirement.** `function clone() returns Self`, maxon's `Cloneable`, is met by the built-in `clone()`:
+  the interface extends `Copyable` instead of requiring a method, so a type that implements it must be Copyable
+  (`E3918`), and a parameter bounded by it, or by any interface that extends `Copyable`, may be cloned. Any other `clone`
+  requirement is `E3006`, as a declared `clone` is.
+- **Associated types.** An interface declares associated types with `uses` after its name (`interface Cursor uses
+  Element`), which its signatures name. A type binds them where it implements it, one type bare and several in
+  parentheses, as any type arguments: `type IntCur implements Cursor with Integer`, `type Both implements Duo with
+  (Score, Weight)`, `type Holder uses E implements Cursor with E`. A conformance that binds none is `E3016` (`Type
+  'Broken' does not define required associated type 'Element' ...`), any other count `E2056`, and each method is
+  checked against the requirement with the bound types in place of the associated ones. A bare `int` or `float` bound
+  there (`implements Taker with float`) is the unnamed full range of its kind, which a method's parameter or result written
+  with any alias of that kind meets (`take(e Real)`, `give() returns Real`), as maxon lets a named value decay into an
+  unnamed slot; an alias bound there is met only by itself. A bound binds them all
+  (`where S implements Cursor with E`, `E2056` otherwise), so a call through it is typed in the generic body once:
+  `s.current()` is an `E`. A call infers a type parameter that a bound binds from what the argument's declaration binds
+  (`first(IntCur.create(5))` with `where S implements Cursor with E` takes `E` as `Integer`), and an argument whose
+  declaration binds the interface otherwise than the bound says is `E3133`.
+- **An interface's `where`** bounds its associated types: `interface Iterable uses Element, Iter where Iter implements
+  Iterator with Element`, after the `uses` and any `extends`, naming only the interface's own associated types (`E3916`
+  otherwise). Code over the interface knows the bound without being told it: in an extension of the interface a value of
+  `Iter` has `Iterator`'s methods, typed by `Element`, and a generic bound `where S implements Iterable with (E, I)` gives
+  `I` the bound `Iterator with E` as well. A conformance that binds an associated type to a type that breaks the bound
+  is refused at the conformance (`E3017` where the type does not implement the bound's interface, `E3133` where it binds
+  it otherwise), so the bound holds wherever the conformance is used.
+- **Instances.** A type names an instance with `with`: `Box with Count`, `Map with (String, Count)`, `lib.Option
+  with Count`, and a `FixedArray` its count before the element, `FixedArray with 3 Int`, which only it takes (`E2056`). One argument is written bare, several in parentheses, and an argument that is an instance itself is
+  parenthesized by convention: `Option with (Box with T)`. Their number is checked (`E2056`), except that inside the
+  body, the `implements` clause or an extension of a generic type, another generic type written with no `with` binds
+  its type parameters by name to the enclosing type's, as maxon's: `MapIterator` inside `type Map uses Key, Value` is
+  `MapIterator with (Key, Value)`, and one whose parameters the enclosing type does not all declare is still `E2056`. A `typealias` names an
+  instance, `typealias Counts = Array with Count`, or, with several arguments, `typealias Counts = Map with String, Count` (a bare list, which only a typealias takes), and is that instance, not a type of its own: `Counts` and `array
+  with Count` are one type. Its right-hand side is an instance (`E3917`), it may name other typealiases in any module,
+  and one that names itself is `E2012`.
+- **Nested typealiases.** A `type`'s body can declare a typealias, before or among its fields and methods:
+  `typealias Items = Array with Element`, or `typealias Name = int(0 to 99)`. It is a declaration of the module like a
+  top-level one, named `Pool.Items` in messages, with the type as its scope: the bare name spells it in the type's
+  own body (a field, a signature, an expression such as `Items.create(0)`) and shadows a module typealias of the same name
+  there, but not the type's own name, which stays the type in its body as in maxon, and the type's parameters are in scope in its target, so `Items` of `Pool with Element` is the instance at the
+  type's own parameter. The body of a type with no type parameters has one instance, so its typealias of an instance or of a function type is also the bare name of that type in every file of the module (`Bag.create(0)`, `returns Bag`), as in maxon (`ast.indexFileScopeMembers`); a ranged or tuple one, one of a generic type, an interface or an extension, and a name that a declaration of the module or another such member takes, has none. Declaring one twice in a body is `E3061`. A field that holds the type again over a type built from its parameters (`var kids as Array with (Nest with (T, Cell with U))`) is `E3184`, since its instances never end; so is one that holds another generic type over its own parameters that holds this one again, and the error is at the field, before the `E4014` of a type that contains itself. A field of a function type has a finite layout whatever its parameters and result name, so growth through one is no error. An `interface`'s body declares
+  them the same way, over its own parameters, and a requirement spells one by its bare name; the interface's typealias is no member that
+  `Holder.Items` names (`E3011`), nor is it one that another typealias of the interface names (`typealias Nested = Array with Items` in it is
+  `E3011`, `Unknown type 'Holder.Items'`), and a type that implements the interface declares its own. Not supported: a typealias in an `enum`
+  or a `union` (the parser's generic `E2010`, as in Maxon), and a ranged one in a generic type (a type for each instance, `E2015`).
+- **Typealiases of an extension.** An `extension` body may declare typealiases as a `type`'s does, `typealias Level = int(0 to 64)` or
+  `typealias Pairs = Array with T`, over the type parameters of the type it extends, with `Self` the type. The bodies of
+  the extensions of the type that its module writes, and the type's own body where its module declares the type (as in maxon), spell one by its bare name, and those of any module's extensions spell the typealiases that
+  the type's own body declares as well. It is named from anywhere as `Type.Level` (`shapes.Counter.Level` for another module's type),
+  in the places that take a type, and is a declaration of the extension's module, named `Counter.Level` in messages
+  (`Array.Level` for an extension of the built-in `Array`): its own visibility, never the extension's. It is scoped as the
+  extension's methods are: seen from the module that writes the extension and from the modules that name it, and two
+  extensions seen from one module that add one name to a type are ambiguous at the use, `E3942`, whichever modules they are in.
+  The same name twice in the extensions of one module, or in an extension and in the body of its type, is `E3061` at
+  the extension's declaration. An extension of an `enum` or a `union` declares none (`E2010`), and a ranged typealias of an
+  extension of a generic type is `E2015`, as in the body of one. `Type.Level` does not name a typealias of a generic type
+  (`E2015`: write it inside the type or an extension of it).
+- **Calls infer.** An expression writes no type arguments. A call takes them from
+  its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
+  the type the call's result must have where it is used: a return value, an argument of a function that is not
+  generic, the value of an assignment or a field of a literal, and the branches of a conditional or a match that is
+  one of these (`return Option.none`, `Shelf{items: Array.create(0)}`). Otherwise a static function or a case is called
+  through a typealias of the instance: `Counts.create(0)`. Arguments of a sized fixed array and a runtime-sized one of its element fix a type parameter at the runtime-sized one, whichever is written first, as maxon's do. A static with type parameters of its own, called through a typealias of an instance, takes the instance's arguments and infers its own from the signature they fill in (`Readings.from(3 to 6)` over `from(source S) uses S, I`). An integer constant or the range of an expression names no
+  alias, so it infers nothing from where it meets another type. A type parameter that only bare literal arguments could
+  fix, and that where the result goes leaves open, is the range they span (`pick(2, b: 1)` gives `T` = `int(1 to 2)`),
+  and `FullRangeFloat` where they are float literals; a `let` of a bare number is the literal it holds (`let n = 100`
+  passed as an argument is `100`). An argument whose integer type is a range that names no alias, arithmetic or a call
+  that literals fixed, joins the span (`pick(n, b: 1)` over an `n` of `int(1 to 2)` gives `int(1 to 2)`, and
+  `larger(larger(3, b: 9), b: 5)` gives `int(3 to 9)`); a named alias still fixes `T` itself. Literals of no common word
+  (`-1` beside `u64.max`), integers beside floats, and a parameter that another argument reaches inside its type (a
+  closure's parameter over a literal array), fix nothing. With nothing else to go by the call is `E3179` (`E3162`
+  for a static called through a generic type's bare name). A static called through the bare name (`Box.probe()`) may leave
+  a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
+  bounds are not asked, and the one instance made at it is linked once as any instance is. Where the instance is found
+  (`ir.requireErasable`) the body is judged, as maxon judges a static that needs a layout descriptor the bare base cannot
+  hand it: a node of the static's declaration, its closures included, typed with a type a type parameter builds
+  (`sizeof(T)`, `Self{...}`), a call through a bound, or a call of code over the parameters that reads one in turn
+  (`Self.width()`), is `E3162` at the call. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
+  since no call could infer it; one that only the return type names stays allowed, a call taking it from where the result goes.
+- **Checked once.** A generic body is typed and checked for ownership once, where it is declared, whether or not
+  anything instantiates it, and its errors are reported there and only there. Inside it a value of a type parameter
+  has the methods of its bounds (`a.area()`, with `Self` read as the parameter; two bounds that declare one name
+  are `E3114`) and what every type has: move and a borrow under any convention (a drop needs `Droppable`, see "Capabilities and
+  destructors"). `clone()` only if the parameter is
+  bounded by `Copyable` (`where T implements Copyable`, `E3918` otherwise). Nothing else: no field, no
+  `match`. An operator on a value of a type parameter is its bound's: `==` and `!=` need `Equatable`, an ordering operator `Comparable`,
+  and an interpolation of one needs `Stringable`; without the bound the error is `E3005` for the operator and `E3016` for the interpolation,
+  and each names the bound as its fix. A `T` has only its bounds, so copying it and letting it die each need one.
+-  **Ownership over `T`.** A value of a type parameter is owned, movable and not a scalar, whatever `T` is instantiated
+  with, so every rule of "Ownership" applies to it unchanged and an instance cannot break what was checked once. Binding
+  it, passing it to a `consumes` parameter, returning it or storing it moves it (`E3102` after); a `let` or `mutates`
+  parameter of type `T`, a payload of one and a field of a generic type are borrowed when their owner is (`E3900`); `clone()` of a
+  `Copyable` one keeps it. A `T` that is only bounded by interfaces cannot be dropped either: where one dies, the
+  declaration says `where T implements Droppable` (`E3919`). Maxon copies and drops a `T` without a bound; here each of
+  these diagnostics names the bound it needs, and `maxon fix` writes it in the `where` of the function whose body
+  needs it, a method's own for a parameter of its type (`E3900`, `E3918`, `E3919`, `E3017`). So a generic container gives its element out with `.clone()` where `T` is `Copyable`, or takes it out of a primitive with `remove` or `pop`
+  (see "Primitives"), or moves the field out of an owned value.
+- **Copyable and Droppable.** Two built-in interfaces in the stdlib, with no methods, name capabilities of a type; a
+  bound is written like any other (`where T implements Copyable and Droppable`). See "Ownership": Destructors, and "Ownership over `T`" above.
+- **Awaitable.** A third built-in interface with no methods, minimaxon's own, that a type has by being a promise
+  (`Promise with T`, `Promise with (T, E)`) and that nothing else has: no declaration implements it (`E3921`), and a type
+  argument that is not a promise is `E3017`. It is a bound on the capability machinery (`Builtins.isCapability`, met at the
+  instance by `check.requireConforms`, no conformance table): a method under `where T implements Awaitable` may call an
+  `awaitAny` of a slot array of `T` (`check.checkArrayAwaitAnyArgs` takes a type parameter bounded by it as a promise),
+  as `Slots.awaitAny()` does.
+- **A method's `where`.** A method may bound its type's parameters further: `function peek() returns T where T
+  implements Copyable` inside `type Stack uses T` is a method that only a `Stack` of copyable elements has, so one
+  container serves both kinds of element. The bound holds in that method's body, and a call checks the receiver's type
+  argument against it in the verify stage (`E3017`); the type's own `where` is the one every method has. Other
+  methods of the type do not have it: calling `peek` from one of them needs the bound there too. A method with such a
+  `where` cannot be the one that implements an interface's method, because the type would implement the interface only
+  for some instances (`E3016`).
+- **Bounds at the instance.** An instance is judged only where it is written or a call infers it: each type argument
+  must implement each interface its parameter is bounded by, which is a declaration (`type Round implements Shape`)
+  and not a structural match, and the error names the declaration to write and the methods missing (`E3017`). A declaration that says
+  `implements Shape` is checked once, for every method with the signature `Shape` gives (`E3016`), so a bound never fails
+  later. Inside another generic, a type parameter meets a bound only if it is declared with it. Bounds belong to
+  declarations that another module may still be declaring, so they are checked in the verify stage. A bound's
+  method is called through the interface, so the implementing method needs no `export`.
+- **Lowering.** An instance is lowered by monomorphization: the checked body is lowered again for each list of
+  type arguments with the parameters bound, so a slot is `scalar` or `managed` for the instance's type, `clone()`
+  copies that type, and a call through a bound calls the method of the type that stands in. The IR names an
+  instance `swap[Count]` (source has no spelling for an instance of a function) or `(Box with String).make`, and emits it in the unit of each module that needs it, not in the module that declares the generic, so a module's output
+  depends only on the module and the declarations of what it imports; calls to the types of other modules are symbolic.
+  A module finds its instances itself, from its own functions and through the generics it reaches (`findInstances` in `ir`),
+  so a module that needs an instance another one needs lowers and emits it too, and the link keeps the first unit's copy.
+  Instances stay per module, so the duplicates are measured, not removed: `--timings` on a `build` prints `instance copies in the link`, the
+  definitions of repeatable code symbols (instances, and the routines made once per unit that need them) that the link met after the first of
+  their symbol, and the bytes of their code against the code of every unit; nothing is counted without the flag. On `maxon-bin/` (cache off,
+  2026-11-30) it is 2045 copies, 344,666 of 8,121,925 bytes (4.2%), which bounds what one instance per project could save of the lower, inline
+  and emit time. Reopen the question when the share passes 10%, after running the counter on a project of many modules over the library's
+  `Map` (`maxon-bin/` uses its own `IntMap` and `StringMap`); the first thing to try then is that a module skips an instance that a module it names
+  already made, which keeps a module's output a function of the module and what it imports.
+  The order of a module's instances is the order it found them in, and modules are lowered in a fixed order, so the same
+  unit keeps an instance on every run. A compile that stops short of generate (`check`) still has each module find its
+  instances, which is where `E3906` is raised.
+- **Interning.** `Box with Count` is one type wherever it is written: an instance's handle is the hash of its origin and
+  arguments (`ast.instantiateType`), so every module that needs an instance gets the same type, each holding its own copy
+  of the entry, and the order in which modules interned it is never visible in any output. An instance reads the declaration's fields, cases and
+  methods and substitutes its arguments.
+- **Limits.** A generic type may not contain itself, even with a larger type argument each time (`E4014`), and a
+  generic function may not call itself with ever larger type arguments (`E3906`, past a nesting depth of 16); a generic type
+  whose methods reach an instance of itself through such a growing argument is maxon's `E2015`, at the start of the call that
+  asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). Each module that
+  reaches such a function finds the runaway for itself, and the program gets one error: the one of the first module in module
+  order that has it, at the first call in its walk that asks for the too deep instance. That is
+  the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.
+
+### Interface values
+
+An interface is the type of a value as well as a bound: a value of `Shape` holds a value of any type that implements it,
+and a call of a method that `Shape` requires runs the method of the type it holds, as in Go. It has Hylo's ownership: the
+interface value owns what it holds and moves like a record.
+
+```
+typealias Shapes = Array with Shape
+
+function describe(item Shape) returns Count
+	return item.area()
+end 'describe'
+
+function main() returns ExitCode
+	var shapes = Shapes.create(0)
+	shapes.push(Square.create(2))
+	let sq = Square.create(3)
+	print("{describe(sq)}\n")
+	let back = shapes.pop()
+	let square = try back as Square otherwise panic("not a square")
+	return 0
+end 'main'
+```
+
+- **Putting a value in one.** A value of a type that implements the interface goes where a value of it is expected (a
+  parameter, a field, an element, a `return`, an assignment, a branch) and is put in one there, and so does a cast to
+  the interface (`sq as Shape`). Whether the type implements the interface is the conformance seen from the module where
+  the value is put in it (see "Extensions"), checked in the verify stage (`E3005` with maxon's wording, `E3941` for two),
+  and the interface value keeps that conformance wherever it goes. A float cannot be put in one, an interface value is
+  not put in a value of another interface, even one it extends (`E3005`; a cast between two is maxon's `E3009`), and a
+  constant of an interface type is `E2015`.
+- **Ownership.** A value that is consumed there (a binding, a `consumes` parameter, a field, a `return`) moves into the
+  interface value under the rules of "Ownership", so a borrowed one is `E3900`; a `let` parameter is lent the caller's
+  value for the call, in a box in the caller's frame, and the caller keeps it. A `mutates` or `sets` parameter of an interface type takes only an
+  interface value (`E3005`), since the callee could put a value of another type there. Dropping an interface value drops
+  what it holds, so the type must be `Droppable` (`E3919`). `clone()` of one is allowed where the interface extends
+  `Copyable` (`interface Shape extends Copyable`), which every type that implements it must then be (`E3918`); otherwise
+  it is `E3918`, as for any value that cannot be copied. A method that `mutates self` is called through a place the code
+  may change, as on a record (`E2013`). Interface values are not compared (`E3005`).
+- **Getting the value back.** `x as Square` takes the value out of the interface value `x`, which the cast consumes, when
+  it holds a `Square`, and fails with `CastError.otherType` when it holds a value of another type, so a `try` covers it
+  (`E3057`), as any operation that can fail. A type that does not implement the interface is `E3009`. **The cast moves the
+  value only when it succeeds**: where `x` is a local (`ast.recoveredLocal`), a failed cast leaves the interface value in
+  it, so the `otherwise` of `try x as Square otherwise ...` may read it, move it (put it back where it came from) or let it
+  die at the end of its scope, and a `try x as Square` that passes the failure on drops it as the failure leaves; after
+  the statement, on the path where the cast succeeded, `x` is moved. A cast of any other operand, a call's result or a
+  field, drops the interface value where the cast fails, as any value in flight is dropped where an operation fails.
+- **Which interfaces.** One whose requirement names `Self`, or is static, is a bound and nothing else (`E3905`, in the
+  verify stage, when every interface has its requirements); one with associated types is a value type with them bound
+  (`Seq with Integer`), or bare (`Seq`), a value of any type that implements it whatever that type binds them to, through
+  which only a requirement whose signature names none of them is called (`E3120`, see "Where it differs from Maxon" in DIFFERENCES.md).
+- **Associated types held at an interface.** A value goes in an interface value whose associated type is held at an
+  interface it binds otherwise: an `UpBag`, which `implements Bag with (Integer, UpCursor)`, is put in a `Bag with
+  (Integer, Cursor with Integer)` where `UpCursor` implements `Cursor with Integer`, as maxon's
+  `associated-type-held-at-an-interface` holds it (`ast.widening`). Each type the instance binds is the one the
+  conformance binds, or an interface that type implements by the conformance the module sees, widened in turn; each
+  requirement takes and throws what it does at the conformance's bindings, and gives the same or, where its result is a
+  held associated type itself, a value of the type the conformance binds there, which is put in a value of the interface
+  it is held at. The value's table calls, for such a requirement, a stub that calls the conformer's method and puts what
+  it gives in a new box with its own type's table (`ast.widenStub`, `ir.lowerWidenStub`), so each value a held result
+  gives is boxed as it comes out, and is no view; the other requirements are the methods, and a value of the instance
+  the conformance binds is boxed with the conformance's own table, with no stub (`tests/ir`). A position that a
+  parameter names, a result that names it inside another type, and a result that is lent are not widened, since the
+  box of such a value would have to come from the caller or be made of a value that already exists; a value whose type
+  is not widened to the instance is `E3005`, `E3127` where the conformance binds an associated type to another type than
+  the instance claims there and it is not held at an interface (maxon's words), or `E3126` where a type the conformance binds does not implement the
+  interface the instance holds it at, and `E2015` where a requirement names a held position otherwise than as its whole
+  result (see "Where it differs from Maxon" in DIFFERENCES.md). A generic's bound is never met by a widening: an instance calls the
+  conformer's method directly, which gives the value unboxed.
+- **In a generic.** An interface value meets a bound of its own interface (another, even one it extends, is `E3017`), so
+  a generic instantiated at one (`twice(a)` with `a` a `Shape` value, `Holder with Shape`) calls through its table where
+  the body calls through the bound. A call with a value of the concrete type is an instance of its own, monomorphized as
+  any instance is. A parameter written with an interface type is a value of it, whatever the argument: a method and a
+  requirement take no type parameters of their own, so one mechanism serves functions, methods and requirements.
+- **Crossing.** An interface value crosses between threads as the value in its box does: it is frozen, sent in a message
+  or a reply, and read by the iterations of a `parallel`. Putting a value in one
+  asks what a message's argument asks (`ast.unsendable`, see "Services"), so a value that holds a promise is `E3919`, as
+  one that holds a borrow is `E3927`; what the box holds is judged there and never again, and a function value in it
+  crosses, which a message can call only through the interface's methods (`E3221`, unless the interface requires service, see
+  "Services"). A frozen interface value is read as
+  any frozen value is: a call of a method whose receiver is `let` reads the frozen box and writes nothing. An interface
+  value that holds a frozen value (see "Immutable values") crosses as the frozen value does, every thread that holds an
+  owner reading the same contents. In generic
+  code the check cannot see what a type parameter holds, so each instance is judged at its own type arguments where it
+  boxes a value of a type that mentions one (`ir.requireBoxCrossing`), as `freeze` is, and refused there as
+  `E3919`.
+
+### Tuples
+
+A tuple is a record whose fields are named by their places, `0`, `1` and so on: `(Count, String)` is the instance of the record
+`Tuple2` at its two elements, found as a generic instance is (`ast.tupleType`, interned by the element types, so it is one type however it
+is written), with a type parameter and a field for each element, and every other fact about it follows from that. It has the layout, the
+copy and drop routines and the ownership rules of a record with those fields (`ast.TypeTable.tupleOrigin`; a number of elements no
+program uses has no record), and an element is a field: `t.0` borrows it, assigns it where `t` is a `var`, and moves it out where it is
+consumed, as a field is moved out of an owned local. `Droppable` and `Copyable` hold of a tuple when they hold of every element.
+
+```
+typealias Span = (Count, Count)
+
+typealias Spans = Array with Span
+
+function widen(consumes pair (Count, String)) returns (Count, String)
+	return (pair.0, pair.1)
+end 'widen'
+
+function main() returns ExitCode
+	let (low, high) = widen((1 as Count, "one"))
+	var spans = Spans.create(0)
+	spans.push((low, high.byteLength()))
+	for (a, b) in spans 'each'
+		print("{a} {b}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+
+- **Syntax.** `(a, b)` has at least two elements, and `(a)` is a parenthesis. A tuple type is a parenthesized list of two or more
+  types, in a signature, a field, a cast and the right-hand side of a `typealias`. As a type argument it takes its own parentheses,
+  `Array with ((Count, Count))`, since `Array with (Count, Count)` is two arguments (`E2056`), as in Maxon. An element is `.0`,
+  `.1` and so on, `t.0.1` reaching into a tuple that holds one. The parser tells a tuple from a parenthesis, and a tuple
+  assignment from an expression that starts with a parenthesis, by looking for a comma inside the parentheses before it parses them
+  (`{atTuple}?` and `{atTupleAssignment}?`, predicates of the grammar that `Parser` decides).
+- **Typing.** A tuple literal takes the type of its context when that is a tuple of as many elements, and checks each element against
+  its own; elsewhere each element has the type it is written with, and a bare number keeps the range it spans, as an element of an array
+  literal does, or takes the whole word inside another literal; a `let` of such a tuple is a constant that fits each use, as one of an
+  array does (see "Primitives"). A `var` that starts from a tuple of bare numbers is `E2004`. An element
+  keeps its own alias, so `(Tally, Tally)` and `(Score, Score)` are two types, and an element is held to its alias's range.
+- **Taking a tuple apart.** A destructuring declaration (`let (a, b) = e`, `var (a, b) = e`, `_` for an element it does not name), a tuple
+  assignment (`(a, let b) = e`: a name with no keyword is an existing `var`, `let` and `var` declare one, `_` discards) and a `for` over a
+  collection whose elements are tuples (`for (a, b) in xs`) are made up by the check of ordinary statements, which it writes into the
+  tree (`check/destructure.maxon`, `ast.Typing.expansions`): a `let` that holds the tuple, unless it is a variable, a field or an element at a
+  simple index, which is read again for each element; then a `let` or an assignment for each name, whose value is that element read as a
+  field. The ranges, the ownership pass and the lowering run those statements as they run any, so a scalar element is copied, a managed
+  one is moved out of an owned tuple, and no pass has a rule of its own for tuples. A tuple that is lent rather than owned (an
+  element, the variable of a loop that lends it, a part of a borrowed parameter or receiver, the result of a call that
+  returns borrowed) gives each name a borrow of its element instead, a `let` that owns nothing and holds what the element
+  lies in until its last use (`check.lentLetOwn`): moving one is `E3900` (`.clone()` is the fix), and a `var` takes a
+  copy. The names count against the elements: `E2015` for a declaration and `E3005` for an assignment.
+- **A tuple of lent places is lent.** A function that `returns borrowed (K, V)` may return a tuple written of places it may
+  lend (`return (keys.current(), values.current())`, `return (a, b)` of the receiver's fields) and scalars, which a borrow of
+  one is: each element is held to the law of a borrowed return (`E3926` for one made in the function, a nested tuple among
+  them), and the tuple holds the borrows of all of them, as a value of a type that holds a borrow does: it lives in the
+  caller's scope, cannot be moved, and holds what it borrows until it ends (Hylo's projections captured by a tuple). It is
+  lowered with no box: the caller passes a frame area of a word for each element after the arguments (`ir.FrameArea`,
+  `ast.lentTupleElements`), the function writes the borrows there and returns it, and a call through a requirement or an
+  interface's table does the same at the instance it calls. A record literal of lent places is not lent: a borrowed record
+  is one a parameter holds.
+
+A value that must be ended in one of several ways (a transaction that commits or rolls back, a socket, a reply token) is
+the "Higher RAII" of [Vale's linear types](https://verdagon.dev/blog/higher-raii-uses-linear-types), built here from
+two capabilities of a type, `Copyable` and `Droppable`, and from destructors, methods that end a value and may take
+arguments and give results. Nothing runs when a value dies (there is no `deinit`): a type that has destructors must have
+exactly one of them called on each value, or the value moved on.
+
+```
+type Txn
+	var id as Count
+
+	static function begin(id Count) returns Txn
+		return Txn{id: id}
+	end 'begin'
+
+	function commit(destructs self)
+		print("commit {id}
+")
+	end 'commit'
+
+	function rollback(destructs self)
+		print("rollback {id}
+")
+	end 'rollback'
+end 'Txn'
+
+type Box uses T
+	var item as T
+
+	static function of(consumes item T) returns Self
+		return Self{item: item}
+	end 'of'
+
+	function take(consumes self) returns T
+		return self.item
+	end 'take'
+end 'Box'
+```
+
+A `Txn` has no copy and no drop, so every path that makes one ends it with `commit` or `rollback` (forgetting it is
+`E3919`, calling both `E3102`). `Box with Txn` has neither either, because its part does not: it is taken apart with
+`b.take().commit()`, and `Box with Count` may simply be dropped. `Box` itself is written once.
+
+`Copyable` and `Droppable` are structural: a type never says it has one (`implements Copyable` on a declaration is
+`E3921`), it says what removes it. `Copyable` is lost by `is noncopyable` or by a part that lacks it; a part is a field,
+a union payload, an element of an `Array` or a `List`. A `frozen` and a
+`SlotKey` have both whatever they hold, so the loss stops there. A generic type is judged per instance (`Box with Socket`
+is not `Copyable`, `Box with Count` is), and a type parameter has a capability only by bound; `Copyable` includes
+`Droppable`. A type that declares a destructor, a method whose receiver is `destructs self`, loses both, and so does
+whatever holds one. A destructor is allowed on a `type` and a `union`, never on an `enum` (`E3920`), and in an interface's
+signatures, so generic code can end a `T` through a bound. Calling one moves the receiver in like `consumes self`, and in
+the body `self` is owned and its fields may be moved out. It is a mutable owned value too, as maxon's finalizer writes its
+receiver until its `destruct self` (specs/linear-types.md): its fields may be assigned and `mutates self` methods called on
+it, through its own place, so what a destructor changes is what it ends. A `consumes` parameter is not: it is owned but
+read-only, like a `let`, and is moved into a `var` to be changed. Where the body ends, `self` is destroyed: the fields that were
+moved out are skipped and the rest are dropped, so each must be `Droppable` (`E3919`), and no obligation remains. `self`
+may be passed whole only to another destructor of its type, which ends it there (`rollback` delegating to
+`abort(reason: r)`); moving it whole anywhere else is `E3920`. The query is `check.lacksCap` (`maxon-bin/check/context.maxon`),
+one answer per type and capability, remembered per checker (`capKnown`), naming the part that removes the capability so the message
+can say where it comes from and how to get it back. Every copy decision goes through it:
+
+- `x.clone()` of a type that is not `Copyable` is `E3918`, and so is a top-level `let` of such a type (a constant is read
+  any number of times).
+- Built-ins state what they need as a bound on their signature, checked like any other (`E3017`): `thaw` needs a
+  `Copyable` content because it copies it, and `array.filled` needs a `Copyable` element, a bound on the method that
+  `Array with T` adds to its own parameter. `freeze` needs a `Droppable` content, because the last owner
+  drops it.
+- **An implicit drop needs `Droppable`.** These drop a value, and each is `E3919` when its type lacks `Droppable`: the end
+  of a scope that still holds an owned local, a `consumes` parameter, a `consumes self` or a payload bound by `match
+  consumes` (also through a `return`, `break` or `continue` that leaves it, reported at that statement; at the
+  declaration for the end of a block); a `consumes _` parameter; an assignment over a variable, field or element that
+  holds a value; a discard `_ = e` of a value it makes (a discard of a place drops nothing, and is `E3067`); a temporary that nothing takes (a result passed to a `let` parameter, read through
+  as in `make().id`, or left by an expression statement); and a payload that an arm of `match consumes` does not name.
+  The ownership pass keeps a stack of the owned locals in scope whose type lacks `Droppable`; a fact about one means it
+  holds nothing, so it is checked at the end of its scope and removed there. Where two paths meet, such a local must hold
+  nothing on both or neither (a partly moved one is judged by what is left of it), else `E3919` at the move that happened on one path only (or at the declaration of a variable
+  assigned on one path only). A path that ends in a trap needs no destructor, and a `while true` loop is left by its `break`s alone, so
+  only they reach the code after it. In a generic body a `T` without the bound
+  is such a type, so code that lets a `T` die writes `where T implements Droppable`. At a `return`, a `break`, a
+  `continue` or a `throw` statement that leaves a local holding such a value, `maxon fix` (kind `ending`) writes the call that ends it before
+  the exit, where its type has one way to end it that takes nothing: its one destructor without parameters, its `close`
+  where it has other destructors without parameters too (a `TlsStream`'s `closeAfterDraining`), else its one destructor
+  without parameters that gives nothing (a `MachinePin`'s `release`, beside the `surrender` that gives its token), or, for a record without
+  destructors, that of its one part that cannot be dropped (`h.file.close()`), a destructor that throws
+  called `try ... otherwise ignore`. The exit's own line takes the call before it, and the handler of a `try` on one line
+  (`otherwise return 1`) becomes a block that ends the value and then leaves, as a single-line if does (`if c then return
+  1` becomes `if c 'tEnded'`, the call, the return and `end 'tEnded'`, a block of two statements, which `rewrite
+  --single-line-if` does not fold back; the label is numbered apart from the other blocks of its function). A return whose own value reads the local
+  (`return exchange(listener)`) takes the value into a local first (`let listenerResult = exchange(listener)`), ends the
+  value and returns the local, where the return's line holds nothing but that return and the function does not lend
+  its result; any other exit that reads the local has no fix, since the call would end the value that the exit then
+  uses. An exit that is a match arm's statement (`ended then return v`) has no fix either, since an arm holds one statement,
+  as in maxon: the author sets a result in the arm and leaves after the match, or calls a function that ends the value, as
+  `E3919` there says (the spec conversion does the first for a socket's arms, `convert/sockets.maxon`). A function whose locals all have
+  `Droppable` does no more than one length check per scope and per join.
+- `match consumes x` moves an owned `x` into the match and each arm owns the payload it binds, where a plain `match`
+  borrows the payload from `x`. Lowering moves each payload out of the box with `moveat` and drops the box alone.
+- `exchange(place, value: v)` moves `v` into a place (`mutates`) and gives back what was there, so a place that holds
+  a value that cannot be dropped can still be replaced.
+- **Closures.** A closure drops what it owns with its last copy, so a value it owns must be `Droppable` (`E3919`); what it
+  borrows it does not drop.
+- A message that would have the reader write `.clone()` suggests it only for a type that has `Copyable`; for another it
+  names what removes it and says to move the value instead.
+
+### Tables
+
+`Table with (K, T)` is a grow-only array whose elements are named by keys of a type of their own, which the range analysis
+proves without a test (`maxon-bin/check/ranges.maxon`). The key `K` is a ranged typealias that implements the built-in `TableKey`
+over its whole range, `int(0 to i64.max)` (`typealias NodeKey = int(0 to i64.max) implements TableKey`): a word, up to the
+largest length, so every count a push gives is a key. Any other key is `E3005`, so no plain integer indexes a table. A table is an array underneath, the same box and layout. Its operations are `Table.create()`, which makes an empty table
+(through a typealias of the instance, as an array's; there is no `create(n)`, since an element a table held from the start
+would have a key nobody was given), `count()`, `isEmpty()`, `reserve(n)`, `push(value)`, which gives the key of the element it added,
+`get(k)`, which lends the element, `set(k, value: v)`, and `try t.check(k)`, which gives `k` as a key of `t` where it is below
+the count and fails with `ArrayError.indexOutOfBounds` otherwise; `for x in t` lends each element as an array's loop does. Nothing
+removes an element or shrinks a table, so a key it gave stays one of its keys while the table lives; replacing the table whole
+ends them.
+
+`get` and `set` have no checked form and no `try`: a key that the range analysis does not know is one of the table's is
+`E3057`, which names `check` as the fix. It knows a key is the table's where the table's `push` gave it, after a `try t.check(k)`
+that leaves on a failure, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
+their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
+precondition `requires k < t.count()` that the function states with no line of its own and every call proves (`E3976`).
+
+A run of a table's keys is a `KeyRange with K`, two words, from `start` up to `endExclusive` as maxon's `OpenRange` is (its
+fields are the lowering's: only a table makes one, `E3076` otherwise). `t.keys()` is the run from 0 up to the count, `t.keys(from:
+a)` the run from `a` up to the count, and `t.keys(from: a, to: b)` the run from `a` up to `b`, which needs `a <= b <= t.count()`
+proven where it is made (`E3057`, naming the test that proves it, otherwise; a method chosen by the number of its arguments,
+`check.overloadByArgumentCount`). A run is a value a program stores, passes and walks: `for k in r` reads its two ends once
+where the loop starts and gives each key from the start up to the end, and holds no borrow of the table, which the run does not
+borrow, so the body may push to it (`ir.visitForStmt`). The range analysis follows a run held in a place as the two fields of
+that place (`maxon-bin/check/keyranges.maxon`): `keys()` leaves its end at the table's count, and a run between two keys at its end
+argument, so the keys of a `for` over the run, or over the call itself, lie below the count wherever the table only grew since
+(as a key is), and a run copied to another place takes the same relations. A parameter that is a run of a key's keys is tied
+as a key parameter is, by its end: where exactly one table of the key is among the parameters, the function states `requires
+r.endExclusive <= t.count()` with no line of its own, which a call proves of the run it passes, a stored one or `t.keys()`
+itself. Where two tables of the key are there, a `requires` line names the table. A call
+that takes the table, or a record that holds it, to change (a `mutates` argument or receiver) keeps what is known of the count
+that the table's growth cannot falsify, so a key known before it stays one after it, where the function it calls never replaces
+the table: a table shrinks only by being replaced whole. The declare stage infers that of each parameter and receiver taken
+`mutates` that holds a table to the depth the analysis follows (`check.inferKeptTables`, `ParamFlag.keepsTables`,
+`FuncEntry.selfKeepsTables`, carried to other modules in the entry, as `diverges` is): the body assigns no place of it that
+holds a table, and gives such a place to no call but a table's own methods, a parameter or receiver taken to read, or one so
+marked, rounds unmarking until none changes, so functions that pass it to each other keep it. A method called on a table that a
+parameter or the receiver holds is named by the type its declaration gives that place (`check.calleeBeforeBodies`), so
+`side.extend(to: t)`, which grows the side table and reads `t`, keeps `t`. A call it cannot name before the
+bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body, a `sets`
+parameter and a field of a generic type all count as a replacement, which ends what was known, as for any place. A key stored in
+a record that does not own its table is not known to be the table's, and is converted with `check`.
+
+The record that holds a Table field **owns** that table (`maxon-bin/check/keyowners.maxon`), at most one table of each key type (a
+second is `E3005`), and every key, `Option` of a key and run of keys of that type that the record holds anywhere, in its other
+fields, in the elements of its tables and in what those hold to any depth, is below the count of its table: a key that an owner of
+its key inside it holds is that owner's. A record of type parameters, or an instance of one, owns nothing. The range analysis
+proves it at each store into an owner and knows it at each read out of one:
+
+- **A store proves its keys.** An assignment to a part of an owner at any depth (a field, an element lent by a get, a field of
+  that), a built-in that changes a part (a table's `push` and `set`, an array's `push` or `set`, `exchange`) and a literal of
+  the owner prove each key, `some` of an `Option` and run of keys the stored value holds below the count of the owner's table, at
+  or below it in the element a push of the table adds, so an element may name itself: a key that its push or a `check` gave or
+  that the relations of the analysis bound, a run whose end is at most the count, a read out of the same owner, and literals,
+  union cases and arrays of such parts; a static factory whose body is one return of a record literal (`check.isLiteralFactory`)
+  is read as that literal with the arguments written in. A `let` (never assigned after it is bound) is read as the value it was
+  bound to, whose keys, runs and reads count only where each is a `let` or a parameter taken to read, as the analysis knows them at
+  the store: `let up = Option.some(k)` stores as `Option.some(k)` does while `k` is still the table's. A part that holds a key the
+  analysis cannot see into, a `var` record or `Option` or an array a function made, is refused (`E3057`, naming `try t.check(k)`). An owner's literal takes a new table, or
+  one the analysis knows is empty, and its other fields hold no key yet (`Option.none`); the keys come with the pushes after it.
+- **A read knows its keys.** A key read out of an owner, through fields, a get's lent element, a method that lends a place in
+  its receiver, a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a `match` that binds its payload, is below
+  the count of the nearest owner's table of its key where the analysis follows the owner as a place, so a get by it has no test;
+  a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
+- **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
+  `mutates` or `sets` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
+  path, as it infers whether it keeps its tables (`check.inferKeyStores`, `ParamFlag.storesNoKeys`, `FuncEntry.selfStoresNoKeys`,
+  carried to other modules in the entry): a call that gives such a parameter or receiver a part of an owner that holds keys of
+  its table is refused (`E3057`, naming the owner, whose own stores are proven), so a function that changes only what holds no
+  key is given the part and one that may store a key is given the owner. A function of no body but a built-in, a call it cannot
+  name, a parameter of a generic type and a function value count as storing.
+- **The owner is replaced whole.** Assigning its table alone, or giving the table to a call that may replace it, is refused
+  where the owner holds keys of it elsewhere (`E3057`): the keys would name elements of a table it no longer holds. A key of
+  another owner value converts with `try t.check(k)`.
+
+A program that holds no table pays nothing for these rules. The resolve notes whether a module writes a type of tables (`Table`,
+`SideTable`, `KeyRange` or `TableKey`, `ast.Resolution.namesTables`), and the order marks each module that does or that names
+such a module, directly or through others (`driver.tablesReached`): a type that holds a table is written by a marked module, so
+an unmarked one meets none, and its check skips the two inferences of the declare and the range analysis's judgements of keys
+(`check.Checker.tables`), which would find nothing there. A module that names another's owner without writing a table type
+itself is marked through that module (`tests/modules/a-part-of-an-owner-of-another-module-s-table-is-not-given-to-a-function-that-may-store-a-key-in-it`).
+
+A side table, `SideTable with (K, V)`, holds a value for each key of the table it shadows: `t.side(value)` makes one with an
+element for each of `t`'s keys, each a copy of `value` (`V` is `Copyable`), and `s.extend(to: t)` grows it to `t`'s count after `t`
+grew, each new element a copy of the value it was made with; `count()`, `get(k)`, which lends the element, and `set(k, value: v)`
+are its other operations, and nothing shrinks it. It is an array underneath whose first element is that value and whose element of
+key `k` is at `k + 1` (`ir.lowerTableSide`). `get` and `set` have no checked form: the range analysis knows the side table's count
+is at least its table's after `side()` made it and after `extend(to:)` grew it (`maxon-bin/check/keyranges.maxon`), a fact that the
+table's growth ends, as a push moves its count past the side table's, so a key of the table is below the side table's count there
+(`E3057`, naming `extend`, otherwise). A side table parameter is tied to the one table of its key among the parameters as a key
+is, by `requires s.count() >= t.count()`, which each call proves. A `for` does not walk a side table (`E3005`): it walks the
+table's keys and reads the side table by each. `side` and `extend` are methods of a built-in generic type with a type parameter of
+their own, `V` and the table's element, which a call infers from its arguments (`maxon-bin/ast/builtins_functions.tsv`, `generic=` on a method
+row).
+
+An `Option with K` of a table's key is one word, as an Option of any integer whose least value has a word below it is (see
+"The IR", `ir.UnionForm`): `none` is -1, the word below the key's range, and `some(k)` is `k` itself, so the top half of the
+word's values is never a key. It allocates nothing, a record of such fields and words is held in place, and `isSome`, `unwrap`
+and a `match` read the case with one compare of the word with -1 (the fold makes the test of a test's result a test of its
+own: `(cmp.eq (cmp.eq x y) 0)` is `cmp.ne x y`). Taking it out of a field that is lent copies it with `.clone()`, a word.
+
+### Extensions
+
+```
+extension Meter implements Sizer
+	function raise(mutates self, by Count)
+		level = try level + by otherwise panic("overflow")
+	end 'raise'
+end 'Meter'
+
+extension int
+	function doubled() returns FullRangeInt
+		return try self * 2 otherwise panic("overflow")
+	end 'doubled'
+end 'int'
+```
+
+An `extension` adds the methods it declares, and the interfaces it `implements`, to the type it names: a `type`, an `enum`
+or a `union` of any module (`extension shapes.Counter`), the built-in `Array` and `List`, `String`, `bool`, `int`,
+which stands for every integer type (`self` has the range of `FullRangeInt`), and `float`, which stands for every float type
+(`self` is a `FullRangeFloat`), as maxon's `PrimitiveExtensions.maxon` extends them. The end label is the extended type's name.
+Inside, `self` and the bare names of the type's fields and type parameters mean what they do in its body, and `Self` is
+the type. As in Swift, an extension of any of these may add static members: a `static function`, and a `static let`, which is
+a constant of the type as one its body declares is (see "Default parameter values, static fields, default throws and
+fallthrough"), read as `Type.name` (`int.answer`, `float.fromString(text)`, `String.greeting`, or through a typealias of an
+integer or a float, `Port.answer`) and as `name` inside the extension. A static function of `int`, `float` or `bool` is
+generic over `Self`, a type parameter bounded by the family alone: a call through the family's name binds it to the family's
+full type (`int.parse(text)` returns an `int(i64.min to i64.max)`), and one through a typealias binds it to the alias
+(`Port.parse(text)` returns a `Port`), each with an instance of its own, made where it is called and never otherwise (see
+"Generics"). Its body does with a value of `Self` what a generic does with one of an unbounded parameter, and converts
+into it: `return try value as Self otherwise throw ParseError.outOfRange` checks the value against the range of the instance
+(a constant too, `7 as Self`), and a float converts from any number. The range analysis takes that conversion as one that
+can fail on both sides, so it is written with `try`; `Self.name(...)` and a bare `name(...)` call another static function
+of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
+(`static let zero = 0.0 as Self`) is `E2015` when read through a typealias, which says to read it on the family and convert.
+A static let of a generic type, in its body or in an extension of it, is one for each instance where its value names the
+type's parameters or `Self` (see "Default parameter values, static fields, default throws and fallthrough"). One in an
+extension of an interface is `E2015`: there would have to be one for each type that implements the interface, so it is a
+static function there. An extension declares no field or destructor. Its typealiases are scoped as its methods are (see "Typealiases of an extension" under "Generics"). A method of an extension is called as one of
+the type's, and is `E3006` if the type's body or another extension of the same module declares the name; a static let of an
+extension is `E3006` where the type's body declares a member of its name (a method, a field, a case or a static let), or the
+module's extensions a method or another static let of it.
+
+An extension's declarations belong to the module that writes it, never to the extended type's module, so each module's
+stages stay independent. A module of a program that writes a member which a module of the library declares, by an extension, or on one of its types where an extension of that module gives a conformance
+(`arr.sort()`, `5.hash()`, `m.contains(k)`: its resolve reads the names of those methods), names each library module that declares one from there on, so the extensions of `Array`, `String`
+and the integers are the program's without naming anything of the library, and a module pays for the library modules whose members it writes and for no other. A method is named by its name after any receiver; a static member of a type that another module declares only after a name of that type (`Array.ofCount(n)` names the modules that give `Array` a static `ofCount`), or after a receiver the resolve cannot tell is a value or such a type (a typealias, `Self`, a type parameter, a qualified name), which takes every static member of the name; and a static member of a type that its own module declares is named by the type's name, which names the module (`ast.memberReach`, the rule the library's scan goes by too). A method of a type of a module whose extensions give no conformance names nothing: a value of that type comes from a declaration that names its module, which the module that writes the method reaches through it, and it sees nothing more by naming it. As in Hylo, an extension and the conformances it declares are scoped: they are seen from the
+module that writes the extension and from the modules that name it (the ones its resolve recorded as dependencies), and
+the standard library sees none. A call `x.m()` finds the type's own method, then the methods that the extensions seen
+from the module of the call add. Two of those that add one name are ambiguous, `E3942` at the call, whichever module
+they are in: no order of search chooses, and since a call cannot name a method through its module, one of them has to be
+removed or renamed. A method has its own visibility (`export`, `public`, or its module's only); a modifier on the block
+(`export extension`) is accepted and has no meaning. A method that an extension adds to a type of another module has a
+link name of its own module (see "Link names" in COMPILER.md), so two modules may add one name to a type.
+
+A type implements an interface where a declaration that says so is seen: its own body, seen wherever the type is, or an
+extension seen as above. A bound (`where T implements I`) is met by the conformance seen from the module that makes the
+call, which instantiates the generic, and that conformance travels with the instance: the methods that meet the bound
+are the ones the module of the conformance sees, and a generic that passes its `T` on to another passes the
+conformance it was given, not one its own module sees. So a module may give a generic of a module that cannot see its
+extension the type that the extension makes conform. Two conformances of one type to one interface seen at one place
+are `E3941`: at an extension whose module sees another (the type's body among them), at the second of two extensions of
+one module that say it, and at a call that instantiates a generic where the module sees two. As in Hylo, a module gives a
+conformance to other modules only if it declares the type or the interface: one of a type of another module to an
+interface of another module (an orphan) holds in the module that writes it alone, so it cannot change what a type means
+to an interface where neither is its own. A built-in type and a built-in interface are declared by no module of the
+program, so a conformance of one to the other never leaves its module. Two bounds of one type parameter that both
+extend one interface, met by conformances of two modules, are `E3941` at the call that instantiates the generic, since
+each module sees its own methods for the interface they share. An instance is its generic, its type arguments and the module of each conformance
+it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
+each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance that a method of
+a generic type needs for a bound of the type is the one seen from the module of the call, and a call through a bound
+that reaches such a method where that module sees none is `E3017` when the module's instances are found.
+
+Inside a type's methods, and in an extension's, a bare call `helper(...)` names the method `helper` of the enclosing type, as
+a bare field name names a field: an instance method is called on `self`, a static one on the type, and either outranks a
+function of the same name. A static method has no `self`, so a bare call of an instance method in it, and a call of one
+by its type's name with no argument (`Counter.bump()`), is `E3193`; with arguments, the first is the value it is called on,
+of that type, and the rest are the method's (`Counter.bump(c, by: 1)` is `c.bump(1)`), as in maxon. A static function of a record that returns the record
+may give a field that has no default with `self.field = value`, as in maxon, and leave it out of the `Self{}` it returns: the field is a variable of the
+function that no statement declares, which every such assignment writes and each `Self{}` of the function that omits the field reads, and the ownership
+pass holds it as a variable declared with no value, so a literal that an assignment does not reach on every path is `E3086`. A field that owns heap is
+refused (`E2015`), as maxon refuses it. A local variable of that name comes first, and a closure or a behaviour inside the
+method does not see the method. A bare field name in a closure inside an instance method is `self.field`, as in maxon: the
+closure captures the receiver as it does for `self.field` written out, and the name reads the field of what it captured
+(`NameInfo.selfFieldName` with the closure's local as its holder).
+
+An extension of a built-in generic type names its parameters as the built-in table does: `Element` for `Array` and
+`FixedArray`, as maxon's library does. An extension of a typealias is `E2015`, one of an unknown name is `E3011`. A bare
+name in a program's extension that nothing of the program declares may be a `public` typealias that an extension of the
+library declares for the same type (`ElementArray` in an `extension Array`, which `collections/array` declares), as in maxon.
+
+```
+extension Valued
+	function doubled() returns Score
+		return try self.value() * 2 otherwise 0
+	end 'doubled'
+end 'Valued'
+
+extension Box where Item implements Sizer
+	function total() returns ExitCode
+		return item.size()
+	end 'total'
+end 'Box'
+```
+
+An extension of an interface (`extension Valued`) adds its methods to every type that implements the interface where the
+extension is seen, but an enum or a union, which takes no default from one as in maxon (`E4006` for a call of one on it), to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
+the type that implements the interface, which is `Self` inside, and over the interface's associated types, which are the
+conformer's bindings (`Element` in `extension Holder` of `interface Holder uses Element`). Its body is checked once,
+against the interface: it calls what the interface requires and what extensions of it add, on `self` or bare, and names
+no field of a conformer (`E2004`). It is no requirement, and a call of it is resolved where it is written: on a value whose
+type is known the type's own method comes first, then those its extensions add, then those that extensions of the
+interfaces it implements add, so a conformer's own method of the name wins there, while a call through a bound, on an
+interface value or inside the extension runs the extension's. A method of an extension of an interface outranks one of an
+interface it extends; two that neither outranks are `E3942`, as two extensions of a type are. On an interface value the
+method is lent the box: its instance at the interface's type reaches the requirements through the table. A type that has
+no method of a requirement's name meets the requirement with a method that an extension of an interface it implements
+adds (`extension Forward` adds `back`, which `interface Both extends Forward` requires), in a table too. Its instances are
+named by the extension's module and the interface (see "Link names" in COMPILER.md). An extension of an interface declares no
+conformance and no static member (`E2015`). `for item in self` in it walks the conformer through the iteration protocol
+of the interface's bounds (see "Iteration" under "Primitives"): `createIterator()` of `Iterable`, and `current()` and
+`advance()` of the bound that the interface's `where` gives its iterator, checked once and lowered for each instance.
+
+A `where` on an extension is the `where` of each method it declares, before the method's own: the methods are those of the
+instances, or of the conformers, whose type arguments meet it, and the bound holds in their bodies. A call on a value
+that does not meet it is maxon's `E4006`, in the verify stage: `Type 'Box' has no field named 'total' ('total' is
+available as a conditional extension where Item implements Sizer, but 'Plain' does not implement 'Sizer')`. A `where` that
+names no type parameter of the extended declaration is `E2015`.
+
+**Conditional conformance.** An extension that says `implements` and has a `where` declares a conformance that holds at the
+instances whose type arguments meet the `where`, in any code, a program's as the library's:
+
+```maxon
+extension Pair implements Hashable, Equatable where A implements Hashable and Equatable
+	public function hash() returns HashValue
+		var hasher = Hasher.create()
+		hasher.combine(first.hash() as HashDigest)
+		hasher.combine(second.hash() as HashDigest)
+		return hasher.finalize()
+	end 'hash'
+
+	public function equals(other Self) returns bool
+		return first == other.first and second == other.second
+	end 'equals'
+end 'Pair'
+```
+
+makes `Pair with Count` a `Map` key and an argument where `T implements Equatable` is asked, and leaves `Pair with Plain`, of a
+record that is neither, without: a bound it does not meet is `E3017`, and its `==` or `equals` is `E4006`, as a method of a
+conditional extension is. The condition is judged where the code that asks sees what implements what (`ast.ExtConform.conditions`,
+`ast.conditionsMet`); a type parameter meets it, its code being checked against its own bounds. The requirements are met by the
+type's own methods and by the methods that extensions add under that `where`; a method with a bound of its own beyond it meets
+none (`E3016`). A conformance to an interface that extends `Copyable` (`Cloneable`) holds under conditions that make every type
+parameter `Copyable`, as `extension Array implements Cloneable where Element implements Cloneable` does. A type has one conformance to an
+interface wherever it is used, so a second conditional conformance of it to the interface, whatever its condition, is `E3941`
+as a second unconditional one is (with a method of the same name, `E3006` first). The orphan rule above holds for them alike:
+a program may declare a conformance of a built-in type to an interface of the library, conditional or not, which holds in the
+module that writes it (`extension Array implements Stringable where Element implements Stringable`), and one that the library declares
+already, `Array`'s to `Hashable`, is `E3941`. maxon's parser and checker accept the same declarations and honour the library's
+conditions on `Array` (`E3017`, `E4006`); for a program's own generic type maxon's compiler checks no condition, and a use that does
+not meet one stops in its lowering (see "Where it differs from Maxon" in DIFFERENCES.md for two overlapping ones).
+
+### Primitives
+
+Layer 2 of [docs/regions.md](docs/regions.md), as far as step 3 goes: their signatures and ownership rules. An
+`Array with T` owns its elements.
+Their operations are generic methods that no source declares (`maxon-bin/ast/builtins_library.tsv`), typed, borrowed and moved
+like any other method from the signature below, so none of the ownership rules has a special case for them. They are
+declared in the stdlib module, so a name resolves to them last, after the module's own, the root's and an exported
+one anywhere.
+
+| Type | Operations |
+|---|---|
+| `FixedArray with N T`, `FixedArray with T` | maxon's fixed-size array (`stdlib/FixedArray.maxon`): an array whose count never changes, which its type states (`with 3 Int`, a literal from 1 to 4294967295, `E2069`) or, runtime-sized, its value. `create()` and `create(value: x)` where the type states the count, `create(n)` and `create(n, value: x)` where it does not (`E3194` for the other form), each zeroed where no `value:` is given and `T` has a zero value (`E3106`), and a constant `n` gives the type that states it; `Alias from [a, b]`, of exactly the count a counted alias states, or stating the literal's; `count()`; `get(i)`, which lends the element as an array's does, and `set(i, value: v)` where `T` is `Droppable`; `refill(x)`, which consumes `x`: copies of it over every element, the last `x` itself. A get or a set at an index the range analysis proves inside the count cannot fail and compiles to the access with no check (see "Proven accesses" in COMPILER.md); for a type that states its count, a constant index outside it is `E3005`, and any other index throws `ArrayError.indexOutOfBounds` as an array's does, so it needs a `try` (`E3057`, naming the ranged type that would prove it). No slot of a fixed array is ever empty, so a read of one has no test for an empty slot. A `FixedArray with N T` is a subtype of `FixedArray with T`, so it goes where one is taken and a join of the two is the runtime-sized type. `for x in xs` walks it as an array; inside an `extension FixedArray` its `Self` states no count, one body serves every count, and `countof(Self)` and `Self{}` (that many zero elements, `E3106` at an instance whose element has no zero) read the count of the instance: in a method the receiver's, in a static one it takes before its parameters (see "`sizeof(T)` and `countof(T)`") |
+| `Array with T` | `create(n)`, `n` zero elements, where `T` has a zero value or `n` is the literal `0` (`E3106`): an integer or a float whose range takes 0, a `bool`, an enum none of whose cases writes a raw value or carries a payload (its first case), and a record that maxon packs into a word, an inline packed record, whose zero has every field 0 or `false` — a declared type that takes no type parameter, is no service and has no destructor, of at least one field, each a `let` of a `bool`, a `bits(n)` typealias or an integer range from 0, whose widths on maxon's storage ladder (1 bit to a maximum of 1, 2 to 3, 4 to 15, then 8, 16, 32 or 64 bits, and `n` for `bits(n)`) sum to at most 64; the record is held in place in the array, so its zero is its words, each 0. Every other record, a String, a slot key and a type parameter have none, and the same rule decides `resize` and a fixed array's zeroed `create` and `Self{}`; `filled(n, value: x)` where `T` is `Copyable`; `count()`, `isEmpty()`; `get(i)`, which lends the element where it is (the array still owns it: a copy is `.clone()`, and a value that owns nothing is read, see "Ownership"), and `set(i, value: v)`, where `T` is `Droppable`, both throwing `ArrayError.indexOutOfBounds` past the end, except where the range analysis proves the index inside the count (see "Proven accesses" in COMPILER.md); `push(value)`, which adds one element; `append(other)`, which consumes `other`, another array of the same type, the `toArray()` of a slice among them (an element is `E3005`, as in maxon: that is `push`), and moves its elements in after the last, whatever they are, in one reserve and one copy of their bytes (`rt.array.appendMoved`), which leaves `other` with none, so that its drop frees its buffer alone: a copy is written `a.append(b.clone())`; `a.append(a)` is `E3186`, under the rule that no two names reach one place in a call (see "Where it differs from Maxon" in DIFFERENCES.md): write `a.append(a.clone())`; `growFilled(n, value: x)` and `refill(n, value: x)`, where `T` is `Copyable`, consume `x`: the copies come first and `x` itself is moved in last, or dropped where nothing is added; `insert(at, value: v)`, which clamps `at` to the count; `remove(at)` and `pop()` return `T` and throw `ArrayError`; `swapRemove(at)` is `remove(at)` in constant time, the last element moved into the gap, so the order of the rest changes; `dropEmpty()` |
+| `ArrayView with T` | a view of a run of an array's elements: a lent value that owns nothing, which holds a borrow of the array (see "Borrowing values"), so nothing drops or copies the elements through it, the array cannot change while it lives, and it is never stored, captured or returned past the array. An array's `slice(start, endIndex: e)` makes one of the elements from `start` up to `e`, copying nothing, so it needs no `Copyable`, and throws `ArrayError.indexOutOfBounds` where `start` is past `e` or `e` past the count (maxon's slice copies: see "Where it differs from Maxon" in DIFFERENCES.md); an `Array with T` or a `FixedArray` of `T` given to a `let` parameter of `ArrayView with T` is lent as a view of the whole array, with no copy, and never the reverse: a view is no array, and a `mutates`, `sets` or `consumes` parameter takes a view only. `count()`, `isEmpty()`; `get(i)`, `first()` and `last()`, which lend the element where it stands in the array, read-only, and throw `ArrayError.indexOutOfBounds` outside the run, except where the range analysis proves the index inside the view's count (see "Proven accesses" in COMPILER.md); `toArray()`, where `T` is `Copyable`, copies the run out into an array of its own; `slice(start, endIndex: e)` is a view of a run of the view, which sees the same array and throws as an array's does; `for x in v` lends each element where it stands, read-only, and `for (i, x) in v.enumerated()` gives its index too, as an array's loop does, and a loop over a view that is no variable holds the array while the body runs (`E3186`); `equals(other)` and `contains(x)` compare the elements in place, of the types an array's built-in methods compare in place (an integer, a `bool`, a `String`, an enum; `E3004` for any other); `findFirst(x)`, of an `Equatable` element, is the index of the first equal element and throws `ArraySearchError.notFound` where none is, the library's one search for an array and a view (`stdlib/collections/array`); `readWord64(at)`, `readWord32(at)` and `readWord16(at)` of an `ArrayView with Byte` are a `ByteArray`'s over the run, with the same proofs of their room. A generic function's `ArrayView with T` parameter takes an `Array with T` too, whose element fixes `T`. A record or a tuple keeps a view among its own words; a union case may not hold one (`E3927`), since it would keep it in a box of its own |
+| `SlotKey with T` | no operations; `==` and `!=`. The library tiers alone (`E3185`) make one of a word, `SlotKey.fromWord(w)` through a typealias of the instance, and read its word, `key.word()`, a `Count`: each is the word itself, which a slot map of the library packs its slot and the slot's generation into |
+| `__ManagedMemory with T` | maxon's raw buffer, which only the library tiers name (`E3185`): the box of an array, seen through maxon's buffer operations, each the array operation that does the same, so there is one implementation of each on either target. `length()`, `capacity()`; `get(i)`, which lends the element as an array's does, throwing `__ManagedMemoryError.indexOutOfBounds` past the end (a buffer is only ever an array's, which has no empty slot below its count); `set(i, value:)`, `swap(i, j: j)` (an exchange in place, no copy), `append(other)`, `remove(at)`, `swapRemove(at)`, `clear()`, `slice(start, endIndex:)` (a copy), `grow(n)` (`reserve`), `setLength(n)` (`resize`), which are the array operations of the same name, and `__ManagedMemory.create(capacity, elementSize:)`, an empty buffer with room for `capacity`, typed by the call as "The raw surface is the library tiers'" says (see "Where it differs from Maxon" in DIFFERENCES.md for what is not provided). `xs.managed` is the buffer of an array: the array itself seen as one, so it is borrowed, moved and dropped as `xs` is (`let m = xs.managed` moves `xs`) |
+| `__SlotArray with T` | the slot array of the library's slot tables, which only the library tiers name (`E3185`): an array whose slots below its count may be empty. It is `Array with T` under another name, the same box and drop and copy, and each operation is the array operation of the same name at the same intrinsic: `count()`, `push(value)`, `get(i)` (a lend, throwing `ArrayError.emptySlot` at an empty slot) and `clear()`, as an array's. Its own are the operations that leave or meet an empty slot: `create(n)`, `n` empty slots, legal for every element; `adopt(array)`, the slot array of an array, every slot filled, which consumes the array and takes its box as it is, with no copy, for a library collection that takes an array literal as its slots; `clear()`, which drops the element of each filled slot, skipping the empty ones, and keeps the buffer; `dropEmpty()`, which ends a slot array whose every slot is empty and, unlike an array's, tests nothing, as the slot table that calls it tests its own count of elements;; `clearSlot(at)`, which drops the element at an index and leaves the slot empty, a hash table's tombstone, and its two other halves, which drop nothing, so a slot table holds an element without `Droppable`: `fillSlot(at, value: v)` moves a value into an empty slot and traps past the end or at a slot that holds an element, and `takeSlot(at)` moves the element out, leaves the slot empty and throws `indexOutOfBounds` past the end and `emptySlot` at an empty slot; `lendSlot(at)` lends the element at an index with the access its caller has to the slot array (a place in it, see "Ownership"), trapping past the end and at an empty slot, the one unchecked access that a SlotMap's and a List's `get` lend through (of byte-sized elements, which it packs, the element's byte, see "Ownership", the bytes lent by address); and `createCursor()`, a `__SlotArrayCursor with T` at its first slot, which a SlotMap's and a List's iterators walk. A slot array has no `.managed`: a buffer is only ever an array's. An empty slot of a managed element is 0, maxon's, the empty place a drop does nothing with, so dropping a slot array drops only the full slots, and a copy keeps an empty slot empty; `get` and a cursor's `peek` of an empty slot throw `emptySlot`, and a read that lends it (`lendSlot`, a cursor's `current()`) panics with maxon's `empty slot: element N of the array was never filled`, so no element that is not there is ever lent. Over a scalar, or a record held in place, an empty slot is the element 0, so those tests catch a misuse only where the zero is no value of the element; which slots are filled is the slot table's to know (a List's count, a SlotMap's live keys, a Slots' flag of each slot, a Cell's count of none or one), and the slot array has no `isFilled`. A plain `Array` has none of these operations, so it never has an empty slot below its count |
+| `__GroupMemory with (A, B)` | minimaxon's raw buffer of the groups of a swiss table, which only the library tiers name (`E3185`), laid out as Go's map lays out its groups: each group is a control word and then eight pairs, the first half of a pair beside its second. `create(groups, control: w)` makes the groups, each control word `w` and each pair empty; `groups()`; `control(g)` and `setControl(g, value: w)` read and write a group's word as it is; a pair is named by its index over every group, eight to a group: `first(at)` and `second(at)` lend a half (a lent managed half that is empty panics, as an array's empty slot does), `put(at, first: a, second: b)` and `setSecond(at, value: b)` move halves in and drop what they held, `takeFirst(at)` and `takeSecond(at)` move one out and leave it empty, and `clear(at)` drops both. A group or a pair past the end traps. It is an array box of the words (`ir/groups.maxon`), so a read is a load; its drop and its copy go through each half by its type, an empty managed half being 0 |
+| `__Builtins` | maxon's raw intrinsics, which only the library tiers call (`E3185`), each the built-in that does the same: `currentProcessId()` is `Process.id()`, `currentTimeNanos()` `Clock.nowNanos()`, `currentTimeMs()` `Clock.nowMs()`, `tickCountMs()` `Clock.osTickMs()`, `threadCpuTicks()` `Clock.threadCpuTicks()` (the calling green thread's CPU time, on whichever threads it ran, as maxon's: cycles on Windows, nanoseconds elsewhere), `currentUnixTimeSeconds()` and `currentUnixTimeNanos()` `WallClock.nowUnixSeconds()` and `WallClock.nowUnixNanos()` (the calendar, signed, from `GetSystemTimePreciseAsFileTime` and `CLOCK_REALTIME`; the interpreter's starts at a fixed second and moves by its clock's steps); `floatToBits(x)` is the 64 bits of a double as a `FullRangeInt`, a reinterpretation that the library's float hash folds, and `bitsToFloat(bits)` the double of 64 bits, the only way to make an infinity or a NaN, which `Math` uses; `fillRandom(buffer)` overwrites every byte of a buffer of bytes with the system's entropy (`rt.random.fill`, drawn as the hash seed is, from the system's entropy in one request, or several where a call is capped) and gives 0, which `Random` uses, a refusal of the system a panic where maxon's answers non-zero; `ucdByteAt("__ucd_bmp", offset: cp)` is the General_Category byte of a BMP code point, maxon's numbering (Cn 0, Lu 1, ...), and `ucdI64At("__ucd_supp", index: i)` the `FullRangeInt` entry `i` of the 806 sorted ranges of one assigned category above the BMP, its first code point in bits 0 to 20, its last in bits 21 to 41 and its category in bits 42 to 46, the raw reads maxon's `stdlib/helpers/string/unicodeCategory.maxon` is written on (`specs/builtins-ucd.md`): each has a declaration, so the second argument is labelled by its declared name (`E2053`, `E3037`) and the first, the table's label, is not (`E2052`); the label is a string literal (`E2010`, at the token) that names the table the intrinsic reads (`E2070`), and a call that stops after it is `E2010` at the `)`, as maxon's parser, which reads the two calls' arguments itself, refuses them. The tables are `internal/textgen`'s, strings in `runtime/unicode_gen.maxon` with the bytes of maxon's `ucd_bmp.bin` and `ucd_supp.bin`: the BMP table one digit character a code point, read by one `byteAt`, and a supplementary entry eight digits of six bits; the runtime's `ucdBmpCategory` and `ucdSuppEntry` (`runtime/textops.maxon`, which the interpreter runs too) read them, and an offset or an index past its table panics where maxon's reads past the blob; `trailingZeros(word)` is the count of 0 bits below a `Count`'s lowest 1 bit, 64 for 0, the IR's `ctz`, by which `Map` reads the first match of a control word; `mulHigh(left, right)` is the high word of the 128-bit product of two `Count`s, the IR's `mulhi` (one `mul` on x64, `umulh` on arm64), which maxon lacks and minimaxon's `Poly1305` is made of; `hashWord(word, seed)` and `hashBytes(bytes, at, count, seed)` are maxon's seeded hash, its fold of a word or of a span of a `ByteArray` under a `HashDigest` seed, a span past the end a panic: a span by the process's tier, maxon's software fold (`runtime/hashfold.maxon`, which the interpreter runs too, as `hashfold_gen.maxon`) or its AES rounds (`runtime/hashaes.maxon`, maxon's `aesHash` routine), which the first hash of a span or of the seed chooses as maxon's `__hash_init` does: the AES tier where the processor has AES (`__Builtins.cpuHasAes`), or the one `MAXON_HASH_TIER` names (`aes` or `software`; an empty one is none), a name that is no tier and a tier the processor cannot run refused with maxon's line on stderr and exit 1, and the tier kept in the word of the processor's features so a hash reads one word for it; the interpreter has the software tier alone, and `hashSeed` is the tier's fold of no bytes under the secret; `elementsHashAsStorage()` and `hashArrayStorage(array)` are
+maxon's floor of an array's `hash()`: the first is whether the one type parameter of the enclosing type or extension that a
+bound holds to `Hashable`, or to an interface that extends it, hashes as its storage in an array (`ast.storageHashes`: an
+integer of any width, or a payload-free enum whose `hash()` and `equals` are the ones the checker gives it), which the
+instance being lowered answers, a function that has no such parameter or several being `E2015` in maxon's words; the second
+is the fold of the bytes of an array's storage under the process's seed, which takes an array of any element (a row's
+parameter type `AnyArray` in `maxon-bin/ast/builtins_library.tsv`; anything else is `E3005`, in maxon's words) and folds the bytes of an
+array held one to a byte (`rt.hash.bytes`), the words of one held a word to an element, least significant byte first
+(`rt.hash.words`), and the bytes of one of an integer type that no alias names, as a bare literal's, each widened to a word
+(`rt.hash.widenedBytes`), since that element is maxon's `int`, which its array holds in eight bytes; it gives a
+`HashDigest`, whose `HashValue` the library takes, where maxon's gives the `HashValue`, which is the library's own typealias
+here and no built-in can name, so `stdlib/core/Array.maxon`'s `hash()` wraps it in `hashValueOfDigest`; `readBigEndian(bytes, at, width)` and `readLittleEndian` the `OrderedWord` of the 2, 4 or 8 bytes at an index, the first the most or the least significant, throwing `ArrayError.indexOutOfBounds` when they are not all inside, and `appendBigEndian(bytes, word, width)` and `appendLittleEndian` the append of a word's low bytes in that order; the width is a constant 2, 4 or 8 (`E3005` otherwise, in maxon's words, as is an integer for `floatToBits`). `OrderedWord` and `HashDigest` are built-in `bits(64)` aliases, as maxon's library declares them (`stdlib/Builtins.maxon`, `Hasher.maxon`). `hashSeed()` is the fold of no bytes under the process's secret, which a `Hasher` starts from, and `drawHashSeed()` a fresh secret (`HashSeed.random()`): the first call makes the process's hash state, as maxon's runtime does, from the 16 hexadecimal digits that `MAXON_HASH_SEED` pins (a pin that is not exits 1 with maxon's message, an empty one is none) or from 8 bytes of the system's entropy (Windows' `ProcessPrng`, loaded by name only then, and Linux's `getrandom`), and a pinned process draws a fixed sequence of seeds from it; the interpreter draws an unpinned secret from its own random numbers, so a run stays deterministic. A program that never asks for the seed reads neither the variable nor the entropy. The gate pins `MAXON_HASH_SEED` for every program the test runners start (`gate/suites`), as maxon's harness hands its programs the run's seed. Only a program built with `--hash-env`, as the runners build every one, reads the two variables; any other draws its secret and takes the processor's best tier (see "Where it differs from Maxon" in DIFFERENCES.md). The subprocess rows are maxon's `subprocess*` (`specs/subprocess-builtins.md`), the floor of its `Subprocess.maxon`, as far as their first step goes (`runtime/spawn.maxon`): `subprocessSpawn` takes fifteen words (the argv blob of NUL-ended tokens and `argc`, the working directory as a cstring, the environment block and `envInherit`, the kind and data of the standard input with its length, the kind, data and limit of the output and of the error, and the flags) and gives a handle, or -1 with `subprocessLastErrorCode` (the failed step above 32 bits, a code in Win32's words in the low ones, a POSIX errno mapped to 2, 3, 4, 5 or 31 as maxon's runtime does) and `subprocessLastErrorMessage` (`os error N`, empty while nothing has failed) saying why; `subprocessGetPid(handle)`; `subprocessWaitCollect(handle, ms)`, which parks until the child has exited and its output has ended, or until `ms` milliseconds (0 for none) have passed, which ends the child and keeps the output it had written; the readers of the result it gives, `subprocessResultStatusKind` (exited 0, signalled 1, timedOut 2, treeNotEnded 3, reapedElsewhere 4), `subprocessResultStatusCode`, `subprocessResultStdout` and `subprocessResultStderr` (a fresh buffer each), `subprocessResultDurationMs` and `subprocessResultRelease`; `subprocessReleaseHandle`; and `subprocessResolveOnPath`. `managedIsNull(buffer)` is maxon's test of a buffer that a
+producer may answer with no record, 1 for none: every producer here answers a buffer, empty where maxon's answers none, so
+it is 0. `commandLineArg(i)` is maxon's: the program's argument at an index, its own name first, in a fresh buffer of bytes
+that `String.init` reads, empty past the last (`rt.os.commandLineArg`: the words the process started with on Linux and
+macOS, and `GetCommandLineW` split by the C runtime's rules on Windows, keeping only the argument asked for).
+`forceSegfault()` is maxon's deliberate fault (`rt.forceSegfault`, a store through address 0 in `runtime/process.maxon`),
+which the fault handler turns into `panic: nil pointer or invalid memory access`, its fault address and exit 1; the
+interpreter stops the program with the same line and exit code, and the spec runner leaves the ` at rip=0x...` tail of a
+fault's panic line out of the comparison, as maxon's runner does. A handle and a result are each a word that names a slot of the runtime's table and the generation that slot is in, as a `SlotKey` of the library's `SlotMap` does, so a word that names nothing live (`-1`, one never given, a released one, a child's where a result's is asked for) answers -1 (0 and an empty buffer for the readers of a result), never a fault. A spawn that this step does not serve (see "Where it differs from Maxon" in DIFFERENCES.md) is refused as a spawn that fails, and one whose words are malformed (a blob that is not `argc` tokens, a NUL in the working directory) as `spawnFailed`. `cpuHasAes()` and the AES and AES-GCM routines (`aesExpandKey`, `aesEncryptBlock`, `aesDecryptBlock`, `aesCtrXor`, `aesGcmInit`, `aesGcmSeal`, `aesGcmOpen`) are `runtime/aes.maxon` on the processor's AES and carry-less product instructions (AES-NI and PCLMULQDQ on x64, the cryptographic extension on arm64), probed once as the process starts (`cpuAtStart`, which the entry's `rt.runMain` and `rt.mainAlone` call first, before the scheduler, a hash or main, as Go's runtime probes in its init: cpuid and XGETBV on x64, HWCAP of the auxiliary vector on arm64 Linux, one `sysctlbyname` for FEAT_SHA512 on arm64 macOS), so that every `cpuHas` reader is a load and a test of one word that the optimizer copies; under `--interpret` `cpuHasAes()` is `false` and a routine stops the program. `cpuHasSha()` and `sha256Blocks(state, data, at, blocks)` are `runtime/sha.maxon`, SHA-256's compression of 64-byte blocks into a 32-byte state of little-endian words on SHA-NI or arm64's SHA2 extension, and on an x64 processor with SSSE3 and SSE4.1 but no SHA-NI on minimaxon's own second tier (`shaCompressSse`: each block's message schedule four words to a 128-bit vector, stored with the round constants added to a scratch box that the call allocates and frees, and the 64 rounds in scalar registers reading it), `sha256Blocks` being the one entry that picks the tier (`shaCompressBest`: SHA-NI, else the vector schedule) and `cpuHasSha()` saying whether the processor has either, probed the same way and refused the same way under `--interpret`; where it says no, the library's own rounds run. `cpuHasChaCha()` and `chacha20Xor(output, at, key, nonce, counter, data)` are minimaxon's own, `runtime/chacha.maxon`: the data XORed with ChaCha20's key stream from a block counter, four blocks a group of vectors, into an output from an index (the data itself or apart from it), a key, a nonce or an output of the wrong size or a counter the data would wrap ending the program, on NEON (every arm64 processor) or SSSE3 and SSE4.1, probed and refused the same way. `cpuHasAvx2()` is whether the processor and the operating system run what a function at level avx2 uses (see "CPU levels" in COMPILER.md): its entry is `cpuHasAvx2` of `runtime/aes.maxon`, which answers the probe's bit `featureAvx2` (256), and the probe sets that bit only where leaf 1's ecx has OSXSAVE (bit 27) and AVX (bit 28), XGETBV(0) has the SSE and AVX state (and 6 == 6), and leaf 7's ebx has BMI1 (3), AVX2 (5) and BMI2 (8); it is false on arm64 and under `--interpret`. Each of their buffers, and `hashBytes`'s, takes a `FixedArray with Byte` of any count as well as a `ByteArray` (a row's parameter type `ByteBuffer` in `maxon-bin/ast/builtins_library.tsv`), as maxon's do. A `let` buffer of `aesGcmInit`, `aesGcmSeal`, `aesGcmOpen`, `aesGcmSealRange`, `aesGcmOpenRange`, `chacha20Xor` and `chacha20XorRange` (the nonce, the additional data, the text, the key and the schedule, not AES-GCM's key block, which is read whole), `String.from`'s bytes, `File.writeBinary`'s content and the bytes of `readBigEndian` and `readLittleEndian` take an `ArrayView with Byte` as well: a row's `Spans` names the entry every call goes to, which takes each such argument as a span (the view's array, start and count, an array's box, 0 and its count) (the readers read a view in line, at its start plus the index). A parameter taken `mutates` stays an array, and a view of what another argument passes `mutates` is refused (`E3186`). `endChildrenWithProcess()` is minimaxon's alone, for a runner that starts many programs (`rt.os.endChildrenWithProcess`): the processes this one starts end with it, however it dies, so that none is left running or suspended when a runner is stopped between creating a child and resuming it. On Windows the process joins a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, whose only handle is the process's own and is never closed, so that the system ends what is still in the job as it closes the handle; the job allows breakaway, so a detached child (CREATE_BREAKAWAY_FROM_JOB) still leaves it, unless the job the process is in forbids that, which the new one then forbids too; it nests in a job that the runner's parent holds (the one that watches it, or a CI's), and it answers `true`, or `false` where the system refused (a job it cannot nest in), leaving the process as it was. Linux and macOS have no such job and answer `false`: a child there is reparented when its parent dies and runs to its end, and `PR_SET_PDEATHSIG` is the parent *thread*'s, which a runtime that stops idle threads cannot rely on. The interpreter stops a program that asks (`// native-only`) |
+| `__ManagedMemoryCursor with T` | maxon's position in a raw buffer, which only the library tiers name (`E3185`), made by a buffer's `createCursor()` at its first element, which fails with `__ManagedMemoryError.indexOutOfBounds` on an empty buffer. It holds a borrow of the buffer (see "Borrowing values"), so the buffer cannot change while it lives and it always names an element: `current()` lends it, `index()` is its index, `advance()`, `retreat()` and `seek(index)` move it (`mutates self`) and fail, leaving it where it was, past either end, and `peek(ahead)` lends the element so many places on |
+| `__SlotArrayCursor with T` | a position in a slot array, which only the library tiers name (`E3185`), made by a slot array's `createCursor()`: a buffer's cursor under the slot array's name, with the same operations, whose `current()` and `peek(ahead)` meet an empty slot as the slot array's `lendSlot` and `get` do |
+| `__ManagedFile` | maxon's owned handle of an open file, which the library declares (`stdlib/system/file/managedFile.maxon`) where maxon's compiler does, and which only the library tiers name (`E3185`, by a row of the table's raw surface for a type the library declares): a record of the handle's word, the address of the runtime's box of the system's fd or `HANDLE` (`runtime/file.maxon`), whose one destructor is `close` (see "Ownership": Destructors), so it has no copy and no drop and every path that opens one closes it or moves it on (`E3919`), as a record that holds one must. `__ManagedFile.openRead(path)`, `openWrite(path)` (made where it is not there, emptied where it is), `openWriteExecutable(path)` (the same, a file it makes getting the executable mode) and `openCreateNew(path)` (a file that must not be there, `alreadyExists`) open the file the bytes of a `__ManagedMemory with Byte` name, closed on exec on Linux and macOS and not inherited on Windows, and throw `__ManagedFileError`, maxon's (`notFound`, `accessDenied`, `busy`, `alreadyExists`, else `openFailed`). `readAppending(managed, most: n)` (`mutates self`, `mutates managed`) reads up to `n` bytes after the buffer's length, which grows by them, and gives the count, 0 at the end of the file; bytes that would run past the buffer's capacity are `readFailed` and nothing is read, as in maxon. `write(managed)` (`mutates self`) writes the whole buffer, as many calls as the system takes, and gives its length, `writeFailed` when the system refuses it. `sync()` (`mutates self`) forces the file's data to its device, as Go's `File.Sync` does on each system (`F_FULLFSYNC` on macOS, `fsync` where the file system has no `F_FULLFSYNC`; `fsync` on Linux, made again after a signal; `FlushFileBuffers` on Windows), and throws `writeFailed` with what the system reports, a handle that has no sync (a pipe or a FIFO) refused with the system's error, `EINVAL` on Linux; the file stays open whether or not it throws. Whether they wait on the event queue is decided once, at the open, as Go's `os.File` decides it: a FIFO, a socket or a character device on Linux and macOS, and a named pipe on Windows (a path `\\.\pipe\...`, opened overlapped), park the green thread that reads or writes it until the handle is ready; a regular file, and anything the event queue refuses (`/dev/null` on Linux), is read and written by plain calls in the blocking bracket. One owner holds the handle and a read or a write takes it `mutates`, so no two calls are on it at once. `close()` ends it whether or not it throws, closing the system's handle once, and throws `writeFailed` when the system's close reports an error, as Go's `Close` does, so what was written may not all be in the file; no close runs that the program does not write. The rows under it are `__Builtins.fileOpenRead`, `fileOpenWrite`, `fileOpenWriteExecutable`, `fileOpenCreateNew`, `fileReadAppending`, `fileWrite`, `fileSync` and `fileClose`, over its word. **A close and a sync each make one bracketed kernel call, never park the strand and never yield** (see "The close of an open file" in `runtime/README.md` for what it does on each system). The interpreter stops at each of these rows ("The interpreter") |
+| `__ManagedPages`, `__ManagedHandle` | maxon's reservation of pages of their own and owned OS handle of its debugger and sampler, which the library declares (`stdlib/system/debuggee/managedPages.maxon`, `managedHandle.maxon`) and only the library tiers name (`E3185`): a record of words that has no copy, whose last owner's drop releases what it holds, as maxon's does. The compiler emits that drop, as it does an array's free of its buffer (the `nativeDrop` rows of `maxon-bin/ast/builtins_types.tsv`, `ir.hasNativeDrop`): the type's drop routine calls the runtime's release with the record's box (`rt.pages.drop`, `rt.handle.drop`, `runtime/profile.maxon`), which reads its first word and gives the pages back to the system (`VirtualFree`, `munmap`) or closes the handle (`CloseHandle`, a Mach port's right), and then frees the box, so such a record is never held in place and its drop is never a bare free. `release()` (`mutates self`) gives the pages back or closes the handle early, once, and leaves the word 0, which a second release and the drop after it find empty, so nothing is released twice. `__ManagedPages.reserve(bytes)` reserves and commits pages that read zero (base 0 where the system refuses), outside the page heap, so a read of them after their release faults; `base()`, `bytes()` and `lend()` give its words; `__ManagedHandle.adopting(handle)` takes over a handle, `timer()` makes a high-resolution waitable timer on Windows, and `handle()` gives its word. The rows under them are `__Builtins.pagesReserve`, `pagesRelease`, `handleClose` and `profileTimerCreate`. The interpreter holds a reservation as a region of words at an address of its own (`maxon-bin/interp/pages.maxon`): the box of such a record is marked where it is made (an `alloc`'s `drop`), freeing it gives the region back, and a region still held at the end of the run is a leak; it closes no handle of the system's |
+| `ArrayError`, `IterationError`, `__ManagedMemoryError` | maxon's error enums: `indexOutOfBounds` and `emptySlot`; `exhausted` and `atStart`, which the iteration protocol throws; a buffer's, whose first two cases are an array's |
+| `ByteArray` | `typealias ByteArray = Array with Byte`, built in: the same instance under the library's brand, with every operation of `Array`; `String.toByteArray()` is a new one of a string's UTF-8 bytes, and `String.from(bytes)` a string of a copy of them |
+
+A fixed array is an array's box with its count of elements: the instance states the count as one more type argument after the
+element, the integer constant (`ast.countedType`, `ast.statedCount`), spelled before the element in a type's name and its link
+name (`FixedArray with 3 Int`), and a count the type states is a constant wherever the lowering reads it.
+
+**`sizeof(T)` and `countof(T)`.** Both take a type; `sizeof` admits the bare `int` and `float` as maxon's does, since it asks
+about a representation and not a range (`sizeof(int)` is 8). `countof` of a fixed array that states its count is that count, an integer
+constant, and of any other type `E2015`, a runtime-sized fixed array's and the own `Self` of an extension of `FixedArray` written through
+an alias (`FixedArray with Element`) included. Inside an `extension FixedArray`, `countof(Self)` (or of the container's own name) is a
+`Count` from 1 to 4294967295: a method's is its receiver's, and a static that reads it, builds `Self{}` or calls such a static through
+`Self` takes the count first, before its parameters, as a hidden argument (a static that reads none takes none). A call through a sized
+alias (`Vec3.blank()`) passes the alias's count, one through `Self` (or the container's own name) passes the receiver's count from a
+method and its own from a static, a closure carries the count of the function it is written in, and a call through a runtime-sized
+alias, or through `FixedArray` from a function with no count to forward, is maxon's `E2015`. `sizeof` is the bytes of a value as minimaxon lays it out: 1 for a `bool`, a word (8)
+for an integer, a float, an enum, a slot key and a function, a word to each field for a record or a tuple (its box), and a word for
+any other value, which a place holds as the address of its box. Of a concrete type it is an integer constant; of a type that a
+generic's parameters build it is a `Count` that each instance computes from its arguments.
+
+An array of an integer type whose range fits in a `Byte`, or of an enum of at most 256 cases, holds one byte to an element,
+natively and under the
+interpreter, and any other array a word; the program cannot tell, except by how much memory it takes.
+
+**Array and map literals.** `[a, b, c]` is an `Array` and `[k: v, l: w]` the standard library's `Map`, written on one line with at least one element:
+`[]` is `E2015`, as in maxon (its element type cannot be inferred). A literal is what the explicit code
+does: an empty collection, then a `push` or an `upsert` of each element in the order written, so each element is checked against
+`value` (and `key`) as that call's argument is, moved in under the same rules, and a later `upsert` of a key replaces its value. The
+element type is the one the context expects when it is an `Array with T` or the library's `Map with (K, V)` (an argument, a return, a field, an
+assignment, a typealias'd `let`), else the first element's, with a later integer joined to it as the branches of a conditional are
+(`E3005` for two types that do not join; for a negative number and one above `i64.max`, "no common integer type"). Bare numbers have
+no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
+(`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot
+start from a collection of bare numbers, which could not take another later (`E2004`, as for `var x = 5`): `var xs = [5 as Count, 6]`. A
+module-level `let` of a literal is a constant that each use builds again.
+
+**A `let` of bare numbers is a constant**, as in maxon: a `let`, of a function or of the module, bound to an array, map or tuple
+literal of bare numbers acts like the literal it holds (`check/refits.maxon`). A `let` of a function bound to a conditional whose arms are
+such literals, or such conditionals, is one too, as maxon's merge of literals keeps their columns: a use builds again the arm
+that the condition took where the `let` ran (`let xs = [7] if k > 2 else [8, 9]` passes as an `Array with Integer`), and a
+closure's capture of it reads the `let` as it is. A use that needs an array, a map or a tuple of
+other integer types, an argument, a return, an assignment or a field, builds the literal again as that type, a new value,
+each column checked at compile time there: `let xs = [1, 2]` passes to a parameter of `Array with Count` and to one of
+`Array with Small`, and its `.managed` (an array literal's too) where a `__ManagedMemory with Count` is needed, the buffer of
+the array it is built again as, and a number its type does not hold is maxon's `E3005`, "Value 200 is outside the range of 'Small'
+(int(0 to 100))", naming the bound of the column that does not fit. A fix of a refusal of an integer never casts to a
+range that no alias names (`as int(1 to 3)` has no spelling): it names the alias the use needs, or there is none. Where nothing constrains a use it reads the `let`,
+of the range its numbers span, so the range analysis knows its elements as before. Two such `let`s that meet where
+nothing else names the type, the sides of `==` or `!=`, a method that reads its receiver given the other (`a.equals(b)`),
+or the elements of an array literal (`[p, q]` of two tuples), fit their joined range. A literal nested in the constant
+is fitted to the inner type the use needs (`let t = ((1, 2), 3)` passes as a `((Count, Count), Count)`, and a number
+there that the inner type does not hold is refused the same way). A closure's capture of such a `let` carries the
+constant: the closure gets the literal built again, the `let` stays where it is, and a use inside the closure fits as
+any other. A function given to a method of the constant is a use too: the type written for its first parameter, a
+closure's (`arr.map(function(x Integer) gives x)`) or a named function's (`arr.map(double)` over `double(x Integer)`),
+fits the constant as an array of that alias, checked at compile time. A closure that leaves its first parameter's type
+out fits the constant, or an array literal of bare numbers it is given to (`[1, 2, 3].map(function(x) gives ...)`), as an
+array of the 64-bit word, so what it gives is not held to the range the numbers span, which maxon's unnamed range is
+not either; its arithmetic then needs a `try` where it may overflow the word. A `let` is never written, so every use sees the
+literal; a `var` is no constant and is unchanged. A `var` bound to arithmetic over an operand of an alias
+is of that alias where the range the arithmetic computes is inside it, as maxon's arithmetic keeps its operands' alias:
+`var w = i mod 7` over a `Count` `i` is a `Count`; arithmetic over bare numbers alone, or whose range leaves the alias
+(`var v = b * 2` over a `Byte` `b`), is still `E2004`. `Items{}` over an alias of an array is maxon's
+literal of an `Array` with every field at its default: a new empty array of the alias's element, as `Items.create(0)` is,
+written in the body of the type that declares the alias or of an extension that does, as in maxon: elsewhere, and for an alias
+declared in no body, it is `E3076` (a field it names is `E3011`), and over a fixed array that states no count `E3194`, since it has no
+length to build at.
+
+**`Type from value`.** `Alias from [a, b]` is the array literal written as the alias's array: its element type is the alias's
+(`Ages from [1, 2]` over `typealias Ages = Array with Age`), so each element must fit it, a `var` may hold it, and the
+elements are checked as an argument is. Over a `List` alias (or the bare `List`) it is the list that the literal builds, with
+each element appended in order; the bare `Array from [...]` takes the element type from the elements, as a bare literal does,
+and the bare `List from [...]` too, except that bare numbers there take the full-range integer, `FullRangeInt`, as maxon's
+do: a collection that can grow may later hold any number ("full range if growable"), so `List from [20, 30]` takes an
+`insert` of 10. Any other type is written from an array literal or a string literal. `Type from [a, b]` is `Type.init([a, b])`:
+the type says `implements InitableFromArrayLiteral with Element` (`E3005`, "Type 'T' does not conform to InitableFromArrayLiteral", at
+the type's name, when it does not) and its static `init` takes the array of that element (`E3005` at the type's name when it
+takes another). The elements are moved into the array `init` takes, `Set` and a user's type alike, so none is copied. The element
+type comes from the head where it states the type's arguments (`Codes from [5, 6]` over `typealias Codes = Set with Code`),
+and over the bare name of a generic type from the literal's elements, through the type argument that `with Element` names
+(`Set from ["a", "b"]` is a `Set with String`; bare numbers take `FullRangeInt`, as in a bare `List from`), so a type
+whose other arguments the literal leaves open is `E3179`. The variable of a `for` over a `let` bound to the bare `Set from`
+or `List from` of integer literals, and the element of its `enumerated()`, takes the range the numbers span instead
+(`for x in s` over `let s = Set from [1, 2]` binds an `int(1 to 2)`, which adds to a `Count` with a `try` where the
+full range is `E3005`): a `let` is never written, and the library's `Set` and `List` change only through a `mutates` or
+`consumes` use, which a `let` refuses, so every element is one of the literal's. The collection keeps `FullRangeInt`, so
+every other use of it is as before, and over a `var`, an element the head states by an alias or a literal of other expressions the variable is of
+the collection's element. The empty literal gives no element, here as for an array
+(`E2015`). A type is written from a string literal, `Type from "text"`, which is `Type.init("text")`:
+the type says `implements InitableFromStringLiteral` (`E3005`, "Type 'T' does not conform to InitableFromStringLiteral",
+at the type's name, when it does not) and declares `static function init(value String) returns Self`. `FilePath` is one:
+`FilePath from "a/b"` is `FilePath.from` that stops the program with "FilePath: invalid path" where `FilePath.from` would
+throw. The `init` need not be visible where the literal is written, as in maxon, whose `from` names no function
+the author wrote (an array literal's `init` neither): so a type whose `init` is its own keeps every other caller out of it,
+and its literal is the only door to what `init` makes without a check (`HttpFieldName from "X-Made-By"`, while
+`HttpFieldName.init(text)` is `E3008`). As in maxon, a module-level `let` may be written from a literal whatever its `init`
+runs (`let path = FilePath from "a/b"`). The literal has no interpolated part (`E3971`, see "Where it differs from Maxon" in DIFFERENCES.md).
+
+`create` and `filled` are static functions, called through a typealias of the instance (`Counts.create(0)`) or where
+the type is known (`Shelf{items: Array.create(0)}`). An operation that changes the primitive takes `mutates self`, and one that adds an element takes it `consumes`.
+`dropEmpty()` takes `consumes self`, ends the collection and traps if an element is left: it is how a collection of values with destructors, which cannot be
+dropped, ends after every element was taken out. An array's is a test of its count, which is 0 once every element was
+taken out; a library slot array's (`__SlotArray`) makes no test, as the slot table that ends it tests its own count of elements. Nothing built in returns an `Option`, and there is none built in: `Option` is the library's core type (see "Where it differs from Maxon" in DIFFERENCES.md).
+- **Operations that fail throw.** `remove`, `pop`, `removeFirst`, `removeLast`, `first`, `last`, `next` and `prev` throw
+  maxon's error, so a call of one is covered by a `try` like any other that throws (`E3057`), unless the range analysis
+  proves it cannot fail (an `Array`'s `remove`, `pop`, `first` and `last`, see "Proven accesses" in COMPILER.md): `try a.pop() otherwise
+  fallback`, or `try a.remove(i) otherwise panic("index out of range")` where a miss is a bug. The lowering tests first
+  and fails as a compiled throwing function does, with the case plus 1 in the error register, so a failure allocates
+  nothing.
+
+- **Collections own their elements.** Adding takes the element `consumes`, so it moves in. Taking one out is `remove`,
+  `pop`, `removeFirst` or `removeLast`, which move it out to the caller, owned; the only other way to hold an
+  element is `.clone()`. `clone()` of a collection is deep.
+-  **A lent element is a projection.** `a.get(i)`, `m.get(k)` and `l.get(h)` lend the element: the array is indexed by a
+  `Count`, a list by the `SlotKey` of the element. It is a `let` borrow, never an owned value: returning it or passing it
+  to a `consumes` parameter is `E3901`, or `E3900` where the collection itself is borrowed, and `clone()` is the fix. A
+  scalar element is copied like any scalar. An element is written with `set`.
+- **A miss throws**, as an out-of-range index, a missing key or a stale slot key, and a `try` whose handler panics traps
+  there: a range-check guard, safe, and it never touches freed memory. The operations that cannot miss let a program test
+  first: `count`, `isEmpty` and `contains`.
+- **Exclusivity.** A path gains a second kind of step, an element, and every element of a collection overlaps every
+  other one, whatever the indexes say: `a.get(i)` and `a.get(j)` overlap, so `f(a, n: a.get(0))` is refused (`E3186`)
+  where the element owns something, while elements of `a` and of `b`, or of `r.left` and `r.right`, do not overlap; a scalar element passed `let` or `consumes` is read into the call and names no place (see "Ownership"). A
+  method with an `mutates self` receiver, such as `push`, `insert` and `remove`, overlaps every projection of its
+  collection in the same call: `names.push(names.get(0))` is refused, and `names.push(names.get(0).clone())` is the fix,
+  while `a.push(a.get(0))` of an array of integers reads the element first. An index, a key
+  or a slot key is an ordinary value, read before the call, so `a.get(a.count() - 1)` and `a.insert(a.count(), value: x)`
+  are fine.
+- **A borrow is held while the rest is evaluated.** Wherever lowering evaluates an operand to a borrow of a managed
+  place, then evaluates the next, then uses the borrow, the place stays borrowed through the next. That is an argument
+  while later arguments are evaluated, the target of `x.f = v` while the value is, the left operand of a
+  string comparison while the right is, and each part of an
+  interpolated string that is joined from what it reads, until the last part is (the parts are measured and joined once
+  all are evaluated).
+  A call in there that changes an overlapping place is refused (`E3186`): `look(a.get(0), n: drop(a))`, where `drop`
+  takes `a` as `mutates`, `a.get(0) == wipe(a)` and `"{p.name}{take(p)}"`. A scalar that is only read is a value by then
+  and holds nothing, so `a.get(0).n + shrink(a)` is fine; so is a copy on the left, `a.get(0).clone() == wipe(a)`, or the
+  other operand
+  computed into a variable first. One helper, `hold`, takes every one of these, and a hold is only a push that is looked
+  at when something in the rest changes or moves a place.
+- **Slot keys.** A `SlotMap with T` is the library's keyed store of elements (`stdlib/collections/slotmap/SlotMap.maxon`, minimaxon's
+  own), unordered, not a cache of reusable objects: `insert(value)` gives the key of the element it stores, and the key
+  finds it until `remove(key)` takes it out. `get(key)` lends the element, with the access its caller has to the map (see
+  "Ownership"): through a `var` or a `mutates` parameter it is changed in place (`try nodes.get(key).visited = true`),
+  through a `let` it is read; it throws `ArrayError.emptySlot` for a key that names no element, as `remove` does, so every
+  `get` is written with `try`. `contains(key)`, `count()`, `isEmpty()`, `dropEmpty()` and a copy (`clone()`, the keys
+  still valid in it) are the rest, and `for x in map` walks the elements in the order of their slots, deterministic and
+  unspecified: a program must not rely on it, since a SlotMap is unordered. The elements lie in an array of slots, and a
+  slot freed by `remove` is reused by a later `insert`. A `SlotKey with T` is a plain word: copy it freely, store it in a
+  field, in an array or in another element, compare it with `==`. It owns nothing. It is the slot and the slot's
+  generation, odd while the slot holds an element and even while it is free, so a key whose element was removed finds
+  nothing, and a reused slot does not answer to the old key. Only `remove` makes a key stale: `insert` never does, though
+  it may move the elements' storage, which is why a place `get` lends does not outlive a change of the map (`E3186`). A
+  slot whose generation would pass the most a key holds is retired, never reused. A slot key of one slot map used on
+  another slot map of the same element type is not a soundness issue: the lookup fails or finds that slot map's element at
+  the same slot. A slot key of another element type is refused (`E3005`). A SlotMap of byte-sized elements (a byte range,
+  an enum of at most 256 cases) lends each element's byte (see "Ownership"). A linked structure, whose nodes keep their places while others are linked and unlinked around
+  them (a linked list, a tree, a graph, a cache in order of use), is a `SlotMap` of nodes that name each other by key, as
+  `tests/run/lru-cache.maxon` builds one: a `List` is a sequence, with no key or handle of its own.
+- **The List is the library's** (`stdlib/collections/list/List.maxon`, minimaxon's own), with maxon's value API: `List with T` is a
+  ring buffer over an array of slots, with O(1) `get(i)` and O(1) work at both ends, `prepend(v)` and `append(v)`
+  (amortised: a full ring doubles), `removeFirst()` and `removeLast()`; `insert(at, value: v)` and `remove(at)` are O(n),
+  moving the elements on the nearer side of the index. `get(i)`, `first()` and `last()` lend the element with the access
+  their caller has to the list, as a SlotMap's `get` does: changed in place through a `var` or a `mutates` parameter
+  (`try items.get(i).weight = 0`), read through a `let`; a scalar read out is a value, and anything else is copied only by
+  `.clone()`. Each throws `ArrayError.indexOutOfBounds` past the last (or on an empty list), as `removeFirst()`,
+  `removeLast()`, `remove(at)` and `insert(at, value: v)` past `count()` do, so each is written with `try`. `count()`,
+  `isEmpty()`, `clear()` (which drops every element, so it needs elements that can be dropped: `where T implements
+  Droppable`, as `insert` does, since a refused insert drops what it was given), `dropEmpty()` (which ends an empty list,
+  as a list of values with destructors ends) and a copy (`clone()`) are the rest. A list grows, inserts and removes only by
+  moving elements, so it holds an element of any type. `List from [a, b]` adopts the literal's array as its ring, and
+  `for x in list` walks it front to back through the iteration protocol (`ListIterator with T`, a cursor over the ring), each
+  element lent, the list held while the body runs (`E3186`). A place `get` lends does not outlive a change of the list. A
+  List of byte-sized elements lends each element's byte, as a SlotMap of them does (see "Ownership").
+- **Slots are the library's** (`stdlib/collections/slots/Slots.maxon`, minimaxon's own): `Slots with T` is a fixed number of
+  slots, each holding one `T` or none, at indexes that never move, over a slot array, so it holds a value of any type with
+  no `Copyable` bound; whether a slot is filled is a flag of its own, never read off the value, which may be 0. `create(count)` makes `count` empty slots and `count()` says how many there are;
+  `Slots.from(values)` makes a slot for each value of an array, every one filled, with no bound, which is how slots of values
+  that cannot be dropped are filled. `isEmpty(at)` is whether a slot holds nothing, as a slot past the last
+  does. `put(at, value: v)` fills an empty slot and refuses a full one (`full`), dropping `v` where it refuses, so it is
+  `where T implements Droppable`, which a promise meets as a type argument (its drop cancels it): a Slots of promises has
+  `put`, a refused promise is cancelled, and a slot whose promise was taken stays empty.
+  `awaitAny()` (`where T implements Awaitable`) waits until a slot's promise has finished and gives that slot's index, as an
+  array's `awaitAny` does, through the same `rt.async.awaitAny` (`__SlotArray.awaitAny`): it consumes none, and skips an
+  empty slot, so a loop takes the slots in the order their promises finish. `take(at)` moves a value out and leaves its slot
+  empty, the one door by which a value leaves its slot, and `drain()` moves every value out, in the order of their slots, into
+  an `Array with T` (walked with `for v in values.drain()`), leaving every slot empty. `get(at)` lends the value, which stays
+  in its slot, so moving what it lends is `E3900`. `replace(at, value: v)` puts a value in a slot and drops what it held, so
+  it is `where T implements Droppable`, and drops `v` where it refuses. Each misuse is a `SlotError` the caller handles,
+  never an abort: `empty` (a take or a get of an empty slot, so a second take of a slot is a handled failure), `full` and
+  `outOfRange` past the last slot.
+- **The Map is the library's** (`stdlib/collections/map/Map.maxon`), on the design of Go's map: `Map with (K, V)` where `K implements Hashable and Equatable`,
+  with maxon's API: `create()`, `insert(k, value: v)` (`MapError.keyAlreadyExists`), `upsert`, `get(k)` (which lends the value
+  where it lies, the map's still, so any value can be read, one that cannot be copied too; a copy is `.clone()`;
+  `MapError.keyNotFound`), `contains`, `remove`, `count()`, `getCapacity()` and `createIterator()`. A key's 32-bit `hash()` is
+  spread to 64 bits under the map's seed (`__Builtins.hashSeed()`, which `MAXON_HASH_SEED` pins in a program built with
+  `--hash-env`). A map of at most eight entries is
+  one group; past that it is tables of at most 1024 slots, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
+  control word and eight pairs of a key and its value, and the directory names, for the hash's top bits, the table that holds
+  the key. A lookup reads one control word, matches the low seven bits of the hash against its eight bytes at once by word
+  arithmetic, and compares the key of each match; a probe goes on through the groups in triangular order until a group with
+  an empty slot. A table grows by doubling when its entries and tombstones pass 7/8 of its slots, and one of 1024 slots
+  splits into two by the next bit of the hash, the directory doubling where it must, so no insert rehashes more than a table.
+  A removal leaves a tombstone only in a full group, and an insert into a table with no growth left first empties the
+  tombstones that no probe passes, as Go's does. Its methods carry the bounds their bodies need: storing, growing,
+  replacing and removing only move an entry or drop one, so `insert`, `upsert`, `remove` and a literal take `K` and `V`
+  `Droppable` alone, and a value that cannot be copied (a record or a union that holds a promise, a noncopyable record) is a
+  key or a value, which `upsert` over its key and `remove` drop as maxon's map releases them; `get`, which copies the
+  value, takes `V` `Copyable`, and `contains` reads the key in place.
+  A key is `Hashable` and `Equatable`: an integer
+  alias and a `float` through `PrimitiveExtensions`, a `String` through the library's extension (its `hash()` folds its bytes
+  with `__Builtins.hashBytes`, its `equals` is the built-in one, which meets the requirement in place), and a type of
+  the program that declares both (`E3017` otherwise).
+- **The Set is the library's too** (`stdlib/collections/set/Set.maxon`): `Set with Element` where `Element implements Hashable and Equatable`, a
+  `Map with (Element, bool)` whose every value is true, so it shares the map's table and its probing, growth and
+  tombstones instead of maxon's own open-addressing table. It has `create()`, `insert`, `contains`, `remove` (whether the
+  element was there), `count()`, `getCapacity()` and `createIterator()`, and `for x in set` walks it in the map's order.
+  `Set from [...]` is `Set.init` over the literal (see "Primitives", `Type from value`): the elements are moved into the table in
+  order, so of two equal elements the first stays, as `insert` leaves it.
+- **`Math`** is maxon's (`stdlib/math/Math.maxon`, converted once and edited by hand since it graduated), over `__Builtins.bitsToFloat` and `floatToBits` for the non-finite doubles.
+- **Generic code** over a primitive is checked once, as in "Generics": a value of type `T` held by an `Array with T` is
+  owned and movable, so a generic container gives an element out with `remove` or `pop`, or `.clone()`.
+- **Iteration.** `for x in a` walks an array: each element in turn is lent to `x`, as `a.get(i)` lends it, so a scalar is
+  copied and anything else is a borrow that cannot be moved out (`E3900`, `.clone()` is the fix). `x` itself is a `let`
+  (`E2013`), and its fields are as writable as the element's: `x.n = 3` needs a mutable `a`, through `var` fields.
+  While the body runs, a place the loop walks is held as a match subject is: changing or moving it is `E3186`, and
+  `for x in a.clone()` is the fix. The lowering is a loop over the indexes, reading the element in place.
+  `for (i, x) in a.enumerated()` walks it the same way and also binds each element's index, an `ElementIndex`, to `i`
+  (`_` for the one the body does not use): the loop is the one over `a` with the index it counts given to `i`, so no
+  pair and no iterator is made. `enumerated()` is a form of the `for` and not a method, and it walks whatever a `for`
+  walks, each the way its own loop does: a `List`, a `String`, a `Map`, a `Set`, a range value and anything else with the
+  iteration protocol, also through a type parameter's bounds or an interface value. There `i` counts the passes from 0,
+  in a variable the loop adds one to as each pass ends. With one name it is `E2015`.
+  `for x in xs.drain()` walks an `Array` by moving each element out of its slot to `x`, which owns it for the pass: the
+  body may move it on, and a pass that does not drops it. However the walk ends, the array is left at count 0 with its
+  buffer, so its capacity takes elements again: a walk that ends early, by a `break`, a `return` or a failure out of the
+  body, drops the elements it has not reached, so such a way out needs them `Droppable` (`E3919` at it). Elements that
+  cannot be dropped (owners of services, promises, values with destructors, values holding one) are walked out so: each
+  pass owns its element as a local of the body does, and ends it or moves it on (`E3919` otherwise), and once a walk has
+  run to its end the array holds nothing, so dropping it, at its scope's end, an assignment or the end of what holds it
+  as a field, drops nothing, until the array is used again (a push, a read, a call that is given it: a function that is
+  given it `mutates` may fill it, so walk it out where it is dropped). This, not `dropEmpty()`, is how such an array
+  ends with no test at run time. A slot of it is refilled by `exchange` of the element, which drops nothing and gives
+  the old value to be ended, where `set` would drop it (`E3919`); a slot that may hold nothing is a union with an
+  empty case (`empty`, `open(conn Conn.owner)`), exchanged out and in. `drain()` is a form of the `for`,
+  as `enumerated()` is, over an `Array` alone (`E3005` otherwise). The array must be a place the function may change, a
+  `var`, a `mutates` parameter or a field of either (`E2013` for a `let`), which the walk holds while the body runs: since the slots it has moved elements out of are empty, the body may not read it, change it or move it, nor
+  use what holds it as a whole (`E3186`), though it may use the fields beside it. The lowering is the loop over the
+  indexes, each element moved out of its slot, and the scope of the walk empties the array on every way out, dropping
+  what is left in place, so a walk allocates nothing.
+  A `String` is walked by grapheme cluster, as `count()` counts them (see "Text"): each cluster is lent to `x` as a view
+  of the String's bytes, a `String` that owns none, so keeping one is `.clone()` (`E3900` otherwise), and the String is
+  held while the body runs (`E3186`). The lowering is a loop over byte positions that reads the String's ASCII bit once:
+  where it is set every cluster is one byte and the next starts at the next byte, and elsewhere `rt.str.graphemeBytePos`
+  finds where the cluster ends. A pass allocates nothing: the view is two words made in registers.
+  Anything else walks with maxon's iteration protocol, wherever its type has it: on a concrete type, through a type
+  parameter's bounds (one bound that requires each method), or through an interface value's interface, whose
+  requirements the loop calls through the table the value carries, one indirect call each for `current()` and `advance()`
+  per pass and one for `createIterator()`, with no box made. A cursor declares `current()`, which gives
+  the element and cannot fail, and `advance(mutates self) throws IterationError`, which fails past the last one; a
+  collection declares `createIterator()`, which returns a cursor and may throw `IterationError` where it is empty. A
+  loop over a cursor moves it on in place (a place it is must be mutable, and is held while the body runs); a loop
+  over a collection calls `createIterator()` once and owns the cursor, and holds the collection while the body runs where
+  the cursor borrows it (see "Borrowing values"). Each `current()` is a value of its own, owned by
+  `x` until the pass ends, or, where `current()` returns borrowed (a requirement or a method), lent to `x` as an array's
+  element is: a borrow of the cursor, which the loop holds, so moving it is `E3900` and `.clone()` the fix. A throw of `createIterator()` or `advance()` ends the loop, and a `createIterator()` that
+  throws another error is `E2015`, as is a loop over a value whose type has no protocol (a number), in maxon's
+  words, which for a type parameter or an interface value name the requirement to add. The loop calls a requirement as a
+  call written in the source does: where two of the interfaces require a method of the protocol it is `E3114`, and over a
+  value of a bare interface whose requirement names one of its associated types, `E3120` (see "Interface values"). A string's `bytes()`,
+  `codepoints()` and `utf16()` views are such collections.
+  A `Map` is walked by its `MapIterator`, table by table in the order the map made them and each in the order of its slots: `current()` lends the entry as a tuple of two
+  borrows, the key's and the value's slots (see "Tuples"), so `for (key, value) in m` binds the two as borrows of the
+  table, read-only, `_` for one the body does not use, and `for entry in m` binds the pair. The map is held while the
+  body runs (`E3186`). The loop is the iteration protocol's: `createIterator()` once, then `current()` and `advance()` per
+  entry, `current()` writing the two borrows into two words of the loop's frame, so a pass allocates nothing.
+  A range value is maxon's: `a to b` makes the library's `Range` and `a upto b` its `OpenRange` (`stdlib/collections/range/Range.maxon`,
+  converted from maxon's and graduated), by a call of the type's static `create` with the two bounds, which are `RangeBound`s
+  (`int(i64.min to i64.max)`), so a float or a wider integer bound is refused as an argument of the wrong type is. The
+  operator binds looser than `or` and tighter than `x if c else y`, so `1 upto n + 1` is one range over a computed bound
+  and `r if c else s` picks one of two ranges; it is the node `RangeExpr`, which resolve binds to the library's type, as a
+  map literal is bound to `Map`, so a type of the program named `Range` does not shadow it. Both types implement
+  `Iterable` with a `RangeIterator` (`current()`, `index()`, `advance()`, `retreat()`), and have what maxon's library
+  gives every `Iterable` (`map`, `filter`, `containsWhere`); maxon's have no `contains`, `count` or clamping either. A
+  `for` walks one through the iteration protocol, as any other value whose type has it. At the top of a `for` header, after
+  its `in` and outside any bracket, `to` and `upto` are the counted loop's own (the parser's `rangeIsValue`): that loop
+  makes no range and is lowered to the plain loop over a counter, so `for i in 0 upto n` costs what it always did, and
+  `for i in (0 upto n)` walks a range value.
+  `E.allCases` is a new `Array` of an enum's cases and `E.allCaseNames` one of the names of the cases of an enum or a
+  union, `Array with String`, in declaration order; both are read before a case of the same name. `allCases` of a union
+  is `E4006`. A loop over either walks the array as any other (`for c in E.allCases` is a loop over a fresh array). The array
+  is made with room for every case at once (`rt.array.newWith`, `rt.bytes.newWith`), so no push of a case grows it.
+- **Running them.** An array runs natively: heap-allocated, bounds-checked, and freed with what it holds where its owner
+  dies (see "The primitives in the IR" in COMPILER.md and "Native freeing" in COMPILER.md).
+- **Limits.** A primitive implements no interface (`E3017`). A record
+  that contains itself through an array (`var kids as Array with Tree` in `Tree`) is fine, natively too: its drop and
+  its copy are routines that call themselves.
+
+### Raw values
+
+A case of an enum, and of a union, may write a raw value after `=`: an integer, a float or a string with no interpolation.
+The first case settles what they are and every later one agrees (`E3032`: `raw value type mismatch: 'expected int, got
+float'`), where a case that writes none is an integer, the one after the case before it, from 0; no two cases have the same
+value (`E3031`). `.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat`, a
+`String`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
+integers is that integer as a constant with no alias, as maxon types it, so it takes the alias of the operand it meets
+(`flags or Flag.first.rawValue` is a `Flags` where `Flags = int(0 to 15)`, and the value must fit it), while the
+`.rawValue` of a value that runs stays a `Count` or a `FullRangeInt`. A float or a string raw value is read when the program
+runs in maxon too, so it stays a `FullRangeFloat` or a `String`. An enum is stored as its case's index, so a raw value is
+found by a switch on it, and a union value's tag is its case's index while its `.rawValue` is the tag the case writes (`add(dest Id) = 5`), and its `.ordinal` the index.
+Interpolating an enum value that has raw values writes the raw value, and an enum with none the name of the case.
+
+**The number behind an enum value.** A value of an enum whose cases write integers or floats, or none (its cases' indexes),
+is that number in an arithmetic, a bitwise operator and a comparison with a number, as maxon's is: `State.running >= State.idle`,
+`ordering == 0`, `Weight.light + Weight.heavy` (6.5, a float), `-w`, `c and c`, `not c`, and a float-backed value passed where a float is
+expected. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
+compared (`E3005`). A case written out is its raw value as a constant; any other value reads the raw value of its case when
+it runs (`rawReads`, the switch `.rawValue` lowers to).
+
+**`fromRawValue`.** `Color.fromRawValue(raw)` is the case of an enum that writes `raw`, as maxon's is: a call of the type's
+name that throws `__EnumLookupError.noSuchRawValue` (maxon's, declared by no library file, with `noSuchCaseName` after it) when
+no case writes it, so it needs a `try`. An enum that writes integers, or none, takes an integer of any range, one that writes
+floats takes a float and never an integer (compared by its bits, so a zero and its negative are two raw values), and one that
+writes strings takes a `String`, and one that writes characters a `Character`, compared as characters are; any other argument is `E3005` at the argument, as `expected int, got String`. A constant
+that no case writes (`HttpStatus.fromRawValue(999)`) is `E3034` at `fromRawValue`, and the call stands for the `try` that
+covers it otherwise. The member is read before a case or a function of the same name. A union has none, nor an enum whose
+raw values are records (`E3034`, `unknown union case: 'fromRawValue'` or `unknown enum case: ...`, at the type's name), and an
+enum whose raw values are functions refuses it as `E2015`. The call is a static call of a function that only it has, of the
+intrinsic `EnumFromRawValue`, which lowers to a compare of the argument with the raw value of each case in turn, the
+case's index where one is equal and the failure where none is (`ir/enumlookup.maxon`); where every case's raw value is its
+index, as in an enum that writes none, the case is the argument itself where one unsigned compare puts it below the count of
+the cases (`checkedIndex`), which is how the build cache loads a stored enum.
+
+**`fromName`.** `Color.fromName(name)` is the case of an enum or a union whose name is `name`, a `String`, as maxon's is: it
+throws `__EnumLookupError.noSuchCaseName` when no case without a payload has that name, so it needs a `try`. It is read before
+a case of that name. A literal name that no case has is `E3034` at `fromName`; one of a case that carries a payload takes the
+payload as the arguments after the name, positional and as many as the case declares (`Container.fromName("value", 42)`,
+`E3036` at `fromName` for another count), and is that case's constructor, as in maxon, which cannot fail and so takes no
+`try` (`E3944`, which `fix` removes). Any other call lowers, as
+`fromRawValue` does, to a compare of the name with each case's in turn (intrinsic `EnumFromName`).
+
+**`unionCases`.** A union a case of which carries a payload has the companion enum `Shape.unionCases`, as maxon's does: a
+case for each of the union's, in its order and without a payload, so code names, matches and looks up the union's tag
+(`Shape.unionCases.circle`, `Shape.unionCases.fromRawValue(2)`, `function describe(k Shape.unionCases)`). Its raw values are
+the union's where they are numbers, and otherwise each case's place. The parser declares it beside the union, as it declares
+a type's message union.
+
+**Records and functions.** A raw value that is no literal is a **constant of the program**, checked, ordered and lowered as a
+top-level `let` is (`static let` and module `let` alike): a record literal whose fields are constants (`OpMeta{latency: 1}`,
+records nested in records, a module's constants), a function named without a call (`doubleFn`, `alpha.doubleFn`), a closure
+that captures nothing, or a call of a **literal factory**. A literal factory is a static function of a type that is not
+generic, that is itself not generic and throws nothing, and whose body is one `return` of a record literal whose fields run no
+code (its parameters, constants and `.clone()` of them: `return Self{latency: latency, memory: memory}`); its arguments are
+constants too, so `OpMeta.create(4, isMemory: true)` is the literal with the arguments written in, and a constant of the module
+may call one as a raw value does. Any other call is refused as in a constant (`E2045` for a call whose result is a number, an
+enum or a bool, `E3220` for any other, which names what may be called), and so is a factory whose body does anything else, a
+`print` among it: what a raw value is never depends on code that runs. Every case writes the same type, which is the type of
+`.rawValue` and must be `Copyable`, compared once the expressions are typed; a case of another type or one that writes a
+literal or none beside them is `E3032` (`expected Meta, got Other`). The constants stage types the raw values of a type after
+the constants and raw values of its module that they name, and a constant after the raw values it reads, so a constant may
+read `Flags.first.on` and a raw value another type's, and only a cycle is `E2012`. The expression may build any record,
+whatever its constructors say, since it belongs to the type. The type holds no value of its own, only the case's index,
+and the read is a switch on it. When every case's raw value is laid out in the data section (see "Constants in the data
+section") the arms give the datum of each case, which the reader borrows and a use that takes it copies; otherwise the arms are
+the expressions, built where they are read, so a read gives a value that the reader owns (a record is dropped with the
+statement, a `let` binds it, a function value is a new closure of the function). Either way the raw value of a case can never
+be written through, and since it calls only literal factories no read runs code of the program. The type of `.rawValue` of a union is the same, and its tag stays the case's index.
+
+A field of a record raw value that holds no value of its own (an integer, a float, a `bool`, an enum) reads straight off
+the enum or union value, as `op.latency` for `op.rawValue.latency`, also off a case that a union names even when it has a
+payload (`Op.add.latency`, with `.name`, `.ordinal` and `.rawValue`, which need no value of the union): a field named
+`name`, `ordinal` or `rawValue` is reached only through `.rawValue`. A field that holds a `String`, a record or any other
+value is read as `op.rawValue.label`. Interpolating such an enum writes the name of the case.
+
+### Format specifiers
+
+`{value:spec}` in an interpolation writes an integer, a float or a `String` in a field, as maxon does; the specifier is the
+bytes up to the `}` and is read once, by `ast.parseFormatSpec`. For an integer it is `[0][width][base]`: a leading `0` fills
+with zeros after the sign, the width is a minimum, and the base is `x`, `X`, `o` or `b`, where decimal (any other letter, `d`
+among them) writes a sign only for a type that may be negative and the others write the bit pattern of the 64-bit word; for
+a float `[0][width][.precision]`: the places are rounded half to even from the exact value of the double, and without them
+the shortest text that reads back as it, with the sign before the fill and `inf` and `nan` as they are; for a `String`
+`[width]q` writes it as a literal with the escapes `\"`, `\\`, `\{`, `\}`, `\n`, `\r`, `\t` and `\u00XX` of the other control
+characters, padded on the left with spaces. A width or a precision past `u32.max` is `E2011`. The text is made by
+`formatInteger`, `formatPadded`, `formatQuoted` and `formatFixed` of `runtime/textops.maxon`, which the interpreter shares,
+from the exact decimal of the double that `ftoaExact` writes (`runtime/floats.maxon`, `ast.floatExactText`). A value of a type of the
+program is given the specifier by its own `toString(format String)` (a `FormattedStringable`), which the interpolation calls
+with the bytes of the specifier as they are written; `q` of a type whose `toString()` takes nothing calls that, as maxon does.
+
+### Text
+
+A `String` is its UTF-8 bytes. Besides the byte operations, it has maxon's methods that read it by grapheme cluster: `count()`
+is the number of clusters, a `StringIndex` (built-in record; `charIndex()` and `bytePos()` give its two parts) names the
+start of one, and `startIndex()`, `endIndex()`, `findFirst(needle)` and `findLast(needle)` give them, the searches throwing
+`StringError.notFound` where the needle is not there; `slice(start, endIndex: end)` and `sliceLength(start, length: n)` cut by
+them, and `sliceBytes(start, endPos: end)` by bytes, `contains`, `startsWith`, `endsWith`, `equals` and `isEmpty` ask,
+`replace(old, with: new)` and `replaceFirst` leave a string with an empty or absent `old` as it was, `trim(chars)`,
+`trimStart(chars)` and `trimEnd(chars)` remove the clusters a `CharacterSet` holds (`CharacterSet.whitespacesAndNewlines`
+when it is left out) at either end, the start or the end, written in the library (`stdlib/text/characterset/CharacterSet.maxon`, whose one scan
+forward over the clusters finds both ends, since a String has no index at a byte position to scan back from) and each a
+view of the receiver (`returns borrowed String`); the compiler, which is built without the library, trims its own ASCII
+text with `table.blankTrimmed`,
+`toLower` and `toUpper` map the ASCII letters only, as maxon's do. `split(delimiter)` gives the pieces between the delimiters as an array of copies, since an array holds no view
+(`stdlib/text/string/String.maxon`), `indexAfter(index)` the index of the next grapheme cluster (`StringError.invalidIndex` at the
+end), `indexBefore(index)` the index of the one before it, found by a walk from the start (`invalidIndex` at the start), both
+written in the library, and `byteAtOrPanic(i)` is `byteAt(i)` under the name maxon's library calls it. The library tiers' doors to the bytes as
+a buffer, `addressableBytes()` and `String.init(managed)`, copy them, where maxon's lend and wrap the String's own buffer: a
+String owns its bytes, which the String itself may hold where they are few, so there is no buffer to lend. A slice and a trim are a view: a String of the receiver's
+bytes that owns none, made in place with no allocation (`rt.str.view`: the address, and a word of the length, the
+receiver's ASCII bit and the view bit), which the call lends as a function that `returns borrowed` lends a place (see
+"Ownership"), so it is kept only by a copy, `.clone()`; the copy of a view copies its bytes, where the copy of a literal is
+the literal. A `var` bound to a view is given views of the same String as code narrows what it reads, with no copy. A String is built by interpolation: there is no `append` and no `StringBuilder` (see
+"Where it differs from Maxon"). An interpolation writes an integer, a float, a bool, a String, an enum, a union and a
+`FilePath` itself, and a value of any other type that has a `toString()` giving a String, a type parameter's through its
+bound, by calling it (`Typing.hooks`). An interpolation measures its parts (a String's length, a literal's
+known one, an integer's digit count by `rt.decimalLength`), allocates once (`rt.str.joinRoom`) and puts each part in place
+(`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own),
+its ASCII bit the AND of the parts'; an interpolation that is a part of another with no format of its own gives the outer
+one its parts (`maxon-bin/ir/joins.maxon`). A part that is an unquoted String, or a `FilePath`, is joined from the String it
+reads, kept as a handle until the one join after the last part, so the place it reads is held until then; the checker's
+ownership pass holds each such part the same way, nested parts included (`strLitOwn`), and both ask the same question of a
+part, `ast.textPartBorrows` (with `ast.nestedTextParts` for the parts a nested literal gives), so the two cannot disagree on
+which parts are read at the join. A later part that moves or changes the place is refused (`E3186`), whichever part it is:
+`"{s} {take(s)}"` as much as `"{s}{take(s)}"`. A part of a type parameter is held as a String would be, since an instance
+may make it one. An assignment whose value is an interpolation that starts with the assigned place
+itself, `s = "{s}..."` (a local, a field of a place, or an element at a literal or immutable index, through a `mutates`
+parameter too), appends: the assignment consumes the old String, so where its owned bit is set (not a literal, whose bytes
+are the executable's) and its box has room (`boxCapacity`, the size of the heap's slot or large block, read from the box's
+header) the parts go in after its bytes, and otherwise it moves to a buffer the growth policy sizes; the old buffer is
+freed only after every part is in, so a later part that reads the place, as in `"{s}{s}"`, reads the old bytes. The
+growth policy is maxon's (`__managed_grown_cap`, Go's `nextslicecap`) and the only one, for an array, a byte array and a
+String (`grownCapacity`, `runtime/arrays.maxon`): below 256 a buffer doubles, above it the step is
+`(capacity + 3 * 256) / 4`, easing toward 1.25, an ask that outruns doubling is taken as it is, and no capacity is below 4.
+Their code is `runtime/textops.maxon`, which the executable links and `gen/builtin` copies to `maxon-bin/interp/textops_gen.maxon`
+for the interpreter, so one text says what each means; a search gives its position plus 1 so that 0 is no match. The two UCD
+intrinsics' readers are `runtime/ucd.maxon`, which `gen/builtin` copies to `maxon-bin/interp/ucd_gen.maxon` alone, since the
+parser's copy of the text operations reads neither table.
+
+Clusters follow the rules of UAX #29 (GB1 to GB9b, GB11, GB12 and GB13) from the Grapheme_Cluster_Break and
+Extended_Pictographic values of Unicode 16.0.0, which `gen/unicode` writes from the data files in `runtime/ucd/` to `runtime/unicode_gen.maxon` and `maxon-bin/interp/unicode_gen.maxon`: a string of the first code point of each run
+of one class and its class, searched by halves, with the Hangul syllables computed from their place in the block. Maxon
+joins only the marks in a few ranges; here every Extend, SpacingMark and Prepend code point joins. The Indic conjunct rule
+GB9c is not implemented. `StringIndex` is `Equatable` and `Comparable` by its grapheme index alone
+(`stdlib/core/String.maxon`), and `String` has `split` (`stdlib/text/string`), as in maxon, but a piece is one `findFirst` of the rest of the string, not a `contains` and then a
+`findFirst`: a library function that asks whether a text holds a needle and then where searches twice, and a `replace` that returns a copy
+when nothing matches is not guarded by a scan (`FilePath.normalizeSeparators`).
+
+The search behind `contains`, `findFirst` and the searches of `replace` and `split` is `stringFind` of `runtime/textops.maxon` (the text
+that the interpreter and `maxon-bin/syntax` share). `stringFind` is the dispatch on the needle and the room, and it is no more than that for a
+needle of one byte: it tests the needle's length (`strFindText`, the search of a needle of any other length, is another function, so that its
+byte loop's registers are not saved by a call that has no use for them), the place `from` against the text, and the bytes that remain, and
+its first call or loop is the search: from 16 bytes (`strSearchLeast`) `strFindByte`, from 8 bytes `strFindByteShort`, else a byte loop of at
+most 7 bytes. A call is therefore two layers (the program's call of `stringFind`, and its call of the search), with no frame of saved registers
+in either on the way to the first compare, and the first compare is the first vector's read for a text of 16 bytes or more. `strFindByteShort`
+(the shared text, so the interpreter and the parser hold it too) reads two words, the one at `from` and the last of the text, which starts at or
+after `from` and has no byte that the first word did not already look at where fewer than 16 bytes remain (so neither word is masked), each a
+`readWord64` that its `requires` proves in the text, with no loop, no call and no bounds test.
+A needle of one byte from a place with 16 or more bytes left is searched by `strFindByte`,
+which each of the three modules that hold the text defines, as each defines `strKnownSimple`. The runtime's (`runtime/bytesearch.maxon`)
+reads the vector of 16 bytes at `from` first, compares it with the byte spread over a vector and returns at a hit there, whatever the length of the
+text: nothing of the wider search (the size of the rest, the processor's features, a vector of 256 bits) is set up before that vector has
+shown no match, so a hit near the start of a long text costs what a hit in a text of 16 bytes costs. A miss goes on from `from + 16`: on x64,
+where 176 bytes (`strAvx2Least`, 192 from `from`) or more remain after that vector and `__Builtins.cpuHasAvx2()` says the
+processor has AVX2, to `strFindByte256` (a function at level avx2, below); everywhere else, and where fewer remain, here: it
+reads the text two vectors of 16 bytes at a time (`__Raw.vectorLoad` at addresses that the loop's condition keeps inside the text, so
+no bounds test a trip), compares each with the byte spread over a vector (`vectorCompareBytesEqual`), takes the union of the two
+(`vectorOr`) into one mask (`vectorMatchMask`) that a trip tests once, and on a hit the first vector's mask, whose lowest set bit
+over `vectorMatchStride()` is the place of the first match (1 on x64, 4 on arm64), and then the second's (the loop's one exit to the next trip
+is a `continue`, so that the loop is the compare, its test and one jump back, and the code of the hit lies after it); then one vector more where
+more than 16 bytes still remain; the last 16 bytes of the text are the last vector read again, and need no mask for the bytes looked at before,
+since the search ended at the first vector that had a match. `strFindByte256` (x64 only, under `#if arch(x64)`: a 256-bit vector is `E5901` on arm64, so the
+arm64 build of the runtime holds no 256-bit code) is the same search on 32-byte vectors, two a trip (`vector256Load`,
+`vector256CompareBytesEqual`, `vector256Or`, `vector256MatchMask`: one mask, one test a trip), then one vector, then the last 32 bytes read again, with
+`requires from + 32 <= text.byteLength()` that the test of `strAvx2Least` in `strFindByte` proves; it leaves the upper halves clean
+(`vzeroupper` before each return). The threshold is a measurement on an i7-8700 of the full scan, against the 128-bit search: the 256-bit search,
+which starts after the first vector, is level at about 160 bytes from `from`, ahead by 0.4 ns at 208 and by 1.2 ns (8%) at 320, and behind by 0.7
+to 0.8 ns at 128 to 144 (its setup is a call, a vector built by one more instruction, and `vzeroupper`), so 192 is the first size from which every text
+is no slower; it is paid only by a miss of the first vector, never by a hit there. The place of a match is `at + 1 + the bytes before it in the vector`
+(`strVectorPlace`), where the sum of `at + 1` needs no check, since `at` and 16 bytes lie in the text, and the other is the one checked sum. The interpreter has no vectors, and the parser's copy of the text does not use them
+(`__Raw` is the runtime's alone), so each defines `strFindByte` as `strFindByteWords`, which reads the text a word at a time
+(`readWord64`, one proven load and no bounds test a trip) and finds the byte by `(x - 0x01..) and not x and 0x80..` of the word
+xor that byte spread over eight (`strZeroBytes`), where the lowest flag is always a byte that matches (a flag above a match can be a
+byte one more, which only the lowest flag's being taken avoids). The last bytes past the whole words are the last word of the text
+read again, with the bytes below the ones not yet looked at set to non-matching before the test; the index of a flag is
+`trailingZeros(flags) / 8`. Both take the guarantee of `stringFind`'s dispatch as a `requires` line (`from + 16 <= text.byteLength()`), which
+the call proves from `size - from >= strSearchLeast`, so neither guards a text of fewer bytes.
+
+A `Character` is one grapheme cluster, written `'A'`, `'é'`, `'🎉'`, `'\''` or with a string's escapes but for `\{` and `\}`; a literal
+that is not one cluster, or has an escape it does not know, is `E2016`, and a malformed or surrogate escape is `E1004`. The
+quotes are read as maxon's one token is, by place: where an operand stands, a quoted word is a character, and where a label or
+a test name does, it is that (`try 'x'.m()` calls a method of a character, as a `.` after the quote says, and `try 'x'` opens
+a block). A literal that is the whole of an operand beside an integer is its code point (`cp - '0'`, `cp == '-'`, `'A' + 1`
+is 66, and a `match` arm on an integer), where its cluster is one code point: a `Codepoint` in an operation that is no
+comparison and of which neither operand names an alias, as maxon's is, and otherwise a constant. So is a literal where an
+integer is expected by a `return`, an assignment, an element of a collection literal, or an argument that takes an element of
+the collection a built-in is called on (`bytes.push('x')`), but not by an argument of any other function (`check.Mismatch`'s
+`takesCodepoint`), as in maxon; a Character that is no literal never
+converts, and `'a' == "a"` is `E3005`. Characters are equal and ordered by their bytes, interpolate as their text (`{c:q}` in
+single quotes), match by literal and by range (`'a' to 'z'`), and have `byteLength()`, `codepoint()`,
+`asciiValue()` (`CharacterError.notAscii`), `equals`, and `bytes()` and `codepoints()`, views of a String of its bytes as maxon's are
+of its `toString()`, which `"{c}"` is here (see "Where it differs from Maxon" in DIFFERENCES.md). `advanceBy(n)` (a `CodepointDelta`, `int(-1114111 to 1114111)`) steps through the scalar values, so the
+surrogates are no step, and `Character.fromCodepoint(cp)` encodes one; each panics, as maxon's does, on a surrogate, which a
+`Codepoint` can name, and `advanceBy` past the first or the last scalar value. `for c in 'a' to 'z'` (or `upto`), both bounds
+literals, counts through the scalar values between them and gives each as a Character; with one integer bound the range is
+of integers, the literal's code point. A Character is `Hashable`, `Equatable`, `Comparable` and `Cloneable` through the library's
+`stdlib/core/Character.maxon` (minimaxon's own, since maxon's declares the type that is built in here; its surrogate code points are `stdlib/text/character`), so it is a `Map` key, a `Set`
+element and sorts; its hash is the hash of the String of its bytes, which for one held in its two words is one fold of the words. `String` has `charAt(index)`, the cluster at an index as a Character, and `containsCharacter(c)`.
+maxon's `Ascii` was converted from maxon's library (`stdlib/text/ascii`), and so was its `CharacterSet` (`stdlib/text/characterset/CharacterSet.maxon`); both have graduated and are edited by hand now (see "Modules" in COMPILER.md).
+Its predefined sets are static lets whose `Set` literal is built where they are read; the module that reads one makes the
+instances the literal calls, since finding a module's instances follows a read of another module's constant to the calls of
+its value, in its module (`ir.visitConstant`). What it reads is `unicodeGeneralCategory`, maxon's helper
+`helpers/string/unicodeCategory.maxon`, converted to `stdlib/text/characterset/unicodeCategory.maxon`, which reads the
+General_Category of a code point through `__Builtins.ucdByteAt("__ucd_bmp", offset: cp)` and `__Builtins.ucdI64At("__ucd_supp", index: i)`
+(see `__Builtins`), whose tables `gen/unicode` writes from `DerivedGeneralCategory.txt` with the same bytes as maxon's
+`ucd_bmp.bin` and `ucd_supp.bin`. maxon's `helpers/string/grapheme.maxon` (UAX #29: `graphemeBreakProperty`,
+`isExtendedPictographic`, `findGraphemeEnd`, `countGraphemes` and the rest) is converted to `stdlib/text/unicode/grapheme.maxon`;
+the String built-ins count clusters with the runtime's own segmenter (`runtime/textops.maxon`), which gives the same answers. A Character is two words, laid out as a String is: one of 1 to 15
+bytes holds them in its two words as every String of so few bytes does (see "The IR" in COMPILER.md), so its words are the words of the
+String of its bytes, it owns nothing, its copy and drop are the two words, and making a String of it copies the words; a
+longer one is a String of its bytes, a literal's in the executable's data or a box it owns. `runtime/characters.maxon`'s
+entries read one as the String of its words.
+
+`bytes()`, `codepoints()` and `utf16()` give maxon's views `ByteView`, `CodepointView` and `UTF16View`, whose elements are
+a `Byte`, a `Codepoint` (`int(0 to 1114111)`) and a `CodeUnit16` (`int(0 to 65535)`). A view has `count()` and walks with
+the iteration protocol (see "Iteration"): a `for` over it, or `createIterator()` and an iterator's `current()` and
+`advance()` as maxon's. Unlike maxon's they are not lazy: a view and an iterator each hold a copy of the string, so
+changing the string leaves them as they were. A view is no `Array`, as in maxon.
+
+A `String` is walked by `for c in s` cluster by cluster, each a view of its bytes (see "Iteration"), and implements the
+library's `Iterable with (String, StringIterator)` (`stdlib/core/String.maxon`, minimaxon's own), so a type parameter
+bound by `Iterable` and an `Iterable` interface value walk it too: its `createIterator()` gives a `StringIterator` that
+holds a String cursor (`__StringCursor`, see "Borrowing values"): the String's two words, which it borrows and does not
+copy, and where the cluster it is at starts and ends. `current()` lends that cluster as a view, as the loop does, and
+`advance()` finds where the next one ends with `rt.str.graphemeBytePos`.
+
+### The OS
+
+The OS functions are maxon's stdlib, names, labels, results and errors, declared as static functions of built-in
+records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program calls them as maxon's does:
+
+| Call | Gives | Throws |
+|---|---|---|
+| `CommandLine.args()` | `Array with String`, the program's own name first | — |
+| `Process.environmentVariable(name)` | `String` | `ProcessIntrospectionError.variableUnset` |
+| `Process.executablePath()` | `FilePath`, the running executable's full path (`GetModuleFileNameW`) | `ProcessIntrospectionError.pathUnavailable` |
+| `Process.id()` | `Pid`, the running process's id (`GetCurrentProcessId`), a built-in unsigned 64-bit integer as maxon's | — |
+| `Process.setExitCode(code)` | — (the process ends with the last code set in place of `main`'s; see "Where it differs from Maxon" in DIFFERENCES.md) | — |
+| `Process.exit(code)` | — (never returns: the process ends at once with the code, nothing dropped and nothing else finishing; the ordinary end is a return from `main`; see "Where it differs from Maxon" in DIFFERENCES.md) | — |
+| `Process.isAlive(pid)` | `bool`, maxon's (the library's, over `__Builtins.processIsAlive`): whether a process of the id is running, false for 0, for an id past 2^31 - 1 and for a process that has ended, whether or not its parent has waited for it (`kill(pid, 0)` and the process's state, a zombie being one that has ended, on Linux and macOS; `OpenProcess` and a wait that times out on Windows, where an id off the granule of four is none) | — |
+| `Process.namespace()` | `String`, maxon's (over `__Builtins.processNamespace`): the name of the pid space the process belongs to, empty where the host cannot say: the target of `/proc/self/ns/pid` on Linux, `kern.bootsessionuuid` on macOS, the `MachineGuid` of `HKLM\SOFTWARE\Microsoft\Cryptography` on Windows | — |
+| `Process.hostname()` | `String`, minimaxon's own, an addition beyond maxon (the library's, over `__Builtins.hostname`, `rt.os.hostname`): the machine's name as Go's `os.Hostname` gives it, as UTF-8. On Linux the nodename of `uname` (`struct new_utsname`'s layout and the call are rows of `maxon-bin/backend/abi.tsv`) when it is not empty and under 64 bytes, else the first read of `/proc/sys/kernel/hostname` with its line feed dropped; on macOS `kern.hostname` (`sysctlbyname`, sized first, as Go's `syscall.Sysctl` does); on Windows `GetComputerNameExW` for `ComputerNamePhysicalDnsHostname`, asked once more with the size the first answer reported where it was `ERROR_MORE_DATA`, as the API's sizing protocol has it. The interpreter halts on it: a program that asks says `// native-only` | `HostnameError.unavailable` where the host gives no name (the library's own enum, since maxon's `ProcessIntrospectionError` has the three cases that a `match` is the one maxon needs) |
+| `Process.list()`, `Process.entry(pid)` | `ProcessEntryArray` and `ProcessEntry`, minimaxon's own, additions beyond maxon (the library's, over `__Builtins.processList`, `rt.os.processList`, `stdlib/system/process/ProcessEntry.maxon`): the processes the host lists, each with its id and its parent's as fields, and its name (`name()`, a `borrowed String` that views the one buffer the entries share, valid while the entry lives, so keeping it past the entry is `.clone()`), its start (`startTime()`, `Reading with Timestamp`, in UTC), its processor time (`cpu()`, `Reading with CpuTime`) and its resident memory (`resident()`, `Reading with ByteCount`) as functions that read the buffer when asked, a figure the host did not give being `unsupported` or, for the times and the memory of a process kept from this user, `denied`, and never 0. One buffer, whose room the library asks the runtime for with a capacity of 0 (`ProcessListing.roomAsked`: no enumeration, and the library keeps no size of its own, since the runtime outlives a call) and lists in, so that a listing is one enumeration of the host in a buffer of about the size it fills (the room of the last listing and a quarter more: about 20 KiB at 65 processes on WSL, where the zero fill of a 512 KiB buffer alone costs 11-13 us) and, where the runtime reports it needs more, again with the size it reported and a quarter more for the processes started since, for as long as the processes outgrow the room (that is the runtime's sizing protocol, and the loop ends at the first ask that fits: only a failure of the row itself is `failed`); the time of a call is the host's enumeration, not the library's, which added under 0.15 ms at 217 and at 498 processes on x64 Windows, where `NtQuerySystemInformation(SystemProcessInformation)` alone takes 694 us for 217 processes (2607 threads) and about 1.6 ms for 498 (4007 threads, 644,816 bytes), the thread count being what drives it, and the runtime asks it once for each listing, with the room the last listing needed and a quarter more (`schedProcessKernelBytesOffset`, a megabyte before the first, grown to what it reports and a quarter more and asked again where the count has grown between two calls: 301 listings of 221, 498 and 794 processes were 301 kernel calls each); `__Builtins.processList` called with a capacity of 0 enumerates nothing and answers the room to list with, the bytes the last listing needed and a quarter more (`schedProcessListBytesOffset`) or 512 KiB before the first; the buffer and the one string of it that the names are viewed from are frozen once, and every entry holds a share of that frozen value (`share`, so an entry, and a `.clone()` of one, stays good after the list and the other entries are gone) and the offset of its record: a listing allocates one small record for each process and a few boxes besides, no name is copied and no `Reading` is built until it is asked for (`tests/run/the-library-process-list-gives-this-process-and-its-parent.maxon` holds the count to the processes and sixteen). The start is converted by host: a Windows FILETIME since 1601, macOS's microseconds since 1970, and on Linux the clock ticks of `/proc/<pid>/stat` since boot added to the boot time, which the clock minus the uptime (`CLOCK_BOOTTIME`, as the kernel counts the ticks) gives. `entry` is a listing and a search by id: no second listing path to keep right. The interpreter halts on the row, so a program that lists is `// native-only` | `ProcessError.notFound` for an id that no process has, `ProcessError.failed` where the host cannot list |
+| `Process.open(pid)`, `ProcessEntry.open()` | `ProcessHandle`, minimaxon's own, additions beyond maxon (the library's, over `__Builtins.processOpen`, `processDetails` and `processClose`, `rt.os.processOpen`, `stdlib/system/process/ProcessHandle.maxon`): the process of an id, opened, and linear (`close()` ends it, `E3919` where it is left open). `details()` is a `ProcessDetails` read fresh at each call (`startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` as `uid(id)` or `sid(text)`, `path`, each a `Reading` that keeps why a figure is absent: `ended`, `denied` or `unsupported`, never 0) and `hasEnded()` says whether the process has ended; `entry.open()` holds the open to the start the listing gave, so an id taken by another process since is `notFound`. On Windows the handle is `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE` (it pins the process object), on Linux a pidfd where the kernel has `pidfd_open` with the start time of `/proc/<pid>/stat` as the identity, on macOS the unique id of `PROC_PIDUNIQIDENTIFIERINFO` (flavor 17 of `proc_pidinfo`, which libproc's private header declares and the public SDK does not; nothing pins an id there, so a window of microseconds remains between the open's checks and a later read). The interpreter halts on the rows, so a program that opens a process is `// native-only` | `ProcessError.notFound` (no process of the id, or none that started at the entry's start), `ProcessError.notPermitted` (the host does not let this user open it: another user's or a protected process on Windows; on Linux and macOS any process whose identity reads opens, and the refusal comes at the signal), `ProcessError.failed` (the open or the read failed, or a wait was cancelled), `ProcessError.unsupported` (`waitExit` and `notifyExit`: a process that still runs on a host that cannot be told of its end, or whose event queue refuses the wait its entry; `signal`: a signal the host has no number for) |
+| `ProcessHandle.waitExit(deadline)` | `ProcessWait`, minimaxon's own, an addition beyond maxon (the library's, over `__Builtins.processWait` and `processExitStatus`, `rt.os.processWait`, `stdlib/system/process/ProcessHandle.maxon`): parks the green thread until the open process has ended (`ended(code)`, the code a `Reading with ProcessExitCode`: Windows gives it for any process, and on Linux and macOS it is `unsupported` for every process, this program's own children included) or the deadline (`WaitDeadline`, which ends nothing) has passed (`stillRunning`); `StreamingSubprocess` has `details()`, `hasEnded()` and `waitExit(deadline)` over the open process it holds for its child, the code being the child's own on every host. The interpreter halts on the rows, so a program that waits is `// native-only` | `ProcessError.unsupported`, `ProcessError.failed` |
+| `ProcessHandle.notifyExit(message)` | `ExitWatch`, minimaxon's own, an addition beyond maxon (the library's, over `__Builtins.processNotify` and `processNotifyCancel`, `rt.os.processNotify`, `stdlib/system/process/ProcessHandle.maxon`): arms the process with a `services.PostedMessage` that the runtime posts to its service once when the process has ended (at once where it had), as `Timer.notifyAfter` posts one when its time is up; the linear `ExitWatch`'s `cancel()` answers `true` where the message was dropped and `false` where it had started. A watch costs one parked green thread of the runtime, which a `Timer` does not (the host must be asked before every park and after every wake); `StreamingSubprocess.notifyExit(message)` is the same over the child's open process. The interpreter halts on the rows, so a program that arms a watch is `// native-only` | `ProcessError.unsupported` (a process that still runs on a host that cannot be told of its end, or whose event queue refuses the watch its entry) |
+| `ProcessHandle.kill()`, `signal(Signal)`, `killTree()` | `Signal`, `SignalNumber` and `TreeEnd`, minimaxon's own, additions beyond maxon, which has no handle of a process that is not its child: **a departure from maxon, the library ends or signals any process the user may open** (over `__Builtins.processSignal` and `processEndTree`, `rt.os.processSignalOpen` and `rt.os.processEndTree`, `stdlib/system/process/ProcessHandle.maxon` and `Signal.maxon`): `kill()` is `signal(Signal.kill)` (the exit code 1 on Windows, SIGKILL elsewhere); `Signal` has `number()` and `fromNumber(raw)` per host (Windows: `kill` alone); `killTree()` gives `ended` or `survived(osError)` (`notPermitted` where the root's end was refused), where on Linux and macOS `ended` means every process FOUND was ended and not that no descendant remains (a re-parented grandchild outside the root's process group is left, every member of a group the root leads is ended, a process placed in it that does not descend from the root included, and a tree whose root has ended is `notFound`), and on Windows the orphans of an ended root are found and a detached descendant is ended. `StreamingSubprocess.kill()` and `signal(Signal)` are the same over the child's open process. The interpreter halts on the rows, so a program that signals is `// native-only` | `ProcessError.notFound` (the process has ended, or its id was taken), `ProcessError.notPermitted` (the signal is refused to this user, on macOS too: another user's process, `launchd` among them, opens and its signal is refused; also `killTree`'s refused root), `ProcessError.unsupported` (a signal the host has no number for), `ProcessError.failed` |
+| `InterruptWatch.watch(signals)` | `InterruptWatch`, minimaxon's own, an addition beyond maxon, Go's `signal.Notify` (the library's, over `__Builtins.interruptWatch`, `rt.os.interruptWatch`, `stdlib/system/process/InterruptWatch.maxon`): a linear watch (`cancel()` ends it, `E3919` where it is left) from which each signal of the set that comes is a pending signal instead of its default action; a signal named twice is watched once, and a set of no signals panics, a programming error. On Windows `interrupt` is Ctrl-C and Ctrl-Break, and `terminate` is what Go's `Notify` calls SIGTERM: the close of the console always, and a logoff or a shutdown where the system delivers one to the program, which it does to a service and not to an interactive console program (nor to one whose process loaded user32 or gdi32). The interpreter halts on the rows, so a program that watches is `// native-only` | `InterruptError.notSubscribable(signal)` (`kill` or `stop`), `InterruptError.unsupported(signal)` (a signal the host never gives a program: on Windows all but `interrupt` and `terminate`), naming the first refused in the set's order |
+| `InterruptWatch.notify(signals, message)` | `InterruptWatch`, as `watch`, armed with a `services.PostedMessage` that the runtime posts to its service once, when a signal of the set comes (at once where one is pending) | as `watch`, with the message dropped, never handled |
+| `w.next(deadline)`, `w.take()` | `Reading with Signal`, `Signals`, minimaxon's own (over `__Builtins.interruptNext` and `interruptTake`): `next` parks until a signal is pending and takes the lowest (`value(signal)`), or gives `ended` where the deadline passed first and where the coroutine was cancelled, which a `Reading` cannot tell apart; `take` takes every pending signal, the lowest number first, without waiting | — |
+| `w.rearm(message)`, `w.cancel()` | arm the watch with a fresh posted message, posted at once where a signal is pending (one it was armed with, or posted and not started, is dropped); end the watch, Go's `Stop`, after which nothing is given to it or posted by it, the last watch of a signal giving the signal its found action back (over `__Builtins.interruptRearm` and `interruptCancel`) | — |
+| `InterruptAlarm.start(signals)`, `spawn InterruptAlarm.create(watch)` | `InterruptAlarm.owner`, minimaxon's own, an addition beyond maxon (`stdlib/system/process/InterruptAlarm.maxon`; `create(watch)` itself gives the alarm's state, `Self`, over a watch the program made, which the `spawn` starts, and `start(signals)` is that spawn over a new watch): a library service over a watch armed with its own message, whose messages `whenSignalled()` (a deferred reply of the lowest pending signal, or of the next to come, every request waiting answered) and `take()` a program sends through its handle; its end (`shutdown()`, `wait()`) cancels the watch and fails a request still waiting with `serviceStopped` | `start`: as `watch`, nothing started |
+| `Process.endDescendants()` | `DescendantProcessArray`, maxon's (over `__Builtins.processEndDescendants`, `runtime/process.maxon`): ends every live descendant of the process, detached ones included, waits until each has ended (at most five seconds after the kills, past which it panics) and answers each as a `DescendantProcess` (`pid`, and `name`, the host's name of its executable with each byte outside printable ASCII a `?`). A program that calls it tracks its descendants from its start, decided before `main` runs as maxon arms it at bring-up: Linux makes it the subreaper of its orphans (`PR_SET_CHILD_SUBREAPER`), Windows puts it in a job that nothing it starts can leave, with one inside it that a detached child breaks away from; macOS finds what the parents it lists lead to, an orphan that launchd adopted from a child it started by the parent's unique id the kernel keeps (`PROC_PIDUNIQIDENTIFIERINFO`, against the list of the children it started, maxon's ledger), and an orphan further below by `MAXON_TRACK_DESCENDANTS=D<pid>` in its environment (`KERN_PROCARGS2`), which the tracking writes for every process it starts to inherit, as maxon's sweep finds it (an Apple platform binary aside, whose environment the kernel hides). Any other program that starts a child tracks them where its environment holds `MAXON_TRACK_DESCENDANTS=A<token>`, and one that starts none does nothing for it at start (the link leaves the decision out), turns the `A` into a `D` for its children (on macOS the whole value into `D<pid>`, as maxon's does), and when main and everything it started have finished, ends what it left running and writes `@@maxon-spec@@!<pid> <name>\t<token>` of each to standard error, as maxon's harness gate does | — |
+| `Process.enterBackgroundPriority()` | `FullRangeInt` (maxon's `BackgroundPriority`), the priority the system reports after the call lowered the process's own: Windows' priority class, 16384 (`BELOW_NORMAL_PRIORITY_CLASS`, `SetPriorityClass`, read back by `GetPriorityClass`), and a nice value, 10, on Linux (`setpriority(PRIO_PROCESS, 0, 10)`, read back by `getpriority`, which the kernel answers as 20 minus the nice value) and on macOS (libSystem's `setpriority` and `getpriority`); the processes and threads started afterwards inherit it, and on Linux, which keeps a nice value for each thread, every thread already running is set too (`Process.setPriority`'s walk; macOS and Windows keep it for the process). Asking twice sinks no further. The interpreter does not change its host's priority, so a program that asks is `// native-only` | — |
+| `Process.setPriority(level)` | sets the process's scheduling priority to a `ProcessPriority`, `idle`, `background`, `normal` or `high`, the same on every host: Windows' priority classes IDLE (0x40), BELOW_NORMAL (0x4000), NORMAL (0x20) and ABOVE_NORMAL (0x8000), and nice values 19, 10, 0 and -10 on Linux and macOS (no realtime or high class). It throws `ProcessPriorityError`: `notPermitted` where the host refuses it for want of privilege (on Linux and macOS a level above the process's own, so a process that lowered itself rises again only with privilege), `refused` for any other refusal, and `unsettled` on Linux where threads kept starting through eight walks of `/proc/self/task`; nothing is substituted for a refused level. On Linux, which keeps a nice value for each thread (`setpriority(PRIO_PROCESS, 0)` sets the calling thread's alone, Go's `syscall.Setpriority`), the calling thread is set first, so that a refusal for want of privilege changes nothing, then every thread the directory lists, walk after walk until one finds every thread at the level; macOS keeps the nice value for the process, Windows the class. `// native-only` in the interpreter | — |
+| `Process.priority()` | `PriorityReading`: `level(priority)` where the host's value is one of the levels, or `other(raw)` with the host's raw value (a priority class, or a nice value), never a nearest level | — |
+| `Clock.nowNanos()` | `InstantNanos`, the monotonic clock in nanoseconds; only differences of two readings mean anything (see "Where it differs from Maxon" in DIFFERENCES.md). The library's `stdlib/system/clock` extends `Clock` with maxon's `nowMs`, `osTickMs`, `threadCpuTicks`, `elapsedMs`, `elapsedNanos` and `remainingMs`, and declares `WallClock` and `CivilDate` | — |
+| `Scheduler.processorCount()` | `WorkerCount` (a count from 1, which implements `Count` and is what a parallel loop's `@workers` setting takes), the workers the runtime runs behaviours on: `MAXON_MAX_PROCS` when it holds a count, else the processors available to the process (see "Where it differs from Maxon" in DIFFERENCES.md); maxon's `SchedulerProcessorCount` is the same unsigned 64-bit integer; the interpreter has one worker and answers 1 | — |
+| `Scheduler.quiesce()` | `Count` (maxon's `GreenThreadCount`): parks the calling green thread until every other processor is idle with no timer, event or blocking call pending, and gives how many green threads and behaviours are left live; a second waiter ends the program with the runtime abort 123 (see the `Scheduler` bullet of "Where it differs from Maxon") | — |
+| `Scheduler.counters()` | `SchedulerCounters`, maxon's: the scheduler's counts of its events (`steals`, `retakes`, `syscalls`, `preempts`, `parkWakes`, `netpollBlocks`, `idleProcessors`, ...), each a `SchedulerEventCount` read on its own; asking runs the scheduler (see "Main with or without the scheduler" in COMPILER.md and the `Scheduler` bullet of "Where it differs from Maxon") | — |
+| `FilePath.from(path)` | `FilePath`, with `/` made `\` | `FilePathError.invalidCharacter` for a control character or one of `<>"\|?*` |
+| `path.toString()` | `String` | — |
+| `File.readText(path)` | `String` | `FileReadError` |
+| `File.readBinary(path)` | `Array with Byte`, the whole content of the file, read as `readText` reads it (the same system calls; the bytes are copied from the read buffer to the array) | `FileReadError` |
+| `File.writeText(path, content: s)`, `File.writeBinary(path, content: bytes)`, each with an optional `mode: FilePermission` | — (a file that is there is replaced, and keeps its mode) | `FileWriteError` |
+| `File.createText(path, content: s)` | — (maxon's, the library's (`stdlib/system/file/File.maxon`), over `FileWriter.openNew` and `writeAllText`: makes a file that must not be there, in one step, `CreateFileW` with `CREATE_NEW`, `open` with `O_CREAT \| O_EXCL`; one that is there fails `alreadyExists` and is left as it was; a write that fails after the file was made deletes it, and the error is the write's, or `partialFileLeft` when that delete fails too and not as `notFound`); the interpreter runs it (see "The interpreter" in COMPILER.md) | `FileWriteError` |
+| `File.openRead(path)` | `FileStreamReader`, maxon's `stream.StreamReader with FileSource` (`stdlib/system/file`): lines, exact counts of bytes and the rest of the file, read as the file's reads are (see "An open file", below); it is ended with `reader.source.close()` | `FileReadError` |
+| `FileWriter.open(path)`, with an optional `mode: FilePermission`, and `FileWriter.openNew(path)` (a file that must not be there, `alreadyExists`) | `FileWriter`, maxon's (`stdlib/system/file/fileWriter.maxon`): `write(bytes)` writes all of them; `close()` ends it; `writeAll(bytes)` and `writeAllText(s)` write and then close, and end it too | `FileWriteError` |
+| `File.rename(from, to: dest)` | — (what is at `dest` is replaced) | `FileRenameError` |
+| `File.renameNew(from, to: dest)` | — (maxon's: `dest` must not be there, the check and the move one step, so of two renames onto one path exactly one wins: `renameat2` with `RENAME_NOREPLACE` on Linux, which a file system without the flag (`EINVAL`) or a kernel without the call (`ENOSYS`) does as `linkat` and an `unlink` of the source; `renamex_np` with `RENAME_EXCL` on macOS, which a file system without the flag (`ENOTSUP` or `EINVAL`) does as `link` and an `unlink`; `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, written through, on Windows; the interpreter checks that nothing is at `dest` and renames, as it makes a file that must not be there) | `FileRenameError`, `alreadyExists` where `dest` is there |
+| `path.resolvedPhysically()` | `FilePath`, maxon's (`stdlib/system/filepath/FilePath.maxon`, over the library's `__ManagedDirectory.resolve` and `__Builtins.directoryResolve`): the path the file system names the file by, every link followed, every `..` taken against the directory reached and a relative path against the working directory. The path is opened for naming alone and its handle asked: `open` with `O_EVTONLY` and `fcntl(F_GETPATH)` on macOS, `O_PATH` and the link `/proc/self/fd/<fd>` on Linux, `CreateFileW` with no access and `GetFinalPathNameByHandleW` on Windows, whose `\\?\` is dropped (a share comes back `\\server\share\...`, a volume with no drive letter throws `failed`); the interpreter runs none, so a program that calls it is `// native-only` | `PathResolveError`: `notFound` for a path that names nothing (or runs through a file), `accessDenied`, `failed` |
+| `File.delete(path)` | — (a directory is refused, `accessDenied`) | `FileDeleteError` |
+| `Directory.delete(path)` | — (removes an empty directory: one that still holds an entry is refused, `notEmpty`, a file or a link there is `deleteFailed`, and a path through a file `notFound`; `RemoveDirectoryW`, `rmdir`, and `unlinkat` with `AT_REMOVEDIR` on arm64 Linux, which has no `rmdir`; the interpreter runs no `Directory.delete`, so a program that calls it is `// native-only`) | `DirectoryDeleteError` |
+| `File.info(path)` | `FileInfo`: `size` (maxon's `FileSize`), `modifiedTime` and `accessedTime` (a `Timestamp`, here a record of whole Unix seconds and the nanoseconds past them as the file system gives them: Windows' multiples of 100, see "Where it differs from Maxon" in DIFFERENCES.md), `createdTime` (a `FileCreatedTime`, a built-in union of `time(value Timestamp)` and `notReported`, since not every system records when a file was made), `isDirectory`, `isReadOnly`; `createdTime` is `time` of the file's creation time on Windows (`FindFirstFileW`) and of `st_birthtime` on macOS, and on Linux of `stx_btime` from `statx` with `STATX_BTIME`, or `notReported` when `stx_mask` lacks the bit (a file system that records none, such as procfs, sysfs and WSL's `/mnt/c` and the like) or the kernel has no `statx`: the inode change time (`st_ctime`) is never given in its place, and the rest of the `FileInfo` is read from `newfstatat` as before, and the interpreter gives what the host does; `FileSize` is a built-in alias of `int(0 to u64.max)`, as `Count` is, but a type of its own (a `Count` is cast to one with `as`), `Timestamp` a built-in record (`seconds UnixSeconds`, a signed word, and `nanos NanosOfSecond`, 0 to 999,999,999; `stdlib/core/Timestamp.maxon` and `stdlib/system/clock`), and the library's `stdlib/system/file` gives `FileInfo` maxon's `FileInfo.create(size, modifiedTime:, createdTime:, accessedTime:, isDirectory:, isReadOnly:)`, whose `createdTime` is a `FileCreatedTime`; read from the directory's record of the file (`FindFirstFileW`), so a file another process holds open is no failure | `FileInfoError` |
+| `File.mode(path)`, `File.linkMode(path)` | `FileMode` (library, `stdlib/system/file`): `kind`, a `FileKind` (`regular`, `directory`, `symbolicLink`, `namedPipe`, `socket`, `device`, `characterDevice`, `irregular`), and `permissions`, a `FilePermissions` union of `bits(value PermissionBits)`, the twelve bits of a POSIX mode, and `notReported`, which Windows gives, having none (its read-only attribute is `FileInfo.isReadOnly`); `mode` follows a link as Go's `os.Stat` does and `linkMode` reads the link itself as `os.Lstat` does: `newfstatat` with and without `AT_SYMLINK_NOFOLLOW` on Linux, `stat` and `lstat` on macOS, and on Windows the file opened (`CreateFileW`, `GetFileType` for a pipe or a character device, `GetFileInformationByHandle`) or the directory's record of the link (`FindFirstFileW`'s attributes and reparse tag: a symbolic link's tag is `symbolicLink`, a Unix socket's `socket`, a deduplicated file stays regular, and a mount point or any other tag is `irregular`, as Go 1.23's are); both read the word of the library-tier row `File.modeWord(path, followLinks:)` (`rt.os.fileMode`); the interpreter asks the host's | `FileInfoError` |
+| `File.readLink(path)` | `String`: the text a symbolic link holds, as Go's `os.Readlink` reads it (`readlinkat`, `readlink`; on Windows `FSCTL_GET_REPARSE_POINT`'s substitute name of a symbolic link or a mount point, a relative link's as it is and an absolute one's without the object manager's `\??\`, `\??\UNC\` becoming `\\`); the interpreter asks the host's | `FileLinkError` (`notFound`, `accessDenied`, `notALink` where the path is no link, `failed`) |
+| `File.setTimes(path, accessedTime: t, modifiedTime: t)` | sets the times a file was last read and last written, to the nanosecond where the file system keeps it, as `FileInfo` gives them back, as Go's `os.Chtimes` does (maxon has no such call), of what a symbolic link names and of a directory too: `utimensat` on Linux and on macOS, and on Windows the file opened for `FILE_WRITE_ATTRIBUTES` (`CreateFileW`, with backup semantics) and `SetFileTime`, which keeps 100 ns and leaves the creation time as it is; a `Timestamp` that `Timestamp.unixNanos()` would refuse (more than about 292 years from 1970) fails `failed` before the system is asked, the same on every system and in the interpreter (the lowering checks it), and a time inside that range goes to the system, which keeps what its file system holds (a `FILETIME` fails `failed` too, an old file system that stops at 2038 answers as it does); the interpreter runs it through the host's `File.setTimes` | `FileInfoError` |
+| `Directory.isDirectory(path)` | `bool` | — |
+| `Directory.create(path)` | `bool`, whether the directory is there after it; the missing parents are made too | — |
+| `Directory.currentPath()` | `FilePath`, the working directory; a panic when Windows cannot give it | — |
+| `Directory.list(path)` | `Array with FilePath`, each the path joined to an entry's name (no `.` or `..`) | `DirectoryListError` |
+| `Subprocess.run(executable, arguments: args)` | `CollectedOutput`: `exitCode()`, `succeeded()`, `stdout`, `stderr` | `SubprocessError` |
+| `Subprocess.runWithDeadline(executable, arguments: args, deadline: d)` | as `run`; a child still running when `d` (maxon's `WaitDeadline`: `WaitDeadline.none` or `WaitDeadline.within(ms)`) passes is terminated | `SubprocessError`, `timeout` for the deadline |
+| `Subprocess.runInDirectory(executable, arguments: args, directory: p, deadline: d)` | as `runWithDeadline`, the child starting in the directory `p`, relative to the caller's working directory: maxon's `run` with `workingDirectory: WorkingDirectory.at(p)` | `SubprocessError`, `spawnFailed` for a directory the child cannot start in |
+| `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` | `Bool`, and —: maxon's, Go's `LockOSThread` and `UnlockOSThread`. The calling green thread runs only on the thread running it now, and that thread runs no other green thread, until as many unpins as pins; a green thread that finishes pinned frees its thread, and an unpin with no pin is maxon's fatal error (`fatal error: a machine pin was released by a green thread that holds none`, exit code 70, `runtimeFatal`). A pin answers whether there is a machine to pin to, which in a program without the scheduler is its one thread, whose pins the link's single-thread forms count (see "Main with or without the scheduler" in COMPILER.md); the interpreter runs one machine, so a pin there holds trivially, and it counts each thread's pins for the depth and the fatal error | — |
+| `Debuggee.launch(executable, arguments: args, outputToError: b)` | `Count`, the process id of the program started as the caller's debuggee (`DEBUG_ONLY_THIS_PROCESS`), its standard input the caller's and its output the caller's own or, with `b`, the caller's error, as its error is | `SubprocessError` |
+| `Debuggee.waitEvent(budgetMs)` | `Array with Byte`: the `DEBUG_EVENT` that came within the milliseconds as the system wrote it, or none | — |
+| `Debuggee.continueEvent(processId, thread: id, disposition: d)` | `Bool`; `d` is maxon's `DebugDisposition`, `handled` or `unhandled` (an exception handed on to the program) | — |
+| `Debuggee.readMemory(process, address: a, count: n)`, `Debuggee.writeCode(process, address: a, content: bytes)` | `Array with Byte`, and —: `writeCode` lifts the protection of the code and puts it back, and flushes the instruction cache over it | `DebuggeeError` |
+| `Debuggee.readContext(thread)`, `Debuggee.writeContext(thread, context: bytes)` | `Array with Byte`, the thread's `CONTEXT` (control, integer and floating-point registers), and — (`outOfBounds` for bytes of another size) | `DebuggeeError` |
+| `Debuggee.suspend(thread)`, `resume(thread)`, `breakIn(process)`, `detach(processId)`, `terminate(process, exitCode: c)`, `closeHandle(handle)` | `Bool` (whether the system did it), and — for `closeHandle` | — |
+
+- **An open file is a linear value.** A `FileWriter`, a `FileSource` and a reader over one hold the library's
+  `__ManagedFile`, which has no copy and no drop, so neither has any (see "Ownership": Destructors): every path that
+  opens one ends it with one of its destructors, a close or one of the writes that close, or moves it on, and leaving it
+  open is `E3919`. Nothing closes a file that the program does not close. A close throws what the system's close reports
+  (`FileWriteError.failed`, `FileReadError.failed`), and the file is closed whether or not it throws. A failure after the
+  open must end the file before it goes on, so two writes and a close are written:
+
+  ```
+  var writer = try FileWriter.open(path)
+  try writer.write(first) otherwise (e) 'first'
+  	try writer.close() otherwise ignore
+  	throw e
+  end 'first'
+  try writer.write(second) otherwise (e) 'second'
+  	try writer.close() otherwise ignore
+  	throw e
+  end 'second'
+  try writer.close()
+  ```
+
+  where a handler's close drops its own error so that the write's is the one thrown, and the last close's error is the
+  caller's. One write and a close is `writeAll`, or `writeAllText`, which end the writer either way. A `FileWriter` has a
+  `sync()` too, which forces what it has written to the device and throws `FileWriteError.failed` where the system refuses or
+  fails it, the writer left open (see "Where it differs from Maxon" in DIFFERENCES.md, a file's sync). The library's page reservations and the sampler's OS handles
+  (`__ManagedPages`, `__ManagedHandle`) are not linear: their last owner's drop releases them, as maxon's does, because their
+  release cannot fail (a file's close reports what the system says). On Linux the sampler's handle is its seized table, whose
+  release detaches the threads it holds, kills the process of one it cannot detach (with a line on standard error) and lifts
+  the MachinePin its table took over by token, as maxon's does. That table is bound to the green thread that opened it, so no
+  send, coroutine or closure takes a value that holds it (`E3217`, see "Where it differs from Maxon" in DIFFERENCES.md), and its drop runs on
+  that green thread.
+- **A shared segment is released by its drop.** `SharedSegment` (`stdlib/system/sharedmemory`, maxon's `SharedMemory.maxon`)
+  is a noncopyable record with no `close()`: it holds its mapping in a `__ManagedSegment` (`managedSegment.maxon` beside it, a
+  type of the library tiers, as `__ManagedPages` is), whose last owner's drop unmaps the view, closes the handle and, for the
+  segment that published the name, withdraws it, so a segment goes when its owner's scope ends or when a function that consumes
+  it returns (see "Where it differs from Maxon" in DIFFERENCES.md). The compiler emits the drop (`libraryNativeDrops`, `rt.shm.drop`), which reads
+  the box's words: the handle, the base of the view, its bytes and what withdraws the name, a zero-terminated copy of the path
+  of `shm_unlink` or of the file of `/dev/shm` that the publish holds (`__Builtins.sharedMemoryHoldName`; 0 on Windows, where a
+  section takes its name with its last handle and view, and for an adopter, which leaves the name to its publisher). A map that
+  fails throws with the segment dropped. maxon's `SharedMemoryError.closed` is gone with the close. The rows under it are
+  `__Builtins.sharedMemoryCreate`, `sharedMemoryAdopt`, `sharedMemoryMap`, `sharedMemoryReadWord`, `sharedMemoryWriteWord`,
+  `sharedMemoryCopyOut`, `sharedMemoryHoldName`, and maxon's `sharedMemoryClose` and `sharedMemoryRelease`, which only a program
+  of the rows calls (`runtime/sharedmemory.maxon`: a Win32 section object on Windows, `shm_open` on macOS and the file of
+  `/dev/shm` on Linux), and the interpreter stops at each of them.
+- **`FilePath`** is a record holding the path's `String` (`path`), which every `File` and `Directory` function takes. It
+  is made with `FilePath.from`, or from a string literal with `FilePath from "text"`, which panics where `from` would throw.
+  The rest of maxon's `FilePath` (`join`, `parent`, `filename`, `fileExtension`, `stem`, `normalize`, `resolve`,
+  `relativeTo`, `isInside`, `startsWith`, `equals`, `hash`...) is maxon's, converted as an extension of the built-in record
+  (`stdlib/system/filepath/FilePath.maxon`, which has graduated and is edited by hand), `resolvedPhysically` among them, over the library's `__ManagedDirectory.resolve`.
+  The record itself, with its `from`, `init` and `toString` rows, is built in (`maxon-bin/ast/builtins_types.tsv`,
+  `builtins_functions.tsv`), and the OS rows (`File`, `Directory`, `Process.executablePath`, `Subprocess.runInDirectory`,
+  `FilePathArray`) name it.
+- **`Process`** is a built-in record with the rows above, and the library's `stdlib/system/process` (`Process.maxon`, graduated) extends
+  it with maxon's `currentEnvironmentEntries()` (`StringArray`, one `NAME=VALUE` entry per element in the order the system
+  reports them, `environmentUnreadable` where it hands over none), `envEntryName(entry)`, `envEntryValue(entry)` (an entry
+  divides at its first `=` after byte 0, as a Windows entry `=C:=C:\dir` is named `=C:`), `envNameKey(name)` (lowercased on
+  Windows, as given elsewhere), `EnvNameValueSeparator` and `BackgroundPriority`, and with `isAlive`, `namespace`, `endDescendants` and `hostname` (above), `HostnameError`, `DescendantProcess` and `DescendantProcessArray`, and with `CpuTime`, `ProcessUse` and `ByteCount` (what a child used, see "Where it differs from Maxon" in DIFFERENCES.md) and `list`, `entry`, `ProcessEntry`, `ProcessEntryArray` and `ProcessError` (the processes of the host, see "The OS"), and `open`, `ProcessHandle`, `ProcessDetails`, `ProcessOwner` and `UserId` (an open process, see "The OS"), and `Signal`, `SignalNumber`, `TreeEnd` and `OsErrorCode` (`kill`, `signal` and `killTree`, see "The OS"; `TreeEnd` is also what `StreamingSubprocess.endTree` gives), and `InterruptWatch`, `InterruptError`, `Signals` and `InterruptAlarm` (a watch of signals, see "The OS"). The walk is `__Builtins.osEnvironmentEntry(index)`
+  (`rt.os.environmentEntry`, `runtime/environment.maxon`), a fresh buffer of bytes for the entry at an index, empty past the
+  last and one NUL byte where the system has no environment, neither of which an entry is: `GetEnvironmentStringsW` on
+  Windows, converted from UTF-16 entry by entry, and on Linux and macOS the vector of entries the process started with.
+  maxon's `environmentVariable`, `executablePath`, `id` and `enterBackgroundPriority` stay the built-ins' own, which read the
+  system directly where maxon's `environmentVariable` walks the entries. A `__ManagedMemory` of bytes has maxon's `byteAt`, which is its `get`.
+- **Errors** are maxon's enums, cases and all: `FileReadError` (`notFound`, `accessDenied`, `busy`, `failed`),
+  `FileWriteError` (`failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft`),
+  `FilePermission` (`normal`, 0666, the default of `mode:`, and `executable`, 0755, which only Linux's runtime has an effect for),
+  `FileRenameError` (`failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists`), `FileDeleteError` (`notFound`,
+  `accessDenied`, `busy`, `failed`), `DirectoryListError` (`notFound`, `accessDenied`, `listFailed`),
+  `DirectoryDeleteError` (`notFound`, `notEmpty`, `deleteFailed`),
+  `ProcessIntrospectionError` (`pathUnavailable`, `variableUnset`, `environmentUnreadable`), `FilePathError`
+  (`invalidCharacter`, `notFileURL`, `malformedURL`, `noParent`) and `SubprocessError` (`executableNotFound`,
+  `spawnFailed`, `busy`, `ioFailed`, `timeout`, `treeNotEnded`, `detachRefused`, `inputTooLarge`, `statusLost`). Which
+  case a failure is comes from the Win32 error, as maxon's runtime tells them: not found (2, 3), access denied (5),
+  busy (32), already exists (80, and 145 for a directory that is not empty), and the operation's catch-all for any other. Cases that nothing here fails with are
+  kept so that a `match` is the one maxon needs. Each of the five `File` errors has maxon's `failure()`, which answers a `FileFailure` (`notFound`, `accessDenied`, `alreadyExists`, `busy`, `failed`; `partialFileLeft` is `failed`) whichever operation failed: the library's `stdlib/system/file`, converted from maxon's `File.maxon`, extends the built-in enums, as `stdlib/system/directory` extends `Directory`, and declares `FileFailure`; `FileSize` and `Timestamp` are built in, since `FileInfo`'s fields have them (`Timestamp`'s conformances, order and text form are `stdlib/core/Timestamp.maxon`, and its constructors and conversions to and from the clocks' counts `stdlib/system/clock`).
+- **`Subprocess.run`** takes an `Executable`, maxon's union: `Executable.name(n)`, searched for as Windows searches the
+  first word of a command line, or `Executable.path(p)`. Each argument is quoted as the C runtime's
+  `CommandLineToArgvW` splits it back: one that is empty or has a space, a tab or a quote is quoted, as maxon's runtime
+  decides it, and a quote is escaped with a backslash after doubling the backslashes before it (`runtime/commandline.maxon`). The child's standard output and error are pipes,
+  which the run drains in turn without waiting on either, so a child that fills one cannot block; its standard input is
+  the program's. A name that is not found is `executableNotFound`.
+- **`Debuggee`** is the host's debug interface that the compiler's debugger drives a program through from outside it (maxon's
+  `DebugPort` of `stdlib/Debuggee.maxon`), on Windows only: on another system each call panics, as maxon's `windowsDebugCall`
+  does. Only the thread that launched the debuggee may wait for its events, so the caller pins its green thread first
+  (`Scheduler.pinToMachine()`). A process and a thread are named by the handles their debug events give (the event's image
+  file handle is the caller's to close), an id by its number. The runtime's entries are `runtime/debuggee.maxon`; the
+  interpreter drives no debuggee, so a program that does is `// native-only`. On Windows the entries call the Win32 debug API
+  (`WaitForDebugEvent`, `ContinueDebugEvent`, `ReadProcessMemory`, `GetThreadContext` and the rest);
+  `tests/run/debuggee-drives-a-child-through-the-debug-port.maxon` starts a child as its debuggee, reads its image and
+  registers, plants and lifts a breakpoint at its entry and lets it run to its exit.
+- **`Subprocess.runWithDeadline`** is maxon's `Subprocess.run` with its `deadline:`, a function of its own because a built-in's only
+  default argument is the case of an enum (`mode:` of the writes). When the deadline passes the run ends the child with `TerminateProcess` and throws `timeout`; it
+  ends the child alone, not the process tree it started (maxon's ends the tree), and the output the child had written is
+  lost with it.
+- **Natively**, the entries are Maxon source in `runtime/` (`os.maxon`, `subprocess.maxon` and `spawn.maxon`), which calls the `W` Win32
+  functions, converting the program's UTF-8 to UTF-16 and back (`text.maxon`; a byte that is not UTF-8 and a lone surrogate
+  become U+FFFD), and splits the command line by the C runtime's rules (`commandline.maxon`): 2n backslashes before a quote
+  are n, 2n+1 are n and a literal quote, a doubled quote inside quotes is a literal one, and the program's own name is split by
+  the same rules. The interpreter runs the entries through the same OS functions of the compiler's own runtime
+  (`maxon-bin/interp/os.maxon`).
+
+### Immutable values
+
+Layer 3 of [docs/regions.md](docs/regions.md), step 5: how data crosses between threads. A value reaches another thread
+as the argument of a message or its reply (see "Services"), as what the iterations of a `parallel` read (see "The
+parallel loop"), or frozen: an immutable value that any number of threads hold at once. A program keeps state that
+threads share in a service and sends it messages: states that share an invariant are one service, whose messages change
+them together. Services run on the runtime's engine of Verona's behaviour-oriented concurrency, one service to a
+message (see "Frozen values and the engine under services in the IR" in COMPILER.md), which a program does not name.
+
+| Written | Means |
+|---|---|
+| `freeze(x)` | takes `x` (`consumes`) and gives a `frozen with T`, an immutable value; `T` is not a plain value (`E3910`) and must be `Droppable`, because the last owner drops it (`E3017`), and what it holds crosses between threads (`ast.unsendable`, `E3171`), since every thread that holds the frozen value reads it; in generic code each instance is judged at its own type arguments (`ir.requireShareable`) |
+| `share(f)` | another owner of the frozen value that `f` (a `let` borrow) names; the count goes up by 1 |
+| `thaw(f)` | an owned, mutable deep copy of what a frozen value holds, so `T` must be `Copyable` (`E3017`) |
+
+-  **Frozen values.** The contents are lent and never given: reading a field, calling a method whose receiver is `let`,
+  reading an element, matching, interpolating, and passing the frozen value to a `let` parameter of the type it holds all see
+  the contents (`d.title`, `d.total()`, `describe(d)`). Anything else is refused: assigning through it, a `mutates`
+  argument, a method that takes `mutates self` or `consumes self`, or a `consumes` parameter is `E3197` (whose `fix`
+  for a `consumes` parameter passes `thaw(...)`, when the contents can be copied), and taking a
+  part out of it is `E3901`. The type system tells a frozen value from its contents by the type `frozen with T`: a value
+  where `frozen with T` is wanted, or the reverse, is `E3005`, whose `fix` writes `freeze(...)`, or `thaw(...)` when the
+  contents can be copied. A
+  place's path gains a step into the contents (`maxon-bin/check/paths.maxon`), and every rule about places, borrows and exclusivity applies
+  to it as it does to a field.
+  A frozen value keeps the conformances of the type it holds, as maxon's `immutable` data keeps its type: passed to a
+  `let` parameter of an interface that `T` implements, it is lent its contents in a box of the caller's frame with `T`'s
+  table (a `mutates` parameter is `E3197`); put in an interface value that owns it (a binding, a field, an element, a
+  `consumes` parameter or a `return` of the interface), the box holds the frozen value itself, one owner of it, with a
+  table of `frozen with T` whose drop and copy entries are the frozen value's and whose methods are `T`'s, each called
+  with the contents (see "Interface values in the IR" in COMPILER.md), so this is allowed only where every requirement of the
+  interface, its inherited ones too, reads its receiver: one that takes `mutates self` or `consumes self` would run on
+  contents that are immutable and shared, and is `E3197` at the box, naming the requirement (maxon refuses the write
+  at the call instead, `E3207`, since its interface value keeps the capability of what it holds; see "Where it differs
+  from Maxon"). A frozen `String` is not held so (`E2015`: its table would read two words out of the frozen value). A
+  cast takes the frozen value back out (`try s as frozen with T`). As a type argument, `frozen with T` meets a bound that `T` meets, by `T`'s conformance, where a call
+  through the bound runs `T`'s method on the contents, so a `Map` takes frozen keys (`[freeze(b"ab".clone()): 1]`). A
+  generic body is checked once, so that bound is met only where every requirement of the interface reads its receiver
+  (`let self`), is not static, gives no `Self` and takes `Self` only as a `let` parameter, whose contents the method is
+  lent: a bound with a `mutates self` requirement is `E3017` for a frozen value, where maxon refuses the write in the
+  body (`E3207`). `clone()` of a frozen value, and of anything that holds one, is a
+  `share`: the copy is another owner of the same value, never a new value; `thaw` is how to get a mutable copy of the
+  contents. There is **one count per frozen value**, however many objects it holds. A frozen value is built from a value
+  that was owned (a tree) and given up by `freeze`, so what it holds is either part of that tree or a counted value that
+  existed before it, and nothing can be added to it afterwards: counts form a DAG and no cycle of frozen values can
+  exist. A string literal and a constant are immortal and uncounted.
+
+### Coroutines: async and await
+
+maxon's surface, on the green threads of the runtime (see "Green threads" in COMPILER.md):
+
+- `async f(args)` starts a direct call of a function or a static function as a **coroutine** of the caller's strand and
+  gives its **promise**: `Promise with T` of a function that returns `T` and throws nothing, `Promise with (T, E)` of one
+  that throws `E`. The caller goes on; the coroutine runs once the caller waits, and the strand's members never run at once.
+  `await p` gives what the function returned, and stands alone as a statement where it returns nothing; a promise whose
+  function throws is awaited with `try await p otherwise ...` (every form a call's `try` takes), and a plain `await` of it
+  is `E3057`. `sleep(milliseconds)` (a `Milliseconds`) parks the green thread, maxon's library function (`stdlib/system/sleep`,
+  converted, over `__Builtins.sleep`, with `ForeverMs`), and `Scheduler.yield()` lets the members of
+  its strand that wait run first, else the runnable green threads. `File.exists(path)` is maxon's, as I/O.
+- **An async call of a built-in** that maxon declares as a library function, a static of a type a program names
+  (`File.readText`, `Directory.list`, `Subprocess.run`, `Process.id`, `Clock.nowNanos`, `CommandLine.args`, `String.from`
+  and the rest), which the compiler lowers in place and which so names no function a green thread could start at, starts
+  the core's function that makes the call, the built-in's name and `Coroutine` in the core's extension of its type
+  (`stdlib/core/BuiltinCoroutines_gen.maxon`, which `gen/builtin` writes from `maxon-bin/ast/builtins_functions.tsv` for every
+  static built-in that is not runtime-only and whose type is not generic; `ast.coroutineMethod`), as maxon's coroutine
+  makes it: the check records the call as one of that function, which declares the built-in's parameters and takes each
+  value it is given `consumes` (one with a default aside), so `async File.readText(FilePath from "a.txt")` passes the path
+  the statement makes as maxon's program does, where the coroutine is lent only a local, and a local passed is moved into
+  the coroutine (a later use takes `.clone()`, which `fix` writes). maxon refuses `async __Builtins.*` (`E2015`), and so
+  does this compiler, which writes no function for a built-in of the raw surface.
+- Refused as maxon refuses them (`E2015`): `async` of what is not a call, of a method of a value, of a built-in of the raw
+  surface (`__Builtins.*`), of a
+  function that returns a float (and, minimaxon's, one that takes more than eight arguments, the words a coroutine holds,
+  or gives a `consumes` parameter a value that is not `Droppable`, a promise aside, which a cancel before the start would
+  have to drop).
+  A float argument is written into the coroutine as its bits, and the coroutine's thunk passes it in the xmm register the
+  function takes it in; a float that an instance of generic code gives back comes back as its bits, the same way.
+  `await` of what is not a promise is `E3005`. An async call may start any function, one that never waits too (see
+  "Where it differs from Maxon").
+- **What the coroutine takes of its caller** (`maxon-bin/check/ownership_async.maxon`), where maxon shares by counts:
+  - a scalar is copied, and a value passed to a `consumes` parameter moves in;
+  - a place passed to a `let` parameter is lent to be read until the promise is awaited: the caller may read it, but
+    changing it, moving it or passing it `mutates` is `E3943`; a temporary there is `E2015` (the statement would drop it),
+    a string literal aside;
+  - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to be changed
+    until the await: any use is `E3102`, maxon's message. A parameter is lent as maxon lends a parameter's cell: its
+    promise is tied, so it is awaited before the function returns, while the function's caller still lends it the
+    place. Anything else by reference (an element, a field of `self`, a capture) is `E2015`, and a function value that
+    lives on and borrows what is lent is `E3186`;
+  - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
+- **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
+  returned or passed to a `consumes` parameter, else `E3213`. Awaiting or cancelling it again is `E3142`, and awaiting
+  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await or a cancel consumed it on only some of them, it is consumed for what comes after, as maxon's is: a use of it then is `E3142`, and a way out of its scope, which the other paths would take holding it, is `E3213` (`E3212` for a tied one). A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
+  of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
+  it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, an assignment over it), as maxon's. A
+  closure that captures a promise is `E3141` (once: neither its tie nor its drop is refused again): the coroutine belongs
+  to its strand.
+- **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows: the coroutine is marked
+  (`rt.async.cancel`), so its thunk does not start a function that has not started, dropping what the function was given
+  to own, and a sleep it is in or makes ends at once after a yield (`expireSleep` moves its timer to now), and so does a
+  wait on the event queue it is parked in or makes, a read or a write of a pipe, a socket or a child's stream, an accept
+  or a wait for a child's exit (`cancelEventWait` claims its wake, as a deadline does; the call answers as a cancelled
+  transfer, and on Windows its overlapped operation is cancelled and its completion waited for first). A call that blocks
+  its thread instead, outside the event queue (a regular file's read or write on every system, a FIFO's on macOS, as Go's
+  `os.File` keeps them, and a read of standard input or a write of standard output or error, a plain call in the blocking
+  bracket whatever the stream is, as Go's `os.Stdin` and `os.Stdout` make them on a stream they inherit blocking), is not interrupted: the cancel waits for it to return. A FIFO's read on macOS waits in `poll` with a
+  timeout that grows from 1 ms to 50 ms (`readFileHandle`), not in a blocking `read`: macOS can lose the wakeup of its last
+  writer's close, after which a sleeping read waits for good (Go's `os.File` has the same hazard), and gives no poll event for
+  that close, so the end of the file is read when a timeout ends. An open of a FIFO that a signal breaks off
+  is made again (`openPathBytes`, as Go's `os.OpenFile` on macOS, golang.org/issue/11180), so a writer that opens, writes,
+  closes and exits between the signal and the retry leaves the retried open of the reader waiting for a writer that
+  will not come, as Go's does. The cancel then waits for the coroutine
+  as an await does and drops what its function gave, a value or an error. `p.isComplete()` is whether the
+  coroutine or the reply has finished (`rt.async.complete`), which neither waits nor consumes the promise. `p.inner` is
+  maxon's raw green-thread handle of a promise, which only the library tiers read (`E3185` elsewhere, in maxon's words,
+  naming `isComplete()` and `await`): a `Count` that is never 0, one for each promise, and the same wherever the promise
+  moves, its green thread's address (`rt.async.handle`, the promise's own word; the interpreter gives the promise's object).
+  It reads the promise in place, so it neither waits nor consumes it.
+  So every coroutine ends before the frames that lent it anything do, and its borrows are those frames' own.
+- **In the IR** an async call is one instruction, `%p = async f(%a, %b)`, whose arguments are lowered as the call's
+  would be; the backend makes the coroutine with the address of the function's thunk (`async <f>`, written in each unit
+  that starts `f`, the link keeping one), writes the words into it and queues it in the strand. An await is the
+  runtime's: `rt.async.await` for a function that throws nothing, and `rt.async.wait`, `rt.async.error` and
+  `rt.async.take` with the failure branch of a call for one that throws. A promise's drop routine cancels it as
+  `p.cancel()` does; it meets the empty place an await leaves, and a promise that a coroutine cancelled before it started
+  was given to own.
+- **The interpreter** runs coroutines, sleeps and yields as the runtime does ("The interpreter", `maxon-bin/interp/strands.maxon`):
+  a coroutine is a thread that runs only while it holds its strand, and a sleep parks its thread on a timer of the
+  interpreter's clock.
+- **Promises in containers and fields.** A promise held by an array, a map, a record, a tuple or a union's payload is
+  dropped with its holder, which cancels it (`partLacks`: a promise part is `Droppable`, a promise of its own in a local is
+  must-use); a store into a promise field drops what the field held. A type argument is judged at its parameter's
+  `Droppable` bound as such a part, as maxon judges it, so a `Map with (K, Promise with T)` holds promises as values: its
+  drop and its `remove(key)` cancel what they drop, and a read of one out of it lends it, so an await of what `get(key)`
+  gives is `E3141`. A promise leaves an array only by a door that removes
+  it, `pop`, `remove(at)`, `swapRemove(at)` or `drain()`, or is kept in a `Slots` and taken with `take(at)`: an await of
+  `ps.get(i)` or of the variable of a `for` over the array moves out of an element, which is refused (`E3901`, `E3900` for a
+  borrowed array) with that advice, and no slot of an array of promises is ever empty. A
+  drop cancels every promise of an array or a record before it waits for any, so none of them that has not started
+  starts. A value that holds a promise is not
+  put in an interface value (`E3919`), which crosses with what its box holds, and does not cross (`E3171`, `E3216`,
+  `E3217`).
+- **`promises.awaitAny()`** on an `Array with Promise with ...` gives the `ElementIndex` of the first promise that has
+  finished, and else waits, registered as the waiter of every one through one selector, as
+  Go's select shares one sudog among its cases (`rt.async.awaitAny`); it consumes none. It is a wait on another party
+  (`E3221` in a message or a factory), as maxon has it; on an array of anything else it is `E3004`.
+- `get(i)`, `first()` and `last()` of an array of promises lend the element, as every element read does ("A read of an
+  element lends it" in "Where it differs from Maxon" in DIFFERENCES.md), and a promise leaves the array only by a door that removes it ("A
+  promise leaves an array only by a door that removes it"), where maxon takes it out of its slot at run time.
+
+### The parallel loop
+
+`parallel` is a `for` whose iterations run at once on the processors, one obvious spelling for each need: `parallel i in a
+upto b 'l'`, `parallel x in xs 'l'`, `parallel (i, x) in xs.enumerated() 'l'`. Its first spelling, `parallel for`, is gone:
+the `for` after the keyword is a syntax error.
+
+An attribute is `@word` or `@word operand` on a line of its own directly above what it applies to, with no brackets: the
+operand follows the word after one space and runs to the end of the line (`@workers(n)` and `@policy(T)` are refused, as the call of an attribute
+the language has none of; `@workers (n)` is an operand in brackets). Every attribute is minimaxon's own: a message of a
+service takes `@policy T` (see "Overload policies"), and a parallel loop takes one, `@workers n`, on the line
+above it, which caps how many of its chunks run at once, the caller's among them: the loop runs on at most min(n, the
+runtime's processors) processors, reserving none, as Go's `errgroup.SetLimit` limits the work in flight. Its operand is a
+`WorkerCount`, a count from 1, evaluated once before anything of the loop, where the loop's variable is not in scope; a
+computed value is converted by its writer (`try (Scheduler.processorCount() / 2) as WorkerCount otherwise 1`), so a cap of 0
+is a value its type refuses and nothing aborts at run time. A cap of 1 runs the loop as one chunk on the caller, the path a
+single processor takes, with no job and no allocation; nested loops each have their own cap. A loop with no setting runs on
+every processor and calls `rt.parallelRun` as it always has; one with it calls `rt.parallelRunCapped`, which clamps the
+processors before the split (`runtime/parallel.maxon`), and the interpreter's seeded model takes at most the cap of workers. A
+setting given twice, an unknown word (`@grain`) and a setting above a plain `for` are refused.
+
+The loop's spellings, one for each need:
+
+- `parallel i in a upto b` (or `to`) runs the body for each integer of the range;
+- `parallel x in xs` over an `Array` lends each iteration its own element, `x`, to change: parts of it as a plain
+  `for` lets them change, and, where the function may change `xs` (a `var` or a `mutates` parameter or receiver),
+  the whole element too (`x = f(x)`, or `f(x)` to a `mutates` parameter, which is given the element itself and after which`n  `x` reads what it left), which stores into the array;
+- `parallel (i, x) in xs.enumerated()` adds the index of each element. Results are written into a preallocated
+  array's own elements (`var out = Nums.filled(n, value: 0)` and `parallel (i, r) in out.enumerated()`), since
+  Maxon has no loop that gives values to collect.
+
+What the body may do is proved by the checker from the borrow rules, with no run-time check:
+
+- It reads what is around it and changes or moves only its own element and what it declares (`E3962`, which says to
+  write each iteration's result into its element): an assignment, a `mutates`, `sets` or `consumes` argument, a
+  `mutates self` call, an await of a promise from around it.
+- It does not name the array whose elements it lends to be changed (`E3962`): another iteration is changing it.
+- What it reads from around it is read from several threads at once, so it is what crosses (`ast.unsharable`: as
+  `ast.unsendable`, borrows allowed, since the loop ends before what they borrow from does): no promise and no OS handle
+  (`E3963`: a pin, a trace, an open file); an interface value is read freely, since what its box holds crossed when it was put there.
+  The elements of an array it walks are read on those threads too, so an array of what does not cross is `E3963` at the loop.
+- `continue` of the loop ends one iteration; `break` of it, a jump to a loop around it, and `return` are `E3961`,
+  which says to throw an error to stop the loop or to record what was found in the element. A `break` or `continue`
+  of a loop inside the body is a plain one.
+- A body that throws makes the loop throw the error of the lowest index that failed, and no iteration past it starts.
+- It walks a range of integers or an `Array` (`E3960` for a String's clusters, a range of characters, `drain()` and
+  a type with the iteration protocol).
+- It may await, sleep, send to a service and nest another parallel loop; a parallel loop in a service's handler waits only
+  for its own iterations, and a body that awaits a reply makes the handler `E3221` as any wait in it does.
+
+**Lowering** (`maxon-bin/ir/parallel.maxon`). The body becomes a chunk, a body of the function that the runtime's fork-join
+(`rt.parallelRun`, see "The runtime" in COMPILER.md) calls with a part naming its indices, `[low, high)`, and runs those iterations in
+order. The chunk has the function's slots as they are at the loop, so the body is lowered as it would be in place; the
+slots and parameters it reads and never stores are copied into an environment, a frame area of the caller, and from
+there into the chunk's slots as it starts, each a borrow, since the checker holds the body to reading them. The walked
+array is such a slot, from which each element is lent to its iteration. A failure in the body ends the chunk with its
+error's word and stores its index in the part; the runtime keeps the lowest index's error, which the loop then fails
+with where it stands, and drops the others by a second body of the function. A loop of 0 or 1 indices, one run off a
+green thread or with one processor (`MAXON_MAX_PROCS=1`) makes no job and allocates nothing: it is one call of the
+chunk, in a part area of the caller's frame. A function with no parallel loop is lowered as before, to the same IR.
+
+Under the interpreter the loop is a seeded model of the runtime's: `rt.parallelRun` cuts the indices into 1 to 8 chunks
+and makes 1 to 4 workers, each a thread that takes the next chunk in index order and runs it, which the scheduler
+interleaves as any threads, so iterations of different chunks run in an order the seed decides and a body whose result
+depended on the order would print another result under some seed. A worker belongs to the caller for the race rule
+and for the state its message holds. The lowest index's error wins and a chunk taken past it is not run, as natively.
+
+### Services
+
+maxon's surface, on the records of the service table, behaviours and green threads (`maxon-bin/check/services.maxon`, `maxon-bin/ir/services.maxon`,
+`runtime/service.maxon`):
+
+- `service Name ... end 'Name'` declares a service: it has the body of a `type` (its fields, `static function`s and methods;
+  `service Ledger is noncopyable`, `service Conn implements Ends` and `export service` are written as for a type), and its export
+  instance methods are **messages by declaration**, so `self.handle`, `self.stop()` and `reply.later()` are written in them
+  whether or not any module spawns it, and the rules of a service are checked once, at its declaration, in the module that
+  declares it (`maxon-bin/check/services.maxon`, `checkServiceDecl`): its state holds no promise (`E3216`), may hold any handle,
+  its own among them, and implements `Ends` where it holds a value that cannot be dropped (`E3956`, with the fix at the
+  declaration); each message takes and gives only what crosses (`E3217`, `E3140`) at the message; a message or a factory takes a value
+  that cannot be dropped only as `consumes` (`E3966`), a message that does names no policy but `Keep` (`E3967`), and a service that
+  implements `StopsNow` has no such message (`E3969`; "A linear kind" below); no message or factory may wait
+  on another party (`E3221`, "Coroutines: async and await"), unless the module's check refused what crosses into it (`E3217`),
+  whose wait follows from that refusal; and the policies of its messages (`E3946` to `E3951`, `E3957`, see "Overload
+  policies") are read from the declaration whoever spawns it. A `spawn` of a `service` of another module checks nothing of it
+  again: it only holds the factory it calls to what crosses (`E3217`, `E3140`). **A generic service** (`service Box uses T`)
+  is one service per instance, as any generic type's code is one function per instance: its handle is the handle of the
+  instance (`Box.handle with Small`, written through a typealias as any instance is), and each instance has its own send of
+  each message, its own body of each message on the service and its own finish, found and made where a module needs them as
+  every instance is. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
+  at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`requireInstanceCrossing`,
+  `requireInstanceState`: `E3217`, `E3140`, `E3216`, `E3956`); a message parameter that is `T` itself is refused at the
+  spawn, as maxon's is. As maxon does, the spawn reads the type arguments off the factory's arguments, and `E2015` refuses a
+  factory that names one of the type's parameters in none of its parameters, a spawn whose arguments are the enclosing
+  generic code's own parameters, one whose argument is an interface, and a service whose type bounds its parameters with a
+  `where`. `service` is a reserved word (see "Where it differs from Maxon" in DIFFERENCES.md). A `type` has no messages: `self.handle`, `self.stop()`,
+  `reply.later()` and `@policy` are valid in a service alone (`E3222`, `E3946`).
+- `spawn T.f(args)` starts the `service` `T`, whose static factory
+  `f` returns `T`, and gives its owner, a `T.owner` (the next bullet; `E3134` for any other target, a type declared with `type` among them,
+  whose fix declares it `service` where a file of the program holds the declaration, and, as maxon words it, a `T` that nothing
+  declares as a type, `spawn Calc.create()` with no `Calc`, or a chain `a.b.f()` that names no type of a module and whose head `a` is a value in scope or names nothing,
+  `check.requireSpawnHead`). A mailbox has no capacity. A factory
+  that cannot throw runs as the service's first message; one that throws runs where the spawn is, and the spawn fails
+  with its error (`try spawn ...`). A static factory of a service (a static function of it that returns it) is called by a
+  spawn alone: any other call of it is `E3972`, since what it makes is the state of the service its spawn starts. So a
+  factory that throws nothing has the handle of that service as `self.handle` (below), and can arm what posts to it or send
+  the handle on before the service's first message runs; one that throws runs before its service exists and has none
+  (`E3953`).
+- **The owner of a service** (`TypeKind.builtinOwner`; `callOwner` in `maxon-bin/check/services.maxon`, `ownerIntoHandle` in
+  `maxon-bin/check/handles.maxon`) is what a spawn gives, `T.owner`: it sends as a handle does, and `o.handle` gives a new `T.handle`
+  of its service. It is never copied: a `clone()` of it, or of a value that holds one, is `E3918`, whose fix writes `o.handle`.
+  It does not cross between threads: a message's or a factory's parameter or reply, a frozen value or an interface value that
+  holds one is `E3217`, `E3140`, `E3171` or `E3919`, and a closure does not capture one (`E3141`, as a promise); the body of a
+  `parallel` may send through one. Where a `T.handle` or an `I.handle` is expected, an owner in a place lends a new handle
+  there and stays where it is (`ast.Typing.ownerHandles`), as `T.handle` becomes `I.handle`; an owner that no place holds, a
+  spawn's or a call's, would be dropped there, so it is `E3919`, whose fix binds it with `let` on the line before and passes
+  `x.handle` (`register(spawn Logger.create())`). Its ends consume it: `o.shutdown()` and `o.stopNow()` are a handle's, and
+  `o.wait()` waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it; `wait()` is
+  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. A type that declares a
+  method of the name of an end keeps the name for its own, and its owner is ended through `o.handle`. `_ = spawn W.f()` is the
+  one-shot; `_ =` of any other value that is or holds an owner, not a place, is `E3919`. An owner may be held by a local, a
+  field of an owned value, an element, a union's payload and a service's state, and returned. The owner is linear, as an
+  open file is: a scope that holds one ends it on every path out (a block's end, a `return`, a `break` or `continue`, a
+  `throw`, a handler that leaves), returns it or moves it on, else `E3919`, whose fix writes the ends (`maxon fix`, the
+  same fix as `rewrite --owners`); a bare `spawn W.f()` statement is an owner left unended, and a value that holds one (a
+  record, a union, an array) is ended part by part, never dropped. A state that holds owners implements `Ends`, and its
+  `finish` ends them (`E3956`), which runs however the service ends, `stopNow()` included. The library is held to it as a
+  program is. Nothing ends a service but its owner's `shutdown()` or `stopNow()`, its own `self.stop()` or `self.stopNow()`,
+  and a handle's `shutdown()` or `stopNow()`: no drop ends one, and `wait()` only waits for one of those. The owner is a word
+  that holds nothing, as a handle is (the next bullet), so an end lets go of nothing. **A service's end waits for the services
+  it ended as their owner**: an owner's `shutdown()` or `stopNow()`, and a one-shot, made where a message, a factory or a
+  `finish` of another service runs (`rt.service.adopt`, called before each), make that service the parent, whose own end,
+  and every `wait()`, `stopped()` and `notifyStopped` of it, come only once each such child has ended, transitively (the
+  children word, `serviceChildrenOffset` in `runtime/servicetable.maxon`). One made in a task records no parent, nor does a
+  handle's: the task waits with `o.wait()`, and only ownership is a tree. The one-shot `_ = spawn W.f()` is the spawn and a
+  shutdown: a factory that runs on the service shuts it down as it ends, so the messages it sent run, and one that runs
+  where the spawn is has the service shut down there (`lowerOneShot` in `maxon-bin/ir/services.maxon`).
+- **The process exits when `main` returns, as Go's does.** Nothing else keeps it alive: a service, a queued or posted
+  message, a timer or ticker, a socket armed for an event or a green thread still live is cut off where it is, so `main` ends
+  its owners and waits for them (`x.handle.shutdown()` then `x.wait()`, or `serving.wait()` for a server) and awaits its
+  promises before it returns; a shutdown alone lets the process end before the queued messages run, and a one-shot
+  (`_ = spawn W.f()`) that has not run when `main` returns never does. The `finish` of a service still live does not run and
+  nothing it holds is dropped; the system closes its files and sockets. Every write has reached standard output and error
+  already, since they are unbuffered (a program's own buffer that a service holds is lost with it). The exit code is `main`'s,
+  or the one `Process.setExitCode` set last before `main` returned. A panic of another thread before the exit still ends the
+  process with 1. On Linux and macOS a write to standard output or error whose reader has gone ends the process by SIGPIPE
+  (status 141 in a shell), whatever action of SIGPIPE it inherited, as a Go program and maxon's end; the runtime ignores SIGPIPE
+  from the start, so a write to any other pipe or socket whose reader has gone fails with an error, and a child gets the default
+  action back (`runtime/output.maxon`, `endOnBrokenStandardStream`). An executable that counts its allocations (every test's) starts nothing after `main` returns but the posted
+  messages to services that have ended, which their start only drops, and lets a green thread that has started go on until it
+  finishes or waits, then exits with 99 when `main` left a behaviour or green thread live, as a leak does;
+  the interpreter reports it as a violation. maxon drains its services' queues after `main` instead. The end of that drain is
+  decided once, under the scheduler's lock, and is final (`endDrain`, `runtime/sched.maxon`): once `main` has returned and every
+  processor is idle, events that have already come are taken once more, and a green thread they ready goes on (a program whose
+  last events had come is not cut off); with none delivered, nothing queued and no thread holding events it has not queued (the
+  event queue's claim, the monitor's take) the decision is stored, and from then on no thread is given a processor, so a later
+  event never runs anything and the live count that is read, once, is the one reported.
+- **A handle is an index and a generation** (`runtime/servicetable.maxon`): every service's record (its count, mailbox tail, ending and state, its gate and
+  the words of its backpressure, 168 bytes) comes from the service table, whose segments are carved from the page heap
+  and never go back to it, and a `T.handle` is one word, the record's index in the table and the record's generation above
+  it, never the record's address. Each entry that is given a handle finds its record by one load of the table's directory
+  (`rt.service.record`), a `when` on a service (each message) holds the record, and a send through a handle whose
+  generation is not the record's fails as one to a stopped service, a watch through one completes at once, its stop does
+  nothing, and a message posted through one holds the table's ended record, a service ended for good that no handle names,
+  where it is dropped unhandled (`servicePostedHold`). A handle holds nothing: it has no copy or drop routine (`ir.isServiceWord`), and an interface handle's table copies
+  and drops its word as a scalar's. The record's count holds the service's life hold, which its own end drops, and a hold of
+  each behaviour queued on it and each posted record made for it; a stop that closes the mailbox takes the place, in the gate
+  and in the same exchange, of the behaviour that it then queues to end the state (`endState`, queued for every service),
+  so the service ends itself only in the release of its last behaviour, before that behaviour's thunk drops its hold, and the
+  record's last drop is always a thunk's, in the drop routine of the service's handle type, which knows the state's type
+  (`dropServiceRecord` in `maxon-bin/backend/routines.maxon`). The service completes once it has ended itself and every child has
+  completed: its generation steps, once, and its watches are given. A record goes back to the table once it has completed and
+  its last drop has run, which reuses it only once every processor that was running when it was freed has picked a green thread or a behaviour
+  since (`procProgressOffset`), so a sender between its compare of the generation and its compare-exchange of the gate,
+  which is runtime code that nothing stops, never lands in another service; the record of a generation's last is retired.
+  A record's pending words (a coalescing kind's) are freed only as it is reused, since a send that replaces a pending
+  message reads them with no place taken (`servicePutPending`).
+  The table keeps the records of ended services for reuse: its memory is that of the most services alive at once, 168
+  bytes each (about 168 MB after a peak of a million). A send decodes its handle once: `rt.service.reserve` gives the
+  record where it took a place, which the message's behaviour names, and else the case of `SendError` plus 1, every one
+  below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Not yet: free lists per processor; every take and
+  free of a record takes the table's one lock (`svcTableLockOffset`), and the retired records are not counted against the
+  table's 64M.
+- A call through the handle of an export or public instance method of `T` is a **message** (`E3136` for any other method): the
+  service runs it on its own green thread, one at a time, in the order the sends were made, so a handler that sleeps or
+  is preempted still holds the service. A send fails, with `SendError`, only as `serviceStopped`, after `h.shutdown()`,
+  which closes the mailbox and lets the queued messages run, or another stop (see "Stops"), and the arguments it was given are dropped with it,
+  unless its kind takes a value that cannot be dropped, whose send gives them back (the next bullet). A send without `try` where nothing catches is `E3057`.
+- **A linear kind** (`linearParam` in `maxon-bin/check/policies.maxon`, `declareSendErrors` in `maxon-bin/check/functions.maxon`, `stoppedFailure` in `maxon-bin/ir/services.maxon`) is a message
+  kind with a parameter whose type cannot be dropped, one with a destructor or that holds one (a `File`, a `FileWriter`, a `TcpClient`,
+  an `HttpExchange`, a `Timer`), and the service is the only owner that may end it. A message is lost by any of these: a policy that
+  drops it while its service is behind; a send to a service that has stopped; `stopNow()`, which drops the queued messages; and a posted
+  message that is cancelled or fires after its service has ended. An ordinary end (`shutdown()`, `self.stop()`, a one-shot's) and the
+  return of `main` run every message queued, and a factory is always run, so none of those loses one. A linear kind therefore has these
+  rules, which Droppable parameters do not share, and each is refused at its declaration:
+  - every parameter that cannot be dropped is `consumes`, a message's and a factory's (`E3966`, with the fix that writes it);
+  - it names no policy but `@policy Keep` (`E3967`, at the annotation, naming the parameter and its type; `Refuse`, `DropNewest`,
+    `DropOldest`, `Latest`, `PerClientFair` and a program's own all may drop a message), and its service does not implement `StopsNow`
+    (`E3969`, naming the kind: an ordinary end drains the queue);
+  - no posted message names it (`E3968`, beside `E3955`, at the post: a source of posted messages cancels or outlives them);
+  - it is sent through its service's own handle, so a service that has one does not become an `I.handle` (`E3177`; "After the
+    cutover: a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md).
+
+  Its send is not dropped when it fails but handed back: **the send's error** is a union the compiler makes for the kind, named as
+  maxon's is, `Sink.take.sendError`, with one case `serviceStopped(token, label)` whose payload is every argument the send was given,
+  in the order of the parameters, moved into it where the send fails (`rt.service.reserve`, while they are still in flight), so
+  the error owns them. It is an owned value that cannot be dropped: a `try` that names the error, `otherwise (e)`, ends it by
+  `match consumes e` with an arm that ends each value, or moves it on; a `try` that drops it unnamed (`otherwise ignore`, a value,
+  `if try` with no name) or a handler that leaves it holding them is `E3919`, as any such value is. A kind with a reply fails
+  its send with the same error, and its await with the handler's own. The senders of other kinds are as before, `SendError`, with
+  no arguments.
+
+  **The error is named in a type**, as maxon names it: `Sink.take.sendError`, or `lib.Sink.take.sendError` from another module, in a
+  `throws` clause, a parameter or a result. A function that sends the kind declares `throws Sink.take.sendError` and
+  propagates the error with a `try`, and its caller ends the arguments it holds by the same rule (`E3919`). A name that no error
+  answers to is `E3011`, with the reason: the service declares no such message, the function is no message, or the kind takes
+  nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The service's own module
+  makes the error once its headers are all declared, since only then is a kind known to take such a value, so a header may name it
+  before: where a name of a service of the module is resolved, `allocSendError` makes the union empty (`PendingSendError`), a
+  shell of the declare stage's segment like the types of the declarations, and `declareSendErrors`, which runs at the end of the
+  declare stage's headers, gives it its case (kinds that take the error of another are found by a second pass) or refuses the
+  name, and forgets what the module learnt of which types can be dropped meanwhile. A module that names the service reads the
+  message's entry (`sendErrTy`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
+  declare-stage file, and a typealias of another module's error is `E2015`, since the typealiases come before that module's declare;
+  a typealias of the module's own is fine. The name is no text of its own: the error is made from the message's declaration, so
+  the build cache's module summary and key already hold it, in the shown text that names the message and the types of its
+  parameters, and in the summaries of the modules that declare those types. A library author who passes an `HttpExchange` to a
+  connection's message writes the parameter `consumes`, the kind with no policy or `@policy Keep`, and a handler at each send, or a
+  function that throws the error.
+- **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
+  behind while a send finds a turn's worth (64, the runtime's turn) of its messages queued, counting its own; once a turn
+  of its messages ends at 64 with more queued, until a turn empties its queue; and while it is muted. The count and the
+  flags are in the gate that every send compare-exchanges already, so one comparison of it decides, and a send to a
+  service that is not behind costs what it did. A service that sends to one that is behind is listed on it and muted at
+  the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
+  inside a handler or holds a green thread meanwhile. A listed service that is behind itself, or has senders waiting on
+  it, drains on until it holds no message and is muted then, so it is not stopped while overloaded but cannot pass on
+  a refill; one that drains on by holding 64 is made behind, so its senders stay slowed through the drain. A task (main, a coroutine, a `when` that is no message) parks at the send instead, and a service's sends to
+  itself never slow it. A slowed sender waits
+  until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
+  places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
+  receiver's list), or until its queue empties, not until it falls under 64, so it is slowed at most once per backlog it
+  finds; a service that lets its senders go unmutes them in order, 64 at a time; and a service that is muted lets its own
+  senders go, which is what keeps any cycle of muted services from closing. So a service that never gets ahead of its own
+  posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
+  through what was ahead of it, where its queue never empties; it stays behind until its queue empties, so `underLoad()`
+  and the policies see it so. A service listed on another lets its own senders go only by emptying or by its mute, and a
+  listed service's send to the same receiver moves its mark there. A service behind on its own posted messages and
+  listed on a slow service downstream keeps its senders waiting while it drains on: that is the downstream's
+  backpressure reaching them, and it is intended. The places of slowed tasks that have not queued their
+  messages are a second count in the gate, which a mark leaves out: such a task may park after one that reserved later,
+  and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound
+  of its sent messages, below, plus the posted messages outstanding on it, one for each armed timer or ticker, socket arm
+  and watch of a stop, which are never slowed. The sent bound, whatever the speeds where one task sends: main and a slow
+  consumer, 65; main, a relay and the consumer, 66 at the relay and 132 at the consumer (2 x 64 + 4: a relay that drains
+  on is behind or has main parked on it, so main stays parked until its mute, and it passes on only what it held, at
+  most 66; derived as 2 x 64 + 3, for a relay that has no posted messages of its own); N tasks and a slow consumer only
+  they send to, max(64, N) + N, a task let go having every message it sent before started, so that it holds at most its
+  last one queued and its next one parked. A message still on its way to the queue as its sender is let go (overtaken by
+  posted messages) adds nothing: each bound counts a sender's one place on its way already. The header of
+  `runtime/service.maxon` derives each. A
+  service is listed on one receiver at a time, so a second receiver that is behind gets its next
+  handler after each unmute by the first. `h.mostQueued()`, in the library tier, is the most messages a slowed send to
+  the service found queued, exact once past 64, which tests hold the bound to. An executable run with
+  `MAXON_COUNT_SLOWED_SENDS=on` counts its slowed sends and writes `slowed sends: N` on standard error once everything has
+  finished (a measurement aid; off, which is any other value, a slowed send reads one word more and no other send anything). The interpreter models the same rules, with
+  a turn of 1 to 4 messages drawn from the seed, and a service muted with nothing left to unmute it is a deadlock while main
+  waits. Its oracles of backpressure (`maxon-bin/interp/oracles.maxon`) check every run that sends: every message whose send
+  succeeded is handled exactly once; each sender's messages to a service (a service's from all its handlers, a task's) are
+  handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
+  send, with services muted or tasks so parked (progress); and the most a service held stays within the bound above for
+  the shapes it is stated for, with no posted messages, which the interpreter does not run (the posted term is 0): a
+  service that sends to none and that only tasks send to (the parts of a parallel loop among them), the larger of the
+  turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
+  two turns and 4, the bound the header proves. The interpreter lets a slowed sender
+  go by its mark as the runtime does. An oracle that fails is an internal
+  error that names it, the seed of the schedule and the standard input, never a report of the program. `fuzz --services`
+  runs the brute force of them (see "Tests" in COMPILER.md).
+- **Overload policies** (`stdlib/services/Overload.maxon`, `maxon-bin/check/policies.maxon`, `lowerPolicySend` in
+  `maxon-bin/ir/services.maxon`): a message kind says what becomes of its work while its service is behind by naming a policy
+  on the line above its `export function` or `public function`, `@policy Refuse` over `export function handle(request Request) returns
+  Response`, an attribute (see "The parallel loop" for the rule of all of them); a kind that
+  names none, or `Keep`, compiles as it did, and its senders are slowed. A policy is a type that implements the library's
+  `OverloadPolicy with Api.Message`, whose `static function admit(arrival Arrival, message Api.Message) returns Admission`
+  runs at the send, only while the service is behind, sees `arrival.count` (the messages the service holds),
+  `arrival.turnSize` (the runtime's turn) and the message, and keeps no state, so a program writes its own and tests it as a
+  plain function, making a message as `Api.Message.handle(request)`. Its answer is `queue` (the message
+  is queued and its sender slowed), `refuse` or `discard` (it is not handled and its sender is not slowed: a message with
+  a reply fails its send with `busy`, any other is dropped with what it holds), or `replacePending`. The library's menu
+  is `Keep`, `Refuse`, `DropNewest`, `DropOldest` (see "Shedding") and `Latest`. `Latest` implements `CoalescingPolicy`, whose kind has a pending word
+  in its service, after the service's own words, which only such a type reserves (`rt.service.newPending`): a message of
+  the kind sent while its service is behind waits there in a box of its arguments, with a place in the mailbox that
+  never slows its sender, and a later message of the kind, behind or not, replaces it and drops it (one atomic exchange),
+  so only the newest that has not run is handled, at the place in the queue of the first it replaced. The send of a kind
+  with a policy takes its place by `rt.service.tryReserve`, which is `rt.service.reserve` while the service is not
+  behind, so it costs what any send does then: a plain send's IR is unchanged. `@policy` on a function that is no export
+  instance method of a service's body is `E3946`, a type that implements no `OverloadPolicy` `E3947`, one that reads another
+  type's message union `E3950`, any policy but `Keep` on a kind that takes a value that cannot be dropped `E3967` ("A linear kind" under
+  "Services"), and `Latest`, `DropNewest` or another
+  coalescing policy on a kind with a reply `E3948`, since the reply would never come; a shedding policy on such a kind is
+  answered `busy` at the sender's await (see "Stops"). A send of a kind with a reply and a
+  policy other than `Keep` fails with `SendBusyError`, `serviceStopped` or `busy`, which its sender handles; every other
+  send's error is `SendError`. `underLoad()`, the library's, is whether the service whose message runs is behind, for a
+  handler that does cheaper work then, and false off a message. The interpreter models the same (its pending words, a
+  queue bound one message longer for each), and its oracles hold under every schedule; `fuzz --services` sends the walks
+  of each graph as a kind of each policy of the menu in turn, and of a policy with state of its own.
+- **The message union** (`messageUnionDecl` in `maxon-bin/syntax/parser.maxon`, `arrivingMessage` in `maxon-bin/ir/services.maxon`):
+  a service a message of which names a policy, or whose module writes its name before `.Message` (`Conn.Message.readable()`, as a
+  posted message is named), has `T.Message`, a union the parser declares with a case for each of its message
+  kinds, its export and public instance methods in source order, whose payload is the message's parameters, so `Api.Message` of
+  `handle(request Request)` and `data(sample Sample)` is `handle(request Request)` and `data(sample Sample)`. A policy reads
+  a message by matching on it (`match message 'm'`, `handle(request) then ... request.client ...`). It is named
+  `Api.Message` wherever a type is written, and `Api.Message.handle(request)` makes one, for a test of a policy's admit. The
+  interfaces are generic over it (`OverloadPolicy uses Message`), so a program's own policy for its own service implements
+  `OverloadPolicy with Api.Message`, and a library policy is generic, `type DropOldest uses Message implements
+  SheddingPolicy with Message`: `@policy T` that names a generic policy bare is the instance at the message union of the
+  type it is written in, `@policy DropOldest` is `DropOldest with Api.Message`, and a field that holds one names it,
+  `var fair as PerClientFair with Api.Message`. A policy is lent messages and never owns one: admit's `message` is a `let`
+  parameter of what its sender still holds, and `pending.message(i)` `returns borrowed`, a place in the queue, so keeping
+  either, in the policy's state, in a collection or by passing it on to own, is `E3900`, and `.clone()` makes a copy that
+  is the policy's own. The union is always a box (`ir.unionForm`), laid out as a message's behaviour holds its case and its
+  arguments, so the value a view lends is the behaviour's own words, with no copy or allocation, and the one admit is lent is
+  a frame area of the sender's that borrows the arguments, made only once the send found the service behind: a plain send
+  and a send of a kind with a policy to a service that is not behind compile as they did, and a type with no message that
+  names a policy has no union. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
+  `T.request.unionCases` are declared by nothing: the checker makes each where code of any module first names it, in a type, a
+  case it makes or a member it reads (`check.requestUnionOf`, `requestTypeOf`), as a structure keyed by the service
+  (`ast.nestedShape`), so every module that names it has the one type, the text of a string makes none, and a service whose body
+  declares a member `request` has none, and so has one that has type parameters until after the cutover ("After the
+  cutover: the request union of a generic service" in "Where it differs from Maxon" in DIFFERENCES.md); its payloads are the parameters alone,
+  where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(clientOf)`,
+  a field of the service) is fair to the clients of a service that is behind: it sheds the oldest messages of each client
+  that holds more than its share of a turn, the client named by the key function it is given, which reads the message's
+  arguments.
+- **Shedding** (`SheddingPolicy`, `PendingView` and `DropOldest` in `stdlib/services/Overload.maxon`, `startShedding` in
+  `maxon-bin/ir/services.maxon`, "Shedding" in `runtime/service.maxon`): a policy that also implements `SheddingPolicy` has
+  `function shed(mutates self, pending PendingView with Api.Message)`, which runs on the receiver, single-threaded as a handler, at
+  the start of a message while the service is behind, once for the messages queued since its last view ended, so each
+  message is in one view at most. Its `pending` holds the queued messages of the kinds that name the policy, the oldest
+  first, from the one that starts up to the newest queued when the first view of that start was made: `pending.count` of
+  them, `pending.turnSize`, `pending.message(i)` (the message, lent where it waits), `pending.shed(i)`, `pending.keep(i)` and
+  `pending.isShed(i)`, which fail with `indexOutOfBounds` past `count`. A message marked shed is not handled: its behaviour drops what it holds when it reaches the head, and it keeps
+  its sender's order. `DropOldest` queues every message and sheds the oldest of its kinds until a turn of them is left. A
+  policy with state is a field of the service that its factory sets, named by `@policy self.field` (`E3018` for a field
+  the type lacks, `E3947` for one whose type is no policy); its `shed` changes that field and no other, and a shedding
+  type with fields named as a type is `E3949`. A policy that is both a CoalescingPolicy and a SheddingPolicy is `E3951`: a
+  message of a coalescing kind waits in its kind's pending word, which the next send replaces, so no view could lend it. A
+  shed message with a reply answers `busy` at its sender's await (see "Stops"). A message's policy is declared once every
+  type of its module is, so a policy may be declared after its service. Every behaviour of a type with shedding kinds holds
+  a mark word as its first capture (its kind's policy, and whether it is shed) and its case of the message union as its
+  second, the service a horizon word after its pending words, and its messages start by `rt.service.shedStart`: a load of
+  the horizon and of the mark, and, where the service is behind, the views, each an array of the queued messages of its
+  policy's kinds that lends each from the behaviour's case on (`rt.service.viewMessages`) and gives them back before it is
+  dropped (`rt.service.viewClose`); a type with no shedding kind holds neither and starts its messages as before.
+  The interpreter models the same, and makes a service behind at a send of a kind with a policy and at a message's start
+  by a coin of its own stream, one in four, so every `admit` and `shed` runs in ordinary programs; a view's messages are
+  boxes whose cells hold the behaviour's arguments until it is closed; its oracles count a shed message as delivered once, in
+  its sender's order. `fuzz --services` sends walks as kinds of the library's `PerClientFair` and of a program's policy that
+  reads their hops in admit and shed. `age(i)` comes after the cutover ("After the cutover: a `PendingView`'s `age(i)`" in "Where
+  it differs from Maxon").
+- **Fed from outside** (`verifyFirstHops` in `maxon-bin/check/policies.maxon`): a kind that a post names,
+  `h.post(Conn.Message.readable())` or `h.post(Sup.Message.childStopped(id))`, is fed by a source that cannot be slowed, the
+  event queue or the end of a child, so the work its handler passes on must say what becomes of it while its receiver is
+  behind. A send made in the handler of a posted kind, or in a function of the module the handler calls, walked as the
+  wait inference walks, is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
+  `Keep` included when written (`E3957`, at the send, with the menu of the library's policies, one line each). A function
+  of another module is judged by what its module's check published (`ast.Typing.unpoliced`, beside `waiting`: a kind
+  with no policy it sends, by its body or its calls), and refused at the call of it; the receiver's policy is read from
+  its kind's declaration, so the rule is the same where the send is written in another module. A kind is posted where a post
+  names it, as a case of the union (`Sup.Message.childStopped(id)`) or, for a value of any other form, every case of the
+  union; a post of a kind of another module is refused at the post. Only the first hop needs a policy: a send in the
+  handler of a first hop's kind is a second hop and needs none, and the posted kind itself names none (the runtime
+  coalesces its posts). `E3948` and `busy` apply to a first hop's policy as to any. A function value passed to a call is
+  judged where it is written, as for waits (the bullet "Holders never wait"): a closure's sends are the handler's own, and
+  a function named there is one the handler calls. A call through any other function value or an interface, whose target
+  the check cannot see, is taken to send nothing, unless the interface requires service, whose requirements are held to
+  this rule where each is met (the next bullet).
+- **An interface that requires service** (`interface Route requires service`, after the `extends` and `where` clauses;
+  `verifyRequirements` in `maxon-bin/check/requirements.maxon`): every method that meets one of its requirements meets the rules of
+  a message of a service that a source outside the program feeds, so a message may call it through a value of the interface,
+  which a router of routes does (`E3221` refuses a call through any other interface). It does not make the type that
+  implements the interface a service: the type is declared with `type` as ever (or is an `enum` or a `union`), and nobody
+  spawns it. Only the methods that meet a requirement are held to the rules; the type's other methods are not, unless a
+  requirement's method calls one. At each conformance, checked in the module that declares it once its bodies are checked,
+  each such method (the type's own, or one that an extension adds; one of another module is judged at the conformance by
+  what its module published, `ast.Typing.waiting`, `unseen`, which says a wait on another party is a call the check cannot
+  see into, so that the method is refused for that in the words of the rule it breaks, and `unpoliced`):
+  - waits on no other party: it keeps no reply, starts no service whose factory throws, and calls no function that may
+    (`E3210`, maxon's code for a requirement that waits, which maxon refuses of every requirement), though it may sleep and do
+    I/O;
+  - calls nothing the check cannot see into: a call through a function value, through an interface that does not require
+    service, or of a method of a type parameter that stays one is `E3221`, as it is in a message; a call through an interface
+    that requires service is not one;
+  - sends only kinds that name a policy, `@policy Keep` among them (`E3957`, at the send, as for a posted kind's first hop):
+    its own sends, those of the module's functions it calls, and, for a function of another module, what that module
+    published. A send through an `I.handle` names no policy and is refused.
+
+  A call of a requirement of such an interface, through a value of it or a bound `where T implements Route`, may sleep or do
+  I/O and nothing more (`noteCallWaits`): it adds no wait on another party and no send. The flag is part of the interface's
+  declaration (`ast.TypeEntry.requiresService`), so a module that names the interface reads it from there, and of the public
+  text that the build cache's summary of a module digests (`publicDigest`), whose header line holds it. It holds for the
+  requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
+  extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
+  at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is
+  `E3221`, and one that calls none is accepted for every instance.
+- **Stops** (`stdlib/services/Stop.maxon`, `declareMessageErrors` in `maxon-bin/check/functions.maxon`, `startStopping` and
+  `dropUnhandled` in `maxon-bin/ir/services.maxon`, "Stops" in `runtime/service.maxon`): a service stops in one of two ways, chosen
+  at the stop. `h.shutdown()` by the owner of its handle, or `self.stop()` in one of its messages, closes its mailbox and lets
+  the queued messages run, as maxon's shutdown does, so a reply always comes. `self.stopNow()`, or `h.stopNow()`, ends it at
+  once, only for a type that declares it may be, `type Worker implements StopsNow` (the library's marker interface; `E3952`
+  for any other type): the message that runs as it stops ends as it would, and every message queued is not handled, but drops
+  what it holds, the box of a pending word among it, and fails the await of its reply with `serviceStopped`. Its slowed senders
+  are let go at once and it slows none again, and its shedding horizon is never read again. A type that declares a method
+  named `stop` or `stopNow` keeps the name, and `self.stop()` off a message stops nothing. A service with a message kind that takes a
+  value that cannot be dropped does not implement `StopsNow`, since a message dropped unhandled never ends it (`E3969`, at the
+  declaration, naming the kind; an ordinary end runs every message queued: "A linear kind" under "Services").
+  **A state that ends with its service** is one whose type implements the library's `Ends` (`stdlib/services/Ends.maxon`),
+  `function finish(consumes self)`, which is no message: the service gives it the state once it has stopped, after the
+  messages queued before the stop have run (the behaviour a stop queues, `endState` in `maxon-bin/ir/services.maxon`), and, where a
+  message whose send took its place before the stop runs after that behaviour, at that message's end, in place of the
+  state's drop (the service's ending word, which `rt.service.ending` sets at the spawn,
+  is the record's last drop's to call where no behaviour took the state out first). A state that cannot be dropped, one that holds an open
+  file, a socket or another value with a destructor, is `E3956` unless its type implements `Ends` (at the declaration of a
+  `service`, and of a `type` in its own module that it spawns; at the spawn of a `type` of another module): the service would drop what only a destructor may end. `maxon fix`
+  (kind `ends`) declares the type `Ends`, after the interfaces it implements, and writes its `finish` last in its body, with a
+  line that ends each such field where its type has one way to end it that takes nothing (`try self.out.close() otherwise
+  ignore`); the body of `finish` ends each field that cannot be dropped, as any `consumes self` must (`E3919`), and what it
+  leaves is dropped where it returns, a Reply failing its sender's await then. The interpreter runs the same IR, and a
+  service's ending is its record's (`entryServiceEnding`).
+  **A message's own handle** is `self.handle`, the `T.handle` of the service whose message runs, the record's word as it is
+  (`rt.service.selfHandle`), so a message can pass it to another service that answers by a message of its own
+  (`peer.ask(n, back: self.handle)`). It is only in an export or public instance method of the type and in a static factory of
+  the type that throws nothing, which runs as the service's first behaviour, so `rt.service.selfHandle` finds the service
+  there too (`E3953` elsewhere, a factory that throws among them, which runs where the spawn is: pass the handle as a
+  parameter), a type that declares a field named `handle` keeps the name, and the state may keep it, as any handle, since a
+  handle keeps nothing alive.
+  **A task watches a stop** with `let done = h.stopped()`, a promise of no value that the service's completion gives: once
+  its mailbox is closed, its last message has ended, whichever stop closed it, and every service it ended as their owner has
+  completed (`await done`). A watch of a service that has ended already completes at once, and its cancel or
+  drop takes it off without waiting. A message never awaits one (`E3221`), as it never awaits a reply. A watch is an entry of
+  the scheduler's list (`schedWatchersOffset`, "Watching a stop" in `runtime/service.maxon`), so a service nobody watches holds
+  nothing for it, and the end of a service reads the list's one word to find nobody watches.
+  **A posted message** is a message the runtime posts to a service, which no sender awaits: `h.post(m)` makes one, the
+  library's `PostedMessage` (`stdlib/services/Posted.maxon`), of `m`, a value of the service's own message union that may carry
+  a key (`E3954`), of a kind whose handler returns and throws nothing, since nobody awaits it (`E3955`), and takes nothing that cannot be dropped, since
+  a posted message that is cancelled or fires after its service has ended is dropped unhandled (`E3968`): a value written as a
+  case is that case's, and any other value may be any case, so every one must be. It is linear: a source of posted messages
+  takes it, and its `cancel()` drops it unhandled. It is a behaviour of the service that no send queued (`postedRecord` and
+  `lowerPostedBody` in `maxon-bin/ir/services.maxon`, "Posted messages" in `runtime/service.maxon`): its record is made with no
+  acquire (a `when` that gives its record) and holds a hold on the service, its body dispatches on the union's case to the
+  case's handler, and its start (`rt.service.postedStart`) takes no place in the gate, so it is never slowed, and drops what
+  it holds where it was cancelled or its service was stopped at once. Once its delivery has finished, run or dropped, its
+  thunk parks the record on the service in place of its free (`rt.service.postedPark`), and the service's next post takes it
+  in place of a new box (`rt.service.postedTake`, "The reused posted record" in `runtime/service.maxon`): a service keeps one
+  such record at most, holding nothing and no hold on the service, until a post takes it or the service is freed, so a
+  handler that re-arms the notification it was delivered, as a kept connection re-arms its socket's readable, allocates no
+  record. A record still queued, armed or running is never reused. Since no source of posted messages can be slowed, a
+  kind that the handler of a posted kind sends names a policy (`E3957`, "Fed from outside" under "Overload policies").
+  **A service watches a stop** with `child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))`: the runtime posts
+  the message to its service once the service of `child` has ended, as it would complete a watch, and at once where it has
+  ended already. The watch is an entry of the scheduler's list whose cell is the record, so it is not live: the watched
+  service keeps the program alive, not the watch; and a watcher that ends first is told nothing, its watch dropped on it. A
+  message posted to a service that has ended, by an arm or a watch made after its end, is dropped too, never handled, so
+  nothing runs on an ended service's state, which may be gone. The interpreter runs posted messages, timers and tickers as the runtime does, on its simulated clock (`maxon-bin/interp/posted.maxon`): a
+  record is a behaviour that no send queued, a timer a row that holds the record it is armed with or the one of its fire queued and not started,
+  and the clock moves to the earliest armed timer when nothing can run; a socket's readiness stays native-only, as sockets do. A reason
+  argument, H4's, can come later.
+  **A timer posts a message** (`stdlib/services/Timer.maxon`, "Timers that post a message" in `runtime/timers.maxon`):
+  `let t = Timer.notifyAfter(5000, message: self.handle.post(Conn.Message.idleTimeout()))` posts the message once, at least
+  that many milliseconds (`clock.DurationMs`, at most about 146 years, as a sleep) later, with no green thread waiting for it:
+  the timer is a 56-byte record on the timers' heap that holds the posted record. `t.reset(ms)` moves a fire still pending and
+  says whether it did (`false` once the timer is spent); `t.rearm(ms, message: m)` arms it anew with another message in any
+  state; `t.cancel()` ends it. A cancel, a reset or a rearm drops a fire that is queued and has not started, as Go 1.23's Stop
+  and Reset do, so a handler never sees a fire older than the last reset. A `Timer` is linear, as a `PostedMessage` is
+  (`E3919`), so a state that holds one implements `Ends` and its `finish` cancels it; an armed timer is live and keeps its
+  service and the program alive, and the end of the service takes the arm back, its message never handled.
+  **A ticker posts a message on every tick of a period** (`stdlib/services/Ticker.maxon`, `timerNext` in `runtime/timers.maxon`):
+  `let t = Ticker.notifyEvery(10, message: self.handle.post(Poll.Message.tick))` posts its message one period from now, and
+  the handler of each tick arms the next with a fresh message, `self.ticker.next(self.handle.post(Poll.Message.tick))`,
+  as a socket's readiness is armed anew, so a ticker holds one posted record at a time, as a timer does. The ticks are on a
+  grid, the first tick plus a whole number of periods, so they do not drift, and the next tick is worked out when `next` is
+  called: the first of the grid past now (`timerGrid`, the last tick plus `late - late mod period` plus a period). A handler
+  of a 10 ms ticker that takes 35 ms skips exactly 3 ticks, and its next tick comes on the grid, not at once. Go's
+  `time.Ticker` differs: its channel buffers one tick, which a late reader takes at once, then the grid goes on. A ticker
+  here has no channel to hold a tick in, and a tick that no handler asked for would be a message the service handles late
+  only to learn it is late; the handler that wants to catch up reads the clock. `t.reset(period, message: m)` makes the
+  period `period` and arms the ticker on a new grid that starts now, its first tick a period from now, in any state, as a
+  timer's rearm does: its armed message and a tick queued and not started are dropped. **A ticker has at most one message
+  outstanding, and a reset's message replaces whatever was:** a `next(m)` on a ticker that holds a message already, armed
+  or with its tick queued and not started, as it does after a reset in the handler of a tick, drops `m`, never handled, and
+  the reset's message is the one handled. A period of 0 ticks at once each time it is armed.
+  `t.cancel()` ends it, and a `Ticker` is linear, as a `Timer` is (`E3919`).
+  The **error of an await** is the handler's own unless the reply may fail with more: for a message whose policy sheds it
+  (`busy`) or of a type that implements StopsNow (`serviceStopped`), the compiler makes an enum, named
+  `Worker.work.Error` in messages, of the handler's cases, then `busy`, then `serviceStopped` (one the handler already throws
+  is the one given), so the words of the handler's cases, and the happy path, are what they were. It is made where the type
+  is declared, so a sender in another module reads it with the message, never with a handler's body; a handler on such a kind throws an
+  enum, never a union (`E2015`). A send to a type that declares nothing, and its await, compile as they
+  did, and its messages start by `rt.service.start`; a message of a StopsNow type starts by `rt.service.stopStart` (or
+  `rt.service.shedStart`, which answers the stop too), a load of the gate, whose stopped-at-once flag beside `serviceClosed`
+  it reads. The interpreter models both stops, and its oracles count a message dropped at a stop as delivered once and hold
+  every reply a sender keeps to one answer; `fuzz --services` stops a service by its shutdown or at once from its own
+  message, with replies of a kept and of a shed kind pending. Naming the error of such an await in a type comes after the
+  cutover ("After the cutover: naming a message's compiler-made error in a type" in "Where it differs from Maxon" in DIFFERENCES.md), so a
+  program keeps an array of such replies only as `[first]` and `push` infer it.
+- **Deferred replies** (`maxon-bin/check/replies.maxon`, `lowerReplyLater` and `lowerReplyAnswer` in `maxon-bin/ir/services.maxon`,
+  "Deferred reply" in `runtime/service.maxon`, `stdlib/services/Reply.maxon`), maxon's (`specs/deferred-reply.md`): written as
+  the whole initializer of a first-level `let` of a message's body, `let pending = reply.later()` takes the message's reply as a
+  `Reply with T`, `T` its reply type, which the message parks in its state, a container or a message argument to another
+  service, and which some message answers later with `pending.answer(value)`, which consumes it and never waits: a handler that
+  needs another service's answer hands it its Reply rather than awaiting (`E3221`). A message that defers declares
+  `throws ReplyStopped`, the library's enum, and throws nothing itself; its `return` carries no value. A Reply is never copied
+  and is moved like any owned value, so it is answered at most once (`E3102`); its drop unanswered, alone or with what holds it,
+  fails its sender's await with `ReplyStopped.serviceStopped`, so every reply a sender keeps is answered once. The deferral is
+  read from the declaration (`ast.defers`): the function's header reply and error are what its senders await, in any module,
+  while the function itself returns nothing, throws nothing and takes the cell of its reply after its parameters, which its
+  behaviour gives it (0 where the sender dropped the reply) instead of answering the cell itself; a send of a message that does
+  not defer, and its await, compile as they did. A Reply is that cell, one word, with no box: a parked Reply is a word of the
+  state, never a green thread or a timer, its answer is `rt.reply.answer` (where `rt.reply.held` says a sender waits, and the
+  value is dropped otherwise), and its drop routine calls `rt.reply.drop` (`rt.reply.dropString` for a String, whose await
+  takes its words out of a box). A stop of a service whose state can hold a Reply, `shutdown()`, `stopNow()` or a message's
+  `self.stop()` or `self.stopNow()`, queues a behaviour on its record after the queued messages that drops the state, so the
+  Replies it holds fail their awaits then, as maxon's do when the service finishes.
+  Of a type that implements `Ends` (see "Stops"), the behaviour gives the state to its `finish` instead, and what finish
+  leaves, a Reply among it, is dropped where finish returns, so a Reply fails its await after finish has run.
+  The gate counts a message from its send's reservation, before its message is queued, so a send that took its place before
+  the stop may queue its message after that behaviour; the state is ended, by finish or by its drop, by the service's last
+  behaviour, the one whose end finds the service closed with no message counted still to start (`rt.service.stateEnds`):
+  that behaviour, or else the end of the last such message.
+  That behaviour, like the factory's, is one of the service's own, as a message is: it starts by `rt.service.behaviourStart`,
+  which names the service as the one its green thread runs a message of, so its release, the one that leaves the closed
+  service with nothing queued, ends it and completes the watches of its stop on whatever green thread it runs, and where
+  the type sheds it holds the mark of no policy, which a view walking the queue reads.
+  `E3222` refuses, in maxon's words: `reply.later()` in a closure, inside a block, other than as a whole `let` initializer,
+  twice, in a message with no reply or with an interface value as its reply, in a generic type, without `throws ReplyStopped`,
+  or in what is no message; a deferring message's `return` with a value, its `throw` or propagating `try`, and a call of it
+  other than a send; and every way a Reply would leave the service code that holds it: a function whose result can hold one (a
+  factory of a service's state aside), an async call of a function that takes one, a closure that captures one, and a value
+  that holds one widened to an interface type. `await` of a Reply is `E3005`. The interpreter models a Reply as an object of
+  the promise row it answers, whose free fails it, and its oracles hold every reply to one answer; `fuzz --services` parks
+  replies of a deferring kind and answers some, so the stops of its graphs drop the others. A deferring message of a
+  `service` is checked at its declaration, whether or not a module spawns it, and `reply.later()` in any other function, a method of a
+  `type` among them, is `E3222`, since only an export or public instance method of a `service` is a message.
+- A handler that returns or throws **replies**: the send gives `Promise with R` (or `Promise with (R, E)`), which the
+  sender awaits as an async call's promise (`try await h.total() otherwise 0`, or `let p = try h.total()` and `await p`);
+  `_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`. A reply's promise is
+  never tied: nothing is lent to a service.
+- **Interface handles** (`maxon-bin/check/handles.maxon`, `maxon-bin/ir/handles.maxon`), maxon's (`specs/service-registry.md`):
+  `I.handle`, for an interface `I`, is the handle of a service known only by an interface its type implements, so code sends
+  to any service that implements `Logger`. A `T.handle` becomes an `I.handle` wherever one is expected (a binding, an
+  argument, a return, a field, an element, a message's argument) or by `h as I.handle`; an interface handle becomes no
+  other, not even the handle of an interface its own extends (`E3005`, as an interface value does not), and a call through it of a
+  requirement of `I` is a send of the service's message of that name (`E3136` for any other name), whose arguments move, which
+  fails with `SendError` and whose reply, where the requirement returns or throws, is a promise of what the requirement
+  returns and throws. One send serves every service behind the handle, so each service whose handle becomes an `I.handle`
+  declares every requirement as a message (`E3136`), which the conformance holds to the requirement's parameters, reply and
+  error, and whose send and await fail with no more than the requirement says (`E3177`): a reply of a kind whose policy may
+  refuse it (`busy`) or of a type that implements StopsNow (`serviceStopped`) is sent through the type's own handle. The
+  check is made where the handle becomes an `I.handle`, in the module that sees both, never by a search for the services a
+  send may reach. A kind without a reply keeps its policy, and its send through the interface handle runs its type's admit.
+  `stopped()`, `mostQueued()`, `notifyStopped(m)`, `clone()` and `shutdown()` are every handle's; `stopNow()` is `E3952`, since no
+  requirement fails with `serviceStopped`, and `post(m)` is `E3954`, since a posted message is a value of the message union of
+  the service's own type. A message that takes a value that cannot be dropped is not met by a service whose handle becomes an `I.handle` (`E3177`, "After the
+  cutover: a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md: its
+  send fails with an error of its own that holds the arguments, which no requirement declares). A posted kind's handler that sends through an `I.handle` is `E3957`: the handle does not name the
+  policy of each service behind it. An interface handle is an interface value (see "Interface values in the IR" in COMPILER.md): one word, the
+  box of the table of the type's handle as `I.handle` and the type's handle, made where the handle becomes one (in the frame,
+  where only lent), so a send allocates nothing. The table's drop and copy entries are the handle's, and its methods are send
+  stubs (`ast.sendStub`): for each requirement one that keeps the reply, then one that shuts the service down, ending a state
+  that can hold a Reply or whose type implements `Ends` as `h.shutdown()` does, then for each requirement with a reply one whose sender discards it. A stub
+  is the send through the type's own handle (`sendMessage`), so a send through an interface handle costs one indirect call
+  more, and a send through a `T.handle` compiles as it did. Every module that makes a handle an `I.handle` makes the stubs it
+  names, and the link keeps one of each, as of an instance. The interpreter runs the same code; `fuzz --services` sends
+  every walk with an odd number of hops left through an interface handle.
+- **What crosses** is one predicate, `ast.unsendable` (`maxon-bin/ast/crossing.maxon`), for every parameter of a message and of
+  the factory, every reply and every error a message throws, at the message of a `service` and at the spawn of a `type`, and for what a behaviour takes: a scalar, a
+  float, a `String`, an enum, a value that owns its parts and holds only what crosses, a `frozen with T` of such a value, a
+  handle, an interface value and a function value cross; a borrow, a promise, and anything that holds one do
+  not (`E3217`, for a reply's value too, as maxon's, and `E3140` for an error a message throws that cannot cross back). A function value crosses as a frozen value does: its closure owns what it
+  captured and only reads it, or has one owner where it changes it, its count is atomic, and a closure that borrows never
+  escapes (`E3925`) nor captures a promise (`E3141`). A service still refuses one, as maxon does (`E3217`,
+  `ast.unsendableToService`): a message could call it only by waiting on what the check cannot see (`E3221`). A
+  parameter is `let` or `consumes`, never `mutates` or `sets` (`E3217`); either way its argument moves into the service,
+  so the sender's variable is spent (`E3102`), and the contents of a frozen value, which are lent, are not sent (`E3217`).
+  The state holds no promise (`E3216`).
+- A message is as visible as its service and no more (`E3167`), as maxon holds it: an unexported type that its module
+  spawns may name unexported types in its messages. A spawn in another module does not narrow them.
+- An idle service holds its state, its record's words and its gate (48 bytes), and no green thread or stack: each message is a
+  behaviour whose record, once it is runnable, is an entry of a run queue, and which takes a green thread's record and a
+  stack from its processor's pools only when a processor starts it, and gives them back when it ends, so a handler that
+  sleeps or awaits holds one of each for that long and a burst of runnable messages holds their records alone. Measured
+  with 100,000 and 1,000,000 idle services spawned in a burst: about 95 bytes each on Windows (private bytes) and 93 on
+  Linux (RssAnon) with every core; with one processor, where the spawner runs the whole burst before any factory, about
+  180 bytes on Windows, the factories' records freed into the heap's classes, which keeps freed slots for reuse. maxon runs
+  a service's messages on one runner, up to 64 a turn; here each is its own behaviour on the one service.
+- **Holders never wait** (`E3221`): a message or a factory of a `service` the module declares, or of a `type` it spawns, that keeps a reply, starts a
+  service whose factory throws, calls through a function value or an interface, whose target the check cannot see (an
+  interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait on each other in a cycle. Where
+  what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
+  `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a
+  message's rules in their place (the bullet "An interface that requires service"). A function of
+  another module is judged by what its module's check published (`ast.Typing.waiting`), one that published nothing as one
+  that may wait; a `service` is held to the rule at its declaration, in its own module, and a `type` of another module that this one
+  spawns here, at the spawn. **A function value passed as an argument is judged where it is written**, with no marker on
+  function types: the check of a function records which of its function-valued parameters it calls, by its body or by
+  passing them to a call that does, and publishes them (`ast.Typing.paramCalls`) beside its `waiting`, which leaves those
+  calls out. At a call of it, a closure written as the argument is checked as code of the caller, which it is, a function
+  named there is one the caller calls, a parameter of the caller is one the caller calls in turn, and a function value of
+  any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So
+  `sort`, `sortBy`, `map` and `filter` with a closure are a message's to call, and `sortBy(self.order)` is `E3221`. A
+  function judged on its own, as a message is, that calls a function value it is given calls what the check cannot see.
+- **In the IR** a spawn is `rt.service.new` (a record of the service table that holds the state, with the mailbox's gate
+  after the record's words) and, for a factory that cannot throw, a `when` on it whose body calls the factory and stores the state. A send
+  reads the handle, lowers the arguments as a `consumes` call's, takes a place in the mailbox (`rt.service.reserve`, which
+  fails as a call fails, dropping the arguments in flight), makes the reply's cell where the sender keeps one
+  (`rt.reply.new`) and queues a `when` on the service's record whose body (`<f>$when<n>`, made in `ir/services.maxon`) gives
+  the place back (`rt.service.start`), calls the handler with the state and the arguments, drops what a `let` parameter
+  only borrowed, and gives the cell what the handler returned and threw (`rt.reply.give`), or drops it. The cell is a
+  green thread's record that never runs, so `rt.async.await` awaits it as a coroutine. A behaviour's thunk ends with
+  `rt.behaviour.release`, which hands the service on or keeps it while the behaviour is muted; then the runtime runs the
+  thunk's finish (`finish run <body>`) once the behaviour is unmuted, which hands the service on through
+  `rt.behaviour.resumed` and drops the hold and the record as the thunk would have.
+- The interpreter runs services as the runtime does: a service is a record with its gate, each message a behaviour on it
+  whose thread may sleep or await while it holds the service, and a reply a promise that the message's behaviour finishes. Its
+  handle is the record itself, and the service's generation steps once at its end, after which a send through it fails as
+  one to a stopped service (`stale` in `maxon-bin/interp/strands.maxon`).
+- Not yet: see "Where it differs from Maxon" in DIFFERENCES.md.
+
+### Source text
+
+A source file is UTF-8, by Zig's rules and two more, each refused where it is:
+
+- Its bytes are well-formed UTF-8: no overlong form, surrogate, code point above U+10FFFF or broken sequence (`E1004`).
+  No escape writes a surrogate either: `"\uD800"` is `E1004`, as in maxon, and `�` is the placeholder.
+- It holds no control character (U+0000 to U+001F, U+007F) but a tab, a newline, and a carriage return directly before
+  a newline (`E1900`); the layout then refuses that carriage return too (`E2001`).
+- It holds none of the Unicode line terminators NEL (U+0085), LS (U+2028) and PS (U+2029) (`E1901`).
+- A name, and everything outside comments and string literals, is ASCII: a non-ASCII character there is `E1010`, as is
+  each of `?;|&$%~^` and the backtick, which start no token of maxon's either; another ASCII character that starts no
+  token here, as a backslash, is one that maxon lexes and its parser refuses, so it is `E2001`.
+- It holds no bidirectional control (U+202A to U+202E, U+2066 to U+2069), not even in a comment or a literal, where it
+  could make the code read otherwise than it compiles (`E1902`).
+- It does not start with a byte order mark (`E1903`).
+
+A literal or a token that the source leaves unfinished is refused as maxon refuses it: a string literal, or an
+interpolation in one, that its line or the file ends (`E1002`, at the quote, or at the brace of the interpolation), and
+an interpolation whose brace a quote follows on its line, which was meant as text and is written `\{` (`E1006`, at the
+brace); a block comment that the file ends (`E1007`); and a `#` that starts no directive, as a shebang line anywhere but
+at the start of the file (`E1009`). A file whose first two bytes are `#!` starts with maxon's shebang line, which the lexer
+passes over up to its newline, so the lines below keep their numbers (`syntax.afterShebang`).
+
+A literal writes a character it may not hold as an escape (`"\u001b"`, `b"\x85"`). The rules apply in comments and
+literals as in code, so the lexer checks every character, but a correct file pays nothing measurable: printable ASCII
+and the tab pass on a range check, in code the DFA stops at any other byte, and only then does `syntax.textCharacter`
+decode the character and decide (`maxon-bin/syntax/encoding.maxon`). Each rule is a set of bytes or of byte sequences, which
+a vector lexer can test as they are.
+
+### Layout
+
+The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
+character that breaks the rule.
+
+- A line is indented with tabs, one per level, and a body is one level deeper than the line that opens it. A
+  blank line holds nothing, not even tabs.
+- Tokens on a line are separated by exactly one space, or by none: after `(` and `{`, before `)`, `}`, `,` and
+  `:`, around `.` and `[`, before `]`, before the `(` of a call, a declaration's parameters or `int(...)`, and after a unary `-`.
+  There is no trailing whitespace, no tab inside a line, and no carriage return.
+- A line break is only where the grammar has one, never inside parentheses (`E2001`). Parentheses that never close are no
+  line break: the line stands as written, and the parser refuses the token that cannot continue what they hold.
+- A comment is a `//` comment: on its own line, indented like the line after it, or after code, separated from
+  it by one space. A `/* */` comment is an error (`E2001`), and one that the file ends `E1007`.
+- Exactly one blank line separates two top-level declarations, and a comment block after the last one. Inside a
+  type, an enum or a union, exactly one blank line comes before each function (a method or a static function), unless
+  it is the first line of the body; a comment above the function goes after the blank line. An interface lists its
+  functions, one signature per line, with no blank lines between them. The leading clause lines of a body, its `requires`
+  lines and the CPU-level marker `__Raw.avx2Level()` after them, are followed by exactly one blank line before its first
+  statement, with none between them and none where nothing follows (an interface's function); the parser's
+  `followsLeadingClauses` decides it. There are no other blank lines: none between
+  fields or cases, none elsewhere inside a function, none at the start or end of a file. A file ends with one newline, and has no
+  byte order mark (`E1903`, see "Source text"). A file of nothing but blank lines and comments declares nothing and has
+  no blank-line layout to keep (a line of spaces is a blank line there), as in maxon, so a program of it is judged on what it lacks (`E3001`),
+  and `fmt` still writes such a file in the layout.
+
+The lexer checks what does not depend on the grammar (`E2001`). The grammar says where `Indent` and `Dedent` go
+and which tokens join (`-> noSpaceBefore` on a token, `^'('` at a call), and the parser checks each gap and the
+blank lines between declarations (`E2010`). A file whose source the grammar refuses for another reason cannot be laid
+out, so a gap or a blank line there that breaks a rule is a consequence of that refusal and is not reported beside it
+(`layoutAsConsequences`). Holding the layout costs the lexer nothing measurable: it lexes the
+bench at the same 49–50 ms as without the checks.
+
+`maxon fmt` writes this layout, so a change to a layout rule is "change the rule, run `fmt`". The parser decides the
+layout, so the parser formats: `Parser.gapBefore` says what separates a token from the one before it (none, one space,
+a line start or the end of a line), and `lineFault` and `endFault` say which blank lines may come before a line. The
+checking parser refuses a gap that differs from those, and the formatting parser (`syntax.Format`) writes them instead:
+the output is the token stream with the required gaps, a tab per `Indent`, and the comments, which the lexer skips but
+which stay in the gaps of the source. A comment on its own line is written indented like the line after it, a comment
+after code one space after it, and the text of a comment is never changed. Blank lines between comment paragraphs stay
+where a blank line is allowed, and go where it is not. An interpolation is formatted by the same parser, in its own
+pass.
+
+The formatter reads source whose layout is wrong but whose meaning is clear, which the lexer reads in a lenient mode:
+several spaces or tabs between tokens, trailing whitespace, whitespace on a blank line, a comment spaced or indented as
+it likes. Line endings are first made LF, a byte order mark dropped and a missing final newline added. Indentation of
+code stays strict, since a space or a wrong depth would change the program, and so do a line break inside parentheses
+and a block comment: `fmt` reports the error and leaves the file alone. The lenient checks sit on the lexer's error
+paths, off `lexLine`'s own path, so lexing a correct file costs the same (the lex bench measures 25.5 ms before and 25.9 ms
+after, and the parse phase of a 25 MB generated project 47 ms in both). Before it writes anything `Format` parses its output strictly and
+compares its tokens with the input's, so a formatter bug is an internal error and never a changed program.
+
+### Default parameter values, static fields, default throws and fallthrough
+
+A parameter takes a default with `= expr` after its type (`function connect(port Port = 80, retries Retries = 3)`), on any
+parameter that is not `mutates` or `sets`, and on a function or a method but not on an interface requirement, a union case or a
+closure (`E2015`). The default is an expression of the module that declares the function, written and resolved there without the
+parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
+constant, an enum case or a `static let` reads it there). It is typed against the parameter's type where the function is checked
+(ownership and ranges too, as the argument of a call), and the call keeps `0` in `CallInfo.ordered` for it, which lowering fills
+from `ParamSpec.defaultExpr`. A call may leave out any parameter that has a default; the first argument may be named when the
+first parameter has a default (`connect(retries: 5)`), a later argument is always named, and a missing parameter with no default
+is `E3036` as before.
+
+A default that is the plain name `__line__` or `__file__` alone is the position of the call that leaves the argument out, as
+maxon's is (`specs/source-location-defaults.md`): the line of the name the call calls (`Tree.reportStartOf` of the call, so a
+method's name after the last `.`), and the path of the file that holds it below the project's root, `/`-separated on every host
+(a root file is its name, a file of a module is its module's directory and its name; a file of the library is named below the
+library's root). The parameters are declared `SourceLineNumber`, the built-in alias `int(1 to i32.max)`, and `String`. They are
+ordinary identifiers, not keywords: `ParamSpec.callerLocation` records which one a default is when the function is declared, a
+call lowers the default as a constant (`ir.lowerDefault`: an integer or a string literal, no cost in the callee, and the position
+is the caller's whichever module the function is in), and a call that writes the argument out uses it, which is how a function
+hands on the position it was given. A line a parameter's type does not hold is refused at the call (`E3005`, as a written
+argument would be) by `checkCallerLine`, which a type that holds every line never asks. Anywhere else the name is `E2060`: in
+another expression, in a field's default, as part of a larger default (`__line__ + 1`) and in a declaration of the library tier,
+which may declare other `__` names.
+
+`default throws E` in a match, as a statement or an expression, is the statement `throw E` as the whole of an arm (the parser builds a
+`ThrowStmt` for it), so the function must declare `throws` and an arm of an expression has no value. Because the arm is a
+`throw` statement, `default then throw E` is accepted for the `default` of a match on an enum or a union as well, where maxon says
+`E2046`.
+
+`stmt and fallthrough` ends the arm of a match statement: after it the next arm's statement runs without testing that arm's
+pattern, and on the last arm it leaves the match. `and` followed by `fallthrough` is not an operator (the `and` of an
+expression carries a guard in the grammar, `{notFallthrough}?`), `fallthrough` is a reserved word, and `return ... and
+fallthrough` is `E2025`. The arm it falls into must bind no payload name (`E2015`): the ownership and range analyses join the
+state the arm leaves with the one the dispatch gives the next arm, and lowering jumps to the body of the next arm. `E2025` is
+reported at the arm's statement and not at the `and`, and `and fallthrough` after a `gives` arm is a syntax error.
+
+`static let name = expr` in the body of a type, an enum or a union, or in an extension of one (see "Extensions"), declares a
+constant of the type, read as `Type.name` anywhere and as `name` inside the type's own body or the extension, where its
+initializer is also written (it may build `Self{...}`, which a constant of the module may not). The
+parser makes it a constant of the module named `Type.name`, as it does a `typealias` of a type's body, and the resolver turns
+`Type.name` into a name bound to it, so it is typed, ranged, ordered (`E2012` for a cycle) and lowered as a module-level `let`:
+its value is read from the data section when it is a box known before the program runs and inlined at each use otherwise
+(see "Constants in the data section" in COMPILER.md), and a call in its initializer is `E3220` unless it is a literal factory (see "Raw
+values"), which the initializer may call by its bare name as one of the type's methods may, `create` of an `Array` or a
+`FixedArray`, or a case of a union (see "Constants in the data section" in COMPILER.md). A `match` whose value is a number, an enum or a
+bool is `E2045` in the initializer of a static let or of a module-level `let`, as in maxon: such a constant is folded before
+the program runs, and a match is not. One that an extension adds is filed, as its typealiases are, under the type it extends in the module that writes the
+extension (`ast.ExtAlias`), and found as its methods are, where the module sees the extension: the check makes `Type.name` a
+name bound to it (`readTypeStatic`), as it does one of the type's body written after a typealias of the type. In the
+initializer of a constant, which the constants stage types on a tree it shares, the read is typed there and made a name by
+the bodies stage (`Checker.deferredNames`), and the constants stage orders the constant after the static it reads
+(`staticReadBy`).
+
+A static let of a generic type whose value names the type's parameters or `Self` (`static let width = sizeof(T)`,
+`static let origin = Self{size: 0}`), or reads such a static, is one for each instance of the type (`ConstValue.instanceOf`):
+it is read through an instance, a typealias of one (`typealias CountBox = Box with Count`, `CountBox.width`), which binds the
+parameters, or by its bare name in the type's own methods, whose instance binds them; through the generic type's own name
+nothing says which instance, and it is `E2056`, saying to read it through one. The check records the instance at the read
+(`Typing.staticInstances`) and types the read with the parameters bound; lowering builds the value where it is read with
+them bound (`lowerInstanceConstant`), and finding instances follows the read to the calls of the value with them bound
+(`ir.visitConstant`), so an instance never read is never built, and the value is never laid out in the data section. Any
+other static let of a generic type is one value, read through the type itself (`Box.limit`); read through an instance or a
+typealias of one it is maxon's `E2073`. A `static var` is not supported.
+
+### Lazy parameters
+
+`lazy` before a parameter's name, in place of a convention, makes the parameter lazy: `function debug(lazy message String)`.
+The word is contextual (`ast.lazyWord`, the parser's `atLazy`): it is `lazy` only before a name and a type, so a parameter, a
+function or a local may still be named `lazy`. The argument of a lazy parameter is an expression of the caller that runs
+only where the callee reads the parameter, so `log.debug("x = {expensive()}")` costs a disabled logger the compare of its
+level and a branch: nothing of the argument is evaluated, allocated or boxed. A default of a lazy parameter is lazy too.
+
+- **At the call** the argument may only read the caller's places, which it lends until the call ends. It moves none,
+  consumes none, passes none to a `mutates` or `sets` parameter, and no other argument of the same call changes or takes a
+  place it reads (`E3983`, whose fix binds the value with `let` before the call); it holds no `try`, `await` or closure
+  (`E3984`). Its temporaries are its own.
+- **In the callee** a read gives what the argument gives, lent as a `let` parameter's value is, so `log.info(message)` with a
+  `String` local copies nothing: a place of the caller as it stands, or a value the argument made, which lives until the
+  statement that reads it ends (a lent value is bound by no `let`, `E3900`, so it cannot outlive the statement). A read is a
+  move to the check of moves: at most one read on every path, and a second is `E3985`, whose fix reads it once into a copy,
+  `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read and runs nothing until that
+  callee reads it.
+- **Always copied.** A function with a lazy parameter is copied into each of its calls, across modules too, and has no code
+  of its own in the image. So it is no function value, is passed to no function-typed parameter, is no message of a
+  service, is started by no async call, and no borrowed result is lent from a lazy parameter nor does a precondition read
+  one (`E3986`); no requirement of an interface, nor a method that meets one, has a lazy parameter (`E3988`); and one that
+  reaches itself through calls of such functions is `E3987`, found where the module that calls it finds its instances.
+  Operators may take one. A generic one is copied as the instance its call needs.
+- **Lowering** (`ir/lazy.maxon`, `opt/lazy.maxon`). A call passes for a lazy parameter a `LazyArg` of a region of the
+  caller's blocks that nothing enters (`ir.LazyRegion`): the argument's code, ending in the value, and the release of what it
+  made. The callee reads the parameter with `LazyRead` and releases it with `LazyRelease` where the statement's temporaries
+  end. A module lowers, beside its code, each function with a lazy parameter that its code calls, whichever module declares
+  it (`InstanceSet.lazy`, found as instances are), and where its lower ends, before anything reads its functions, the
+  expansion copies each callee's body into each call, as the inliner copies a body, with each read a jump into the region
+  and the region's end a jump back (through a slot that numbers the read where a region is read on several paths). A region
+  no read reaches is dropped with the blocks nothing reaches, so an argument the callee does not read costs nothing; a
+  `LazyArg`, `LazyRead` or `LazyRelease` that reaches a later pass, the interpreter or the back end is an internal error. The
+  interpreter runs the expanded IR. The body of such a function crosses modules as its source does, as a generic's does: a
+  module's public text keeps it (`publicDigest`), so an edit of it rebuilds the modules that call it and no others. A
+  function with a lazy parameter that nothing calls is never lowered, so an error that only lowering finds in its body is
+  reported at its first call, as a generic's is at its first instance.
+
+### The log library
+
+`stdlib/system/log` is minimaxon's own (see "Where it differs from Maxon" in DIFFERENCES.md): a program makes its loggers and passes them, and
+deciding whether to log is one compare of the logger's own floor with the call's rank. Nothing else runs for a call the logger
+refuses, since the message and the attributes are lazy parameters (see "Lazy parameters"), and the level can change at run time.
+
+```
+function main() returns ExitCode
+	let log = Logger.console() // text on standard output, from INFO
+	log.info("started", attrs: [LogAttr.string("version", value: "1.4")])
+	load(log, path: path)
+	let audit = try Logger.file(path, level: LogLevel.debug) otherwise return 1
+	load(audit, path: path) // the same function, now to the file
+	return 0
+end 'main'
+
+function load(log Logger, path FilePath)
+	log.debug("parsed {count(path)} rows") // nothing of it runs below DEBUG
+end 'load'
+```
+
+- **Levels** are maxon's: `LogLevel` with its `rank` (`trace` -8, `debug` -4, `info` 0, `warn` 4, `error` 8), `create(rank)`
+  named after the standard level at or below it (`INFO+2`, `DEBUG-2`), `named(name, rank:)`, and `LogLevels`, a sink's floor
+  with overrides by dotted level group, the most specific winning.
+- **A call.** `trace`, `debug`, `info`, `warn`, `error` and `log(level, …)` take `lazy message String`, `lazy attrs LogAttrs`
+  and the caller's `__file__` and `__line__`. Each is copied into its call as `if floor <= rank` and one call of the logger's
+  `emit`, which is out of line: a refused call loads the floor (from the logger's box where it is a parameter or a local,
+  through one more load where it is a field), compares it with the level's rank and branches, with no call, no allocation and
+  nothing zeroed in the caller's prologue (`tests/ir/a-disabled-log-call-over-two-sinks-is-one-compare.maxon`). Not yet: the
+  rank of `LogLevel.debug`, a field of a `static let` laid out as data, is loaded from the data where it could be the
+  compare's constant. An admitted call formats its record into the thread's scratch bytes (see "Scratch bytes" in COMPILER.md in "The
+  runtime") and writes it to each sink whose own floor admits it, whole, under the sink's lock, before it returns: the record
+  allocates nothing of its own. What the call's arguments make is theirs: an interpolated message allocates its String, an
+  attribute array its array and each attribute, a float attribute its digits, and the default of `attrs`, an empty array,
+  one allocation where the call is admitted (not yet a frame area). `log.enabled(level)` guards work that only a record
+  needs.
+- **What a lazy argument may not hold.** A lazy argument holds no `try`, `await` or closure (`E3984`), so the first
+  interpolated `try` in a log call is refused, and it moves nothing of the caller's (`E3983`), so a `String` it puts in an
+  attribute is copied: `LogAttr.string("path", value: path.clone())`. The two fixes of a `try`: bind the value before the
+  call, which runs it whether or not the logger writes,
+
+  ```
+  let size = try file.size() otherwise 0
+  log.debug("size {size}")
+  ```
+
+  or guard the work by the level, so that it runs only where the logger writes:
+
+  ```
+  if log.enabled(LogLevel.debug) 'size'
+  	let size = try file.size() otherwise 0
+  	log.debug("size {size}")
+  end 'size'
+  ```
+- **No interface of a program's own.** A function with a lazy parameter meets no requirement (`E3988`), so a program cannot
+  put `Logger` behind an interface of its own with lazy methods. It passes the `Logger` itself: every function that takes
+  `log Logger` takes a console logger, a file logger or a root's alike.
+- **The simple loggers.** `Logger.console(level: = info, stream: = standardOutput, format: = text, options: =
+  LogOptions.standard())` writes text (`LogLineFormat.text`) or JSON lines to a standard stream, and `Logger.file(path, level:,
+  format:, options:)` appends them to a file, made where it is not there, which throws `FileWriteError` only where the open
+  fails. Neither has a root or anything to end: the streams are the process's, and a file of `Logger.file` stays open for the
+  life of the process, one descriptor and one lock for every logger of it, however its path is spelled (see "Log sinks" in COMPILER.md).
+  Making either allocates the logger and its two frozen parts, its level table and its shape, once; nothing is allocated per
+  record. `LogOptions.create(addTime:, addSource:)` says whether a line carries its time (RFC 3339 UTC, to the millisecond in
+  text, to the nanosecond in JSON) and its `file:line`.
+- **A root.** `LogRoot.create()` is a linear owner of named sinks, each with its own levels: `addConsole(name, stream:,
+  level:, format:)`, `addFile(name, path:, level:, format:)` and `addWriter(name, writer:, level:, format:)`, where `format`
+  is `LogFormat.text(options)`, `json(options)` or `custom(formatter)`; a name it already has is `LogError.duplicateSink`
+  and a file it cannot open `openFailed`. `root.logger(group: = "")` makes a logger of a level group, whose floor is the
+  least of its sinks' floors for the group; `setLevel(sink, level:)`, `setGroupLevel(sink, group:, level:)` and
+  `clearGroupLevel(sink, group:)` change a sink's levels (`LogError.noSuchSink` for a name it has not got), and
+  `dropped(sink)` reads what a sink dropped. `end(destructs self) returns Count throws LogEndError` closes the files it
+  opened and gives each custom writer back to its `finish`, and gives how many sinks it ended. It does not end its console
+  sinks: the standard streams are the process's and nothing is closed, so a logger of an ended root goes on writing to them,
+  and their dropped count stays what the system refused; its writes to the root's files and writers are dropped and counted.
+  Every sink is ended even where one fails, and the first failure is thrown (`closeFailed(sink)`).
+- **Changing a level.** No word is shared between threads: each logger carries its own copy of its floor, and a change
+  reaches it by a new logger or by a message. `log.setLevel(level)` and `withLevel(level)` change one logger's floor (never
+  below its group's least, so an admitted call always has a sink). A root's change makes a new frozen `LogLevelTable` and
+  sends it to each service that subscribed (`root.subscribe(h)`, a handle of a service that implements `LogLevelListener`,
+  whose `setLogLevels(mutates self, levels frozen with LogLevelTable)` hands it to its logger's `applyLevels`); a service
+  that has stopped is dropped at the first send it fails. Declare the message `@policy Latest`, so only the newest table is
+  handled. Code that holds a logger and is given no new one, and a service that did not subscribe, keeps the floor it had.
+  A table whose sinks do not begin with the logger's, another root's, is ignored; a logger made before a sink was added does
+  not write to that sink.
+- **Attributes and groups.** `LogAttr` is `string`, `count`, `int`, `float`, `bool` or `group(name, attrs:)`, written as
+  maxon's are: `LogAttr.string("path", value: p)`. `withAttrs(attrs)` binds attributes before every record's own and
+  `withGroup(name)` nests every later one under the group (`req.id=7` in text, `"req":{"id":7}` in JSON, opened only where an
+  attribute follows): each formats its part once, for each sink, into a new frozen shape, and nothing per record. Level
+  groups are the root's (`root.logger(group:)`).
+- **The formats** are maxon's: the text line `time=… level=… source=file:line msg=…` and then ` key=value` for each attribute,
+  a value quoted with JSON's escapes where it is empty or holds a space, a control byte, a quote, `=` or the delete byte; and
+  one JSON object per line, a float that JSON cannot hold written as a string.
+- **A program's own format and writer.** `LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`)
+  and `LogWriter` (`write(mutates self, bytes ByteArray)` and `finish(consumes self)`) require service, since they run on
+  whatever thread logs. A writer is moved into its sink (`__LogSink`, see "Log sinks" in COMPILER.md), which calls it under the sink's lock,
+  so it keeps its state with no lock of its own. It must be droppable to be an interface value (`E3919`), so an open file is
+  no writer: `addFile` is the file sink.
+
+### The debug stream
+
+`__DebugStream` is maxon's (`specs/debugstream-name-id.md`, `debugstream-log-events.md`): a built-in type of static
+functions alone, which any program may call, every argument by its place (a label is `E2067`). `nameId("name")` is the id of a
+name, which only a string literal with no hole writes (a value is `E3005` at it, a hole `E2010` at its `{`): the names of the
+whole program are numbered from 1, in the order of its modules and, in each, of the calls (`ast.Resolution.debugStreamNames`,
+recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
+The order numbers them (`nameIdsOf`, `maxon-bin/driver/tasks.maxon`), since it is the one task that sees every module's resolve, and
+gives each module the ids of its own names, which its cache key holds, as another module's names decide them; the checker types
+the call as its id, a constant. `enabled()` answers whether a monitor reads the stream, and `phaseBegin(nameId, unitId)`,
+`phaseEnd(nameId, unitId)`, `event(nameId, cat, lvl, unitId, a0, a1)` and `text(cat, lvl, unitId, message)` write an event to
+it: each argument a word of any integer type but `text`'s message, a borrowed `String` (another kind is `E3005` at the
+member), and each a statement of its own, since it gives no value (`E2004`). A build without `--debugstream` is maxon's build
+without it: `enabled()` is `false` and the four that write are no code. A build given `--debugstream` (part of the cache's key,
+and what `debugstream(true)` holds for, see "Conditional compilation, tests and annotations") lowers `enabled()` and the four to
+calls of the producer, `runtime/debugstream.maxon` (`rt.ds.enabled`, `rt.ds.phase`, `rt.ds.event`, `rt.ds.text`), which
+writes the log family's events into the ring of the shared segment that `MAXON_DEBUGSTREAM` names, in maxon's frozen wire format
+(maxon's `docs/internals/debug-stream.md`): a 128-byte header, a 2 MiB ring and a 64 KiB reserve; an entry reserved under the
+ring's lock with its header uncommitted, its payload written, and its committed bit set last with a release store; a padding
+entry where an entry would cross the ring's end; an event the ring has no room for dropped and counted. The producer attaches on
+the first call that asks, where maxon's entry stub attaches before `main` (the scheduler's word `schedDebugStreamOffset`
+holds its state): it adopts the segment, checks the magic, announces its schema, checks the monitor's and claims the segment,
+so a process the program starts, which inherits the variable, stays dark, and so does a program with no segment, whose
+`enabled()` is `false`. A log entry carries the green thread and the processor that wrote it. The names of the program's
+`nameId` calls travel in the executable, as maxon's do: the stub's data holds maxon's `MXDS_STRS` table
+(`ir.debugStreamNameBlob`), the empty name of id 0 first, which a monitor finds by its magic. Under the interpreter the
+producer is dark. Only the log family is written: the memory manager's and the scheduler's events are not, so the spec tests
+that read their traces (`MmTrace`, `AsyncTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
+per-allocation trace).
+`maxon monitor [--filter=log|mm|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`): it
+publishes the segment (`mds.<pid>.<serial>`) and seeds its header, the magic last, before it starts the program with
+`MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
+entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
+on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit>`, `log_event <name> cat=.. lvl=.. ...
+a0=.. a1=..`, `log_text cat=.. lvl=.. ... <text>`), a name the table lacks as `name=<id>`; once the program has ended it
+steps over an entry its producer left uncommitted, counting it abandoned, prints maxon's summary on standard error
+(`[debugstream] <n> events, <d> dropped, peak buffer: ...`, nothing for a run that never attached) and exits with the
+program's code. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
+log family (`<!-- LogTrace -->`, a `log-trace` block) as maxon's capture mode does: built with `--debugstream`, run natively
+with a segment of its own that `envrun/` names to the program (so it needs `--env-runner`, as a test that sets its
+environment does), and held to its block by maxon's normalization, the log lines alone without their stamp and their
+`gt=0x... P..` identity.
+
+### Conditional compilation, tests and annotations
+
+`#if condition`, `#else` and `#endif` include or leave out code by the target, as Maxon's do (`docs/LANGUAGE_REFERENCE.md`,
+"Conditional Compilation"). A directive stands on a line of its own, between declarations, between the statements of a
+function or between the members of a `type`, `enum`, `union`, `interface` or `extension`, and the regions nest. A condition
+combines `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)` and `arch(wasm32)` (an argument of
+another name is false, and the case of the argument does not matter) with `not`, `and`, `or` and parentheses (`or` binds
+loosest). The target is `ast.Target` (`maxon-bin/ast/target.maxon`), the one place that names it, which a project holds as its
+`target`: x64 Windows, until another target is added there. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are flags
+this compiler does not have, so each holds for `false` only; `debugstream(true)` holds in a build given `--debugstream`
+and `debugstream(false)` in any other, as maxon's. Any other function in a condition is `E2064`; a condition that does not read, or that text follows on its
+line, is `E2065`; an `#if` with no `#endif`, or an `#else` or an `#endif` with no `#if`, is `E2063`. The directives are
+resolved over the tokens of a module before anything reads them (`resolveDirectives`, `maxon-bin/syntax/directives.maxon`), so a
+branch that the target leaves out is lexed, and so still has to be lexed cleanly, but is not parsed or resolved, and
+nothing of it exists. A condition inside such a branch is not read at all. The lexer gives the three directives a token
+each, and the branch's own indent and dedent tokens go with them; a body whose every line was in a branch that is left out
+has no body.
+
+The layout of a directive is part of the language, as the rest of the layout is (`fmt --check`): the lines of a directive
+stand at the indentation of the code around the `#if`, and the code of a branch one tab deeper; no blank line comes after
+an `#if` or an `#else` or before an `#else` or an `#endif`; and the blank lines before an `#if` and after an `#endif` are
+those the line the `#if` stands for would have (one between top-level declarations, one before a function of a type).
+The formatter lays out every branch, as it only moves whitespace: a branch that the target leaves out has to parse too
+for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
+statements, never part of one.
+
+A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
+tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the
+language only at the start of a declaration and before a quoted name. A test takes no parameters and returns nothing (the
+parser asks for the end of the line after its name), and compiles to a function named `__test_` and its name with every
+character that is no letter, digit or underscore made an underscore: two tests of a module that compile to one name are
+`E3107`. A test is parsed, resolved and checked, and its body is held to Maxon's rule that it handles every error it raises:
+every test implicitly `throws TestFailure`, the library's (`stdlib/testing/Testing.maxon`), as maxon's tests do, so a module that
+declares a test depends on the testing module (`resolve.noteTestingDependency`) and reaches it (a module of the program gets the word
+`TestFailure`, `driver.programWords`; a module of the library names it by its scan, `project.LibraryScan`). A call that throws needs no
+`try` in a test body (a closure written in it is an ordinary function), and a bare `try` takes an error of any type: a `TestFailure`
+leaves the test as it is, and any other error that a call or a `throw` raises writes maxon's report of it to standard error (the
+error's type, its case, the file and the line of the operation, between the protocol's markers) and leaves the test as
+`TestFailure.assertion` (`ir.leaveTest`), so a test throws exactly `TestFailure`. A failure of a built-in operation (`pop()` of an
+empty array, a conversion out of range) still panics, where maxon's throws and reports FAIL with a `threw` line: here the test is
+CRASHED. No spec test and no case of `tests/modules` or of maxon's `tests/test-fixtures` depends on that. No program is made of a
+test: lowering leaves it out. `build`, `execute` and `check` read the `.maxon` files
+of a directory only, so a `.maxtest` file is no part of a build, and `fmt` lays out `.maxtest` files as it does `.maxon` ones;
+a project held in memory, as a spec test's files, names its files itself and its `.maxtest` files are checked with the rest.
+`maxon test <dir>` is maxon's runner (`maxon-bin/driver/testrun.maxon`, from maxon's `maxon-bin/Testing`: `TestCommand`,
+`TestDispatcher`, `SelectedRun`, `TestExecutor`, `TestProtocolReader`, `TestRunReport` and `TestRender`). It finds the tests
+of the files of tests under the directory (a line that starts with `test '`), copies every source file of the project around the
+directory (its root is where the walk up stops finding source or reaches a directory that holds a project file, `project.projectRootOf`) into a staged tree,
+`<dir>/.maxon/test/staged` (`<dir>/.maxon/test/<file>/staged` for one file of tests), emptied first with
+`Directory.removeContents` and its bounded wait for a busy file, under a `.maxonignore` marker that keeps it out of any build;
+appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test
+between a begin and an end marker on standard error; and writes the entry, `__maxon_test_main`, which reads `--select=` and
+calls each file's dispatcher. It compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
+only `__` names a file of the program may declare, `Options.minted`), and the copy of the compiler's own source is compiled as the
+compiler is (`Options.stagedFrom`). maxon puts the entry at the project's root; here it sits beside the copy of the directory's
+own files (the root only for `selftest`), because a compile of tests compiles only the modules it reaches, and the root's `main`
+of a project such as `maxon-bin/` names every module. The dispatcher writes the protocol's lines itself, where maxon's calls its
+`__MaxonTestRun`, which every module of tests would then name and which names them. The executable is
+`<dir>/.maxon/test/maxon-test`; the runner starts it once for each file of tests with that file's selection and a deadline,
+reads the markers, and attributes a process that died to the test that began and never ended (CRASHED), runs the tests after it
+again in a new process, and reports a test the remaining runs never reached as DID NOT RUN and a process past its deadline as
+TIMED OUT. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
+exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
+only test of such a process is LEAKED, and with more each test that passed is run again alone and is LEAKED when it leaks
+alone; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
+maxon's report that names the tests of the process. Each launch is given a token (`--descendant-token=`, the runner's process id,
+a dash and the time) and `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's tracking of the process's descendants
+(`runtime/process.maxon`); after each test the dispatcher ends what the test left running (`Process.endDescendants`) and writes a
+frame of each, `@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the test's end marker, and the runtime's end of
+the process writes the frames of what is left once `main` has returned. The runner takes the frames that carry this run's token
+out of the output (maxon's `StderrAudit`; one with no token or another run's is a child's output that a test echoed): a test that
+left a process fails with maxon's `the test left N process(es) running: ...; wait for every process it starts before it ends`, one
+whose frames and count disagree fails with maxon's count report, and processes left at the end of a process whose tests all
+passed are traced as a leak is, by running each test alone. Every launch is given the run's hash pins too, `MAXON_HASH_SEED` (the
+one the runner's environment pins, or 16 hexadecimal digits drawn for the run) and `MAXON_HASH_TIER` (the one it names, or `aes`
+where the processor has AES and else `software`), which the executable honours (`--hash-env`), and each failure's report ends with
+them, as maxon's does (`HashPins`; in `--json`, `hashSeed` and `hashTier`). Each launch has two scratch directories, empty when it
+starts, which the library's `TestScratch` names from `MAXON_TEST_SCRATCH` (`outsideCheckout()`, in the system's temporary area) and
+`MAXON_TEST_PROJECT_SCRATCH` (`insideProject()`, in the build directory), and which the runner removes when it ends
+(`Directory.removeTree`, with the bounded wait for a busy file of the staging): a process whose tests passed and that left an entry
+there is traced as a leak is, and its test fails with maxon's report, a line `left MAXON_TEST_SCRATCH/<name>` for each entry. A run
+removes first the scratch directories that runs whose runner has ended left (maxon's `EndedRunDirectories`). A panic is uncatchable, so a test that panics is CRASHED, not FAIL: of the 83 files of tests there were when the runner came, 82 use
+`panic` (63 of `maxon-bin/`, 1 of `convert/`, 14 of `gen/` and 4 of `tests/modules`), as minimaxon wrote them before `Expect`. An executable of tests
+finds no standard library, runtime or compiler source beside it, wherever it is built: only the compiler's driver looks for them,
+once when it starts (`project.findHome`), and passes the `ast.Home` it found down to every project it loads (`Options.home`,
+`Project.home`), so a test that compiles has none (`ast.Home.none()`) and names the library it means (`project.addLibraryFrom`,
+`addLibraryFiles`), and what it does never depends on where its executable lives. The report prints each file's tests as
+maxon's does, the failures' details, the counts and the times, and `--no-timing` leaves the times out so that two runs print the
+same. The library's `TestFailure`
+is the error an assertion throws, and its `Expect` the assertion library a test body calls: each matcher prints its report to stderr at the call and throws `TestFailure.assertion`, with the caller's file and line from `__file__` and `__line__` (see "Default parameter values, static fields, default throws and fallthrough"). Its generic matchers need their type to be `Stringable` as well as `Equatable` or `Comparable`, since a generic body is checked once against its bounds (as maxon's, which checks each instance, needs it of the types it is called on).
+
+No attribute stands on a binding: maxon's `@heap` before a `let` or a `var` is not taken (see "Where it differs from
+Maxon"), and the attributes the language has, `@policy` and `@workers`, are minimaxon's own (see "The parallel loop" for
+their rule).

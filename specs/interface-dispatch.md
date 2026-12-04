@@ -963,7 +963,7 @@ end 'main'
 
 
 <!-- test: interface-return-of-a-field-read -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An interface-typed FIELD read handed back through an interface RETURN — the field and return halves meeting.
 The value half comes out of the field's first slot and the witness out of the one beside it, and the
 return then puts them in the two registers a caller reads.
@@ -1177,7 +1177,7 @@ hello bob2
 
 
 <!-- test: error.interface-returning-function-cannot-throw -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⛔ **THE ONE SECONDARY REGISTER, CONTESTED.** A throwing function already spends it on the error flag, so
 an interface return has nowhere left to put the witness. Admitted, it would emit the throwing return
 with a constant-0 flag and hand back a bare pointer with no diagnostic. This refusal is
@@ -1290,7 +1290,7 @@ error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-a
 
 
 <!-- test: error.interface-return-of-a-float -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3121: a float widened to an interface value, since the value half of its fat pointer is a general-purpose word), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3121: a float widened to an interface value, since the value half of its fat pointer is a general-purpose word), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 A `float` CONFORMS — it declares the intrinsic `Comparable`/`Equatable`/`Hashable` — and still cannot be
 widened, because the fat pointer's value half is a general-purpose machine word and a float travels in a
 floating-point register. That is the argument position's E3121 asked at the return, through the same one
@@ -1316,7 +1316,7 @@ error E3121: specs/interface-dispatch/error.interface-return-of-a-float.maxon:9:
 
 
 <!-- test: error.function-value-of-an-interface-returning-function -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⛔ A DIRECT call reads the secondary return register; a call through a function VALUE does not — its whole
 signature rides on `StdOp.callIndirect`, which has room for one result. So the refusal is at the line that
 makes the VALUE, not at the call: the same ABI fact that refuses a THROWING function as a function
@@ -1359,7 +1359,7 @@ error E2015: specs/interface-dispatch/error.function-value-of-an-interface-retur
 
 
 <!-- test: error.closure-returning-an-interface -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 The other route to the same function value, and the reason the refusal is a POSITION rather than one call
 site: a closure declares no return type at all — it is INFERRED from the `gives` expression — so there was
 nothing for the function-TYPE door to refuse. Refused at the `gives`, the line that decided it.
@@ -1743,7 +1743,7 @@ end 'main'
 ```
 
 <!-- test: fields-after-an-existential-read-at-the-right-offset -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ⭐⭐ **AN INTERFACE-TYPED FIELD TAKES TWO SLOTS, SO EVERY FIELD AFTER IT MOVES — and a layout that counted
 FIELDS rather than SLOTS would put them all one word low, silently.** `StructLayout.offsetOfField` is a
 prefix sum over `fieldSlotCount` (`Project.maxon`), which is what this case exists to observe: `label` sits
@@ -1896,7 +1896,7 @@ end 'main'
 ```
 
 <!-- test: scalar-conformer-co-owned-into-a-var -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **AN EXISTENTIAL'S VALUE HALF IS NOT ALWAYS A POINTER, AND CO-OWNING ONE MUST ASK ITS WITNESS FIRST.**
 `int` and `bool` conform intrinsically (`isIntrinsicBuiltinConformance`) and are held at an interface as
 their RAW VALUE in a general-purpose register — that is precisely what makes them representable there
@@ -2157,7 +2157,7 @@ error E3005: <fragment>:20:10: field type mismatch for 'Holder.t': type 'Plain' 
 ```
 
 <!-- test: error.float-stored-directly-in-an-interface-field -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
 A `float` conforms and still has no way into the fat pointer's value half, so a direct store is refused with
 the argument position's reason.
 ```maxon
@@ -2469,7 +2469,7 @@ end 'main'
 ```
 
 <!-- test: error.float-cannot-be-held-at-an-interface -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **A `float` HAS NO WAY INTO AN EXISTENTIAL, AND IT CONFORMS — WHICH IS WHY THE REFUSAL IS ITS OWN
 RULE.** `float` declares the intrinsic `Comparable`/`Equatable`/`Hashable` conformances, so every
 type-system question about this program answers YES. What stops it is REPRESENTATION: a value held at
@@ -2507,7 +2507,7 @@ error E3121: specs/interface-dispatch/error.float-cannot-be-held-at-an-interface
 ```
 
 <!-- test: error.existentials-cannot-be-compared -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **COMPARING TWO VALUES HELD AT ONE INTERFACE WOULD ANSWER WITH THEIR HEAP ADDRESSES, SILENTLY, ON
 EVERY TARGET.** `typeClassOf` gives `interfaceRef` its own class, so a pair of existentials passes the
 agreement gate; neither is a float, so the domain test passes them too — and without the rule the
@@ -2556,7 +2556,7 @@ error E3005: specs/interface-dispatch/error.existentials-cannot-be-compared.maxo
 ```
 
 <!-- test: error.closure-parameter-at-an-interface-type -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **A CLOSURE PARAMETER DECLARED AT AN INTERFACE TYPE IS REFUSED; UNREFUSED, IT PANICS THE PARSER WITH NO
 POSITION.**
 ```text
@@ -2601,7 +2601,7 @@ error E2015: specs/interface-dispatch/error.closure-parameter-at-an-interface-ty
 ```
 
 <!-- test: error.interface-typed-requirement-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED PARAMETER ON A REQUIREMENT IS REFUSED, BECAUSE A WITNESS CALL HAS ROOM FOR ONE
 WORD.** Five other declared places refuse an existential for the same reason — a struct
 field, a union payload, a return type, a container element and a closure parameter — because a value
@@ -2662,7 +2662,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-paramete
 ```
 
 <!-- test: error.interface-typed-requirement-parameter-through-a-type-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
 The SECOND dispatch door. The requirement is refused at its declaration, so it does not matter which
 receiver reaches it — but both doors collapse the formal identically (139 on x64, a trap on wasm,
@@ -2727,7 +2727,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-paramete
 ```
 
 <!-- test: error.interface-typed-parameter-on-a-throwing-requirement -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 The THIRD door: a throwing requirement lowers to `witnessTryCall`, a different Std op with its own
 argument marshalling, and it collapses the formal identically (139 on x64, a trap on wasm).
 Pinned because a refusal wired into the non-throwing dispatch alone would leave exactly this shape live.
@@ -2841,7 +2841,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-function-type-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED POSITION INSIDE A FUNCTION TYPE.** (A TUPLE ELEMENT is another, reached by a route no field/parameter/return reader owns — see `error.interface-typed-tuple-element`. The count is deliberately not written down in the compiler either; `DeclaredStoragePosition` is the count.)
 Unrefused, it faults even given a proper conformer: exit 139 (SEGFAULT) on x64-windows and a PANIC in
 the wasm backend.
@@ -2891,7 +2891,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-function-type-parame
 ```
 
 <!-- test: error.function-value-of-an-interface-taking-function -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **THE SAME ABI FACT REACHED WITHOUT A FUNCTION TYPE ANYWHERE, WHICH IS WHY THE CASE ABOVE COULD NOT
 REFUSE IT.** `let f = measure` takes a function value off the NAME, so nothing declares a function type for
 `parseTypeReference` to catch — and `measure`'s own parameter list is legal, because a DIRECT call reserves
@@ -2996,7 +2996,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-tuple-element -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED POSITION THAT REACHES THE BACKEND WITHOUT ITS OWN DOOR.** A tuple type is
 interned as a SYNTHESIZED STRUCT, so its element list is read by `parseTupleTypeReference` — a third
 route, belonging to no field, parameter or return reader — so it asks a door of its own. Without one the
@@ -3039,7 +3039,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-tuple-element.maxon:
 ```
 
 <!-- test: error.interface-typed-tuple-element-in-a-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 The SECOND of the three spellings that reach `parseTupleTypeReference` — an inline tuple type in a
 parameter position, with no `typealias` in sight. Pinned separately because each spelling reaches the
 element loop by a different caller, and a guard placed at the `typealias` alone would close only one.
@@ -3075,7 +3075,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-tuple-element-in-a-p
 ```
 
 <!-- test: error.interface-typed-tuple-element-in-a-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 The THIRD spelling, pinned because the three reach the element loop by genuinely different paths rather
 than being one shape written three ways.
 ```maxon
@@ -3146,7 +3146,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-requirement-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 ⭐⭐ **THE RETURN HALF OF THE REQUIREMENT POSITION.** `parseInterfaceMethod` reads its return through
 `parseOptionalReturnType`, so without the door the declared type degrades silently to the machine word —
 the program COMPILES and links, and the first dispatch on the result reports the misdirecting
@@ -3175,7 +3175,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-return.m
 ```
 
 <!-- test: error.interface-typed-function-type-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
 The other return: a FUNCTION TYPE's. `readFunctionTypeAlias` reads it with a bare
 `parseTypeReference`, so without the door it degrades the same way. It is its own position too —
 `StdOp.callIndirect` carries its whole signature ON THE OP and has room for one result — gated on the

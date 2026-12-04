@@ -59,7 +59,7 @@ end 'main'
 ```
 
 <!-- test: out-of-range-write-through-a-byref-param-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Reading the pointee is not the same as not reading anything, and writing through it is a door like any other:
 `bump` doubles the `Small` it was handed by reference, and the sum of two in-range values is refused where it is
 written, on the line of the write. Every door into a `Small` `var` checks what it stores, and a slot nothing wrote

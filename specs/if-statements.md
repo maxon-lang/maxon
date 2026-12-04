@@ -266,7 +266,7 @@ end 'main'
 ```
 
 <!-- test: if-statements.single-line-block-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	if true 'x' return 1 end 'x'
@@ -278,7 +278,7 @@ error E2001: specs/if-statements/if-statements.single-line-block-rejected.maxon:
 ```
 
 <!-- test: if-statements.statement-and-end-on-one-line-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A statement ends its line, so the `end` closing its block cannot follow it there.
 ```maxon
@@ -293,7 +293,7 @@ error E2001: specs/if-statements/if-statements.statement-and-end-on-one-line-rej
 ```
 
 <!-- test: if-statements.statement-after-return-on-one-line-is-unreachable -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A second statement after a `return` on the same line is unreachable code, which is the more specific error.
 ```maxon
@@ -309,7 +309,7 @@ error E3071: specs/if-statements/if-statements.statement-after-return-on-one-lin
 ```
 
 <!-- test: if-statements.self-assignment-after-return-on-one-line-is-unreachable -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A statement's position is judged before its content: a self-assignment after a `return` on its line is unreachable code first.
 ```maxon
@@ -325,7 +325,7 @@ error E3071: specs/if-statements/if-statements.self-assignment-after-return-on-o
 ```
 
 <!-- test: if-statements.block-if-sharing-a-line-with-a-statement -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A block `if` written after a statement on the same line is refused at the `if`, before its block is read.
 ```maxon
@@ -344,7 +344,7 @@ error E2001: specs/if-statements/if-statements.block-if-sharing-a-line-with-a-st
 ```
 
 <!-- test: if-statements.shared-line-is-refused-before-the-block-it-opens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 The shared line is the error even when the block it opens holds a later one.
 ```maxon
@@ -363,7 +363,7 @@ error E2001: specs/if-statements/if-statements.shared-line-is-refused-before-the
 ```
 
 <!-- test: if-statements.shared-line-names-nothing-past-its-first-token -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 The shared line is refused at its first token, before a qualified name after it is resolved.
 ```maxon
@@ -377,7 +377,7 @@ error E2001: specs/if-statements/if-statements.shared-line-names-nothing-past-it
 ```
 
 <!-- test: if-statements.self-assignment-sharing-a-line-is-the-self-assignment -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A self-assignment written after a statement on its line is refused as the self-assignment, the more specific error.
 ```maxon
@@ -394,7 +394,7 @@ error E3067: specs/if-statements/if-statements.self-assignment-sharing-a-line-is
 ```
 
 <!-- test: if-statements.two-statements-on-one-line-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 One statement per line: a second statement after the first on the same line is refused.
 ```maxon

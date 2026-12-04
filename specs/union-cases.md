@@ -439,7 +439,7 @@ error E2008: <fragment>:7:1: Mismatched end label: expected 'Shape', got 'Shapes
 ```
 
 <!-- test: error.a-word-after-the-union-name-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 Nothing but an `implements` clause may follow the union's name; a word there is refused, not read as a
 case.
 ```maxon

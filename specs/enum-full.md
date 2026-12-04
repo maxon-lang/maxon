@@ -1062,7 +1062,7 @@ error E3034: specs/enum-full/error.match-enum-unknown-case.maxon:13:3: unknown u
 ```
 
 <!-- test: error.match-discarded-bindings -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1085,7 +1085,7 @@ error E3081: specs/enum-full/error.match-discarded-bindings.maxon:14:3: use 'val
 ```
 
 <!-- test: implicit-string-backed -->
-<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (README, Where it differs from Maxon: After the cutover: an enum whose cases are written as string or character literals) -->
+<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (docs/DIFFERENCES.md: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum StringBacked
 	"North"
@@ -1108,7 +1108,7 @@ end 'main'
 ```
 
 <!-- test: implicit-char-backed -->
-<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (README, Where it differs from Maxon: After the cutover: an enum whose cases are written as string or character literals) -->
+<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (docs/DIFFERENCES.md: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum CharBacked
 	'N'

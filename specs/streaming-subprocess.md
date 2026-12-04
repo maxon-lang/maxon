@@ -86,7 +86,7 @@ subject exists on these lanes; the ports are unwritten.
 ## Tests
 
 <!-- test: streaming-subprocess.echo-read -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `main` spawns `cmd /c echo hello`, reads its one stdout line (`hello\r\n`, 7 bytes), waits, and releases.
 The read parks `main` until the poller readies it. The line's byte length (7) is returned.
@@ -110,7 +110,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.posix-echo-read -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `echo-read`'s subject on the POSIX lane, and the case that proves the seven bare-name `subp*` builtins run
 here at all. `main` spawns `echo hello`, reads its one stdout line, waits, and releases; the line's byte
@@ -148,7 +148,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.posix-a-parked-line-read-needs-no-rescue -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 <!-- procs: 1 -->
 ⭐ **THE READ PARKS, AND THE SYSTEM MONITOR NEVER HAS TO TAKE THE PROCESSOR BACK FOR IT.** This is the
@@ -198,7 +198,7 @@ rescued=false brackets=0
 ```
 
 <!-- test: streaming-subprocess.posix-a-drained-child-costs-no-timer-scan -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 <!-- procs: 1 -->
 ⭐ **DRAINING A CHILD MUST NOT COST ANYTHING PER LIVE SLEEPER, AND `Scheduler.counters().timerScanSteps` IS THE ONLY
@@ -289,7 +289,7 @@ scanned=0 cancelWalked=true parked=8
 ```
 
 <!-- test: streaming-subprocess.eof-latched -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 After the single line, a second read returns EOF (empty string, length 0), and a third read stays EOF
 (latched). Returns line1 length (7) plus 10× the EOF length (0) — so any non-empty EOF line would show.
@@ -314,7 +314,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.posix-read-to-eof-latched -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THE EOF EDGE, WHICH IS THE ONE MOST LIKELY TO HANG ON THIS LANE.** `poll` on a pipe whose writer has
 closed reports `POLLIN|POLLHUP` and SUCCEEDS, so the peek says "readable", the read answers 0, and the
@@ -346,7 +346,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.spawned-reader -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The read runs inside an `async` coroutine rather than in `main`, so its resume is a cross-thread ready of a
 coroutine: the machine draining the poller readies the reader onto `main`'s strand queue under that
@@ -380,7 +380,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: streaming-subprocess.interleave-with-sleep -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A concurrent `async sleep` runs while the streaming read is in flight, PROVING the read yields: if the read
 blocked the single M, the sleeper could not run. The read (7 bytes) plus the sleeper's `1` sum to 8.
@@ -419,7 +419,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: streaming-subprocess.two-lines -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A child prints two lines (`a\r\n` then `b\r\n`, 3 bytes each). Both are read across the buffered line reader
 (the second line arriving in the same or a later chunk than the first). Returns the summed byte length (6).
@@ -443,7 +443,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.write-echo -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A `sort` child echoes stdin after EOF, sorted. The parent writes `22` then `1`, closes stdin, then reads
 the sorted output back: `sort` orders them lexicographically, so the shorter `1` line returns before the longer
@@ -479,7 +479,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.posix-write-echo -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `write-echo`'s round trip on this lane: the parent WRITES two lines into the child's stdin, closes the
 write end so the child sees EOF, and reads the sorted output back. `sort` orders `1` before `22`
@@ -518,7 +518,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.drop-reader-then-reread -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A streaming reader is DROPPED mid-read, then the SAME handle is re-read and must still work. `reader(h)` runs
 `subpReadLine(h)` in an `async` GT; the child (`set /p` then `echo hi`) writes nothing until the parent sends
@@ -563,7 +563,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: streaming-subprocess.release-while-parked-then-reuse-slot -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subpRelease(h)` runs while an `async` reader is still PARKED on `h`, and the freed slot is then immediately
 reused by a new `subpSpawn` — the new handle must read correctly. The reader parks on a child that writes
@@ -605,7 +605,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: streaming-subprocess.spawn-release-loop -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 Twelve spawn+read+release cycles reuse the same table slot (and its line buffer) each iteration, proving no
 OS-handle leak and no per-iteration buffer leak across a many-iteration loop. Each iteration reads `hello\r\n`
@@ -630,7 +630,7 @@ end 'main'
 ```
 
 <!-- test: streaming-subprocess.posix-spawn-release-loop -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `spawn-release-loop` on this lane: twelve spawn+read+release cycles reuse the same table slot (and its line
 buffer) each iteration, proving no descriptor leak and no per-iteration buffer leak across a many-iteration
@@ -659,7 +659,7 @@ end 'main'
 
 
 <!-- test: streaming-subprocess.a-released-handle-never-reaches-the-slots-next-child -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **A HANDLE NAMES A CHILD, NOT A SLOT.** The `(slot, generation)` pair IS the handle from the spawn
 on — the generation sits above the index in the integer `subpSpawn` returns — so a released handle
@@ -699,7 +699,7 @@ first=3 firstLine=7 stale=-1 staleLine=0 fresh=7 freshLine=8
 ```
 
 <!-- test: streaming-subprocess.posix-a-released-handle-never-reaches-the-slots-next-child -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `a-released-handle-never-reaches-the-slots-next-child` on this lane, where the command reaches
 `/bin/sh -c` and the lines end in a bare LF (`first\n` = 6 bytes, `second\n` = 7). The handle is the
@@ -731,7 +731,7 @@ first=3 firstLine=6 stale=-1 staleLine=0 fresh=7 freshLine=7
 ```
 
 <!-- test: streaming-subprocess.windows-a-parked-line-read-is-on-the-poller -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 1 -->
 ⭐ **A PIPE READ THAT WAITS MUST WAIT ON THE SCHEDULER'S POLLER, AND `Scheduler.counters().netpollBlocks` IS WHAT
@@ -773,7 +773,7 @@ n=4 polled=true
 ```
 
 <!-- test: streaming-subprocess.windows-a-parked-line-read-needs-no-rescue -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 1 -->
 ⭐ **THE OVERLAPPED PIPE READ IS NOT A BRACKETED KERNEL CALL, SO THE SYSTEM MONITOR HAS NOTHING TO RETAKE.**

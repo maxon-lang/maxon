@@ -69,7 +69,7 @@ error E2015: <fragment>:4:2: Unsupported: a destructuring `for` pattern of 3 nam
 ```
 
 <!-- test: one-name-in-parens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A one-name pattern is refused before the source is even parsed, so `for (x) in …` is read as the
 malformed destructure it is rather than as a type error about whatever follows. **This sentence
 is deliberately the `let` one for BOTH constructs** — it is the arity rule of the pattern itself,

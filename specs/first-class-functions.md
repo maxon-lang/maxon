@@ -788,7 +788,7 @@ true false
 ```
 
 <!-- test: first-class-function.error.alias-over-a-type-parameter-named-outside-an-instantiation -->
-<!-- skip: language difference: a typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it there is an unknown type (E3011), where maxon reaches the alias and refuses it at the door (E3005) (README, Where it differs from Maxon: A typealias of an extension is a member of the type) -->
+<!-- skip: language difference: a typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it there is an unknown type (E3011), where maxon reaches the alias and refuses it at the door (E3005) (docs/DIFFERENCES.md: A typealias of an extension is a member of the type) -->
 The over-acceptance guard, and the one thing about this alias that stays unrepresentable. A nested
 `typealias` is published under its BARE name as well as under `<Type>.<member>`, so `Transform` can be
 written at FILE SCOPE — where there is no receiver, no instantiation and therefore nothing to bind `Element`
@@ -1127,14 +1127,14 @@ end 'main'
 ```
 
 <!-- test: first-class-function.void-value-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A VOID function value is called at STATEMENT position, for its effect, with no result to bind — the
 call the statement position exists for, and the shape a table of void callbacks is driven by. The
 statement-position call path sends a function-typed local's name to the same indirect-call lowering the
 expression position uses; treated as a direct callee it would be E3004 ("call to undefined function"). The side effect (two increments of a shared cell
 passed to the callback) proves the call actually RAN, not merely that it compiled — a no-op would return 0.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 function bump(sideEffect Cell)
@@ -1199,14 +1199,14 @@ the postfix expression and applies the trailing `(args)` through the SAME indire
 `(` becomes a call statement — a bare field read (`h.op`) is not a statement and stays an error.
 
 <!-- test: first-class-function.field-void-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A VOID function-typed FIELD called at STATEMENT position, for its effect — the shape a table of
 callbacks or compiler passes keyed by a struct field is driven by, each entry a function value called for
 effect. The statement dispatcher parses `h.op` as a field load and applies the trailing call through the
 indirect-call lowering. The side effect (two
 increments of a shared cell passed to the callback) proves the call RAN — a no-op would return 0.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 typealias Task = function(Cell)
@@ -1269,12 +1269,12 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-two-fields-called-as-statements -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A struct with TWO function-typed fields, each called at statement position. Each call must dispatch through
 its OWN field — `p.first` runs `bumpA` (+10) and `p.second` runs `bumpB` (+4) — so the total is 14 only when
 the two field loads are not confused.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 typealias Task = function(Cell)
@@ -1312,12 +1312,12 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-nested-void-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 The receiver of a field call may itself be reached through a field CHAIN. `o.inner.op()` resolves the chain
 to the function-typed field and applies the trailing call for effect — the statement-position twin of the
 value-position `o.inner.op(21)`. The side effect (two increments) proves it ran.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 typealias Task = function(Cell)
@@ -1356,13 +1356,13 @@ end 'main'
 ```
 
 <!-- test: first-class-function.call-result-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A call whose RESULT is a function value is itself called at statement position, for its effect. `pickBump()`
 yields the `bump` function and the trailing `()` calls it — the statement-position twin of the value-position
 `pick()(21)`, and the chaining `parsePostfix` already does in expression position. The side effect (two
 increments) proves both hops ran.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 typealias Task = function(Cell)
@@ -2566,7 +2566,7 @@ error E2078: specs/first-class-functions/error.static-method-of-a-generic-instan
 ```
 
 <!-- test: error.static-method-of-a-bare-generic-type-is-not-a-function-value -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (README, Where it differs from Maxon: a generic type is named with its arguments) -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
 The base is the generic type itself.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2750,7 +2750,7 @@ end 'main'
 ```
 
 <!-- test: error.a-method-name-on-a-ranged-alias-is-a-missing-member -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name of another module's alias is an undefined name here (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name of another module's alias is an undefined name here (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The bare name means the author's ranged alias, which declares no members, even though the library's type of
 that name declares `stdin`.
 ```maxon
@@ -2836,7 +2836,7 @@ error E2078: <fragment>:3:16: 'float.fromString' is a method, and a method is no
 ```
 
 <!-- test: error.a-primitive-static-byte-is-not-a-function-value -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
 ```maxon
 function main() returns ExitCode
 	let f = byte.fromString
@@ -3086,7 +3086,7 @@ error E2073: <fragment>:3:15: 'bool' has no static method named 'x' — a primit
 ```
 
 <!-- test: error.an-unknown-static-of-byte-is-refused-for-what-it-lacks -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
 ```maxon
 function main() returns ExitCode
 	let f = byte.max
@@ -3115,10 +3115,10 @@ error E2073: <fragment>:9:14: 'lib' is a directory and has no member 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3131,10 +3131,10 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3147,10 +3147,10 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-store -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3163,10 +3163,10 @@ error E2073: <fragment>:5:7: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-is-not-a-function-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3179,10 +3179,10 @@ error E2078: <fragment>:5:15: 'Flag.create' is a method, and a method is not a f
 ```
 
 <!-- test: error.a-shared-value-alias-instance-method-is-not-a-function-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3195,11 +3195,11 @@ error E2078: <fragment>:5:15: 'Flag.current' is an instance method, and a method
 ```
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 export typealias Flag = SharedValue with bool
 
 // --- file: main.maxon
@@ -3264,11 +3264,11 @@ end 'main'
 ```
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 export typealias Flag = SharedValue with bool
 
 // --- file: main.maxon
@@ -3294,7 +3294,7 @@ error E2073: <fragment>:2:13: 'int' has no static method named 'nope' — a prim
 ```
 
 <!-- test: error.an-unknown-static-of-byte-at-module-scope-is-refused-for-what-it-lacks -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
 ```maxon
 let n = byte.nope()
 
@@ -3713,7 +3713,7 @@ error E3185: <fragment>:3:2: '__ManagedFile' named outside the library tiers: th
 ```
 
 <!-- test: error.a-raw-handle-static-at-module-scope-in-user-code-is-not-reachable -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ```maxon
 let h = __ManagedFile.openRead("p")
 
@@ -4176,12 +4176,12 @@ error E3116: <fragment>:22:11: 'T.create' is a `static` requirement, and a `stat
 
 
 <!-- test: error.a-type-parameter-outranks-a-shared-value-alias-of-its-name -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias T = SharedValue with bool
 
 interface Maker
@@ -4673,7 +4673,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-handed-to-async -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A capturing closure handed to an `async` call is held by the coroutine until it ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4717,7 +4717,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-through-witness-dispatch -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A capturing closure handed to an interface method dispatched through a witness, which stores it and calls it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -5957,7 +5957,7 @@ alias=4000000000
 ```
 
 <!-- test: first-class-function.exitcode-through-alias-computes-at-machine-width -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ⚠ **A WINDOWS-LANE READING, WHICH IS A REAL LOSS ON WASM.**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
@@ -6912,7 +6912,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-literal-result-is-range-checked-against-its-function-types-ranged-return -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A closure passed where `function(Small) returns Small` is declared returns `Small`, under the rules a
 `return` from a function declared `returns Small` is held to. `v * 3` cannot be proved in range, so it is
 checked when the closure returns: 5 passes, and 12 stops the program.

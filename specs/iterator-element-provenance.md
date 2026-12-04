@@ -135,7 +135,7 @@ end 'main'
 ```
 
 <!-- test: the-current-element-of-a-cursor-over-a-let-array-can-be-bound-to-a-var -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 A cursor made from the `let` `frozen` hands out `frozen`'s elements, so `var c` writes one.
 
 ```maxon
@@ -167,7 +167,7 @@ end 'main'
 ```
 
 <!-- test: the-current-element-of-a-cursor-over-a-let-array-is-written-by-a-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The element is passed straight to `bump`, which writes it.
 
 ```maxon
@@ -202,7 +202,7 @@ end 'main'
 ```
 
 <!-- test: an-element-read-out-of-a-let-moved-from-a-var-can-be-bound-to-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `get` on the `let` that took `items` over hands out an element of `frozen`. No cursor is involved.
 
 ```maxon
@@ -233,7 +233,7 @@ end 'main'
 ```
 
 <!-- test: a-var-array-hands-out-writable-elements-through-a-for-and-a-cursor -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 Over a `var` array the same two routes write: the `for` variable and the cursor's element both are the array's own
 records.
 

@@ -92,7 +92,7 @@ Both names are reserved words, so no program can declare or shadow them.
 ## Tests
 
 <!-- test: error.caller-location-at-module-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Site.here`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: main.maxon

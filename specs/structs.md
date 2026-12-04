@@ -536,7 +536,7 @@ end 'main'
 ```
 
 <!-- test: self-returned-aliases-the-receiver -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ⭐ **THE OWNERSHIP RULING, PINNED AS A VALUE.** `return self` is REFERENCE semantics: the returned handle
 is the SAME box, co-owned through an `__mm_retain`, not a copy. A write through the returned handle is
 therefore visible through the receiver. A COPY answer returns 41 here and an alias answer returns 42, so
@@ -720,7 +720,7 @@ end 'main'
 ```
 
 <!-- test: error.return-a-let-declared-global -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The negative control, and the one thing the widened door must still refuse — **at the BINDING**.
 RETURNING a `let`-declared global's record is legal when the result is declared `returns immutable` (from an

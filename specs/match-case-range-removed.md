@@ -153,7 +153,7 @@ error E2026: specs/match-case-range-removed/error.case-added-mid-span-is-named.m
 ```
 
 <!-- test: error.enum-case-range -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A case range over a union is refused, quoting the range as the source spells it.
 ```maxon
 typealias Code = int(0 to 125)
@@ -179,7 +179,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range.maxon:12:3: 'a
 ```
 
 <!-- test: error.enum-case-range-upto -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `upto` is refused for the same reason and by the same code.
 ```maxon
 typealias Code = int(0 to 125)
@@ -206,7 +206,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range-upto.maxon:12:
 ```
 
 <!-- test: error.enum-case-range-unknown-upper -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The range is refused BEFORE its upper bound is resolved, so an upper naming no case is still
 E3146 and not E3034. Pinning the order fixes which mistake a reader is told about first.
 ```maxon
@@ -233,7 +233,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range-unknown-upper.
 ```
 
 <!-- test: error.packed-or-chain -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 Two alternatives on one line is refused, positioned at the token standing where the newline
 belongs.
 ```maxon

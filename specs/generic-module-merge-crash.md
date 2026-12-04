@@ -12,7 +12,7 @@ category: type-system
 ### Generic module with merge extension
 
 <!-- test: generic-module-merge -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Count = int(0 to u64.max) implements ElementIndex
 

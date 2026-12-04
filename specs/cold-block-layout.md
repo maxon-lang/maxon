@@ -136,7 +136,7 @@ end 'main'
 ```
 
 <!-- test: a-sunk-range-check-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The counter walks below zero, so the range check's sunk panic block runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
@@ -173,7 +173,7 @@ Stack trace:
 ```
 
 <!-- test: a-sunk-panic-handler-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The sixth index is past the end, so the sunk `otherwise panic` handler runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)

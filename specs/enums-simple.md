@@ -729,7 +729,7 @@ error E2008: <fragment>:5:1: Mismatched end label: expected 'Colour', got 'Color
 ```
 
 <!-- test: error.a-word-after-the-enum-name-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 Nothing but an `implements` clause may follow the enum's name. A raw-value enum's backing type is
 inferred from its raw values, so a word there is not a declaration of it: it is refused, not read as a
 case.

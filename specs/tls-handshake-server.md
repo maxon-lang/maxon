@@ -3742,7 +3742,7 @@ connected=false drained=0
 
 <!-- test: tls-handshake-server.a-configuration-the-machine-refuses -->
 <!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 <!-- tier: stdlib/helpers/tls -->
 A server needs a certificate chain and a 32-byte random, and refuses to be built without them (`internalError`). A CertificateRequest cannot list only RSA PKCS #1 schemes, which TLS 1.3 forbids: a configuration that would send one fails when it answers the ClientHello, with the alert it sends. Enabling TLS 1.3 alone changes nothing about a TLS 1.3 handshake.
 ```maxon

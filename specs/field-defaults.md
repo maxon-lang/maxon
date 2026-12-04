@@ -824,7 +824,7 @@ end 'main'
 ```
 
 <!-- test: error.a-redundant-cast-on-an-inferable-field-default-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 A member-head default already gives the field its type, so a cast to that same type is unneeded.
 ```maxon
 type Gauge

@@ -32,7 +32,7 @@ end 'scan'
 ## Tests
 
 <!-- test: iterated-self-field-bare-source-bare-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The bare source, the bare write. Both elements of the old record are visited, and the field ends
 up holding the fresh empty array: `21 + 22 + 0`.
 ```maxon
@@ -75,7 +75,7 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-bare-source-explicit-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The bare source, the `self.`-spelled write — the same storage, so the same answer.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -117,7 +117,7 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-explicit-source-bare-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The `self.`-spelled source, the bare write.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -159,7 +159,7 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-explicit-source-explicit-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 Both halves spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -201,7 +201,7 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-bare-source-bare-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 A mutating METHOD on the iterated field changes the record the loop walks: the element already
 read stays valid, and the next step sees the cleared count and ends.
 ```maxon
@@ -243,7 +243,7 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-bare-source-explicit-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The chain spelling of the same call. It reaches a different door and must reach the same answer.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -284,7 +284,7 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-explicit-source-bare-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 The `self.`-spelled source with the bare call.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -325,7 +325,7 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-explicit-source-explicit-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 Both halves of the call spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)

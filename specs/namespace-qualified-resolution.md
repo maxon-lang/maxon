@@ -44,7 +44,7 @@ DISCRIMINATE:
 ## Tests
 
 <!-- test: namespace-qualified-void-call-statement -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A qualified call written as a STATEMENT — the only position a `void` function can be called from.
 Both segment counts are exercised, because they reach the parser through different lookaheads: the
 statement door's bare-call arm tests `identifier (`, which a qualifier's `.` fails, so without a
@@ -159,7 +159,7 @@ error E3005: app/specs/namespace-qualified-resolution/error.a-qualified-alias-be
 
 
 <!-- test: qualified-alias-in-signature-positions -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A qualified alias is a TYPE, so it is legal wherever a type name is — a parameter and a return
 clause, not only an `as` cast target. The call in the same program is qualified through a
 multi-segment directory chain AND names a function declared with a keyword (`from`), which the
@@ -220,7 +220,7 @@ end 'main'
 
 
 <!-- test: keyword-named-directory-segment-resolves-in-both-positions -->
-<!-- skip: language difference: a word the grammar uses is reserved, so a directory named by one cannot be written as a qualifier (E3182), where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
+<!-- skip: language difference: a word the grammar uses is reserved, so a directory named by one cannot be written as a qualifier (E3182), where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 A namespace segment whose name is a KEYWORD (`lib/from/`). A directory name is a FILESYSTEM name and owes
 the grammar nothing, so the two positions that walk a dotted chain — the call door and the type door —
 must admit the same segments. A type door that refused `5 as lib.from.Score` with
@@ -248,7 +248,7 @@ end 'main'
 
 
 <!-- test: a-nested-directory-types-static-is-called-by-its-qualified-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A static of a type declared two directories down is called through the whole chain: `outer.inner` is the
 directory, `Calc` the type in it, and `make` its static.
 ```maxon
@@ -602,7 +602,7 @@ error E3008: app/specs/namespace-qualified-resolution/error.a-hidden-qualified-t
 ```
 
 <!-- test: error.a-hidden-type-reached-without-being-written-is-refused-at-its-member -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 A file that never writes the hidden type's name has no refusal of it to rely on, so the first use of a value of
 that type is the refusal.
 ```maxon
@@ -635,7 +635,7 @@ error E3167: lib/specs/namespace-qualified-resolution/error.a-hidden-type-reache
 ```
 
 <!-- test: error.a-refused-member-of-a-hidden-type-leaves-its-later-uses-unreported -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 A file that reaches a hidden type without writing its name has its member read refused, and that refusal
 stands. A top-level binding it loses is no fresh error where another file uses it.
 ```maxon
@@ -670,7 +670,7 @@ error E3167: lib/specs/namespace-qualified-resolution/error.a-refused-member-of-
 ```
 
 <!-- test: error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The file writes the hidden `Item` in a parameter and reaches the hidden `Box` through an exported function's
 result. Only `Item` has a written refusal, so the member read of `Box` is refused as well.
 ```maxon
@@ -712,7 +712,7 @@ error E3167: lib/specs/namespace-qualified-resolution/error.a-written-hidden-nam
 ```
 
 <!-- test: error.a-written-hidden-name-explains-only-its-own-files-member-reads -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 `first.maxon` writes the hidden `Box`; `second.maxon` reaches it without writing it. The refusal of the name is
 `first.maxon`'s, so the member read in `second.maxon` is refused on its own.
 ```maxon
@@ -1051,7 +1051,7 @@ end 'main'
 
 
 <!-- test: contested-free-function-nested-directory-qualifier -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 **A CONTESTED FREE FUNCTION IN A NESTED DIRECTORY, CALLED THROUGH ITS MULTI-SEGMENT QUALIFIER.**
 The `declaresCallee` veto in `resolvesAsNamespaceQualifiedFunction` means "a `type lib.inner` already
 wears this key, so the TYPE reading wins" — but a contested free function is registered under its own
@@ -1381,7 +1381,7 @@ main 2
 
 
 <!-- test: contested-bare-call-resolves-to-the-roots-unmarked-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A ROOT declaration keeps the bare key, and an unmarked one is visible from every directory, so from `app/`
 the bare call means the root's `helper` and not beta's `public` one.
 ```maxon
@@ -1525,7 +1525,7 @@ end 'main'
 ```
 
 <!-- test: error.an-ambiguous-let-initializer-call-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two sibling directories export `make` and the `let` initializer names neither, so it is ambiguous as a body call
 would be.
 ```maxon
@@ -1679,7 +1679,7 @@ true 8
 
 
 <!-- test: error.contested-bare-function-value-with-two-visible-candidates -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A function value is refused for the ambiguity a call is refused for, rather than bound to either
 declaration.
 ```maxon
@@ -1790,7 +1790,7 @@ error E3101: app/<fragment>:24:10: Cannot use throwing function 'beta.risky' as 
 
 
 <!-- test: two-subdirectory-candidates-are-no-ambiguity-beside-the-roots-unmarked-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 An unmarked ROOT declaration keeps the bare key and is visible from `app/`, so the call means it: the two
 subdirectory declarations visible beside it do not make the call ambiguous.
 ```maxon
@@ -1826,7 +1826,7 @@ end 'main'
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-under-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A `try` over the contested bare call gets the same ambiguity. Both candidates throw, so no claim about
 whether "the" function throws can be made before the call is resolved.
 ```maxon
@@ -1859,7 +1859,7 @@ error E3095: app/<fragment>:21:14: Ambiguous bare-name call to 'pick': more than
 
 
 <!-- test: error.two-visible-candidates-with-different-results-are-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The candidates disagree about the result, so the call's result is not typed from either of them ahead of
 the ambiguity.
 ```maxon
@@ -1892,7 +1892,7 @@ error E3095: app/<fragment>:21:10: Ambiguous bare-name call to 'pick': more than
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-under-if-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 An `if let … = try` over the contested bare call gets the ambiguity.
 ```maxon
@@ -1927,7 +1927,7 @@ error E3095: app/<fragment>:21:17: Ambiguous bare-name call to 'pick': more than
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-when-spawned-and-awaited-under-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A spawn of the contested bare call gets the ambiguity, not a claim about whether its promise throws.
 ```maxon
 // --- file: r.maxon
@@ -1960,7 +1960,7 @@ error E3095: app/<fragment>:21:16: Ambiguous bare-name call to 'pick': more than
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-when-spawned-inside-try-await -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same spawn written inside the `try await` gets the ambiguity.
 ```maxon
 // --- file: r.maxon
@@ -1992,7 +1992,7 @@ error E3095: app/<fragment>:21:26: Ambiguous bare-name call to 'pick': more than
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-when-a-spawn-is-stored -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 Storing the spawn's promise gets the ambiguity, not a mismatch with the storage's throws clause.
 ```maxon
@@ -2111,7 +2111,7 @@ after
 
 
 <!-- test: error.two-visible-candidates-are-ambiguous-past-an-invisible-third -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two VISIBLE declarations are still an ambiguity, and the invisible third is neither what makes it one
 nor offered as a way out of it.
 ```maxon
@@ -2317,7 +2317,7 @@ end 'main'
 
 
 <!-- test: error.three-way-ambiguous-bare-call -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 E3095's candidate list with THREE competitors, declared in an order the sorted output does not
 preserve (`zulu`, `alpha`, `mid`). The list is rendered lexicographically because the compiler's `Map` is
 open-addressed and its iteration is SLOT order — a function of two file paths' hashes — so an
@@ -2425,7 +2425,7 @@ error E3036: app/<fragment>:18:10: 'pick' expects 2 argument(s) but 1 were provi
 
 
 <!-- test: error.a-root-contestant-does-not-inherit-a-subdirectorys-throws -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ⛔ **THE SAME HOLE ON THE `throws` REGISTRY.** `error.contested-free-function-throws-is-not-inherited`
 below is this program with the second contestant in `beta/` instead of at the root — and that one passes
 whether or not the by-name clear runs, for the reason above. Without the clear this program would
@@ -2488,7 +2488,7 @@ end 'main'
 
 
 <!-- test: error.contested-free-function-throws-is-not-inherited -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 **THE SAME BORROWED FACT ON THE `throws` REGISTRY.** The six
 facts the SELF refile moves travel together, so the `throws` clause could be inherited exactly as the
 parameter default could — and it IS read: `Parser.requireThrowingNamedTryTarget` asks
@@ -2674,7 +2674,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-and-an-exported-alias-in-one-directory-are-a-duplicate -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 Two declarations of one name in one directory are a duplicate at the second declaration, whatever tiers
 they were written at.
 ```maxon
@@ -2718,7 +2718,7 @@ error E3061: api/<fragment>:10:18: Duplicate typealias 'Score'
 ```
 
 <!-- test: a-root-export-beside-the-librarys-alias-is-what-the-bare-name-means -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The standard library never takes part in ambiguity: beside the library's `Byte`, the bare `Byte` is the root's
 alias, whose range admits 500.
 ```maxon
@@ -2735,7 +2735,7 @@ end 'main'
 ```
 
 <!-- test: the-root-namespace-is-named-by-export -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `export.X` reaches a root declaration of every kind a directory qualifier reaches — an alias as a cast target
 and an argument to a root function declared over the bare name, a type as a parameter and a static call's base,
 and a free function called, called as a statement, and read as a value (5 + 3 + 3 + 1).
@@ -2788,7 +2788,7 @@ root
 ```
 
 <!-- test: a-root-types-statics-are-called-through-export -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A static of a root type is called through `export` both as a statement, the `void` `ping`, and as a value,
 `make`.
 ```maxon
@@ -2924,7 +2924,7 @@ end 'main'
 ```
 
 <!-- test: export-qualified-type-reaches-the-roots-declaration-past-the-readers-own-alias -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same rule through the root qualifier: `export.Foo` is the root directory's struct in a parameter type and a
 static call's base, beside the reading file's own ranged alias.
 ```maxon

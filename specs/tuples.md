@@ -978,7 +978,7 @@ end 'main'
 ```
 
 <!-- test: error.one-element-tuple-type -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A one-element tuple TYPE is refused: `(a)` is grouping and must stay grouping, so parentheses around a
 single type would be indistinguishable from it.
 ```maxon
@@ -1234,7 +1234,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: tuple-of-a-type-parameter-returned-by-a-function-field-text-first -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Sink` never types a value at `T`: the only place `T` appears is the tuple its `make` field returns, and the tuple's release is a read of `T`'s descriptor. `Top with String` and `Top with Integer` each hand `Sink` their own, so the two instances of `Sink` must not share one descriptor. The `String` instance is built first, and an `Integer` tuple released through it would free an integer as text.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1298,7 +1298,7 @@ end 'main'
 ```
 
 <!-- test: tuple-of-a-type-parameter-returned-by-a-function-field-integer-first -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same program with the `Integer` instance built first: a `String` tuple released through the `Integer` descriptor would never free its text, which is exit 101.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1381,7 +1381,7 @@ hellohellohello
 ```
 
 <!-- test: returned-tuple-copies-only-when-trivial -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ⭐ **THE TWO HALVES OF `return t` ON A TUPLE PARAMETER, PINNED SIDE BY SIDE, BECAUSE THEY DIFFER.** A
 TRIVIAL tuple gets its own record — the caller's `a` keeps its `2` after the returned `b` is written — and
 that is what a tuple is for. A MANAGED-element tuple gets an `__mm_retain` instead, because a shallow copy
@@ -1431,7 +1431,7 @@ trivial a.1=2 b.1=99 managed m.1=99 n.1=99
 ```
 
 <!-- test: merged-tuple-copies-at-every-hand-off -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ⭐⭐ **THE VALUE-SEMANTICS ANSWER BELONGS TO THE HAND-OFF, NOT TO THE `return` KEYWORD.** The case
 above pins `return t`; this one pins the two doors that reach the caller through a MERGE first — a ternary arm
 and a `try … otherwise` fallback — and a BINDING as the negative control. A borrowed trivial tuple is copied at
@@ -2036,7 +2036,7 @@ a heap payload
 ```
 
 <!-- test: array-of-bare-primitive-element-tuples-clones-each -->
-<!-- skip: language difference: a full-range integer and a Count have no common 64-bit word, so their sum is E3005, where maxon computes it past 64 bits and checks the result at run time (README, Where it differs from Maxon: A full-range integer and a Count have no common word) -->
+<!-- skip: language difference: a full-range integer and a Count have no common 64-bit word, so their sum is E3005, where maxon computes it past 64 bits and checks the result at run time (docs/DIFFERENCES.md: A full-range integer and a Count have no common word) -->
 The CONTROL for the case above, and the reason the two are a pair: with the element spelled `int` rather than
 through a ranged alias, the sweep's spelling and the canonical one are the SAME bytes, so this program
 compiled and ran throughout — a clone case written only this way would have passed for a reason that has
@@ -3431,7 +3431,7 @@ end 'main'
 ```
 
 <!-- test: a-trivial-tuple-read-out-of-a-field-is-sent-as-a-copy -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A trivial tuple read out of a field is sent to a service as a copy: the message carries its own value and the
 field keeps the caller's. Returns 43.
 ```maxon
@@ -3533,7 +3533,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-capturing-a-borrowed-tuple-sees-a-write-through-an-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A closure that captures a borrowed tuple holds a reference to the caller's record, as a binding does, so a
 write through `var q = t` is what the closure reads. Returns 55.
 ```maxon
@@ -3694,7 +3694,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-trivial-tuple-starts-a-generic-service-from-a-generic-body-as-a-copy -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `launch` is generic, so inside it `x` is a `T`; called with a trivial tuple, the service's factory is still
 handed a copy. Returns 43.
 ```maxon
@@ -3730,7 +3730,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-its-tuple-argument-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `launch`'s instance takes a tuple only `main`'s body spells, and `launch` is declared first; the instance
 still knows the tuple's layout. Returns 43.
 ```maxon
@@ -3749,7 +3749,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-its-tuple-of-an-array-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same, with a tuple whose first element is an array. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
@@ -3768,7 +3768,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-literal-argument-is-typed-by-the-declaration-its-reader-can-see -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 Two sibling directories each declare a `launch`. The second's is generic, so the tuple literal it is called
 with is typed by that one, not by the first directory's `launch(p Pair)`, which it cannot see. Returns 46.
 ```maxon
@@ -3806,7 +3806,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-a-tuple-of-an-array-of-a-tuple-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A tuple inside an array inside the tuple argument: every layout the instance needs travels with it.
 Returns 43.
 ```maxon
@@ -3825,7 +3825,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-handed-a-tuple-only-another-instance-spells-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `launch`'s instance takes the tuple `wrap`'s instance returns; no body outside an instance writes that tuple.
 Returns 43.
 ```maxon
@@ -3848,7 +3848,7 @@ end 'main'
 ```
 
 <!-- test: error.a-function-value-into-a-tuple-element-names-the-element -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the function value put into a tuple element is refused at the element here and at the value in maxon, for this form alone (README, Where it differs from Maxon: where maxon's place for a diagnostic is not the offending token) -->
+<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the function value put into a tuple element is refused at the element here and at the value in maxon, for this form alone (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
 A function value stored into a tuple element of a scalar alias is refused naming the element in source terms, the way a struct field names itself.
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -4667,7 +4667,7 @@ error E3005: <fragment>:6:27: Value 200000 is outside the range of 'MyWord' (int
 ```
 
 <!-- test: a-tuple-cast-panics-on-an-element-outside-its-target-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4696,7 +4696,7 @@ Stack trace:
 ```
 
 <!-- test: a-nested-tuple-cast-panics-on-an-inner-element-outside-its-target -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4727,7 +4727,7 @@ Stack trace:
 ```
 
 <!-- test: a-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4949,7 +4949,7 @@ error E3009: <fragment>:14:12: Cannot cast from enum to int
 ```
 
 <!-- test: a-try-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -5099,7 +5099,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-cast-whose-elements-differ-only-by-brand-shares-its-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A cast whose elements all denote the same type, here differing only by the brand of a container, is a retag: the two names share the record.
 ```maxon
 typealias Item = int(0 to 1000)
@@ -5158,7 +5158,7 @@ error E3009: <fragment>:10:12: Cannot cast from a tuple of 2 elements to a tuple
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-an-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A tuple cast keeps each element's capability: changing one would let a write through the other name reach a frozen element, or a frozen element be written.
 ```maxon
@@ -5192,7 +5192,7 @@ error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'Box' to 'i
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-thaw-an-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5225,7 +5225,7 @@ error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'immutable 
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-an-element-of-a-nested-tuple -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5258,7 +5258,7 @@ error E3226: <fragment>:16:22: Cannot cast element 0.1 of a tuple from 'Box' to 
 ```
 
 <!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-mutable-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5348,7 +5348,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-freshly-built-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5462,7 +5462,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-a-generic-service-handle-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5502,12 +5502,12 @@ error E3226: <fragment>:20:22: Cannot cast element 0 of a tuple from 'WideBoxHan
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-a-shared-value-element -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias FlagCell = SharedValue with Wide
 
 typealias Plain = (FlagCell, Wide)

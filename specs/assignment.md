@@ -402,7 +402,7 @@ end 'main'
 ```
 
 <!-- test: a-rebind-out-of-range-panics-at-the-rebind -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ The value leaves `Score` at the rebind inside `bump`, and the check fires there: the panic names
 line 7, the print after it never runs, and the `return` door is never reached. A `var` never holds a
 value outside its own range.
@@ -437,7 +437,7 @@ Stack trace:
 ```
 
 <!-- test: a-rebind-of-a-ranged-var-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A rebind of a ranged `var` is a range door: a value the compiler cannot prove inside the alias is checked
 where it is stored, so the panic lands on the rebind line and the print after it never runs.
 ```maxon

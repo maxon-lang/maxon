@@ -38,7 +38,7 @@ an associated type a requirement TAKES.
 ## Tests
 
 <!-- test: parameterized.cursor-protocol -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⭐ **THE CURSOR PROTOCOL THROUGH A PARAMETERIZED EXISTENTIAL.** `Seq uses Element`, `Upto implements Seq with Integer`, and the
 parameter is written at the INSTANCE. Both protocol calls are witness dispatches through the fat pointer.
 ```maxon
@@ -93,7 +93,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.two-conformers -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⭐⭐ **THE DISPATCH THROUGH A PARAMETERIZED EXISTENTIAL IS GENUINELY DYNAMIC.** Two conformers reach ONE
 parameter, and a merge phi decides which at run time — so no static reading of the source can fold the
 witness away, and the two answers differ.
@@ -187,7 +187,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.managed-values -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **THE VALUE THE LOOP HANDS THE BODY IS AN OWNED HEAP RECORD.** The interface is parameterized and the
 traversal element is a `String` the conformer MINTS per call, so each trip must release exactly once. A leak
 or a double release is a non-zero exit here, not a wrong number.
@@ -253,7 +253,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.early-exits -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** A `return` out of the body and a
 `break` each leave a promoted per-trip temporary live; over 200 rounds a missed release is exit 101 and a
 double release is a fault.
@@ -421,7 +421,7 @@ end 'main'
 ```
 
 <!-- test: error.binding-contradicts-the-conformers -->
-<!-- skip: language difference: a binding of an associated type is said by the interface value's type, and no search is made over the conformers of the program for the binding they agree on (README, Where it differs from Maxon: E3119), so a written binding that no conformer shares is not refused (E3125) -->
+<!-- skip: language difference: a binding of an associated type is said by the interface value's type, and no search is made over the conformers of the program for the binding they agree on (docs/DIFFERENCES.md: E3119), so a written binding that no conformer shares is not refused (E3125) -->
 <!-- positions: moved -->
 ⭐⭐ **A WRITTEN BINDING IS A CLAIM, AND A FALSE ONE IS REFUSED RATHER THAN IGNORED.** The conformers bind
 `Element` to `Integer`; the use site writes `Text`. Nothing in the program could make that true — one

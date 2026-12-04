@@ -11,7 +11,7 @@ with every program.
 
 ## 1. Before writing: does maxon already have it?
 
-- Look in `c:\Users\Eric\Dev\maxon\maxon-bin\` and `maxon\stdlib\` for code doing the same job: the PE writer
+- Look in the old compiler (`git show 385da0e54d^:<path>`, its source being `maxon-bin/Compiler/` before the cutover) and in `stdlib/` for code doing the same job: the PE writer
   (`maxon-bin/Compiler/Targets/Windows/PeWriter.maxon`), the x64 tables (`maxon-bin/Compiler/Targets/X64/`), the CRT
   command-line splitter (`Compiler/Runtime/CommandLineRuntime.maxon`), UTF-8 and UTF-16 conversion
   (`Compiler/Runtime/HostTextRuntime.maxon`), the error messages (`Compiler/ErrorCodeRegistry.maxon`), and stdlib
@@ -19,13 +19,12 @@ with every program.
 - If it fits `maxon-bin/`'s architecture, convert it with the converter (skill `convert-from-maxon`). Converted files are
   regenerated, never hand-edited.
 - If it does not fit, or needs a feature the compiler lacks, it is still the reference: follow its behaviour, edge
-  cases and names unless README "Where it differs from Maxon" records a deliberate change.
+  cases and names unless docs/DIFFERENCES.md "Where it differs from Maxon" records a deliberate change.
 - Search maxon's big files (`Parser*.maxon` ~600 KB, `docs/LANGUAGE_REFERENCE.md` ~420 KB) with Grep and line ranges.
 
 ## 2. The patterns of the subset
 
-Follow what `maxon-bin/` does now; the README sections "The subset", "Ownership", "Generics", "Primitives" and "Where it
-differs from Maxon" are the rules.
+Follow what `maxon-bin/` does now; `docs/SUBSET.md` ("Ownership", "Generics", "Primitives") and `docs/DIFFERENCES.md` are the rules.
 
 | Need | In `maxon-bin/` |
 |---|---|
@@ -41,7 +40,7 @@ differs from Maxon" are the rules.
 
 Programs use maxon's built-in names (`Array`, `Map`, `push`, `append(other)`, `contains`, `clone()`, `ByteArray`,
 `File.readText(path)` with `FilePath`, `Subprocess.run`), built-ins that fail throw (`try a.pop() otherwise ...`), error
-enums and `throws` exist (README "Errors of the program"), there is no built-in `Option` (the library's core `Option`, named bare), and another
+enums and `throws` exist (docs/SUBSET.md "Errors of the program"), there is no built-in `Option` (the library's core `Option`, named bare), and another
 module's names are always qualified (`ast.Tree`; `maxon qualify maxon-bin` writes missing qualifiers). `minimaxon
 rename` rewrites built-in names by what the checker resolved. New code follows the error style of the code around it
 (result unions in the front end).
@@ -64,7 +63,7 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   written on one line with no label, `if n == 0 then return`, whenever that line is at most 120 columns (a tab counts
   four) and nothing needs a comment there: the block form is for more statements, an else, a declaration or a block
   inside, a comment, a `break`/`continue` that names the if's own label, or a longer line. `maxon rewrite
-  --single-line-if <path>` writes the form wherever it applies (README, "The subset").
+  --single-line-if <path>` writes the form wherever it applies (docs/SUBSET.md, "The subset").
 
 ## 4. Rules of the design
 

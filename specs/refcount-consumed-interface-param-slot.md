@@ -51,7 +51,7 @@ there is no slot whose content must survive a call.
 ## Tests
 
 <!-- test: pre-loop-borrow-then-loop-consume -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A consumed interface param borrowed before a loop and consumed inside it must
 survive the borrow's last use — the owned `+1` is released once at scope exit,
 not at the pre-loop borrow (which would free it before the loop re-reads the
@@ -137,7 +137,7 @@ end 'main'
 ```
 
 <!-- test: straight-line-multiple-consume -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A consumed interface param moved into two separate containers must copy its `+1`
 for all but the last consume, so the single owned reference is not transferred
 twice (an over-release at the second destructor).

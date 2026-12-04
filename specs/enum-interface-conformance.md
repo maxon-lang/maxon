@@ -309,7 +309,7 @@ end 'main'
 ```
 
 <!-- test: a-library-enum-conformer-is-credited-at-the-widening -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The conformance is filed when the enum's OWN file is parsed, and the widening happens in another — so the
 two files have no ordering and the credit cannot come from having just read the clause. The overlay puts
 the interface and the conforming enum in `stdlib/Builtins.maxon`; the program names a case of it and

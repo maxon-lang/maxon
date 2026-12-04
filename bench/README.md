@@ -316,7 +316,7 @@ more in the head, returned as a literal, 1.55 µs), about 0.04 on the copy into 
 and about 0.04 on the clock read (as committed, 1.61-1.64); the processors' formatting, once a second each, does not show.
 
 On Linux the Date's clock read allocated a timespec and freed it on every answer (`clockNanosOf`); it now reads into the
-thread's own block (`blockClockNanos`), still a raw `clock_gettime` with no vDSO (README, "The HTTP server": not yet). Measured
+thread's own block (`blockClockNanos`), still a raw `clock_gettime` with no vDSO (docs/DIFFERENCES.md, "The HTTP server": not yet). Measured
 natively on Linux: a linux-arm64 build of `hello.maxon` and the load generator in one arm64 container of OrbStack's docker on
 the M3 (virtualised, not emulated; 8 processors, the server given 4, the load 4), four interleaved rounds of 5 s, user µs an
 answer, each lane's median (requests a second about 195 000, 247 000, 263 000 and 291 000 for both):

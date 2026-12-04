@@ -59,27 +59,25 @@ statically-typed, compiled language:
 
 - **Native backend** — compiles straight to standalone executables, writing the object format
   itself. No LLVM, no VM, no assembler or linker, no external runtime.
-- **Reference-counted memory** — deterministic cleanup the moment a value is no longer
-  referenced. No garbage collector, no pauses.
+- **Owned memory** — a value has one owner and is cleaned up deterministically where its owner ends.
+  No garbage collector, no pauses.
 - **Strong inference + ranged types** — static typing that stays terse, with ranged type
   aliases that encode real domain bounds into the types themselves.
 - **Structured diagnostics** — stable error codes; the signal an agent uses to read a
   failure and correct itself.
-- **Self-hosting** — Maxon compiles Maxon, and the compiler is a fixed point of itself: build it
-  with itself twice and the two binaries are byte-identical.
-- **First-class tooling** — a Language Server and VS Code extension ship with the language.
+- **Self-hosting** — Maxon compiles Maxon, and the compiler is a fixed point of itself: the gate builds it
+  with itself twice and requires the two binaries to be byte-identical.
+- **Tooling** — a formatter, a debugger, a test runner and a VS Code extension; the Language Server returns in a later release.
 
 ## Project components
 
 - **Compiler (`maxon-bin`)** — the Maxon compiler, written in Maxon, which builds to
   `maxon-bin/.maxon/maxon`. It emits standalone executables for every target it supports, with no
   external runtime — see [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for the current list.
-- **Language Server (LSP)** — `maxon lsp-server`, for IDE integration.
-- **Model Context Protocol (MCP)** — `maxon mcp-server`, for AI coding agent tool integration.
-- **Debug Adapter (DAP)** — `maxon dap-server`, the debugger an editor drives (every native target).
-- **VS Code extension** — syntax highlighting, language features and debugging.
-- **Claude Code plugin** — the language server for Claude Code's `LSP` tool:
-  `/plugin install maxon-lsp --marketplace maxon-lang/maxon`.
+- **Language Server (LSP)**, **Model Context Protocol (MCP)** server and **Debug Adapter (DAP)** — return in a later
+  release of the compiler (`docs/CLI_REFERENCE.md`, "Not yet in this compiler"); the debugger runs on x64 Windows meanwhile.
+- **VS Code extension** (`vscode-extension/`) and **Claude Code plugin** — syntax highlighting now; their language-server
+  features come back with the LSP.
 
 ## Install
 
@@ -99,59 +97,53 @@ terminal you ran them from as well as in new ones; `maxon upgrade` updates the i
 ## Building from source
 
 Maxon is written in Maxon, so building it needs a Maxon compiler. There is no second implementation
-to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build.
+to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build, and no binary is committed.
 
 **Prerequisites**
 
-- Git
+- Git (on Windows, **Git for Windows**, whose `bash` runs the scripts)
+- An authenticated [`gh`](https://cli.github.com/), which `scripts/fetch-seed.sh` uses to download the seed
 - Node.js 20+ (only needed to build the VS Code extension)
 
-**Seed the build.** `scripts/fetch-seed.sh` downloads the seed release that `scripts/seed-tag` pins (with an
-authenticated `gh`) and places its binary at `.bootstrap/maxon`. Run it again after pulling a commit that
-moves the pin.
+**Build and run.** `gate.ps1` (Windows) and `gate.sh` (Linux and macOS) fetch the seed that `scripts/seed-tag` pins into
+`.bootstrap/maxon` when it is not there, build the gate, and run the command. Every command of the repository is
+`.\gate.ps1 <command>` (`./gate.sh <command>`):
 
-> ⚠ The **binary alone**, not the unpacked archive — the script copies only the executable. The
-> compiler finds `stdlib/` by walking up from its own executable, so a released `stdlib/` left beside
-> it would be compiled instead of this tree's — silently, and the build would succeed.
-
-**Build and run**
+```powershell
+.\build.ps1                                                  # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\maxon-bin\.maxon\maxon.exe execute examples/basic.maxon    # compile if needed, then run it
+.\maxon-bin\.maxon\maxon.exe build examples/basic.maxon      # or produce a binary to keep
+.\check.ps1                                                  # the gate: every check before a commit
+```
 
 ```bash
-scripts/fetch-seed.sh                          # seed .bootstrap/ from the pinned seed
-./.bootstrap/maxon build maxon-bin --output=maxon-bin/.maxon/maxon   # first build, with the seed
-./maxon-bin/.maxon/maxon run build            # afterwards, it rebuilds itself
-maxon-bin/.maxon/maxon execute examples/basic.maxon    # compile if needed, then run it
-maxon-bin/.maxon/maxon build examples/basic.maxon  # or produce a binary to keep
-maxon-bin/.maxon/maxon spec-test              # run the spec-test suite
+./gate.sh build                                              # builds maxon-bin/.maxon/maxon
+./maxon-bin/.maxon/maxon execute examples/basic.maxon
+./check.sh                                                   # the gate on Linux and macOS
 ```
 
 ⛔ **Run a compiler that lives INSIDE this checkout — never one installed on your PATH.** The
-compiler finds `stdlib/` by walking up from its own executable, so an installed `maxon` compiles this
-repository's sources against the RELEASE's standard library. Measured: it succeeds and exits 0, having
-built a compiler from a library that is not this tree's.
+compiler finds `stdlib/` and `runtime/` by walking up from its own executable, so an installed `maxon` compiles this
+repository's sources against the RELEASE's standard library. It succeeds and exits 0, having built a compiler from a
+library that is not this tree's.
 
-`build` with no path compiles [`build.maxon`](build.maxon) at the root and does what it says. The
-compiler in the slot can rebuild itself: once the compile succeeds it renames its own running image to
-`maxon.previous` and writes the new one in its place, so a failed build leaves the working compiler
-where it was.
-
-`scripts/fixpoint.sh` builds the compiler with itself twice and checks the two binaries are
-byte-identical.
-
-See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, or the
-[installation guide](https://maxon.dev/docs/getting-started/installation/) for a step-by-step walkthrough.
+See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, [docs/COMPILER.md](docs/COMPILER.md) for how the
+compiler is built and gated, or the [installation guide](https://maxon.dev/docs/getting-started/installation/) for a
+step-by-step walkthrough.
 
 ## Tests
 
-Tests are organized as **spec files** in [`specs/`](specs/): each language feature has a
-single source of truth holding its documentation and its executable test cases together
-(see [docs/SPECS.md](docs/SPECS.md)). Run them with:
+The gate (`.\check.ps1`, `./check.sh`) runs the compiler's own tests, the corpus of whole programs, diagnostics and claims
+about the optimized IR under [`tests/`](tests/), and every spec test of [`specs/`](specs/) (see
+[docs/SPECS.md](docs/SPECS.md)); [docs/COMPILER.md](docs/COMPILER.md) ("Tests") lists them. Run one program or directory of
+the corpus with the compiler you built:
 
 ```bash
-maxon-bin/.maxon/maxon spec-test
+maxon-bin/.maxon/maxon test maxon-bin/check
+maxon-bin/.maxon/maxon spec-test specs/<file>.md
 ```
 
-When you change behavior, update or add the relevant spec and make sure the suite passes.
+When you change behaviour, add the case that covers it and make sure the gate passes.
 
 ## History
 

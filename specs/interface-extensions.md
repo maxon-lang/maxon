@@ -529,7 +529,7 @@ error E3011: <fragment>:14:14: Unknown type 'Element'
 ```
 
 <!-- test: error.an-unconformed-extension-leak-is-not-a-compiler-panic -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 <!-- positions: moved -->
 The deeper half of the case above: `f` returns a GENERIC INSTANCE, which is what routes its call through
 `SemanticCheck.checkTypeParameterArgs` — the pass that asks `opaqueTypeParamPosition` for an opaque
@@ -578,7 +578,7 @@ error E3011: <fragment>:28:14: Unknown type 'Element'
 ### The ORDER of an `implements` clause does not decide which extensions arrive
 
 <!-- test: conformance-clause-order-does-not-change-extensions -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ⭐⭐ **`implements Tagged with Integer, Held with Integer` AND `implements Held with Integer, Tagged
 with Integer` ARE THE SAME CLAUSE, so they must publish the same extension methods.** The
 declaration sweep is what decides which types an `extension <Interface>` lands on, and the sweep alone
@@ -652,7 +652,7 @@ end 'main'
 ```
 
 <!-- test: conformance-clause-order-reaches-an-enum-too -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ⭐ **THE SAME CLAUSE, ON THE OTHER DECLARATION KIND.** An `enum` records no `with` bindings — it has no
 conditional extension to evaluate — but a LOST NAME is the same loss, and on an error enum the name that
 gets lost is the one `throws Error` is narrowed against (`EnumLayout.conformsTo`). `Slow` writes
@@ -1055,7 +1055,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-member-the-compiler-supplies-to-a-conformer-is-the-compilers-at-every-door -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 The same boundary for a member the compiler supplies. The compiler gives every `type` a `clone`, so `extension
 Iterable`'s `clone` is a default `Bag` never takes: the direct call and the call inside a generic body that
 holds `Bag` as an `Iterable` both reach the compiler's copy, and the extension's body is never run.
@@ -1107,7 +1107,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-conformer-the-compiler-supplies-no-member-to-takes-the-default-at-every-door -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 The control: `Plain` has no `hash` of its own and the compiler supplies none, so it takes the extension's, through the
 direct call and through a generic body that holds it as the interface. Its `clone` is the compiler's, so the extension's
 `clone` is not run.
@@ -1213,7 +1213,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-conformers-own-clone-beats-the-compilers-and-the-extensions -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 A `clone` the type declares itself is neither the compiler's nor the extension's: it wins at every door, whether it is
 written in the type's body or in an `extension Bag implements Cloneable` of the same layer.
 ```maxon

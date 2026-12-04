@@ -456,7 +456,7 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.unused-loopvar-before-ternary -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 
 Regression: a postfix ternary appearing downstream of an inner-loop
@@ -868,7 +868,7 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.ownership.immutable-binding-arms-are-co-owned -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### An arm reading an IMMUTABLE binding CO-OWNS it — the binding stays readable
 ⭐⭐ **THE MERGE ASKS THE SAME QUESTION `try … otherwise <binding>` ANSWERS.** An arm whose value IS an immutable binding's own value hands the phi a reference
 the binding still owes a drop for, so the phi must take a SECOND one — exactly what
@@ -904,7 +904,7 @@ the `Array` the standard library declares / the `type Array` this program declar
 ```
 
 <!-- test: ternary-expression.ownership.immutable-arm-merged-with-a-fresh-temp -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### One immutable-binding arm, one FRESH arm — one edge increfs, the other transfers
 The two edges owe the phi its single reference by different routes: the binding's edge takes a
 SECOND reference (the binding keeps its own and drops it at scope exit), while the fresh
@@ -935,7 +935,7 @@ held b padded out long enough to be a real heap allocation | held b padded out l
 ```
 
 <!-- test: ternary-expression.ownership.immutable-arm-inside-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### The co-owning arm is not held to a LOOP refusal that only a move earns
 ⭐ **A REFUSAL WHOSE PREMISE IS THE MOVE.** `poisonOwningBinding` refuses a move of a binding declared
 outside the innermost loop — the back edge would re-move it next iteration and a `break` would leave it
@@ -1826,7 +1826,7 @@ error E3102: <fragment>:30:10: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a scalar read in the TRUE arm

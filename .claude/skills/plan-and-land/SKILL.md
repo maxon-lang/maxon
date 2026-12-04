@@ -6,21 +6,21 @@ description: Plan a change, get the design approved, then orchestrate it to a pu
 # Plan it, approve it, then land it
 
 **One invocation = one approved design, carried to one pushed commit.** You plan; dispatched agents
-read; `/land` does everything from the red set onward. This skill adds the three things `/land` lacks —
+read; `gate land` (the `land` skill) does the focused gate, the rebase, the lock and the push. This skill adds the three things it lacks —
 **approach selection, an approval halt, and a way for an implementer to say the design is wrong.**
 
 > ## ⛔ YOU PLAN. YOU DO NOT READ THE CODEBASE.
 >
-> The reading is dispatched (§2). You read **reports** and write the **plan**. `/land`: *"A coordinator
-> who starts reading a third file to form a hypothesis has stopped coordinating."* You reach §6 still
-> owing `/land` §1–§9 **including its landing gates** — spend what is left on judgement, not greps.
-> ⛔ **No worktree, no branch** — `/land` §0 requires a CLEAN tree and this skill must not dirty it.
+> The reading is dispatched (§2). You read **reports** and write the **plan**. A coordinator
+> who starts reading a third file to form a hypothesis has stopped coordinating. You reach §6 still
+> owing the `land` skill's **focused gate** — spend what is left on judgement, not greps.
+> ⛔ **No worktree, no branch** — `gate land` requires a CLEAN tree (a changed tracked file stops it) and this skill must not dirty it.
 
 | | | who |
 |---|---|---|
 | **0** | Orient — `main`, clean, record `BASE` | **you** |
 | **1** | State the problem and what would prove it | **you** |
-| **2** | **SURVEY** — sources, and `/land` §1's scout fields | **2–3 agents** |
+| **2** | **SURVEY** — sources, and the `land` skill's scout fields | **2–3 agents** |
 | **3** | **CHOOSE** — approach · blast radius · obligations · candidate acceptance · staging | **you, never delegated** |
 | **4** | Write the plan file | **you** |
 | **5** | ⛔ **HALT** — present it and wait | **the user** |
@@ -37,7 +37,7 @@ resumes; a refuted APPROACH returns to §3, then to §5 for re-approval. That is
 `git branch --show-current` is `main`; `git status` is clean; `git fetch` shows nothing behind
 `origin/main`. Record `BASE=$(git rev-parse HEAD)`.
 
-⛔ **Do not build** (the one exception is §2's check of a claim that something is open) — that is `/land` §0's, *"IF, AND ONLY IF, THE BINARY IS STALE"*, and nothing in
+⛔ **Do not build** (the one exception is §2's check of a claim that something is open) — nothing in
 planning reads the binary. **Given a plan-file path instead of a problem**, this is a RESUME: read it,
 then go to the resume box in §4. If the ask is ambiguous **in a way that changes the approach**, ask now.
 
@@ -59,11 +59,11 @@ default — pass `run_in_background: false`**: the plan cannot be written withou
 
 **A — SOURCE** (`Explore`). FACTS, not a recommendation: which passes and files own the behaviour, with
 `file:line`; the call sites; what each existing mechanism already does; which targets have an arm;
-whether this lands in emitted runtime (`Compiler/Runtime/`, `Targets/*/*Runtime*.maxon`), `runtime/`,
+whether this lands in emitted runtime `runtime/`,
 `stdlib/` or plain compiler source, **and which of
-the obligations in `maxon-bin/AGENTS.md` and the `maxon-coder` skill's `compiler.md` that triggers**.
+the obligations in `maxon-bin/AGENTS.md` and the `write-self` skill that triggers**.
 
-**B — SPEC SURFACE** (`Explore`), briefed with `/land` §1's three fields **verbatim**: which `specs` files
+**B — SPEC SURFACE** (`Explore`), briefed with the `land` skill's three fields **verbatim**: which `specs` files
 own this behaviour; every existing case that touches it with file + line and **the verbatim text** of any
 that already pins it; what the neighbouring cases look like.
 
@@ -87,7 +87,7 @@ Decide and write down: **the mechanism**, named — what it extends, what new vo
 op, an `ErrorCode` case and its band, a tier entry); **the alternatives rejected**, one line each; **the
 blast radius** — the file list, and for more than one implementer the **disjoint partition** (`/land`:
 *"never two agents in one checkout on overlapping files"*); **the obligations** inherited from
-`maxon-bin/AGENTS.md` and the `maxon-coder` skill's `compiler.md`; **the candidate acceptance set** — file, case name, assertion, and **why it must
+`maxon-bin/AGENTS.md` and the `write-self` skill; **the candidate acceptance set** — file, case name, assertion, and **why it must
 be RED today**; **the staging decision**.
 
 - **A blocker you measured is the first blocker, never the count**: the rest are invisible until it clears.
@@ -103,13 +103,13 @@ be RED today**; **the staging decision**.
 > a sentence. Pseudocode and ordered edit lists are §2's work, and putting them here hands the
 > implementer a script to follow when the **red** is the acceptance.
 
-⚠ **A CANDIDATE SET IS NOT A SET.** The set is decided in `/land` §1, by you, against its own criterion —
+⚠ **A CANDIDATE SET IS NOT A SET.** The set is decided in the `land` skill, by you, against its own criterion —
 the one thing `/land` never lets anyone else touch.
 
 ## 4. Write the plan file
 
 **The plan is a page on the repository's wiki, `Design-<slug>.md`** — public, readable by every
-contributor and by the orchestrator on any machine, and outside the checkout: `/land` §0 wants a clean
+contributor and by the orchestrator on any machine, and outside the checkout: the `land` skill wants a clean
 tree and §9 commits the whole tree, so an in-repo plan file would be either dirt or swept into the commit.
 Work in a clone of the wiki in your scratchpad (`git clone https://github.com/maxon-lang/maxon.wiki.git`),
 and commit and push every edit to the page at once — an unpushed page is invisible to everyone else.
@@ -126,12 +126,12 @@ BASE:   <sha>, tree clean, <date>  <- the staleness anchor for the scout skip
 | § | Section | Feeds |
 |---|---|---|
 | 1 | The problem, as a program with actual-vs-expected | §5 |
-| 2a | **SOURCE facts**, `file:line` per claim | `/land` §2 — *"the diagnosis you already did while reading the red"* |
-| **2b** | **SPEC-SURFACE facts** — §1's three fields, field for field | **`/land` §1 — this IS the scout report** |
+| 2a | **SOURCE facts**, `file:line` per claim | the `land` skill — *"the diagnosis you already did while reading the red"* |
+| **2b** | **SPEC-SURFACE facts** — §1's three fields, field for field | **the `land` skill — this IS the scout report** |
 | 3 | The approach; the alternatives and why they lost | the approval; §2's brief |
 | 4 | Blast radius — file list; disjoint partition if >1 implementer | `/land`'s brief item 3, the *"EXCLUSIVE file list"* |
-| 5 | Obligations — cross-target arms · `ErrorCodeRegistry` case + band · emitted runtime (`Compiler/Runtime/`, `Targets/*/*Runtime*.maxon`) ⇒ two self-compiles, which `maxon run build` does by itself · `runtime/` tier roster · which `docs/` source owns the surface | every brief; `/land` §8 |
-| 6 | Candidate acceptance — file, case, assertion, **why RED today** | `/land` §1, as a candidate |
+| 5 | Obligations — cross-target arms · diagnostics in `maxon-bin/diag/codes.tsv` and `messages.tsv` · `runtime/` (and the seed, which compiles it) · generated files regenerated by `gate generate` · which `docs/` source owns the surface | every brief; the `land` skill |
+| 6 | Candidate acceptance — file, case, assertion, **why RED today** | the `land` skill, as a candidate |
 | 7 | Staging — `ONE /land` (default), or N stages with justification | §6 |
 | 8 | Open questions — what approval is actually being asked for | §5 |
 | 9 | **Amendments** — a dated line per amended fact; per re-design, what refuted the last approach | §5; a fresh session |
@@ -167,8 +167,7 @@ case, and a missing case reads green.
 git diff --stat <BASE>..HEAD -- specs/
 ```
 
-Then invoke `/land` with the change's one line, followed by this block. *(`/fannkuch-iterate` §4 is the
-precedent for substituting into `/land`.)*
+Then follow the `land` skill with the change's one line, followed by this block.
 
 ```
 Substitutions for this invocation (from /plan-and-land):
@@ -223,9 +222,9 @@ Stamp `STATUS:` — `LANDED <sha>`, `STAGE n/N LANDED <sha>`, or `ABANDONED — 
 pushed at once, after every stage. ⛔ It is never a commit to the repository.
 
 ⛔ **Do not wait for CI** — not after the last stage, and not between stages: the next stage starts from
-the pushed commit (`/land` §9's ruling).
+the pushed commit (the `land` skill's ruling).
 
-Unrelated defects found while landing are noted as `/land` §10 says, not in the plan file. **Fix them
+Unrelated defects found while landing are noted as the `land` skill says, not in the plan file. **Fix them
 after the LAST stage** (never between stages), one at a time. The plan is closed when no note remains.
 
 ---
@@ -237,7 +236,7 @@ chose the mechanism itself. Here it is **approved before the agent exists**, whi
 `/land` never had to name: an implementer that discovers the approved design cannot work. Without a halt
 it grinds on against a refuted design, or silently substitutes one the user never approved — and **the
 substitution is invisible in the report.** ⇒ **the tenth brief item, §6.** It binds every dispatched
-agent; the reviewer counts, since `/land` §5 is often where a design flaw is first visible.
+agent; the reviewer counts, since the `land` skill is often where a design flaw is first visible.
 
 > ⭐ **THE TEST IS REFUTATION, NOT DIFFICULTY: the approved mechanism CANNOT produce the acceptance
 > cases**, and something in the tree — named, with `file:line` — is why. Cost, size and elegance are not
@@ -246,7 +245,7 @@ agent; the reviewer counts, since `/land` §5 is often where a design flaw is fi
 > ⛔ **NOT a design-flaw halt, and each will be offered as one:** it is bigger than the plan said · it
 > touches more files than §4 listed · a cleaner design occurred to me · the plan did not mention X · this
 > wants a refactor first · a pre-existing defect is in the way (`/land`: *"a defect ANYONE finds on the
-> way is FIXED, not filed"* — now if it blocks the acceptance, after the landing by `/land` §10 if it
+> way is FIXED, not filed"* — now if it blocks the acceptance, after the landing by the `land` skill if it
 > does not). Each of those is **carry on and say so in the report**.
 
 **This is not escalation.** `/land`'s *"One change, finished here, in one commit"* forbids the **coordinator** rerouting to
@@ -265,7 +264,7 @@ licence for adding it.
 the first approach**. ⚠ Do not re-design *from the agent's proposal* — `/land`: *"Its report is a lead,
 not a verdict."* The agent names what the tree requires; **you** decide what to build.
 
-⚠ **Mind the tree.** The agent halts mid-edit, so `git status` is dirty and `/land` §0 wants it clean.
+⚠ **Mind the tree.** The agent halts mid-edit, so `git status` is dirty and the `land` skill wants it clean.
 Amending a fact keeps the work; a dead approach discards it — `git checkout -- <that agent's exclusive
 file list>`, **never a blanket reset**, because another implementer may be live on disjoint files.
 
@@ -285,10 +284,9 @@ approach; do not rewrite it by reflex.
 > ## ⭐ THE ONLY TEST: **stage N+1's code CANNOT BE WRITTEN until stage N's commit exists.**
 > Not "easier", not "cleaner" — **cannot**. Only three things make it true, and a staging plan must NAME
 > which and show the evidence: **the SEED WALL** (a declaration the pinned seed does not know is refused by
-> it, E2015 — ⚠ state why `land.yml`, which lands a refused commit with its own seed from a bootstrap chain, does not
-> cover it; it usually does, and `/land` runs it without asking) · **a PRE-EXISTING RED you did not cause** (`/land` licenses it as its
+> it, E2015 — a new seed is frozen and published by `seed.ps1` through the coordinating session, never by hand) · **a PRE-EXISTING RED you did not cause** (`/land` licenses it as its
 > own commit first — name it **stage 0**) · **a USER RULING** that the halves are two deliverables.
-> ⚠ The two-self-compiles rule is NOT on this list — both happen inside one `/land`, no commit between.
+> ⚠ Building the compiler through C1 and C2 is NOT on this list — `gate land` does it inside one landing, no commit between.
 >
 > ⛔ **NOT staging reasons, each already offered as one:** it turned out large · several passes · new IR
 > ops · easier review · the first half is "independently useful" · a faster battery per stage ·

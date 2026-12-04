@@ -246,7 +246,7 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.cpu-count-agrees-with-a-child-environment -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 **THE ONE DISCRIMINATOR AGAINST A CONSTANT.** Spawn `cmd /c echo %NUMBER_OF_PROCESSORS%` and read
 the environment Windows gave the child — a second reading of the same fact through a mechanism that
@@ -418,7 +418,7 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-is-one-under-async -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 <!-- tier: stdlib -->
 **THE CASE THAT SAYS THE COUNTER IS MAINTAINED, AND READS 1 UNLESS THE MONITOR ACTED.** A program that
 spawns two coroutines, runs them and awaits them observes one worker M, or the system monitor stepped in: a
@@ -441,7 +441,7 @@ can spell it because its copy sits in the Documentation section, above `## Tests
 markers.
 ```maxon
 function work(n ExitCode) returns ExitCode
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
 	__Builtins.parallelBoundary()
 	return n + 1
 end 'work'
@@ -501,7 +501,7 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.error.the-per-processor-counters-are-refused-off-their-substrate -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (README, Where it differs from Maxon: there is no currentStackBytes) -->
+<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
@@ -545,7 +545,7 @@ function main() returns ExitCode
 	let c8 = __Builtins.schedIdleProcessorCount()
 	let c9 = __Builtins.schedGtRecordsCarved()
 	let c10 = __Builtins.schedParkWakeCount()
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (README, Where it differs from Maxon: there is no currentStackBytes)
+	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
 	let c11 = __Builtins.gtStackBytes()
 	let c12 = __Builtins.schedNetpollBlockCount()
 	let c13 = __Builtins.schedTimerScanStepCount()
@@ -658,7 +658,7 @@ fatal error: a machine pin was released by a green thread that holds none
 ```
 
 <!-- test: builtins-cpu-parallel.a-pinned-service-outlives-main-and-resumes-on-its-machine -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 A service pins itself to the machine that runs it and parks on timers until `main` publishes a release. That
 machine is the main one, so it waits for its pinned thread while another machine runs `main` to its end, and the
@@ -669,7 +669,7 @@ last line after `main`'s, so no timer is compared to how long `main` takes to ge
 ```maxon
 typealias Count = int(0 to 1000)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let releasePollMs = 1

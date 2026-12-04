@@ -285,7 +285,7 @@ A nested field is descended THROUGH, never selected: handing back the record its
 value inside an expression, which is the refusal bare `.rawValue` on a struct-backed enum already carries.
 
 <!-- test: error.nested-struct-backing-whole-record -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -432,7 +432,7 @@ that declares it, so the read's own walk must report rather than assert. Here th
 declared above the `enum`, which is what puts the read first.
 
 <!-- test: error.nested-struct-backing-record-for-scalar -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -493,7 +493,7 @@ The count in the sentence is the group's, not the position of the first argument
 three-argument call on a one-field struct says three.
 
 <!-- test: error.nested-struct-backing-nested-arity -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -563,7 +563,7 @@ further before refusing — landing on exactly the sentence its `Array` sibling 
 line:column. A type the stdlib declares has no second rule.
 
 <!-- test: error.nested-struct-backing-characterset-field -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -593,7 +593,7 @@ case is refused there. Nothing is ever selected at the nested-record domain, so 
 be had.
 
 <!-- test: error.nested-struct-backing-bare-generic-field -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 

@@ -604,7 +604,7 @@ end 'main'
 ```
 
 <!-- test: dispatch.float-scrutinee-chain -->
-<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (README, Where it differs from Maxon: After the cutover: a float pattern in a `match`) -->
+<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (docs/DIFFERENCES.md: After the cutover: a float pattern in a `match`) -->
 ```maxon
 function main() returns ExitCode
 	let x = 2.5

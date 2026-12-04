@@ -414,7 +414,7 @@ error E1004: <fragment>:3:11: Invalid unicode escape '\uZZZZ': expected 4 hex di
 ```
 
 <!-- test: charset-alias-is-compiler-owned -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 ### A user declaration of `CharSet` is refused AT THE DECLARATION
 `CharSet` and `CharacterSet` are user-visible compiler-owned type names. `stdlib/CharacterSet.maxon`'s
 `typealias CharSet = Set with Character` fills the `CharSet` entry of the SAME `genericAliases` map a user
@@ -435,7 +435,7 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'CharS
 ```
 
 <!-- test: characterset-name-is-compiler-owned -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 ### And so is one of `CharacterSet`, through the SAME derivation
 The two names are not two checks: both are rows of `isCompilerOwnedTypeName`, which
@@ -597,7 +597,7 @@ xyz
 ```
 
 <!-- test: error.characterset-from-at-a-top-level-initializer-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### Error: `CharacterSet.from` at a TOP-LEVEL initializer
 A top-level initializer calls nothing, and `CharacterSet.from` is a call.
 ```maxon

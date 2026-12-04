@@ -256,7 +256,7 @@ end 'main'
 ```
 
 <!-- test: break.error-break-own-label -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 Error: break with the label of its own loop is redundant.
 ```maxon
 function main() returns ExitCode
@@ -271,7 +271,7 @@ error E2048: specs/break/break.error-break-own-label.maxon:4:9: 'break' with lab
 ```
 
 <!-- test: break.error-continue-own-label -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 Error: continue with the label of its own loop is redundant.
 ```maxon
 function main() returns ExitCode

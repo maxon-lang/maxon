@@ -443,7 +443,7 @@ written inside the shared body has no such frame. Accepted, a `Bag with Int` wou
 record and release it through a zero word; refused, the program gets a position.
 
 <!-- test: error.a-borrowed-concrete-value-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Idx = int(0 to u64.max)
 

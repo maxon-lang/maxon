@@ -21,7 +21,7 @@ A range never spans enum or union CASES: that is **E3146**, and an arm names its
 ## Tests
 
 <!-- test: error.int-to-same -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -36,7 +36,7 @@ error E2027: specs/match-range-single-value/error.int-to-same.maxon:5:3: range p
 ```
 
 <!-- test: error.int-upto-by-one -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -51,7 +51,7 @@ error E2027: specs/match-range-single-value/error.int-upto-by-one.maxon:5:3: ran
 ```
 
 <!-- test: error.char-to-same -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let c = 'a'
@@ -66,7 +66,7 @@ error E2027: specs/match-range-single-value/error.char-to-same.maxon:5:3: range 
 ```
 
 <!-- test: error.char-upto-adjacent -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let c = 'a'

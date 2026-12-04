@@ -90,8 +90,8 @@ ASSIGN <task> /land maxon-lang/maxon#<n> — <one-line goal>
 Your scope is this task as written. If a ruling or a finding adds work your red set does not need,
 send it as FOUND or QUESTION and do not do it.
 Split the /land into pieces and pick each piece's model (AGENTS.md). Heartbeat with --task <task>.
-Test only what your change touches: `--filter`ed specs while you work, the §8 gates once at the end.
-The full suite, the wasm lane and the tree corpora are CI's; a hook refuses an unfiltered run.
+Test only what your change touches: `--filter`ed specs while you work, the focused gate (`gate land`) once at the end.
+The full gate (`.\check.ps1`, `./check.sh`) is CI's.
 Push to a branch of your own if you cannot push main, then DONE <task> <sha> <branch>.
 ```
 

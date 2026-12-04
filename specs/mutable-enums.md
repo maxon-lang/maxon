@@ -41,7 +41,7 @@ error E2013: specs/mutable-enums/error.assign-to-let-enum-binding.maxon:12:20: '
 ```
 
 <!-- test: mutable-payload-of-a-parameter -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A union-typed PARAMETER is a mutable scrutinee for a field write, so its payload binding takes one — and the
 write lands in the caller's record, which is what the exit code reads back.
 ```maxon
@@ -81,7 +81,7 @@ end 'main'
 ```
 
 <!-- test: parameter-payload-to-a-writing-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The cross-function half of the same rule: the payload is handed to a callee that writes a field of it, which
 is the callee's question rather than the arm's own. A parameter scrutinee's payload may fill that position, for a
 field write only.
@@ -126,7 +126,7 @@ end 'main'
 ```
 
 <!-- test: a-temporary-scrutinee-payload-is-writable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 ⚖ A union constructed AT the `match` is a temporary this frame owns and nothing else holds, so its payload
 binding is writable: the callee below writes `c`, and the arm reads the write back.
 ```maxon
@@ -162,7 +162,7 @@ end 'main'
 ```
 
 <!-- test: a-let-scrutinee-payload-record-is-written-by-a-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 ⚖ A `let` local is NOT a mutable scrutinee, so its payload cannot be REASSIGNED, but `let` forbids only
 reassignment: the payload binding names a record, and a callee that writes the record writes it in place.
 ```maxon
@@ -406,7 +406,7 @@ end 'main'
 ```
 
 <!-- test: a-var-scrutinee-from-a-call-writes-through-its-payload-binding -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A match binding follows its scrutinee BINDING: a `var` gives writable bindings whatever produced its value, so
 a `var` holding a call's result takes the same payload write a `var` holding a constructed union does.
 
@@ -452,7 +452,7 @@ end 'main'
 ```
 
 <!-- test: a-let-scrutinee-from-a-call-writes-through-its-payload-record -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The twin: the same call result bound by a `let` gives bindings that cannot be reassigned, but the record a binding names is written in place all the same.
 
 ```maxon

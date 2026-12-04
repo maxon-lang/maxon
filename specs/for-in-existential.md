@@ -57,7 +57,7 @@ needs a second witness table travelling with the first, which is the wall `stdli
 ## Tests
 
 <!-- test: existential.cursor-protocol -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⭐ **THE WHOLE FEATURE IN ONE PROGRAM, with no generics and no `Array` anywhere.** `Seq` requires the cursor
 protocol, `Upto` conforms, and `total` takes the EXISTENTIAL. Both protocol calls are witness dispatches.
 ```maxon
@@ -110,7 +110,7 @@ end 'main'
 ```
 
 <!-- test: existential.cursor-protocol-inherited -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 The protocol reaches the existential through `extends`. `Counted` declares only `size()`; `current()` and
 `advance()` are `Seq`'s, and the loop finds them because the requirement list is transitive.
 ```maxon
@@ -171,7 +171,7 @@ end 'main'
 ```
 
 <!-- test: existential.generic-conformer -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 The conformer is a GENERIC type. The compiler compiles one body per generic type, so one
 `__witness_Tagged.Seq` answers for every instantiation — the existential holds a `Tagged with Integer`
 and the loop dispatches through that one table.
@@ -228,7 +228,7 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **The element is MANAGED.** `current()` returns a `String` the conformer MINTS per call, so the value the
 loop hands the body is an owned heap record that must be released once per trip and not once more. A leak
 or a double release is a non-zero exit here, not a wrong number.
@@ -701,7 +701,7 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element-early-exits -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** `giveTemporaryScopeLifetime`
 enumerates three ways a promoted per-trip temporary leaves — a `return`/`throw` out of the body, a `break`,
 and the loop's own `end` — and only the last is exercised by the plain managed case. Each walk here mints

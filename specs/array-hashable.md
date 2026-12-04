@@ -592,7 +592,7 @@ false
 ### A set of type-parameter arrays inside a generic
 
 <!-- test: a-set-of-type-parameter-arrays-inside-a-generic -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -953,7 +953,7 @@ true false
 ### A byte array hashes as its bytes
 
 <!-- test: a-byte-array-hashes-as-its-bytes -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (README, Where it differs from Maxon: A short String hashes as its two words) -->
+<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
 A `ByteArray` is hashed as one run of bytes, not element by element: its hash is
 a `Hasher` that folds `bytes` with `combineBytes`, which is also the hash of a `String` holding the same
 bytes. Every length on either side of the hash's block boundaries, the empty array included.

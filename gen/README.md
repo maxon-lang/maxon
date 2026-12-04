@@ -106,7 +106,7 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   (`vector`, `stack`, `signed`, `invert`), so the Go's constructors of operands (`threeReg`, `load`, the widths' loops) are rows.
   The helpers every encoder is written with and the ladder stay code, text functions of `arm64/helpers.maxon`.
 - **The golden test** of both encoders is `maxon-bin/backend/golden.maxtest`, which holds the shipped encoders to the bytes of
-  real assemblers and manuals (README, "The x64 encoder"); what it asks of a table is generated beside the encoder
+  real assemblers and manuals (docs/COMPILER.md, "The x64 encoder"); what it asks of a table is generated beside the encoder
   (`*_golden_gen.maxtest`), so the test itself knows no form.
 - **The named forms** of an instruction set, those the target-neutral passes write or recognize (`jumpForm`, `isExclusiveOr`),
   are `named` rows of its table (`named jump JmpRel32`), which the Go's `Named()` methods held as literals and, for x64's

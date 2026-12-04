@@ -116,7 +116,7 @@ library signature names is therefore written `public` itself.
 The rule bites where the function outranks a type in its signature.
 
 <!-- test: error.an-export-function-names-a-file-private-parameter-and-return-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 ⭐ **TWO POSITIONS, ONE TYPE, TWO DIAGNOSTICS, IN SIGNATURE ORDER** — the parameter first, then the
 return type. One offending (function, type) pair per POSITION is what makes the report tell an author
 what to change, and both sit at the function name.
@@ -169,7 +169,7 @@ error E3167: api/<fragment>:7:17: exported function 'api.f' names unexported enu
 ```
 
 <!-- test: error.an-export-function-read-in-its-directory-names-an-unmarked-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The only reader sits in `api/` itself, where `Config` is visible, and the rule still holds: an `export`
 function's surface is judged at `export`, whoever calls it. Both tier words are read off the written modifiers.
 ```maxon
@@ -198,7 +198,7 @@ error E3167: api/<fragment>:11:17: exported function 'api.make' names unexported
 ```
 
 <!-- test: error.a-public-function-names-an-export-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 ⭐ **THE TOP OF THE LADDER.** `public` states API surface, and API surface may not be built out of a
 type that is merely `export`. Nothing else about this program differs from a legal one.
 ```maxon
@@ -227,7 +227,7 @@ error E3167: api/<fragment>:11:17: public function 'api.make' names exported typ
 ```
 
 <!-- test: error.a-type-argument-counts -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 ⭐⭐ **THE WALK IS STRUCTURAL, NOT SURFACE.** `SecretArray` is `export` and passes on its own; the
 element it carries does not, and a caller holding the array holds `Secret` values. Asking only the
 written name would let every unmarked type out through one exported alias.
@@ -262,7 +262,7 @@ error E3167: api/<fragment>:11:17: exported function 'api.all' names unexported 
 ```
 
 <!-- test: error.a-tuple-element-counts -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The tuple itself names no declaration and is asked nothing. Its ELEMENTS are asked, one at a time —
 `ExitCode` answers and `Secret` does not.
 ```maxon
@@ -288,7 +288,7 @@ error E3167: api/<fragment>:9:17: exported function 'api.pair' names unexported 
 ```
 
 <!-- test: error.a-generic-instances-base-type-counts -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 A generic instance names two things and both are asked: the argument, and the BASE the argument is
 substituted into. `IntBox` is `export` and its argument `ExitCode` is a primitive, so the surface and
 the argument both answer — the base `Box` does not, and a caller holding the returned value holds a
@@ -376,7 +376,7 @@ error E3167: api/<fragment>:10:18: exported function 'api.Holder.unionCasesFor' 
 ```
 
 <!-- test: error.a-public-interface-member-names-a-file-private-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 An interface member writes no modifier of its own, so it takes the INTERFACE's: a caller reaches the
 requirement through `Sized`, and whatever can name `Sized` must be able to name what `size` returns.
 The conforming `Box.size` is unmarked and names the same alias legally — the tier that was
@@ -414,7 +414,7 @@ error E3167: api/<fragment>:6:11: public function 'api.Sized.size' names unexpor
 ```
 
 <!-- test: error.a-narrower-generic-alias-in-an-interface-requirement-return-is-refused -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 A generic alias is a declaration like a ranged one, and a requirement's return type is asked like a
 function's. `Tallies` is unmarked and `Stocked` is `export`, so whatever can name `Stocked` must be able to
 name what `items` returns.
@@ -561,7 +561,7 @@ error E3008: api/<fragment>:4:15: typealias 'SeriesTermLimit' is not exported
 ```
 
 <!-- test: error.an-export-function-names-an-unmarked-type-declared-in-another-file -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The declaring file is not the naming file. `Config` is unmarked, so `api/lib.maxon` may name it and
 `app/main.maxon` may not — which is exactly the gap the rule closes, and the only shape in this file
 where the type and the function are written in two different files.
@@ -1053,7 +1053,7 @@ end 'main'
 ```
 
 <!-- test: error.a-reached-unmarked-demand-does-not-excuse-an-export -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⚠ **A REACHED DEMAND EXCUSES ONLY THE TIER IT ASKS FOR.** `hold` is unmarked and `pkg/sub/user.maxon`
 reaches it, so the demand on `Item` is reached — but what an unmarked function needs is an unmarked type.
 `Item` is `export`, nothing outside `pkg/` names it, and E3092 is the verdict the audit gives without the
@@ -1258,7 +1258,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-services-message-names-a-file-private-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 <!-- positions: moved -->
 ⭐⭐ **THE EXEMPTION STOPS AT THE SERVICE TYPE'S TIER, AND ONE WORD IS THE WHOLE DIFFERENCE.** This program
 is the case above with `export` written on `type Worker`; every other byte is the same. Now any file may
@@ -1547,7 +1547,7 @@ hi3
 ```
 
 <!-- test: an-inferred-library-type-is-not-judged-as-a-same-named-private-one -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 `api/lib.maxon` declares an unmarked `HeapCensusMode` of its own, beside the library's `public` one. `MODE`
 holds `stdlib.HeapCensusMode.byTag`, so its type is the library's enum: the declaration the initializer
 reached, not whichever `HeapCensusMode` the binding's own file declares.
@@ -1608,7 +1608,7 @@ error E3167: api/<fragment>:8:12: exported constant 'api.MODE' names unexported 
 ```
 
 <!-- test: a-parameter-naming-the-librarys-type-is-not-judged-as-a-same-named-private-one -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 A function's parameter type is judged by the declaration it names, the same as a binding's type:
 `stdlib.HeapCensusMode` is the library's `public` enum, and the unmarked `HeapCensusMode` beside the
 function is another type.
@@ -2501,7 +2501,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-interface-requirement-names-an-unmarked-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 An interface requirement takes the interface's tier (see above), so an `export` interface's requirement may not
 name an unmarked type.
 ```maxon

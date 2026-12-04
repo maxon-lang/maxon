@@ -370,7 +370,7 @@ end 'main'
 ```
 
 <!-- test: two-names-for-one-record -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 Control for aliasing. `a` and `b` are one record, not a view: a hoisted length or buffer read through
 one name must be the record's, so writes through `a` are read back through `b`.
 ```maxon

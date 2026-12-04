@@ -496,7 +496,7 @@ is. One shared handler cannot be right for both, and the per-edge drop that woul
 go on a throw edge that owes nothing else. Refused at the block rather than leaked or double-freed.
 
 <!-- test: outer-move-between-routed-calls-rejected -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Code = int(0 to 125)
 

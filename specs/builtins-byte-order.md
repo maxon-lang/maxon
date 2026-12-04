@@ -379,7 +379,7 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-generic-born-byte-array-reads-and-appends-as-bytes -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 `Bag with Byte`'s `items` is created inside a shared generic body, and its record strides one byte (`elementSize()`
 is 1) as a `ByteArray` created in a concrete body does. The built-ins see the bytes the array holds: a four-byte read
@@ -485,7 +485,7 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-file-read-into-a-let-binding-is-accepted -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 `read` and `readAppending` fill the buffer they are given, so a `let` binding is accepted for each. The function is not
 called: there is no input file, and the case pins that the program compiles.

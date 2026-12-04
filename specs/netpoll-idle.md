@@ -22,7 +22,7 @@ reason — a timeout, a hand-off, a stray signal. It is the number an idle progr
 ## Tests
 
 <!-- test: netpoll-idle.an-idle-sleep-wakes-no-machine -->
-<!-- skip: scheduler difference: a timer's ready wakes a processor whose spinner wakes another, as Go's does, so an idle sleep at four processors wakes machines and the test passes by chance (README, Where it differs from Maxon: the scheduler's preemption and wake points) -->
+<!-- skip: scheduler difference: a timer's ready wakes a processor whose spinner wakes another, as Go's does, so an idle sleep at four processors wakes machines and the test passes by chance (docs/DIFFERENCES.md: the scheduler's preemption and wake points) -->
 <!-- procs: 4 -->
 **A SECOND OF SLEEP WAKES AT MOST TWO PARKED WAITS.** Four processors, one sleeping `main`, nothing else.
 ```maxon
@@ -114,7 +114,7 @@ napped parked=true
 ```
 
 <!-- test: netpoll-idle.a-break-reaches-the-poller-while-a-former-poller-runs -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 2 -->
 **A BREAK ENDS THE POLLER'S WAIT WHILE ANOTHER MACHINE THAT ONCE POLLED IS BUSY.** `main`'s machine waits in the
 poller first, then stays busy while a service's 50 ms sleep breaks the other machine's wait on a deadline that
@@ -128,7 +128,7 @@ without end cannot be ended, and a service's state may not hold a promise. `main
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias NapCell = SharedValue with bool
 
 function forever() returns Integer

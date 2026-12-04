@@ -35,7 +35,7 @@ it is bound to a `var`. `clone()` gives the writer its own record. The data a mo
 ## Tests
 
 <!-- test: var-never-reassigned -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -88,7 +88,7 @@ end 'main'
 ```
 
 <!-- test: multiple-vars-each-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -267,7 +267,7 @@ end 'main'
 ```
 
 <!-- test: unused-takes-precedence -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -280,7 +280,7 @@ error E3012: specs/var-should-be-let/unused-takes-precedence.maxon:4:6: unused v
 ```
 
 <!-- test: an-unused-let-silences-a-read-var-never-reassigned -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 A function that reports an unused variable reports no `var` that should be `let`: `x` is read and never
 reassigned, and only `unused` is reported.
 ```maxon
@@ -296,7 +296,7 @@ error E3012: specs/var-should-be-let/an-unused-let-silences-a-read-var-never-rea
 ```
 
 <!-- test: two-unused-vars-are-each-unused-not-should-be-let -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -344,7 +344,7 @@ base more base
 ```
 
 <!-- test: returned-alias-of-a-let-struct-is-written-through-the-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same door for a struct box: `relay` hands back the record `a` names, and the write through `b` lands in `a`.
 
 ```maxon
@@ -515,7 +515,7 @@ cap7 more cap7
 ```
 
 <!-- test: returned-alias-bound-by-if-let-over-a-let-source-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An `if let` binding made from a `let`'s record names it: `relayT` hands `source` back, `b` is written, and `source` reads the write.
 
 ```maxon
@@ -560,7 +560,7 @@ end 'main'
 ```
 
 <!-- test: returned-alias-bound-by-if-let-over-a-fresh-value-is-writable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An `if let` binding follows its scrutinee, and a value `make` just built has no other holder, so `b` shares
 `a`'s record with nothing else that is read: the write through `b` is the write `a` reads back.
 ```maxon
@@ -604,7 +604,7 @@ end 'main'
 ```
 
 <!-- test: returned-alias-bound-by-if-var-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An `if var` binding is a mutable name like any other `var`: `relayT` hands `a` back, and the write through `b` is read through `a`.
 
 ```maxon
@@ -731,7 +731,7 @@ lit7 long enough to be a real heap string value lit7 long enough to be a real he
 ```
 
 <!-- test: let-record-laundered-through-a-container -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A callee that stores its parameter in a container and hands an element back returns that parameter's own record, and `a` is read after the write through the result.
 
 ```maxon
@@ -766,7 +766,7 @@ end 'main'
 ```
 
 <!-- test: let-record-laundered-through-a-setter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same through a declared method that stores its argument in a field and one that reads it back.
 ```maxon
 
@@ -814,7 +814,7 @@ end 'main'
 ```
 
 <!-- test: let-record-laundered-through-an-array-literal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An array literal stores its elements, so an element read back is the record that went in.
 
 ```maxon
@@ -846,7 +846,7 @@ end 'main'
 ```
 
 <!-- test: let-record-of-a-let-global-through-a-call -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A `static let` never moves, and its record is image data, so a write through a value derived from it is refused.
 
@@ -935,7 +935,7 @@ error E3102: <fragment>:18:9: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: let-record-assigned-through-a-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The assignment door asks of a call's result what the binding door asks: `relay` hands `a` back, and the write through `b` is read through `a`.
 
 ```maxon
@@ -967,7 +967,7 @@ end 'relay'
 ```
 
 <!-- test: let-record-constructed-into-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A constructor stores its argument, so `box.item` shares `a`'s record: the write through `box.item` is read through `a`.
 
 ```maxon
@@ -1002,7 +1002,7 @@ end 'main'
 ```
 
 <!-- test: let-record-pushed-into-a-var-container -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A push stores `a`'s record in the container, so an element read back out is it: a `var` made from the element writes the record `a` names.
 
 ```maxon
@@ -1033,7 +1033,7 @@ end 'main'
 ```
 
 <!-- test: let-record-stored-into-a-var-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A store into a field of a `var` co-owns `a`'s record, so a write through the field is read through `a`.
 
 ```maxon
@@ -1096,7 +1096,7 @@ error E3102: <fragment>:17:9: use of moved value 'p': its ownership moved to ano
 ```
 
 <!-- test: let-record-pushed-and-popped-while-still-read -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `a` is read after the push, and popping the record back out gives the `var` the record `a` names: the write through it is read through `a`.
 
 ```maxon
@@ -1127,7 +1127,7 @@ end 'main'
 ```
 
 <!-- test: a-let-of-an-element-a-var-of-the-same-element-then-writes-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 An element of a `var` container is a record that a `var` read out of the same container writes while `s` reads it: the `let` reads the write.
 
 ```maxon
@@ -1158,7 +1158,7 @@ end 'main'
 ```
 
 <!-- test: a-let-of-a-field-of-a-var-written-through-the-var-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A field of a `var` is a record the write through `box` reaches, and a `let` bound to it reads the write.
 
 ```maxon
@@ -1193,7 +1193,7 @@ end 'main'
 ```
 
 <!-- test: let-record-written-through-an-interface-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A method called through an interface writes whichever conformer's record the value holds: `relay` hands `a` back at the interface type, `b.bump()` writes the record, and `a` reads the write.
 
 ```maxon
@@ -1232,7 +1232,7 @@ end 'main'
 ```
 
 <!-- test: let-record-written-through-a-function-value -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A call through a function value writes an argument wherever a body it may land on writes that parameter: `f(b)` writes the record `a` names.
 
 ```maxon
@@ -1268,7 +1268,7 @@ end 'main'
 ```
 
 <!-- test: a-let-of-an-element-a-var-already-holds-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same two names in the other order: `s` names the element `e` already holds and writes.
 
 ```maxon
@@ -1377,7 +1377,7 @@ wrote 9
 ```
 
 <!-- test: one-record-handed-to-two-fields-aliases-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Two fields are two places only when no record went into both: `pair` was built with `p` in each, so the
 `view` `l` and `pair.right` are one record and the write changes what `l` reads. `p` is written through that
 alias, so `E3077` does not report it.
@@ -1415,7 +1415,7 @@ end 'main'
 ```
 
 <!-- test: one-record-stored-into-two-fields-aliases-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same when the program stores the one record into both fields itself.
 ```maxon
 
@@ -1561,7 +1561,7 @@ end 'main'
 ```
 
 <!-- test: a-var-written-only-through-a-for-element-is-needed -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A `var` collection whose elements a loop hands to a writing parameter is written through, so it is not E3077.
 
 ```maxon
@@ -1605,7 +1605,7 @@ end 'main'
 ```
 
 <!-- test: a-let-written-only-through-a-for-element-is-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 The same program with `let` iterates the same elements, so the loop's write reaches them.
 
 ```maxon

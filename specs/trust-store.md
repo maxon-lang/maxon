@@ -29,7 +29,7 @@ The answers are the machine's own, so the case below asserts properties of them 
 ## Tests
 
 <!-- test: trust-store.system-roots-are-der-certificates -->
-<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (README, Where it differs from Maxon: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
+<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (docs/DIFFERENCES.md: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
 The machine holds at least one root, and every root is one DER `SEQUENCE` whose declared length is exactly the bytes that follow its header.
 ```maxon
 typealias DerSpan = int(0 to u32.max)

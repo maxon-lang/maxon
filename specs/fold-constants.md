@@ -142,7 +142,7 @@ end 'main'
 ```
 
 <!-- test: overflow-wraps-exactly-as-the-instruction-does -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 The four edges. A fold that saturated at `i64.max`, widened to a bigger type, or refused the
 operation outright would disagree with `lea`/`sub`/`imul` on exactly these inputs and on no others.
 `i64.max * 3` is the one that is neither a saturation nor a sign flip — it wraps twice.
@@ -182,7 +182,7 @@ end 'main'
 ```
 
 <!-- test: a-negation-of-a-constant-is-evaluated -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 `-a` and `not a` are the ONE-operand shapes, and they reach this pass the way the two-operand ones
 do: a parameter a leaf negates becomes `neg (const)` once `inlineLeaves` has substituted the caller's
 literal. So a `-K` over an inlined (or top-level) constant keeps no `neg` instruction, exactly as the
@@ -218,7 +218,7 @@ end 'main'
 ```
 
 <!-- test: a-shift-folds-inside-the-window-and-is-left-alone-outside-it -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 The two readings of THE SHIFT RULE, in one program. Counts 62 and 63 are inside the window the
 instruction takes as written, so they FOLD; 64 and 100 are outside it, so the fold declines and the
 saturation cascade the parser emitted computes the answer at run time. **Both must give the same
@@ -275,7 +275,7 @@ end 'main'
 ```
 
 <!-- test: a-negative-count-is-not-folded-and-panics-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE OTHER HALF OF `shiftCountIsUnguarded`'s GATE, AND THE DISCRIMINATION IS THAT THIS PROGRAM
 COMPILES AT ALL.** A negative literal reaches `FoldConstants` as a single `const` once `inlineLeaves` has
 substituted it for the parameter, and `evalShift` PANICS on one rather than inventing an answer — so a
@@ -516,7 +516,7 @@ end 'main'
 ```
 
 <!-- test: a-float-division-by-a-constant-zero-is-not-folded -->
-<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (docs/DIFFERENCES.md: Floats) -->
 ⭐ **THE FLOAT TRAP CASE, AND IT DISCRIMINATES ON BOTH ZEROS.** After `pickF` inlines, both operands
 of each divide are constants, so a folder that answered for `1.0 / 0.0` would replace a catchable
 throw with `inf` and the `otherwise` arm would stop firing. `-0.0` is the second half and is not a
@@ -856,7 +856,7 @@ end 'main'
 ```
 
 <!-- test: a-folded-value-still-meets-its-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Folding produces a VALUE; it does not decide whether that value meets a ranged typealias. `50 * 4`
 is 200 and `Small` stops at 100, so the guard `insertRangeChecks` emitted before this pass ever ran
 must still fire — at its own line, with its own message, and after the `print` that precedes it, so

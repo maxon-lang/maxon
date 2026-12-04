@@ -1996,7 +1996,7 @@ end 'main'
 `Character` and renders plainly where `T` is an integer.
 
 <!-- test: quote-format-in-a-generic-body-is-resolved-per-instantiation -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 function quoted(value T) uses T returns String
 	return "{value:q}"

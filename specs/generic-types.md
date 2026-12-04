@@ -301,7 +301,7 @@ error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), bu
 ```
 
 <!-- test: error.an-instance-with-more-than-sixty-four-type-arguments-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 An instance records which of its arguments are `immutable` in a 64-bit mask, so a type-argument list past 64 is refused
 where its sixty-fifth argument is written.
 
@@ -2542,7 +2542,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-generic-factory-binds-t-from-a-generic-static-result -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (README, Where it differs from Maxon: a generic type is named with its arguments) -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
 The same with the argument produced by a generic static function of another generic type.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3201,7 +3201,7 @@ error E2055: <fragment>:3:20: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-write-on-builtin-base-a-declaration-also-claims -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 The third way a generic instance's base has no layout OF ITS OWN, and the one that is not
 about a layout being ABSENT: a declaration claims a BUILTIN base name. `type Array uses T`
 registers a field table, but every door that decides what the VALUE is — `create`, the
@@ -3233,7 +3233,7 @@ error E2015: <fragment>:13:2: Unsupported: a field access on 'a': `Array` is a B
 ```
 
 <!-- test: error.field-read-on-the-second-builtin-base-a-declaration-also-claims -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 The SECOND-NAME twin, and the READ direction — the two builtins are one rule, so a check
 that reached only one of them would leave the other silently handing out its record's own
 words as if they were the declared field.
@@ -3351,7 +3351,7 @@ error E2062: <fragment>:8:31: Cannot use 'float' as a type argument: a float typ
 ```
 
 <!-- test: error.float-alias-type-arg -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 ⭐ **THE CASE THAT CLOSES THE SECOND SPELLING, AND THE REASON E2062 IS ASKED BEFORE E2061.**
 A ranged FLOAT typealias reaches the identical backend assertion — the alias is not the problem, the
@@ -3403,7 +3403,7 @@ error E2062: <fragment>:9:31: Cannot use 'Real' as a type argument: a float type
 ```
 
 <!-- test: error.float-type-arg-builtin-generic -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
 <!-- positions: moved -->
 Both float spellings again on a BUILTIN base: the rule is about the ARGUMENT, so a synthesized base
 reaches it through the same `parseGenericArgNode` a declared generic does. Only the FIRST offending
@@ -5483,7 +5483,7 @@ error E3005: <fragment>:40:11: argument type mismatch for 'other': expected 'Num
 ```
 
 <!-- test: an-inner-alias-field-crosses-into-a-parameter-of-its-own-instance -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 ⭐⭐ **THE LEGAL COUNTERPART OF THE PAIR ABOVE.** The two cases above pin that
 `HoldA`'s `Items` and `HoldB`'s `Items` are DIFFERENT types and a diagnostic must say which. This one pins
 the other half of that sentence: **`HoldA`'s `Items` and `HoldA`'s `Items` are the SAME type**, so a value
@@ -6371,7 +6371,7 @@ error E3184: <fragment>:15:21: field 'next' of generic type 'A' is declared 'A.N
 ```
 
 <!-- test: error.generic-value-passed-at-two-consuming-arguments -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 A value of an opaque type parameter handed to two parameters that each keep it would be released twice, so the
 second argument is refused: it names a value the first already gave away.
 ```maxon
@@ -6572,7 +6572,7 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-on-every-path-that-did-not-store-it -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` on one branch and `spare` on the other drops whichever it did not store on
 every path, whether it returns or throws. The same body over a `String` and over a promise leaks neither the
 string nor the promise's green thread, on the path that stored the argument and on the path that did not.
@@ -6760,7 +6760,7 @@ kept payload long enough to allocate
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-on-only-some-paths-into-a-join -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` into a local record on one branch and goes on to the code both branches
 share drops it on the path that skipped the store, whether the factory then returns or throws. The same body over
 a `String` and over a promise leaks neither the string nor the promise's green thread.
@@ -6849,7 +6849,7 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-in-a-loop-only-when-it-breaks -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` in a loop only on the iteration that breaks drops it when the loop runs out
 instead, with the record it stored beforehand released either way. The same body over a `String` and over a
 promise leaks neither.
@@ -6925,7 +6925,7 @@ spare payload long enough to allocate 0
 ```
 
 <!-- test: a-generic-factory-instantiated-only-at-a-promise-drops-it-when-it-throws-first -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory instantiated at a promise alone, with no managed instantiation beside it, drops the promise it
 was handed on the path that throws before storing it, and keeps it in the record on the path that stores it.
 ```maxon
@@ -7124,7 +7124,7 @@ spare payload long enough to allocate
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-in-a-loop -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A shared generic body means what it means at a concrete type: a `T` argument stored on every iteration of a loop is
 refused when some instantiation of `T` is a promise, exactly as the same body over a promise parameter is.
@@ -7202,7 +7202,7 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A `T` argument stored in two records is refused when some instantiation of `T` is a promise, as a promise
 parameter stored twice is: a green thread has one owner.
@@ -7270,7 +7270,7 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-hands-its-argument-back-through-a-closure -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 A `T` argument captured by a closure that gives it away is refused when some instantiation of `T` is a promise,
 as a captured promise is: the closure owns its capture and its body may run any number of times.
@@ -7309,7 +7309,7 @@ error E3141: <fragment>:15:22: a promise cannot be borrowed through 'item': it o
 ```
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A promise reaches a shared body only through a view: `Holder with U` inside `Outer uses U`, with `Holder` never
 written at a promise and no field of `Outer` holding one. Its factory storing the `T` argument twice is refused
@@ -7361,7 +7361,7 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-in-a-loop -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The loop twin of the case above: a `T` argument stored on every iteration is refused through the view with the
 sentence it gets when `Holder` is written at the promise.
@@ -7490,7 +7490,7 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A promise reaches a shared body only around a ring: `RingLeft` and `RingRight` name each other at `(V, U)`, and
 `Holder with U` inside `RingLeft` is a promise only because `main` names `RingRight` with the promise second.
@@ -7558,7 +7558,7 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-in-another-file-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 The same ring with the promise named only in a second file: the generics' file names no promise, and the
 refusal still lands on the factory's second store.

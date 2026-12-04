@@ -156,7 +156,7 @@ the PROGRAM can assert catches it.
 ## Tests
 
 <!-- test: slab-census.dropping-a-population-moves-bytes-from-live-to-free -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- preempt: off -->
 **THE IDENTITY CASE.** A population is built, measured, dropped and measured again. Dropping it must
 LOWER `live`, RAISE `free`, and may not RAISE `live + free` — a dropped slot moves from one column to the
@@ -226,7 +226,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-unreachable-free-set-is-what-a-dropped-population-becomes -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE SUBSET CASE, AND THE ONE THAT NAMES THE DEFECT.** `cachedFree` and `parked` are each a subset of
 `free`, so neither may exceed it. And after a population of one class is dropped whole, the free bytes
 must vastly exceed what any mcache row still points at — a processor caches AT MOST ONE SPAN PER CLASS,
@@ -289,7 +289,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.a-dropped-class-serves-a-different-one-after-a-scavenge -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE CLASS-AGNOSTIC RETURN.** A burst of one size class is allocated and dropped WHOLE, one
 `scavengeMemory()` destroys the spans it emptied, and a burst of a DIFFERENT, larger class is then cut
 straight out of the chunks that came back. `committed` must not rise.
@@ -372,7 +372,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.committed-covers-every-slot-the-allocator-holds -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE CONTAINMENT CASE.** Every slot the census reports lives in a chunk the arena handed out, and every
 such chunk lies in a granule that is backed — so `committed` can never be below `live + free`. A
 committed figure that fell short of the slots it must contain would be a commit bitmap that had lost
@@ -426,7 +426,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.an-os-direct-mapping-is-committed-and-is-not-a-slot -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE OTHER ROAD.** A request above the largest size class is its own mapping rather than a slot in a
 span, so no arena bitmap describes it and no span holds it. It must still raise `committed` — by at
 least its own size — and must move neither `live` nor `free`. Freeing it must give the bytes back.
@@ -475,7 +475,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.a-scavenge-lowers-committed-and-leaves-live-alone -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE RECLAMATION CASE, READ THROUGH THE CENSUS.** `slab-scavenger.md` asserts the byte count the
 scavenger REPORTS; this asserts what the heap looks like afterwards. Two passes over a dropped
 population must lower `committed` and `parked` and must not touch `live` — a scavenger that reached a
@@ -545,7 +545,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-walk-reaches-every-metadata-chunk -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE MAGNITUDE CASE, AND IT IS THE ONLY ONE THAT IS NOT A RELATION.** Every other case here compares
 the five figures with each other, and a census that walks only the NEWEST metadata chunk keeps every
 one of those relations intact while under-reporting the whole heap several-fold. **With the
@@ -601,7 +601,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-tally-totals-the-live-heap -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE TOTAL IS THE LEVEL, AND THE TWO WALKS MUST AGREE.** A census by bucket and the `live` level are
 two derivations from one lock-held walk, so summing every bucket must land exactly on the figure
 `HeapStats.slab().live` reports — no byte of slot may be attributed twice and none may be dropped on the
@@ -669,7 +669,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-tally-totals-the-live-heap-on-several-processors -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE SAME EQUALITY, ON A HEAP SEVERAL PROCESSORS BUILT.** `the-tally-totals-the-live-heap` above asks it
 of a heap one thread cut. This asks it of one where green threads on other Ps own spans, hold mcache rows,
 and carry remote-free chains the main thread pushed onto them — the three states a single-threaded program
@@ -1253,7 +1253,7 @@ mm_free ArrayRecord #1
 ```
 
 <!-- test: slab-census.an-untraced-build-tallies-by-size-class -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE SAME POPULATION, READ BY GEOMETRY INSTEAD OF BY TAG.** Mode 1 needs no prefix word, so it answers
 in every build — and it answers with a bucket per size class, which is a fact the allocator's own ladder
 already holds. The same N widgets move one bucket by N, and that bucket's bytes divided by its count is
@@ -1350,7 +1350,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.dropping-the-population-returns-the-bucket -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- preempt: off -->
 **THE IDENTITY CASE, ASKED OF ONE BUCKET.** `dropping-a-population-moves-bytes-from-live-to-free` says a
 drop moves bytes from `live` to `free` and may not raise their sum; this says WHICH bucket the slots
@@ -1441,7 +1441,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-census-carries-the-level-of-its-own-walk -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE LEVEL A CENSUS CARRIES IS THE ONE ITS WALK SAW, NOT ONE READ AFTER THE SNAPSHOT EXISTS.** `liveBytes` is read
 on the statement after the walk and before the snapshot allocates its two bucket arrays, so it equals `tallyBytes`
 with no reading taken beforehand. A `slab().live` read after the census returned counts those arrays, which is why
@@ -1487,7 +1487,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.raw-live-slots-do-not-count-boxes -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 **THE HEADER-LESS POPULATION IS WHAT THE CENSUS PRINTS BESIDE ITS TABLE, AND A BOX IS NOT ONE.** Every box
 the memory manager hands out is also a slab request, so the raw layer's own live count includes every box in
 the program — a figure equal to the whole live table, which attributes nothing. What the census needs
@@ -1539,7 +1539,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.error.a-bucket-index-past-the-table-is-refused -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 The table has 2048 buckets, and the index a bucket reader takes is a `HeapBucketIndex`, `int(0 to 2047)`, so
 an index past the last bucket is refused at the call rather than reading a word beyond the table.
 ```maxon
@@ -1553,7 +1553,7 @@ error E3005: <fragment>:4:16: Value 2048 is outside the range of 'HeapBucketInde
 ```
 
 <!-- test: slab-census.a-census-read-while-classes-churn-returns-and-one-after-the-join-is-exact -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE CENSUS UNDER CONCURRENT REFILLS, AND THE EQUALITY ONCE THEY HAVE STOPPED.** Every census read takes the
 allocator's structures while the allocator is also refilling, relisting and returning spans for them.

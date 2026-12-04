@@ -486,7 +486,7 @@ end 'main'
 ```
 
 <!-- test: error.if-try-redundant-contains-get -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 Pattern `if x.contains(k) ... try x.get(k) otherwise ...` performs two lookups when one
 suffices via `if let`/`if var`. Flagged as a compile-time error to push users toward the
 single-lookup form.
@@ -510,7 +510,7 @@ error E3087: specs/if-try/error.if-try-redundant-contains-get.maxon:8:7: redunda
 ```
 
 <!-- test: error.if-try-redundant-contains-get-field-receiver -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The double-lookup lint matches receivers structurally, so field-access chains
 (e.g. `holder.cache.contains(k)` paired with `holder.cache.get(k)`) are flagged
 the same as bare-local receivers.
@@ -546,7 +546,7 @@ error E3087: specs/if-try/error.if-try-redundant-contains-get-field-receiver.max
 ```
 
 <!-- test: error.if-try-non-throwing -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 Using `if try` with a non-throwing function is a compile-time error.
 
 ```maxon
@@ -949,7 +949,7 @@ end 'main'
 ```
 
 <!-- test: if-try-impure-result-may-be-discarded -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 An IMPURE callee's result may be dropped, provided the program SAYS so: `_` is the discard
 identifier, and writing it is the whole of what the rule asks for. The call still runs — the
 counter it bumps proves it — and the then-block still tests only whether it threw.
@@ -991,7 +991,7 @@ end 'main'
 ```
 
 <!-- test: error.if-try-pure-result-is-not-saved-by-discard -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 `_` does not save a PURE callee, and that is the rule's point rather than a gap in it: a pure call
 whose answer nobody wants is the wrong call. The site has to bind the result and USE it, or ask a
 function that answers the question it actually has — `s.contains(x)` rather than a discarded
@@ -1086,7 +1086,7 @@ error E3059: specs/if-try/error.if-try-binds-a-void-result.maxon:14:13: type mis
 ```
 
 <!-- test: error.if-try-discards-a-void-result -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 `_` is exempt from the unused checks, not from arithmetic: it discards a result, and a void call has
 no result to discard. Refused on the same code as its named-binding sibling, because it is the same
 mistake with a different spelling — and it compiled clean before, binding nothing from nothing.

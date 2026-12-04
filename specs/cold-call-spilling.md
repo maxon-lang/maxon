@@ -609,7 +609,7 @@ end 'main'
 ```
 
 <!-- test: a-cold-arm-that-divides-reads-its-live-values-after-the-divide -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for the division above with the handler running. The counter, the running sum and the
 multiplier are live across both divides of the message and are read after them, so each is saved
 before the run and reloaded after the capture of the remainder; the message reads them back.
@@ -653,7 +653,7 @@ Stack trace:
 ```
 
 <!-- test: a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for a divisor known at compile time. The division becomes a multiply that keeps only the high
 half of the product, whose answer is read from RDX, and the remainder is taken from that quotient. The
 run is the pre-moves into RAX, the high multiply and the capture of RDX, and the sum, multiplier and

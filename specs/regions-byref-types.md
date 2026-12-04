@@ -156,7 +156,7 @@ error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: an-inline-range-at-a-mutable-parameter-is-refused-at-its-declaration -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A `mutable` parameter has a named alias for its type, so no formal is an unnamed range the variable could be compared to.
 
@@ -291,7 +291,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-async -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A generic body cannot rebind a `mutable T` parameter, and the instance's own formal is `T` bound to its argument, so a variable handed there has exactly that type.
@@ -318,7 +318,7 @@ error E2013: <fragment>:6:2: 'slot' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-sync -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 The direct call's twin of the coroutine above.
 
@@ -511,7 +511,7 @@ error E3005: <fragment>:13:22: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-sync -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 `pass` hands its `slot` on to `widen`, whose formal is `mutable Wide`, so the instance `pass` with `T` as `Wide` may write any `Wide` through the `Narrow` variable.
 
@@ -541,7 +541,7 @@ error E3005: <fragment>:16:7: argument type mismatch for 'slot': expected 'Wide'
 ```
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-async -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The coroutine twin of the relay above.
@@ -574,7 +574,7 @@ error E3005: <fragment>:17:21: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-generic-types-method-with-a-type-parameter-formal-writes-nothing-through-it -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 A method of a generic type has one body for every instance, where `T` is opaque: it cannot rebind `v`, cannot hand it to a function whose formal is a concrete alias, and a generic function cannot take an opaque `T`. A `Narrow` variable handed there is never overwritten.
 
 ```maxon
@@ -612,7 +612,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-type-parameter-cannot-be-handed-to-a-generic-function-by-reference -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 The generic type's method cannot relay its `mutable T` formal to a generic function either.
 
@@ -747,7 +747,7 @@ error E3011: <fragment>:4:35: Unknown type 'T'
 ```
 
 <!-- test: a-generic-function-is-not-a-function-value -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body before the use of the function as a value (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body before the use of the function as a value (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 A generic function has no single formal for a function value to carry, so it cannot be passed where a `mutable Wide` function is expected.
 
@@ -838,7 +838,7 @@ error E3005: <fragment>:11:2: argument type mismatch for 'code': expected 'ExitC
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-of-one-name-bind-in-their-own-directories -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The two `bump`s have different parameter names and live in different directories, so each call binds the declaration its reader names and the label fills that declaration's parameter.
 
 ```maxon
@@ -912,7 +912,7 @@ error E3006: <fragment>:8:10: duplicate definition of 'bump' — already declare
 ```
 
 <!-- test: a-private-generic-function-of-another-file-is-refused-as-not-exported-before-its-instance-is-judged -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 The instance of `relay` is declared in `lib/lib.maxon` and the call names it from `app/main.maxon`, outside `lib/`, so the call is refused as naming a function that is not exported.
 

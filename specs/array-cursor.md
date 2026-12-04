@@ -427,7 +427,7 @@ end 'main'
 ```
 
 <!-- test: a-cursor-sees-a-push-to-its-source -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 A push under a live cursor may reallocate the buffer; the cursor still reads the element it
 names, and can seek onto the element the push added.
 ```maxon
@@ -451,7 +451,7 @@ v 42 long enough heap string
 ```
 
 <!-- test: current-past-the-end-after-the-source-is-cleared-panics -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `clear` shortens the array to nothing under a cursor parked at index 3. `current()` finds its position
 past the live length and panics with an index out of range rather than reading the released slot.
 ```maxon

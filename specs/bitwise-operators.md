@@ -480,7 +480,7 @@ end 'main'
 ```
 
 <!-- test: shift-by-parameter-count -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 The same, with a count the PARSER cannot see: a parameter. This is the case the GUARD exists for —
 unguarded, 65 masks to 1 and `7 shl 65` is 14; 100 masks to 36. Every answer here matches the
 constant-folded one above, which is the whole point: one rule, two readings.
@@ -527,7 +527,7 @@ end 'main'
 ```
 
 <!-- test: shift-by-negative-runtime-count-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Go: *"if the shift count is negative at run time, a run-time panic occurs"*. A COMPILE-TIME negative count is
 E2054 (`shl-count-negative`, above); a run-time one reaches
 `Parser.emitNegativeShiftCountGuard` — a compare, a two-way branch and a panic block, emitted AHEAD of the
@@ -978,7 +978,7 @@ end 'main'
 ```
 
 <!-- test: shift-ranged-operand-is-64-bit -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⭐ **A RANGED LEFT OPERAND DECIDES A SHIFT'S FILL, NEVER ITS WIDTH.** A shift whose operands fit a
 narrow ranged type is still a 64-bit op, because a **32-bit** lowering truncates the shift's *value*:
 `(0-8) shl 29` on an `int(-2147483648 to 2147483647)` needs 61 bits to hold its answer, and at 32 it
@@ -1216,7 +1216,7 @@ end 'main'
 ```
 
 <!-- test: an-and-does-not-launder-an-unproven-merge-into-a-proof -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **AN `and` THAT CHANGES NOTHING MUST NOT CHANGE WHAT IS PROVEN.** The inheritance above hands an
 operand's ranged alias to the `and`'s result, so the operand must really be inside that alias. A loop's
 merge of a ranged `var` is: every rebind is a range door, so `n = n + 10` is checked against `Bits` at the
@@ -1258,7 +1258,7 @@ Stack trace:
 ```
 
 <!-- test: proven-count-at-the-boundary -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⭐ **A COUNT WHOSE DECLARED TYPE CANNOT PUT IT OUT OF RANGE NEEDS NO RUNTIME GUARD — AND MUST STILL
 ANSWER THE SAME.** The saturation a shift by an unfoldable count carries exists to fold a count
 outside `0..63` back to the answer the folded form gives. A count declared `int(0 to 63)` can never
@@ -1324,7 +1324,7 @@ end 'main'
 ```
 
 <!-- test: a-count-whose-alias-reaches-64-keeps-the-guard -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⚠ **THE BOUND IS `0..63`, NOT "SOMETHING SMALL", AND ONE PAST IT IS THE WHOLE DIFFERENCE.** `int(0
 to 64)` differs from `int(0 to 63)` by exactly one value, and that value is the one the hardware
 masks: unguarded, `7 shl 64` is `7 shl 0` — **7**, the operand UNCHANGED — and `u64.max shr 64` is
@@ -1375,7 +1375,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-int-count-keeps-the-guard -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 **A VALUE THAT DECLARES NO BOUNDS PROVES NOTHING**, and a loop counter is the commonest one: `n`
 here is a bare `int`, so nothing states where it can reach and the guard stays exactly where it was.
 Masked, `7 shl 68` would be `7 shl 4` = **112** and `1024 shr 68` would be `1024 shr 4` = **64**;
@@ -1407,7 +1407,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-operand-with-a-proven-count-is-still-64-bit -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⭐ **A PROVEN COUNT CHANGES THE COUNT'S OPS, NEVER THE SHIFT'S WIDTH.**
 `shift-ranged-operand-is-64-bit` pins that a narrow ranged LEFT operand decides a shift's fill and
 never its width; this is that rule under a count whose declared type let the compiler drop the
@@ -1457,7 +1457,7 @@ end 'main'
 ```
 
 <!-- test: a-proven-count-through-a-cast-site -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 **THE CAST SITE IS THE PROOF.** A parameter is guarded at the callee's entry; an `as` is guarded at
 the cast. Both leave a value that denotes its alias and is inside it, so a count minted by `i as
 Bits` inside a loop is as proven as one that arrived declared — and if it were not, the cast's own
@@ -1493,7 +1493,7 @@ end 'main'
 ```
 
 <!-- test: a-count-whose-alias-reaches-below-zero-keeps-the-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **THE OTHER END OF THE BOUND.** An alias may
 reach below 0 as well as above 63, and `int(-1 to 5)` is small in every direction but one. A count
 of -1 masks to **63** in the hardware, so an elision that checked only the upper bound would turn
@@ -1559,7 +1559,7 @@ Stack trace:
 ```
 
 <!-- test: a-rebound-count-is-proven-around-a-loop -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **A SHIFT COUNT REACHED THROUGH A LOOP'S MERGE IS PROVEN BY THE REBIND DOOR.** The cases above
 prove a count through a PARAMETER (guarded at the callee's entry) and through an `as` (guarded at the
 cast). A `var` reassigned around a loop is proven the same way: every rebind of a ranged `var` is a range
@@ -1608,7 +1608,7 @@ Stack trace:
 ```
 
 <!-- test: a-merged-count-is-not-proven-through-a-fallback -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⚠ **A MERGE THAT CAN CARRY A COUNT ITS ALIAS NEVER ADMITTED: `try … otherwise <computed value>`.**
 The ok edge is the callee's own guarded `return`, so a `try f() otherwise 0` merge IS provable and
 keeps its elision — but a computed fallback is not range-checked, so the merge below denotes `Bits`
@@ -1656,7 +1656,7 @@ end 'main'
 ```
 
 <!-- test: a-runtime-narrow-operand-under-a-proven-count -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⚠ **THE OPERAND THE COMPILER CANNOT FOLD, WHICH IS THE HALF EVERY OTHER WIDTH CASE HERE MISSES.**
 `shift-ranged-operand-is-64-bit` and `a-byte-operand-with-a-proven-count-is-still-64-bit` both hold a
 narrow ranged operand the parser can FOLD (`let b = 200 as Byte`), so both are answered by the
@@ -1705,7 +1705,7 @@ end 'main'
 
 
 <!-- test: bitwise-operators.a-counted-loop-count-is-proven -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 A counted loop's counter denotes no alias, but the loop proves it an interval, and `i` here is `0 … 63`,
 exactly the counts the instruction takes as written. The shift is emitted bare, and the answer is the
 same one the saturating form gives: all 64 bits set.
@@ -1726,7 +1726,7 @@ t=-1
 ```
 
 <!-- test: bitwise-operators.a-count-computed-from-ranged-operands-is-proven-by-their-ranges -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 A count that is a product, sum or difference of ranged operands lies in the interval their ranges give, and the shift is bare exactly when that interval is inside `0 … 63`. `row * 16` is `16 … 48`, `16 - nibbles * 4` is `4 … 12` and `a + b` is `0 … 40`: all three run bare and give the plain answers. `a * 4` over `0 … 20` reaches 80, so its guard stays and a count of 80 or 64 shifts every bit out (masked, `1 shl 80` would be `1 shl 16` and `1 shl 64` would be 1).
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2075,7 +2075,7 @@ end 'main'
 ```
 
 <!-- test: bitwise-operators.a-closure-capturing-a-difference-still-meets-the-parameter-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A captured value that wears `Small` without proving it is checked where it enters a `Small` parameter inside the closure.
 ```maxon
 typealias Small = int(0 to 100)

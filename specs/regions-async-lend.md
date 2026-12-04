@@ -356,7 +356,7 @@ end 'main'
 ```
 
 <!-- test: a-read-in-the-statement-that-starts-the-coroutine-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Every read in the statement that starts the coroutine counts: the coroutine's write is not ordered against them.
@@ -447,7 +447,7 @@ error E3102: <fragment>:25:3: use of moved value 'holder': it is lent to the cor
 ```
 
 <!-- test: a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Inside a loop that assigns the lent variable, a read before the assignment is refused as well.
@@ -699,7 +699,7 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-read-before-the-await-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `unique` parameter handed to `async` is lent to the coroutine like a local is: `over` may not read `token` between the `async` and the await.
 
@@ -741,7 +741,7 @@ error E3102: <fragment>:24:15: use of moved value 'token': it is lent to the cor
 ```
 
 <!-- test: closing-a-unique-local-before-the-await-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `close()` is a use like any other: it is refused while `token` is lent to the coroutine, so nothing can close a value under the coroutine that holds it.

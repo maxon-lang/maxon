@@ -197,7 +197,7 @@ error E3014: app/<fragment>:21:5: field 'Box.v' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 `Map` is declared in the standard library, so an `extension Map` in a program file is outside its directory:
 `self.keys` is `Map`'s unmarked field.
 
@@ -221,7 +221,7 @@ error E3014: <fragment>:6:15: field 'Map.keys' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 A write of an unmarked field breaks the type's invariants, so it is refused the same way.
 
 ```maxon
@@ -244,7 +244,7 @@ error E3014: <fragment>:6:8: field 'Map.capacity' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 The bare spelling of the same read.
 
 ```maxon

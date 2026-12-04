@@ -278,7 +278,7 @@ end 'main'
 ### Float range check: runtime guard on a non-literal
 
 <!-- test: float-runtime-range-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Pct = float(0.0 to 100.0)
 
@@ -305,7 +305,7 @@ Stack trace:
 ```
 
 <!-- test: float-runtime-negative-bound-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Neg = float(-100.0 to -1.0)
 
@@ -357,7 +357,7 @@ The narrowing an `f32`-bounded alias promises, checked at run time — a value a
 f64 holds comfortably but an f32 cannot.
 
 <!-- test: float-narrow-f64-to-f32 -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = float(f64.min to f64.max)
 
@@ -532,7 +532,7 @@ end 'main'
 ### Runtime range check fails (panic)
 
 <!-- test: runtime-check-fail -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -639,7 +639,7 @@ end 'main'
 ```
 
 <!-- test: div-divisor-range-does-not-narrow-an-unnamed-dividend -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 #### A narrow divisor does not narrow a dividend that names no alias
 The dividend is `(1 shl shifts) - 1`, a number of unknown range that names no alias, so the divisor's `int(1 to 8)` is the only range in the division. At 63 shifts it is `i64.max`, and a divide narrowed to the divisor's width would answer from its low 32 bits.
 ```maxon
@@ -1087,7 +1087,7 @@ end 'main'
 ### Return value range check: runtime panic
 
 <!-- test: return-runtime-check-fail -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -1383,7 +1383,7 @@ end 'main'
 ### Unused local typealias
 
 <!-- test: unused-typealias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -1398,7 +1398,7 @@ error E3062: specs/ranged-typealias/unused-typealias.maxon:2:11: unused typealia
 ### Unused typealias with used typealias
 
 <!-- test: unused-typealias-with-used -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 ```maxon
 typealias Score = int(0 to 100)
@@ -1919,7 +1919,7 @@ error E3005: specs/ranged-typealias/error.unsigned-upper-below-u64-max-refuses-a
 ```
 
 <!-- test: unsigned-upper-below-u64-max-runtime-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Half = int(0 to 9223372036854775808)
 
@@ -1986,7 +1986,7 @@ DECLARED range: `int(-100 to -1)` excludes `0` (so `/` earns a bare `idiv`) and 
 excludes `-1` as well (so `mod` earns one too). Both consequences are pinned there.
 
 <!-- test: negative-upper-bound-cast-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime cast into a wholly-negative range tests its upper bound
 `0` is above `-1`, so the cast is the violation and the guard must fire at the cast's own line — as it
 does for the positive `int(0 to 150)` in `runtime-check-fail` above. Unguarded, `a` would simply become
@@ -2021,7 +2021,7 @@ Stack trace:
 ```
 
 <!-- test: negative-upper-bound-return-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 #### The ranged-RETURN door tests it too, and `low == i64.min` is what left it with no check at all
 `int(i64.min to -2)` needs NO lower compare (`i64.min` cannot be violated), so eliding the upper as well
 left the range with an EMPTY check list — the one shape where the bug was total rather than partial.
@@ -2254,7 +2254,7 @@ The half a literal cannot reach. `grow(5)` is a call result, so nothing folds it
 where the value does, at the store.
 
 <!-- test: field-store-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2298,7 +2298,7 @@ caller, where the element type is still known, and the panic names the `push` th
 at the cast (next case). A value of another named alias is refused as E3005 before either guard.
 
 <!-- test: array-element-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2327,7 +2327,7 @@ Stack trace:
 ```
 
 <!-- test: array-element-cast-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2386,7 +2386,7 @@ error E3005: <fragment>:8:8: Value 500 is outside the range of 'Percent' (int(0 
 ```
 
 <!-- test: array-set-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2418,7 +2418,7 @@ Stack trace:
 ```
 
 <!-- test: array-set-cast-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2478,7 +2478,7 @@ error E3005: <fragment>:8:4: Value 500 is outside the range of 'Percent' (int(0 
 ```
 
 <!-- test: array-insert-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2508,7 +2508,7 @@ Stack trace:
 ```
 
 <!-- test: array-insert-unnamed-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -2618,7 +2618,7 @@ Every other position owes both halves (`RangeCheckGuard`); this one has no exemp
 the exemption a call argument does have is precisely the callee entry guard a shared body cannot hold.
 
 <!-- test: type-parameter-argument-runtime-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -3022,7 +3022,7 @@ already fails. (The compiled fragment carries a `// test:` line ahead of the sou
 its line 12 and `let y` its line 13 — the number below names the FIRST of the two.)
 
 <!-- test: guards-run-in-source-order -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -3070,7 +3070,7 @@ slot cannot legally hold, observed by the program that owns it. There is no ```s
 itself the assertion (`SpecParser.SpecStdout`): an unpinned stdout asserts the program printed NOTHING.
 
 <!-- test: store-guard-fires-before-the-store -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -3114,7 +3114,7 @@ DIVISION ran first and the program died `integer divide by zero` — the same ex
 diagnostic, and the check the language promises never ran at all.
 
 <!-- test: cast-guard-fires-before-the-division -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias NonZero = int(1 to 1000)
 
@@ -3151,7 +3151,7 @@ after a guard must have printed and the third must not — which is the whole cl
 to an exit code.
 
 <!-- test: guards-fire-at-their-own-site-in-source-order -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -3497,7 +3497,7 @@ end 'main'
 ```
 
 <!-- test: closure-body-out-of-range-cast-panics-in-the-closure -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The frame the trace names is the load-bearing part: the guard runs inside the lifted closure, so
 `main$closure_0` is on the stack when it fires.
 ```maxon
@@ -3594,7 +3594,7 @@ earlier `ret` and one of the three earlier lines never prints; pair an earlier s
 540 is returned unchecked, through a `Small`.
 
 <!-- test: fourth-guarded-return-site-fires-at-its-own-site -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -3651,7 +3651,7 @@ three `ret`s, a permutation that gets both the second and the third right has no
 first wrong with.
 
 <!-- test: repeated-return-value-guards-the-site-it-leaves-through -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -3695,7 +3695,7 @@ REVERSE — the guard would carry the first site's line — which is a live risk
 by walking the blocks BACK TO FRONT so that each one prepends onto its value's chain.
 
 <!-- test: last-repeated-return-site-fires-with-its-own-line -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Narrow = int(10 to 100)
 
@@ -3747,7 +3747,7 @@ admits its value, and `pick(400)` must then name the LOOP's line, which is the o
 refused ever passed through.
 
 <!-- test: return-in-a-loop-body-guards-its-own-line -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -3793,7 +3793,7 @@ becomes the LAST one in block order. The printed `c=5` is what proves the cast's
 admitted its value, so the panic that follows can only be the `return` on the next line.
 
 <!-- test: return-guarded-behind-a-cast-in-the-same-branch -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 100)
 

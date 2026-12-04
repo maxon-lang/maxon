@@ -168,7 +168,7 @@ end 'main'
 ```
 
 <!-- test: a-gpr-index-past-the-last-register-panics-at-the-cast -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 `Win64GprIndex` is `int(0 to 15)`, so an index one past the last register never reaches `gpr`: the cast that makes it
 panics.
@@ -335,7 +335,7 @@ timed out
 ```
 
 <!-- test: a-census-bucket-past-the-last-panics-at-the-cast -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 `HeapBucketIndex` is `int(0 to 2047)`. The last bucket reads, and an index one past it panics where it is made.
 
 ```maxon
@@ -743,7 +743,7 @@ accessDenied
 ```
 
 <!-- test: a-dropped-seized-set-detaches-the-threads-it-holds -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 <!-- process: own -->
@@ -809,7 +809,7 @@ pin depth after the drop 0
 ```
 
 <!-- test: a-dropped-seized-set-kills-the-process-whose-thread-it-cannot-detach -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 <!-- process: own -->
@@ -864,7 +864,7 @@ ended 137
 ```
 
 <!-- test: a-dropped-machine-pin-unpins-its-green-thread -->
-<!-- skip: language difference: a MachinePin has a destructor, release, so it has no drop: a pin left to the end of its scope is E3919, where maxon's drop unpins the green thread (README, Where it differs from Maxon: MachinePin) -->
+<!-- skip: language difference: a MachinePin has a destructor, release, so it has no drop: a pin left to the end of its scope is E3919, where maxon's drop unpins the green thread (docs/DIFFERENCES.md: MachinePin) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: wasm32-wasi -->
 A `MachinePin` that is never released is dropped like any record, and the drop unpins the green thread that took
@@ -891,7 +891,7 @@ depth after the drop 0
 ```
 
 <!-- test: a-process-sampling-its-own-threads-never-suspends-its-caller -->
-<!-- skip: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- skip: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (docs/DIFFERENCES.md: A discard takes a value something made) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
 <!-- procs: 4 -->
 <!-- process: own -->
@@ -929,7 +929,7 @@ function main() returns ExitCode
 	let work = async captureEverything(sampled)
 	let started = Clock.nowNanos()
 	while Clock.elapsedNanos(started) < HeldNanos 'holdTheMachine'
-		// TODO: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (README, Where it differs from Maxon: A discard takes a value something made)
+		// TODO: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (docs/DIFFERENCES.md: A discard takes a value something made)
 		_ = started
 	end 'holdTheMachine'
 	let refusals = await work
@@ -1333,13 +1333,13 @@ true
 ```
 
 <!-- test: error.a-debug-port-cannot-be-a-registry-value -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
 <!-- positions: moved -->
 A `DebugPort` owns an OS reservation that exactly one holder releases, so the share walk refuses it: every thread
 would read a registry value at once, and a close on one would unmap the pages under another.
 
 ```maxon
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
 default DebugPort = DebugPort.create()
 
 function main() returns ExitCode
@@ -1352,12 +1352,12 @@ error E3171: <fragment>:2:9: `DebugPort` cannot be a registry value or a `Shared
 ```
 
 <!-- test: error.a-process-trace-cannot-be-shared-between-threads -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- positions: moved -->
 A `ProcessTrace` is refused as a `SharedValue` payload for the same reason.
 
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias SharedTrace = SharedValue with ProcessTrace
 
 function main() returns ExitCode

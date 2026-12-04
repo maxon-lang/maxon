@@ -1969,7 +1969,7 @@ partial-message-then-alert unexpectedMessage closed=false
 
 <!-- test: tls-handshake.a-private-key-signs-for-each-scheme-that-fits-it -->
 <!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 <!-- tier: stdlib/helpers/tls -->
 `TlsPrivateKey.sign` signs under every scheme that fits the key and refuses the others: the signature verifies under the certificate's key and not for another message (ECDSA P-256, Ed25519, and RSA under the three RSA-PSS and three PKCS #1 v1.5 schemes), a P-384 signature is the canra `ecdsa-sign-p384` vector's, a key and a scheme that do not fit are `internalError`, and an RSA-PSS salt shorter than the digest is `internalError`.
 ```maxon
@@ -2068,7 +2068,7 @@ rsa key with a 2 byte salt internalError
 
 <!-- test: tls-handshake.the-default-peer-trusts-the-operating-system-roots -->
 <!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
-<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (README, Where it differs from Maxon: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
+<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (docs/DIFFERENCES.md: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
 <!-- tier: stdlib/helpers/tls -->
 `SystemRoots.authenticator` builds a peer that verifies a chain against the roots `TrustStore.systemRoots` returns, at the time and for the purpose it is given. The roots are the machine's own, so the case asserts that there are some.
 ```maxon

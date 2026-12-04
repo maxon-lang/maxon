@@ -684,7 +684,7 @@ end 'main'
 ```
 
 <!-- test: error.match-expression-fallthrough -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -700,7 +700,7 @@ error E2001: specs/match-statements/error.match-expression-fallthrough.maxon:5:1
 ```
 
 <!-- test: error.match-fallthrough-with-return -->
-<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (README, Default parameter values, static fields, default throws and fallthrough) -->
+<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (docs/SUBSET.md, Default parameter values, static fields, default throws and fallthrough) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -735,7 +735,7 @@ error E2026: specs/match-statements/error.match-enum-not-exhaustive.maxon:13:2: 
 ```
 
 <!-- test: error.match-duplicate-pattern -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -765,7 +765,7 @@ error E2028: specs/match-statements/error.match-type-mismatch.maxon:5:3: pattern
 ```
 
 <!-- test: error.match-missing-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -780,7 +780,7 @@ error E2042: specs/match-statements/error.match-missing-block-id.maxon:4:9: miss
 ```
 
 <!-- test: error.match-mismatched-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -1390,7 +1390,7 @@ out
 ```
 
 <!-- test: match-character-range-over-an-owned-scrutinee -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
 The scrutinee is an OWNED `Character` the loop mints, while both range bounds are immortal `.rdata`
 literals — so nothing the arm compares against is droppable and the loop's own temporary is dropped
 exactly once. `x` (one ASCII byte, `0x78`) falls below `'é'` (`C3 A9`) and takes the default.
@@ -1547,7 +1547,7 @@ end 'main'
 ```
 
 <!-- test: match-range.float -->
-<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (README, Where it differs from Maxon: After the cutover: a float pattern in a `match`) -->
+<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (docs/DIFFERENCES.md: After the cutover: a float pattern in a `match`) -->
 ```maxon
 function main() returns ExitCode
 	let x = 2.5
@@ -1578,7 +1578,7 @@ end 'main'
 ```
 
 <!-- test: match-break.error-labeled-own-match -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var result = 0 as ExitCode
@@ -1724,7 +1724,7 @@ Naming a MATCH's own label is a redundant label (E2048), exactly as naming a loo
 label is: a bare `break` inside `match … 'check'` already leaves that match.
 
 <!-- test: match-break.error-match-own-label -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var r = 0 as ExitCode
@@ -1812,7 +1812,7 @@ intervening match does NOT make the innermost loop's label meaningful for it. Th
 redundant-label rule is unchanged for `continue`.
 
 <!-- test: match-break.continue-across-match-still-redundant -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -1836,7 +1836,7 @@ construct": an `if` is not a break target, so a `break 'loop'` written inside on
 still names the innermost loop redundantly.
 
 <!-- test: match-break.loop-label-across-if-still-redundant -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -1884,7 +1884,7 @@ A labelled `break` that names the `match` it sits in is E2048 even inside a loop
 loop reaches past the `match`.
 
 <!-- test: match-break.error-labelled-break-names-its-own-match-inside-a-loop -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var n = 0 as Count
@@ -2097,7 +2097,7 @@ usable
 ```
 
 <!-- test: error.match-expression-arms-on-one-line -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 One arm per line: a second `gives` arm after an arm's value on the same line is refused, not read as a second arm.
 ```maxon
@@ -2125,7 +2125,7 @@ error E2001: specs/match-statements/error.match-expression-arms-on-one-line.maxo
 ```
 
 <!-- test: error.match-statement-arms-on-one-line -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 The same rule for a match statement: a `then` arm's statement ends its line.
 ```maxon
@@ -2148,7 +2148,7 @@ error E2001: specs/match-statements/error.match-statement-arms-on-one-line.maxon
 ```
 
 <!-- test: error.match-diverging-arm-shares-its-line -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 A diverging arm of a match expression ends its line too.
 ```maxon
@@ -2176,7 +2176,7 @@ error E2001: specs/match-statements/error.match-diverging-arm-shares-its-line.ma
 ```
 
 <!-- test: error.stray-otherwise-after-a-statement-arm -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 An `otherwise` with no `try` after a statement arm's statement is E3058, exactly as after a statement on its own line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2203,7 +2203,7 @@ error E3058: specs/match-statements/error.stray-otherwise-after-a-statement-arm.
 ```
 
 <!-- test: error.stray-otherwise-after-an-expression-arm -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The same after a `gives` arm's value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2230,7 +2230,7 @@ error E3058: specs/match-statements/error.stray-otherwise-after-an-expression-ar
 ```
 
 <!-- test: error.match-arm-and-end-on-one-line -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 The `end` that closes a match stands on its own line, never after the last arm.
 ```maxon

@@ -116,7 +116,7 @@ testDecl builds FuncDecl
 // `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else. A function's name, as a
 // parameter's, may be any keyword, since nothing else stands there. A message of a service may start with
 // `@policy T`, the overload policy of its kind, or `@policy self.field`, a policy with state that a field of the service
-// holds (README, "Overload policies"), an attribute on a line of its own above it; the checker refuses another word after the
+// holds (docs/SUBSET.md, "Overload policies"), an attribute on a line of its own above it; the checker refuses another word after the
 // `@`, and the parser an operand in brackets joined to the word (`@policy(T)`), as it does a loop setting's.
 funcDecl
     : (isAnnotated='@' annotation=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef) Newline)?
@@ -150,7 +150,7 @@ funcDecl
 }
 
 // `lazy` before a parameter's name makes the argument an expression of the caller that runs only where the callee reads
-// the parameter (README, "Lazy parameters"). It is a word only there, before another name, so it stays a name everywhere
+// the parameter (docs/SUBSET.md, "Lazy parameters"). It is a word only there, before another name, so it stays a name everywhere
 // else, and it stands in place of a convention, since what a read gives is lent as a `let` parameter's value is.
 /** a parameter */
 param
@@ -174,7 +174,7 @@ constDecl
 }
 
 // A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle`,
-// `self.stop()` and `reply.later()` are written (README, "Services"). It is a reserved word, so no module is named `service`.
+// `self.stop()` and `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
 typeDecl
     : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline
       (Indent ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline)+ Dedent)?
@@ -316,7 +316,7 @@ extendsClause returns [[]*TypeRef interfaces]
     ;
 
 // 'requires service' says that each method which meets one of the interface's requirements meets the rules of a message
-// of a service that a source outside the program feeds (README, "Services"), so a message may call it through a value of
+// of a service that a source outside the program feeds (docs/SUBSET.md, "Services"), so a message may call it through a value of
 // the interface. It does not make the type that implements the interface a service.
 interfaceDecl
     : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires' requiresService='service')? Newline
@@ -453,7 +453,7 @@ ifStmt
 }
 
 // A single-line if is an if whose block is one simple statement, on the line of its condition, with no label, end or else
-// (README, "Where it differs from Maxon"). The `then` on the if's line tells it from the block form.
+// (docs/DIFFERENCES.md, "Where it differs from Maxon"). The `then` on the if's line tells it from the block form.
 ifLineStmt builds IfStmt
     : 'if' cond=expr isLine='then' then+=lineStmt
     ;
@@ -489,7 +489,7 @@ ifTryStmt
 }
 
 // A function's precondition: the lines before every other statement of its body, each a comparison of its parameters, their
-// fields and counts, and constants, which every call proves and the body knows (README, "A function may state preconditions").
+// fields and counts, and constants, which every call proves and the body knows (docs/SUBSET.md, "A function may state preconditions").
 requiresStmt
     : 'requires' cond=expr
     ;

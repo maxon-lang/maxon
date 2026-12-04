@@ -409,7 +409,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-a-return -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Wrap with String` builds a `Gen with T` at its own type parameter and returns it as a `Sink`: the table comes out of the descriptor `Wrap with String` carries, and it releases the string.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -466,7 +466,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-record-instance-at-a-return -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same widening over a record type argument releases the record.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -531,7 +531,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-an-array-instance-at-a-return -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same widening over an array type argument releases the array and its strings.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -592,7 +592,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-an-argument -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Wrap with String` hands a `Gen with T` to an interface-typed parameter the callee keeps.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -661,7 +661,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-record-instance-at-an-argument -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same argument widening over a record type argument.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -738,7 +738,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-an-array-instance-at-an-argument -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same argument widening over an array type argument.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -811,7 +811,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-a-field-store -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Slot with String` stores a `Gen with T` into an interface-typed field of its own record.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -867,7 +867,7 @@ end 'main'
 ```
 
 <!-- test: generic-body-widening-serves-a-string-and-a-tally-instantiation-of-one-type -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 One `Wrap` instantiated at `String` and at `Tally` widens at a return for both: the `Tally` instance's table is the shared one, the `String` instance's table its own, and each descriptor hands its own to the one compiled `asSink`.
 ```maxon
 typealias Tally = int(0 to u64.max)

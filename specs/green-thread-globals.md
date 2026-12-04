@@ -295,7 +295,7 @@ n=8
 ```
 
 <!-- test: error.a-global-initializer-may-not-start-a-service -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 <!-- positions: moved -->
 **A GLOBAL INITIALIZER MAY NOT START A SERVICE.** `Box.start` spawns `Reader`, and a spawn is a call: no initializer
 makes one, so a service starts in `main`, or in a function `main` calls.

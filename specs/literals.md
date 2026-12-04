@@ -720,7 +720,7 @@ error E3005: specs/literals/error.a-folded-unsigned-constant-into-a-signed-alias
 ```
 
 <!-- test: error.an-unsigned-literal-into-a-type-parameter -->
-<!-- skip: language difference: a type parameter that only bare literal arguments fix is the range they span, so a literal above i64.max fits it, where maxon's full-range integer refuses the literal (E2011) (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a type parameter that only bare literal arguments fix is the range they span, so a literal above i64.max fits it, where maxon's full-range integer refuses the literal (E2011) (docs/DIFFERENCES.md) -->
 ```maxon
 function id(x T) uses T returns T
 	return x
@@ -864,7 +864,7 @@ end 'main'
 error E3005: <fragment>:13:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 <!-- test: a-negative-difference-through-a-function-value-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: the `Count` difference is unknown to the compiler, so the call through the function value catches the borrow where it is made.
 ```maxon
 typealias Show = function(Count) returns Count

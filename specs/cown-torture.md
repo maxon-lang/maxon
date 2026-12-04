@@ -24,7 +24,7 @@ most acquires wait for a grant.
 ## Tests
 
 <!-- test: cown-torture.eight-services-eight-workers -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 Eight services, eight workers and two thousand rounds each: acquires wait for grants, messages interleave
 with them on the same services, and one service is stopped mid-run. No held service is entered twice and the
 counts add up.
@@ -47,7 +47,7 @@ held
 ```
 
 <!-- test: cown-torture.two-services-contended -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 Two services and six workers: every acquire contends with another for one of the two, so most park.
 ```maxon
 function main() returns ExitCode
@@ -68,7 +68,7 @@ held
 ```
 
 <!-- test: cown-torture.one-service-is-both-halves-of-every-pair -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 One service: every pair names it twice, so the duplicate collapses to one slot and the service is both the
 first and the last name of the stopped probe.
 ```maxon
@@ -90,7 +90,7 @@ held
 ```
 
 <!-- test: cown-torture.a-count-that-is-not-a-power-of-two-aborts -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 Three services is not a power of two, so the process aborts instead of drawing from a skewed range.
 ```maxon
 function main() returns ExitCode

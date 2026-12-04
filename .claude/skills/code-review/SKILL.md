@@ -6,8 +6,7 @@ description: Independent code review of a completed change in the compiler. DUPL
 # Review a change
 
 **Model:** its own fresh agent — `opus` for a change's first review; for a re-review of a fix delta,
-`sonnet` when the delta touches at most two files and no soundness checker, `opus` otherwise (`/land`'s
-model table).
+`sonnet` when the delta touches at most two files and no soundness checker, `opus` otherwise (the `land` skill).
 
 You review a completed change **you did not write**. That independence is the point — if you wrote the
 code, you are the wrong reviewer for it.
@@ -20,10 +19,10 @@ a performance-motivated fork as duplication until proven otherwise — if it mus
 owes a reason why the two cannot be one, and its absence is the finding.
 
 **Fix what you find even if it is pre-existing** — the goal is that quality improves continuously, and
-AGENTS.md is explicit that you do not care whether a defect predates the change. ⚠ **Under `/land`,
-WHO fixes it depends on whether it is related to the change** (`/land` §10): a related finding you fix
+AGENTS.md is explicit that you do not care whether a defect predates the change. ⚠ **When the `land` skill dispatched you,
+WHO fixes it depends on whether it is related to the change**: a related finding you fix
 in this diff; an unrelated one — pre-existing, and outside what the change wrote or changed — you
-REPORT, and the caller fixes it after the landing (`/land` §10). A change that
+REPORT, and the caller fixes it after the landing. A change that
 fixes one of those defects is judged by the same test: the defect and what it needs are in scope.
 
 **Do not chase green.** Your job is **QUALITY and LATENT BUGS**, not re-running the suite — iterate on
@@ -39,7 +38,7 @@ fixes one of those defects is judged by the same test: the defect and what it ne
 
 > ### ⛔ IF ANOTHER PROCESS DISPATCHED YOU, DO NOT RUN THE FULL SUITE AND DO NOT COMMIT.
 >
-> `/land` dispatches you at its §5 and runs its landing gates at §8 **on the identical tree, minutes
+> The landing (`gate land`, the `land` skill) runs its focused gate **on the identical tree, minutes
 > later**, then commits everything as one commit; the full suite is CI's, after the push. A full run
 > here is the single largest piece of duplicated work these processes have ever paid for. **Your
 > `--filter`ed runs are yours; the landing gates are the caller's, once, after you.** If a refactor you
@@ -49,25 +48,25 @@ fixes one of those defects is judged by the same test: the defect and what it ne
 **Invoked standalone**, steps 6–7 below are yours: the gates and the commit. Skip them when you were
 dispatched.
 
-Prefer the `maxon` MCP tools for build/test/format — the `maxon-tools` skill has the task→tool table. You
-work in the main checkout, so no tool needs `repoRoot`.
+Build, test and format with the compiler's own commands (`docs/CLI_REFERENCE.md`: `maxon build`, `test`, `fmt`) and the
+gate (`.\gate.ps1`, `./gate.sh`). The MCP server returns in a later release.
 
 Create a task list to perform these steps.
 
-## 1. Invoke the `maxon-coder` skill
+## 1. Invoke the `write-self` skill
 
-Its rulebook is part of the review criteria, and every fix you make goes through its compile loop.
+Its rulebook (with `maxon-bin/AGENTS.md`) is part of the review criteria, and every fix you make goes through its compile loop.
 
 ## 2. Format modified `.maxon` files
 
-With `fmt`'s **file** form, as `maxon-coder` says — one call per changed file. Check `git status` after
+With `maxon fmt <file>`, one call per changed file. Check `git status` after
 formatting.
 
 ## 3. ⭐ ELIMINATE DUPLICATED CODE — the top priority, by user directive
 
-It applies to pre-existing duplication in the files touched, not just new code. Under `/land`,
+It applies to pre-existing duplication in the files touched, not just new code. When the `land` skill dispatched you,
 duplication the new code takes part in is fixed in this diff; pre-existing duplication it does not take
-part in is reported, to be fixed after the landing (`/land` §10).
+part in is reported, to be fixed after the landing.
 
 **Hunt the dangerous kind: logic duplicated across a boundary, where nothing MAKES the copies agree.**
 They agree today; a clause added to one and not the other does not read as a bug at either site. This is
@@ -302,8 +301,8 @@ it to every changed file, do not restate it.** The three that get missed:
   "unverified on arm64" is never a review finding and never blocks the change.
 
 **DOCUMENTATION IS A FINDING, NOT A SUGGESTION** (`AGENTS.md`'s Documentation section). ⚠ When
-`/land` dispatched you, its §6 documenter writes the docs AFTER you, so the diff you read has none yet:
-name what the change owes in your report for §6 rather than writing it. Standalone, these are yours:
+the `land` skill dispatched you, the documenter writes the docs AFTER you, so the diff you read has none yet:
+name what the change owes in your report rather than writing it. Standalone, these are yours:
 
 - **A user-visible change with no update to its `docs/` source** — per `website/MAINTAINING.md`'s
   "what changed → which source" map — is a finding, fixed before the commit.
@@ -314,28 +313,23 @@ name what the change owes in your report for §6 rather than writing it. Standal
 
 ## 6. Rebuild and re-run the gates — STANDALONE ONLY
 
-- **The landing gates:** every row of `/land` §8's table — build if stale (`maxon run build`, which
-  builds twice by itself for an emitted-runtime change), filtered specs covering what changed, the codecs
-  check, and the lint, self-compile, seed chain and documentation gates where §8 calls for them. CI runs the
-  rest. They are kept in one place.
-- **Scaling:** `mcp__maxon__run_scale_test` if the change touched a pass, the IR, or a data
-  structure the compiler indexes by. ⚠ **It is an INSTRUMENT with no verdict — there is no green one,
-  and you never touch it to make a number look better.** Read the doubling ladder straight off the
-  ALLOCATION columns: **×2 is linear, ×4 is quadratic.** A curve that bends is a reading to explain.
+- **The landing gates:** `.\gate.ps1 land` (`./gate.sh land`) runs the focused gate for what changed (the `land` skill); the
+  full gate (`.\check.ps1`, `./check.sh`) is CI's. Run `.\gate.ps1 check --focused` first when you want the result before
+  the landing.
+- **Scaling:** `scale-test` returns in a later release; until then the compile-time figures of `docs/self-compile-times.md`
+  (`gate selftime`) are the instrument, and they are an INSTRUMENT with no verdict: a curve that bends is a reading to
+  explain, never something to touch to make a number look better.
 
 **Check EXIT CODES. Never grep for a success string** — a failure can print `[CMP] ERROR:`, which a
-grep for `^error` misses. Exit **101** = memory leak.
+grep for `^error` misses. 
 
-**The `ir-specs/` Target IR pins are gates, not a review item.** A pin the change moves is re-minted
-with `--update-required --filter=<spec>/` on each lane this host runs, and the diff of the pins is the
-review of the emitted code (step 7).
+**Claims about the optimized IR are `// expect-ir:` lines of `tests/ir/`** (`docs/COMPILER.md`, "Tests"): a change that moves
+one updates the test, and the diff of those lines is the review of the emitted code (step 7).
 
 ## 7. Commit — STANDALONE ONLY
 
-Commit to the current branch, **including every `TargetIr` pin the change re-minted**. Give a message
+Commit to the current branch. Give a message
 that summarizes **the change**, not what happened during the review.
-
-**Re-minted pins go in with it:** `git add -A ir-specs/ specs/`. Never revert one to tidy `git status`.
 
 ## Rules of engagement
 
@@ -348,7 +342,7 @@ that summarizes **the change**, not what happened during the review.
   not own**, a **distinct feature**, or a **measured-linear perf debt** — **say so and leave
   it for your caller to triage**, rather than smuggling it in OR deferring it on your own authority.
   It goes in your REPORT — naming the defect, its file:line, how it was seen and a program that
-  reproduces it — and the caller fixes it after the landing (`/land` §10);
+  reproduces it — and the caller fixes it after the landing;
   standalone, fix it yourself in a separate commit. ⛔ It is never filed to `todo.md`. ⚠ **"Too big to ride
   along" is NOT the same as "a wrong answer in the files I just reviewed"** — that one you fix, exactly
   like a leak. Do not let this bullet become an escape hatch for a defect the change owns.

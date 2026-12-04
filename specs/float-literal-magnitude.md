@@ -386,7 +386,7 @@ MALFORMED LITERAL TEXT. The cases above are about a magnitude that will not FIT.
 at all.
 
 <!-- test: error.exponent-marker-with-no-digits -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 <!-- positions: moved -->
 `1.5e` is not a number. `__float_bitsFromText` reads a missing exponent as `sciExp = 0`, so an
 exponent-digit loop allowed to match ZERO digits would SILENTLY COMPILE this AS `1.5`, along with

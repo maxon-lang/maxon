@@ -114,7 +114,7 @@ Stack trace:
 ```
 
 <!-- test: panic.after-condition -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -141,7 +141,7 @@ Stack trace:
 ```
 
 <!-- test: panic.two-distinct-messages -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -177,7 +177,7 @@ Stack trace:
 ```
 
 <!-- test: panic.specialized-panic-keeps-its-own-message -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A panic's label is decided where its message is written down, and every copy keeps it. The string
 operations put a long run of CONCRETE stdlib panics into the program ahead of the guard that fires —
 the grapheme, hash, Unicode-category, UTF-8 and UTF-16 helpers all panic on invariants they never
@@ -233,7 +233,7 @@ Stack trace:
 ```
 
 <!-- test: panic.specialized-panic-keeps-its-own-message-twin -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 The same program again, deliberately. The runner compiles on a pool of worker threads, and a label
 derived from per-thread state answers differently on a thread that parsed the stdlib and one that did
 not — so a single copy could be handed the one thread that happens to agree with itself. Two

@@ -714,7 +714,7 @@ end 'main'
 ```
 
 <!-- test: promise-read-out-of-a-temporary-array -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 A promise element is a bare word, so the accessor hands it back through the TRIVIAL arm — and the
 array's destructor still reclaims it (`__gt_promise_drop`). A temporary that hands one out must
 therefore live to the borrower's scope exactly as one holding a managed element does.
@@ -746,7 +746,7 @@ end 'main'
 ```
 
 <!-- test: promise-first-out-of-a-temporary-array -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 `first()` takes that same trivial arm and names slot 0 without an index argument, and it owes the
 promotion for the same reason.
 ```maxon

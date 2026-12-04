@@ -111,7 +111,7 @@ end 'main'
 ```
 
 <!-- test: tuple-assign-discard-all -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -221,7 +221,7 @@ error E2013: specs/tuple-assign/tuple-assign-error-assign-to-let-decl.maxon:11:6
 ```
 
 <!-- test: tuple-assign-error-count-mismatch -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the count that differs is refused at the first name between the parentheses here and at the parenthesis in maxon (README, Where it differs from Maxon: where maxon's place for a diagnostic is not the offending token) -->
+<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the count that differs is refused at the first name between the parentheses here and at the parenthesis in maxon (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

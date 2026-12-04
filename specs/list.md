@@ -832,7 +832,7 @@ sum=660
 ```
 
 <!-- test: memory.mutating-the-list-inside-for-in-ends-the-loop -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### Clearing a list from inside `for … in` ends the walk
 ⭐ **`l.clear()` UNDER A LIVE WALK COMPILES.** `l` is a `var`, and `clear` is an ordinary mutating method
 on it; the loop holds its own reference to the list it walks.

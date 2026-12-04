@@ -412,7 +412,7 @@ end 'main'
 ```
 
 <!-- test: forin-element-survives-a-callee-clearing-the-source -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A `for … in` element survives a callee clearing the array, and the clear ends the loop
 The element is counted, so the body reads it intact after `wipe`; the next step reads the live count,
 which is 0, so the second element is never reached.
@@ -454,7 +454,7 @@ end 'main'
 ```
 
 <!-- test: a-clear-at-the-end-of-a-for-body-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### A clear as the body's last statement ends the iteration at the next step
 The loop reads the array's live count on every step, not the count it started with.
 ```maxon
@@ -531,7 +531,7 @@ end 'main'
 ```
 
 <!-- test: forin-discard-binds-no-element -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### `for _ in` reads the live count too
 The discard binds no element, and the loop still reads the array's live count each step, so the clear
 in the first trip ends it.
@@ -985,7 +985,7 @@ end 'main'
 ```
 
 <!-- test: receiver-method-inside-a-for-loop -->
-<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
 ### … and inside a `for … in` over the field it clears
 The loop element survives the clear, and the clear ends the loop: the second element is never reached.
 ```maxon
@@ -1556,7 +1556,7 @@ hello 5
 ```
 
 <!-- test: a-value-read-through-a-cursor-survives-a-clear-of-its-source -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A value read through a cursor survives a clear of the cursor's source
 `c.current()` counts the element it returns, and the cursor counts its source.
 ```maxon
@@ -1577,7 +1577,7 @@ end 'main'
 ```
 
 <!-- test: a-value-read-through-a-cursor-printed-before-the-clear -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A value read through a cursor, printed before the clear
 ```maxon
 function main() returns ExitCode
@@ -1631,7 +1631,7 @@ end 'main'
 ```
 
 <!-- test: a-callee-clearing-a-managed-list-leaves-a-node-handle-alive -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ### A callee that clears a `__ManagedList` does NOT free the node a handle still names
 
 ⚖ **USER RULING — NODES ARE REFCOUNTED AND A HANDLE IS A SECOND OWNER.** `clear` drops the CHAIN's
@@ -1663,7 +1663,7 @@ end 'main'
 ```
 
 <!-- test: a-callee-inserting-into-a-managed-list-keeps-every-handle -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ### An INSERTION in a callee disturbs no handle the caller holds
 A chain's nodes are individually allocated and never move, so an insertion rewrites two link words
 and dangles nothing. This case pins that a **cross-function** insertion leaves every outstanding handle
@@ -2238,7 +2238,7 @@ total 5
 ```
 
 <!-- test: a-borrowed-field-survives-its-root-handed-to-a-consuming-constructor -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A consuming argument co-owns the root, so a field read out of it stays alive
 `Holder.create(b)` stores `b` and takes a reference of its own; `b` keeps its own, so `inner` names a live record.
 ```maxon
@@ -2284,7 +2284,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-the-co-owner-of-its-root-letting-go -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### The record a consuming constructor co-owns outlives that co-owner
 Replacing `h.box` releases the holder's reference; `b`'s own still keeps the record and the field `inner` names.
 ```maxon
@@ -2331,7 +2331,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-the-field-its-root-was-stored-into-being-replaced -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A field store co-owns the root, so replacing that field frees nothing a field read names
 `h.box = b` takes a reference of its own, so replacing `h.box` again releases only that one.
 ```maxon
@@ -2379,7 +2379,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-its-root-pushed-into-a-cleared-container -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A container store co-owns the root, so clearing the container frees nothing a field read names
 `xs.push(b)` takes a reference of its own, so clearing `xs` releases only that one.
 ```maxon
@@ -2421,7 +2421,7 @@ end 'main'
 ```
 
 <!-- test: a-captured-borrowed-field-survives-the-co-owner-of-its-root-letting-go -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A closure holding a field read out of the root still reads a live record after the root's co-owner lets go
 The closure reads `inner` after the holder lets go of its reference to `b`'s record, which `b` still keeps.
 ```maxon
@@ -2469,7 +2469,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-move-of-its-root-into-a-nested-block -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### The binding a root moves into is dropped at its block's end, and a field read out of the root survives
 `let r = b` moves the record into `r`, which is dropped at the end of `nested`; `inner` holds its own reference.
 ```maxon
@@ -2511,7 +2511,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-match-give-of-its-root -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A match arm that gives the root away, to a binding then rebound
 The `first` arm moves `b` into the match's result, which `r = Outer.create(3)` then releases; `inner` holds its own reference.
 ```maxon
@@ -2599,7 +2599,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-rebind-of-the-binding-its-root-moved-into -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A reassignment that moves the root, then a rebind of the binding it moved into
 `c = b` moves the record into `c`, and rebinding `c` releases that reference; `inner` holds its own.
 ```maxon
@@ -2907,7 +2907,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-capturing-a-borrowed-field-is-run-by-a-coroutine-after-its-block -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 ### A coroutine runs a closure capturing a field read after the closure's block
 The coroutine owns the closure, whose environment holds `inner` past the rebind of `b`.
 ```maxon
@@ -2960,7 +2960,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-follows-its-root-into-a-binding-of-the-same-block -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A move of the root into a binding of the same block
 `r` owns the record from `let r = b` until the end of `main`, which outlives every read of `inner`.
 ```maxon
@@ -3045,7 +3045,7 @@ end 'main'
 ```
 
 <!-- test: an-element-survives-a-clear-through-a-second-binding-of-its-array -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### An element survives a clear reached through a SECOND binding of the same array
 `Holder.create(x)` stores the record `x` names, so `h.items` and `x` are one array. The clear through
 `h.items` empties `x` too, and `s` keeps the element it read.
@@ -3078,7 +3078,7 @@ end 'main'
 ```
 
 <!-- test: an-element-survives-a-holder-growing-and-clearing-the-shared-array -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### … and a method of the second holder that grows the array past many reallocations, then clears it
 The element was read before the holder existed; it is neither a slot of the buffer the pushes
 reallocate nor released by the clear.
@@ -3117,7 +3117,7 @@ end 'main'
 ```
 
 <!-- test: an-interpolated-field-read-survives-a-later-part-reassigning-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A field read as an interpolation part survives a later part that reassigns the field
 `{self.name}` is read before `self.rename()` runs; the part holds its own reference, so the
 reassignment's release of the old name leaves the text being built intact.
@@ -3160,7 +3160,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-as-a-left-operand-survives-the-right-operand-reassigning-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A field read as a comparison's LEFT operand survives a right operand that reassigns the field
 `self.name` is read before `self.swapName()` runs; the comparison sees the original name, which
 equals the text `swapName` returns.
@@ -3248,7 +3248,7 @@ hook
 ```
 
 <!-- test: a-raw-cursor-current-survives-a-clear-of-its-buffer -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ### A value read through a raw buffer cursor survives a `clear` of the buffer
 The raw cursor's `current()` is an element read like `get`: it counts what it returns, so the buffer's
@@ -3392,7 +3392,7 @@ end 'main'
 ```
 
 <!-- test: a-field-write-resolves-its-target-after-the-right-hand-side-rebinds-the-chain -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A field write resolves its target after the right-hand side, which may rebind the record it writes into
 The right-hand side runs first and the target path is resolved afterwards: `x.dropInner()` replaces
 `x.inner`, then `x.inner` names the new `Inner` and the store lands in it, so the new `x.inner` holds the
@@ -3436,7 +3436,7 @@ end 'main'
 ```
 
 <!-- test: a-two-hop-field-write-resolves-its-target-after-the-right-hand-side-rebinds-the-middle-hop -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### … and through two hops, when the right-hand side rebinds the middle one
 `x.dropLeaf()` replaces `x.middle.leaf` first; `x.middle.leaf.name` is resolved afterwards, so the store
 lands in the new `Leaf`.
@@ -3487,7 +3487,7 @@ end 'main'
 ```
 
 <!-- test: a-union-payload-read-survives-a-later-payload-reassigning-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A field read as a union payload survives a later payload that reassigns the field
 `x.label` is read before `x.reset()` runs; the payload holds its own reference, so the reassignment's
 release of the old label leaves the case's first payload intact.
@@ -3573,7 +3573,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-element-read-survives-a-later-element-reassigning-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### … as a tuple element, beside a later element that reassigns it
 ```maxon
 type Holder
@@ -3605,7 +3605,7 @@ end 'main'
 ```
 
 <!-- test: an-indirect-call-argument-read-survives-a-later-argument-reassigning-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### … as an argument of a call through a function value, beside a later argument that reassigns it
 ```maxon
 typealias Joiner = function(String, String) returns String
@@ -3646,7 +3646,7 @@ end 'main'
 ```
 
 <!-- test: an-async-argument-read-survives-a-later-argument-reassigning-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### … as an argument of an `async` call, beside a later argument that reassigns it
 ```maxon
 type Holder
@@ -3683,7 +3683,7 @@ end 'main'
 ```
 
 <!-- test: a-service-send-argument-read-survives-a-later-argument-reassigning-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### … as an argument of a message to a service, beside a later argument that reassigns it
 ```maxon
 type Holder
@@ -3728,7 +3728,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-as-an-equals-receiver-survives-its-argument-reassigning-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A field read as the receiver of `equals` survives an argument that reassigns the field
 `self.name` is read before `self.swapName()` runs; the comparison sees the original name, which differs
 from the text `swapName` returns.
@@ -3856,7 +3856,7 @@ end 'main'
 ```
 
 <!-- test: a-map-literal-key-read-survives-its-value-reassigning-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A field read as a map literal's key survives its value reassigning the field
 ```maxon
 type Holder
@@ -3889,7 +3889,7 @@ end 'main'
 ```
 
 <!-- test: an-array-push-resolves-its-receiver-after-its-argument-reassigns-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### A call resolves its receiver path after its arguments, so `push` goes to the array an argument installed
 `x.reset()` runs first and installs a fresh array in `x.items`; `x.items` is resolved afterwards, so the
 pushed text lands in the new array beside the one `reset` put there.
@@ -3931,7 +3931,7 @@ end 'main'
 ```
 
 <!-- test: a-user-method-called-on-a-field-path-resolves-its-receiver-after-its-argument-replaces-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ### … and a method the program declares, called on a field path, goes to the record an argument installed
 `x.dropInner()` runs first and replaces `x.inner`; `x.inner` is resolved afterwards, so `rename` is called
 on the new `Inner` and the new `x.inner` holds the text it was given.
@@ -3978,7 +3978,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-field-read-as-a-struct-literal-field-survives-a-later-field-reassigning-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### An interface-typed field read as a struct literal's field survives a later field that reassigns it
 ```maxon
 interface Named
@@ -4037,7 +4037,7 @@ end 'main'
 ```
 
 <!-- test: a-service-send-interface-let-field-read-through-a-var-field-survives-a-later-argument-rebinding-it -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
 ### An interface-typed `let` field read through a `var` field as a service message's argument survives a later argument that rebinds the `var` field
 ```maxon
 interface Named
@@ -4108,7 +4108,7 @@ end 'main'
 ```
 
 <!-- test: a-bound-read-only-interface-field-is-shared-with-a-service-as-its-struct-twin-is -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
 ### A `let` interface field bound through a `var` root is shared with a service, as the struct-typed twin below is
 ```maxon
 interface Named
@@ -4282,7 +4282,7 @@ t.1=99 p.1=2
 ```
 
 <!-- test: a-let-field-array-through-a-merge-into-a-writing-callee-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A `let` field's array handed through a merge to a callee that writes it is written, as the bare read is
 
 ```maxon
@@ -4319,7 +4319,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-record-merged-into-a-var-is-writable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A `let` field's record merged into a `var` is a writable name for it
 
 ```maxon
@@ -4362,7 +4362,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-record-returned-through-a-merge-is-writable-by-the-caller -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A `let` field's record returned through a merge is writable by the caller
 
 ```maxon
@@ -4457,7 +4457,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-string-merged-into-a-var-is-a-writable-copy -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### A `let` field's `String` merged into a `var` is a copy the `var` may grow
 ```maxon
 type Holder
@@ -4495,7 +4495,7 @@ original 42! original 42? original 42
 ```
 
 <!-- test: let-field-string-rebound-into-a-by-reference-var-may-grow -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### a `let` field's `String` rebound into a by-reference `var` is a copy the `var` may grow
 ```maxon
 type Holder
@@ -4529,7 +4529,7 @@ original 42!+ original 42
 ```
 
 <!-- test: let-field-string-in-one-arm-of-a-by-reference-var-grown-by-a-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### a `let` field's `String` stored into a by-reference `var` on the LATER arm is a copy a callee may grow
 ```maxon
 type Holder
@@ -4567,7 +4567,7 @@ original 42 padded out long enough for the heap+ | original 42 padded out long e
 ```
 
 <!-- test: let-field-string-in-the-earlier-arm-of-a-by-reference-var-grown-by-a-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### … and on the EARLIER arm, with a clean store after it
 ```maxon
 type Holder
@@ -4641,7 +4641,7 @@ fresh 7 padded out long enough for the heap replacement 8 padded out long enough
 ```
 
 <!-- test: let-payload-record-into-a-plain-var-then-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ### a `let` field's union payload record assigned to a plain `var` in a `match` arm, then written through the `var`
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4761,7 +4761,7 @@ error E3197: <fragment>:26:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-array-extension-element-of-read-only-elements-into-a-var-then-written-is-refused -->
-<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (README, Where it differs from Maxon: region capabilities) -->
+<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (docs/DIFFERENCES.md: region capabilities) -->
 <!-- positions: moved -->
 `head` hands back the array's stored element, and the array's elements are read-only, so the binding
 that takes it may not write it, whoever declared the member.
@@ -4798,7 +4798,7 @@ error E3197: <fragment>:24:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-array-extension-forwarding-a-stored-element-of-read-only-elements-is-not-written-through -->
-<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (README, Where it differs from Maxon: region capabilities) -->
+<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (docs/DIFFERENCES.md: region capabilities) -->
 <!-- positions: moved -->
 `front` returns what `head` returns, an element of the array whose elements are read-only, so no binding that takes it may write it.
 ```maxon
@@ -4838,7 +4838,7 @@ error E3197: <fragment>:28:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-argument-read-out-of-a-union-field-survives-the-callee-overwriting-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the union in `slot` together with `self.reset()`, whose store replaces the field. The argument is a
 read of the box the field holds, so it is counted: the store frees the old box, and the payload `use` binds out of
 its parameter is still the string it read. `reuse` allocates over the freed record before it reads the length, so the
@@ -4900,7 +4900,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-struct-field-survives-the-callee-overwriting-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the record in `inner` together with `self.reset()`, whose store replaces the field with a record of
 its own. The argument is counted, so `use` still reads the label of the record it was handed, and the answer is
 `68064`.
@@ -4963,7 +4963,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-tuple-field-survives-the-callee-overwriting-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the tuple in `pair` together with `self.reset()`, whose store replaces the field. The argument is
 counted, so `use` still reads the first element of the tuple it was handed, and the answer is `68064`.
 ```maxon
@@ -5019,7 +5019,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-function-field-survives-the-callee-overwriting-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the closure in `op` together with `self.reset()`, whose store replaces the field. The argument is
 counted, so the environment holding the captured string outlives the store, and `use` calls the closure it was handed:
 the answer is `68064`.
@@ -5080,7 +5080,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-an-interface-field-survives-the-callee-overwriting-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the value in the interface-typed field `item` together with `self.reset()`, whose store replaces
 it. The argument is counted, so `use` still asks the value it was handed for its label, and the answer is `68064`.
 ```maxon
@@ -5150,7 +5150,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-an-interface-field-survives-its-replacement-by-an-inline-conformer -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `go` hands `use` the value in the interface-typed field `item` together with `self.reset()`, whose store replaces a
 heap `Tag` conformer with a `Plain`, a conformer small enough to pack into one word. What the store writes owns no
 heap, and the field is stored as two plain words, but the slot it overwrites held a record: the argument is counted
@@ -5236,7 +5236,7 @@ d=68064
 ```
 
 <!-- test: error.a-for-over-a-frozen-list-writes-its-element-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
 A `for` over a frozen `List` hands out the element records the list holds, so writing one is a write through frozen data.
 ```maxon
@@ -5267,7 +5267,7 @@ error E3197: <fragment>:19:3: cannot write 'n' through 'p', which is immutable
 ```
 
 <!-- test: error.a-module-let-built-by-a-factory-call-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A module `let` whose initializer calls a factory is refused
 Module-level data is built by literals only, so no record reachable from a module `let` is ever the result of a call: a function's result is built where it is used.
 ```maxon
@@ -5293,7 +5293,7 @@ error E3220: <fragment>:12:14: the initializer of 'Origin' calls 'Point.create':
 ```
 
 <!-- test: error.a-module-let-array-literal-holding-a-factory-call-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A module `let` array literal whose element is a factory call is refused
 The literal is not a call, but its element is.
 ```maxon

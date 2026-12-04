@@ -421,7 +421,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-
 ```
 
 <!-- test: pass-by-reference.captured-var-to-mutating-param-error -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
 <!-- positions: moved -->
 ```maxon
 
@@ -445,7 +445,7 @@ error E2013: <fragment>:13:27: cannot pass 'x' to a function that writes paramet
 ```
 
 <!-- test: pass-by-reference.captured-parameter-to-mutating-param-error -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
 <!-- positions: moved -->
 ```maxon
 
@@ -1202,7 +1202,7 @@ error E2013: <fragment>:11:3: 'v' is a let and cannot be passed to a `mutable` p
 ```
 
 <!-- test: pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A `var` handed to a function value that takes the position by reference lives in a cell; the guard its sum owes is still run, before the cell is ever handed over.
 ```maxon
 typealias Wide = int(0 to 5000)
@@ -1827,7 +1827,7 @@ error E3005: <fragment>:11:2: argument type mismatch for 'k': expected 'Real', g
 ```
 
 <!-- test: pass-by-reference.an-expression-handed-to-a-mutable-record-parameter-reaches-the-shared-record -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
 ### `mutable` on a record parameter is the write-through capability, not a reference to the caller's variable
 The record is shared, not copied, so the callee's field store reaches the caller's object and no variable is needed for the write to land: a call's result is accepted where a `var` is required for a value-type `mutable` parameter.
 ```maxon
@@ -1876,7 +1876,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.one-record-handed-to-two-mutable-record-parameters-is-not-an-overlap -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 Records alias freely inside a region, so two record parameters naming one object overlap no storage: only the object is shared.
 ```maxon
 typealias Count = int(0 to 1000)

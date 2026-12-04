@@ -153,7 +153,7 @@ error E2013: <fragment>:6:3: 'n' is a parameter and cannot be reassigned; mark i
 ```
 
 <!-- test: error.mutable-on-a-record-parameter-does-not-allow-reassigning-it -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 A record is never rebound through a parameter, so the marker does not lift the refusal.
 ```maxon
@@ -388,7 +388,7 @@ error E3005: <fragment>:10:10: argument type mismatch for 'f': expected 'fn(Coun
 ```
 
 <!-- test: error.a-generic-body-may-not-reassign-a-mutable-parameter-of-its-type-parameter -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 A generic body is checked against the bound of `T` only, and an unbounded `T` may be a record, which is never replaced through a parameter, so the marker does not lift the refusal inside a generic function. The generic function returns the new value instead.
 ```maxon

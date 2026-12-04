@@ -272,7 +272,7 @@ end 'main'
 ```
 
 <!-- test: argument-slots-are-capped-and-the-cap-is-stated -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 The remaining ceiling is the width of the per-argument float mask that routes each argument to its
 register file, not a register count — and it is diagnosed rather than silently miscompiled.
 ```maxon
@@ -335,7 +335,7 @@ end 'main'
 ```
 
 <!-- test: stack-arguments.error.a-free-function-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A free function with 66 parameters, the last two defaulted, is past the 64 argument slots a call can carry, so the declaration is refused whatever its defaults are.
 ```maxon
@@ -352,7 +352,7 @@ error E2015: <fragment>:2:10: Unsupported: a function with 66 argument slots —
 ```
 
 <!-- test: stack-arguments.error.a-method-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A method with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
 ```maxon
@@ -373,7 +373,7 @@ error E2015: <fragment>:5:11: Unsupported: a function with 67 argument slots —
 ```
 
 <!-- test: stack-arguments.error.a-static-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A static with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
 ```maxon

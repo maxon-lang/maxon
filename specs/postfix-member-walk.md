@@ -570,7 +570,7 @@ end 'main'
 ```
 
 <!-- test: mutating-method-on-a-temporary -->
-<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (README, Where it differs from Maxon: A String is built by interpolation) -->
+<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (docs/DIFFERENCES.md: A String is built by interpolation) -->
 ⭐ **A mutating method on a temporary is LEGAL, and that is the provenance argument paying out.**
 The receiver is bound to no name, so no `let` promises anything about it and there is nothing for
 E3197 to blame — the empty blame name is the correct answer rather than a missing one. The clone is

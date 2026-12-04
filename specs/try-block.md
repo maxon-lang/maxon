@@ -254,7 +254,7 @@ end 'main'
 ```
 
 <!-- test: error.try-block-no-throws -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- positions: moved -->
 A try block with no throwing calls is a compile error.
 ```maxon
@@ -352,7 +352,7 @@ error E2026: specs/try-block/error.try-block-non-exhaustive-union.maxon:37:9: ma
 ```
 
 <!-- test: error.try-block-default-plain-union -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 <!-- positions: moved -->
 A plain `default then ...` arm in an error-union match must be rejected. Adding a new error variant must surface as a compile error so handlers stay honest; only `default throws` / `default panic` opt out.
 ```maxon
@@ -399,7 +399,7 @@ error E2046: specs/try-block/error.try-block-default-plain-union.maxon:35:13: 'd
 ```
 
 <!-- test: try-block.bare-unambiguous-patterns -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 Bare case names work when unambiguous across union members.
 ```maxon
 typealias Score = int(0 to 100)
@@ -446,7 +446,7 @@ end 'main'
 ```
 
 <!-- test: error.try-block-ambiguous-bare -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 <!-- positions: moved -->
 Bare case names fail when shared between union members.
 ```maxon
@@ -1202,7 +1202,7 @@ end 'main'
 ```
 
 <!-- test: try-block.managed-var-success-path -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `var` of a managed (heap-allocated) type declared inside a try block body, bound
 from a bare throwing call, drops its allocation exactly once at the body's success-path
 tail: the routed call's result is owned by the binding, so it is neither leaked nor
@@ -1237,7 +1237,7 @@ end 'main'
 ```
 
 <!-- test: try-block.managed-var-in-nested-if -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 When an inner construct (here, an `if` block) sits inside a try block and declares a
 `var` of a managed type via a bare throwing call, the inner construct's scope end
 releases the routed call's result exactly once — the scope that owns it is the
@@ -2802,7 +2802,7 @@ end 'main'
 ```
 
 <!-- test: implied-try-block-argument-of-explicit-try -->
-<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (README, Where it differs from Maxon: An explicit try … otherwise covers every throwing call of its expression) -->
+<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (docs/DIFFERENCES.md: An explicit try … otherwise covers every throwing call of its expression) -->
 An explicit `try … otherwise` inside a try block covers its own target call only. The throwing call in
 that target's ARGUMENT list routes to the block's handler, so the answer is the handler's 42, not the
 explicit `otherwise`'s 0 and not the success path's 5.
@@ -2849,7 +2849,7 @@ end 'main'
 ```
 
 <!-- test: implied-try-block-explicit-try-of-a-rebranded-call -->
-<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (README, Where it differs from Maxon: An explicit try … otherwise covers every throwing call of its expression) -->
+<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (docs/DIFFERENCES.md: An explicit try … otherwise covers every throwing call of its expression) -->
 An explicit `try … otherwise` on a parenthesized call renamed to another brand of the same instance, inside
 a try block, keeps its own error: the rebrand emits no op, so the author's `otherwise` owns the call. The
 answer is the fallback's empty count plus 7, not the block handler's 55.

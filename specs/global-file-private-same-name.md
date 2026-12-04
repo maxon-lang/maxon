@@ -27,7 +27,7 @@ one slot and silently return a wrong number.
 ## Tests
 
 <!-- test: file-private-same-name-in-two-directories-through-a-generic-instance -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 Two files in two DIRECTORIES each declare an unmarked `limit`, `tag` and `calls` (a `SharedValue` cell). A generic type
 declared in `a.maxon` has a method that reads them, and `app/main.maxon` instantiates it and calls that method
 from beside its own three declarations of the same names. The method reads `a.maxon`'s declarations
@@ -43,7 +43,7 @@ let tag = b"AAA"
 
 let calls = CallCell.create(1 as Count)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 export typealias CallCell = SharedValue with Count
 
 export type Box uses T
@@ -111,7 +111,7 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-read-of-a-name-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `app/main.maxon` sees both directories' `LIMIT`, so a bare read of it is ambiguous and is E3095, as a bare call to a
 function two directories export is.
 ```maxon
@@ -131,7 +131,7 @@ error E3095: app/<fragment>:10:9: Ambiguous bare-name read of 'LIMIT': more than
 ```
 
 <!-- test: a-root-binding-owns-the-bare-name-beside-a-subdirectorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The root declares an unmarked `let LIMIT` and `sub/` exports another. A file in a third directory reads the bare name as
 the root's (40) and the subdirectory's as `sub.LIMIT` (2), as a bare call reaches the root's function before any
 directory's.
@@ -368,7 +368,7 @@ end 'main'
 ```
 
 <!-- test: error.a-local-and-a-parameter-named-like-a-contested-binding-are-reported-by-their-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 <!-- positions: moved -->
 A local and a parameter that shadow `alpha/`'s `let counter` are block-scope names: the diagnostics name them as
 written, and the read of the binding before the local that shadows it stays a read of the binding.
@@ -549,7 +549,7 @@ end 'main'
 ```
 
 <!-- test: two-library-directories-each-read-their-own-unmarked-scalar-let-of-one-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The library root and `helpers/string/` each declare an unmarked `Limit`, and each directory's public function
 reads its own: the nearer declaration is the one a bare read in `helpers/string/` means.
 ```maxon
@@ -608,7 +608,7 @@ end 'main'
 ```
 
 <!-- test: two-library-directories-each-read-their-own-unmarked-managed-let-of-one-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same shape with a managed binding, which owns a `.data` slot per directory rather than inlining.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon

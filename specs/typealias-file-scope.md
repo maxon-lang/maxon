@@ -769,7 +769,7 @@ end 'main'
 
 
 <!-- test: third-file-resolves-a-contested-generic-alias-to-the-nameable-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The generic twin of `third-file-resolves-to-the-nameable-declaration`, and the case that pins the whole
 visibility tier: `lib/main.maxon` declares no `Slots` and sees two, `priv.maxon`'s at the root and
 `lib/shared.maxon`'s in its own directory, and it resolves to its own directory's. Its
@@ -806,7 +806,7 @@ end 'main'
 
 
 <!-- test: error.cross-file-generic-alias-cycle-is-a-type-cycle -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project, and a typealias is its module's, where maxon's E3091 for a cycle through type arguments rests on two files of a directory declaring its names (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project, and a typealias is its module's, where maxon's E3091 for a cycle through type arguments rests on two files of a directory declaring its names (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 ⛔ **A CYCLE THROUGH A CONTESTED ARGUMENT IS A TYPE CYCLE.** The mint a contested argument gets is derived
 from that argument's instance, so each pass of the contest adds one nesting level — bounded on an acyclic
@@ -983,7 +983,7 @@ end 'main'
 ```
 
 <!-- test: error.contested-generic-alias-at-the-opaque-copy-gate -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 The twin of the case above at the OTHER reader-free classifier: `typeSupportsDeepClone` carries the identical
@@ -1249,7 +1249,7 @@ end 'main'
 ```
 
 <!-- test: contested-generic-alias-in-a-cross-file-return-type -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 **A CROSS-FILE RETURN TYPE SPELLED WITH A CONTESTED GENERIC ALIAS RESOLVES IN THE CALLEE'S FILE, AND
 THIS CASE EXISTS TO KEEP IT THAT WAY.** `makeBag` returns `StringArray`, and the CALLER is itself a
 contestant that means something else by that name — the shape that would bite hardest if the return
@@ -2436,7 +2436,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-interface-instance-over-a-file-private-argument-is-refused -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 <!-- positions: moved -->
 `lib/b.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`, and `ItemsSource` is `Source with Items` of `lib/b.maxon`'s. An exported alias and an exported function cannot name an unmarked alias, so both are refused and no dispatch through `ItemsSource` reaches `app/main.maxon`'s own `Items`.
 ```maxon
@@ -2573,7 +2573,7 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-alias-named-before-a-same-named-member-is-refused -->
-<!-- skip: language difference: modules are Go's and another module's names are always qualified, so a bare name never reaches another module, and a type's nested declaration is in scope through its whole body, where maxon walks a body in order and reaches the hidden file-scope name (README, Where it differs from Maxon: modules are Go's) -->
+<!-- skip: language difference: modules are Go's and another module's names are always qualified, so a bare name never reaches another module, and a type's nested declaration is in scope through its whole body, where maxon walks a body in order and reaches the hidden file-scope name (docs/DIFFERENCES.md: modules are Go's) -->
 <!-- positions: moved -->
 A field written before its type's own nested `Idx` does not name that member — the body walk has not reached
 it — so it names the file-scope `Idx`, which another directory keeps unexported.
@@ -2607,7 +2607,7 @@ error E3008: <fragment>:12:19: typealias 'Idx' is not exported
 ```
 
 <!-- test: an-extension-body-names-its-types-nested-function-alias-beside-a-hidden-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 An extension body names its type's nested function alias bare, and resolves it to that member even though
 another file keeps an unmarked alias of the same name.
 ```maxon
@@ -2936,7 +2936,7 @@ end 'main'
 ```
 
 <!-- test: error.two-authors-beside-the-library-are-still-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 Two author declarations are ambiguous whatever the library declares, and the candidate list names only the
 authors'.
 ```maxon
@@ -3061,7 +3061,7 @@ end 'nominalQ'
 ```
 
 <!-- test: error.a-files-own-alias-is-no-generic-base-beside-another-directorys-generic-type -->
-<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 `b/shadow.maxon` declares its own `Pair`, so the bare `Pair` in `Pair with ExitCode` names that alias and not the
 generic type `a/` exports under the same name. An alias is not a generic base, so the `with` is refused as one
 and nothing else is said about `Pair`: the alias is used by it, and the exported signature names `Bad`.

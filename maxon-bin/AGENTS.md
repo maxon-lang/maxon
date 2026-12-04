@@ -3,8 +3,9 @@
 The Maxon compiler is `maxon-bin/`, written in Maxon and compiling itself. It replaced the old compiler outright (which is
 in git history, at the parent of the commit that brought this one in from `maxon-lang/maxon-rewrite-bootstrap`, the
 archived repository that holds its history, where it was called minimaxon), and it grows into every surface the old one
-had. Treat every design choice as the foundation of that compiler, not as experiment code. `maxon-bin/README.md`
-describes the language, the pipeline, the packages and the IR; read it before changing the compiler. These rules bind
+had. Treat every design choice as the foundation of that compiler, not as experiment code. `docs/COMPILER.md`
+describes the pipeline, the packages and the IR, `docs/SUBSET.md` the language and `docs/DIFFERENCES.md` where it differs from
+Maxon; read them before changing the compiler. These rules bind
 `maxon-bin/`, `runtime/`, `stdlib/`, `specs/`, `tests/`, `gen/`, `convert/`, `gate/` and the root scripts; where the
 root `AGENTS.md` says otherwise, this file wins for them.
 
@@ -14,15 +15,15 @@ root `AGENTS.md` says otherwise, this file wins for them.
   re-implementation of a language that already has a compiler and 17,649 spec tests, so do not spend time on extra
   tests, reviews or re-checking beyond what is required below; do what moves the plan forward.
 - **Compatible with current Maxon, except for minimaxon's language changes.** Where minimaxon has not deliberately
-  changed the language (README, "Where it differs from Maxon"), do what the current compiler does: its syntax, rules,
+  changed the language (docs/DIFFERENCES.md, "Where it differs from Maxon"), do what the current compiler does: its syntax, rules,
   error codes, and runtime behaviour such as Win32 calls and command-line splitting. A new difference is a language
-  change made on purpose and recorded in that README section, never an accident of implementation. A language change
+  change made on purpose and recorded in `docs/DIFFERENCES.md`, never an accident of implementation. A language change
   gets no shim and no deprecation period.
 - **Reuse the old compiler's code and tests.** Pull code from the old compiler (git history, the cutover's parent) with the
   converter (`convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
   file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends
   its line of `stdlib/files.txt`), leaves the conversion and is hand-edited from then on, and the regeneration neither
-  writes nor compares it (README, "The standard library"). Graduation goes one group directory of `stdlib/` at a time,
+  writes nor compares it (docs/COMPILER.md, "The standard library"). Graduation goes one group directory of `stdlib/` at a time,
   with the conversion's rules that only that group used. Where maxon's code is not converted, read it first and follow
   its behaviour, edge cases and names.
 - **Assume the source being compiled is correct.** Modules' stages keep running in parallel, each waiting only for
@@ -86,13 +87,13 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 
 - **On Linux** (x64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./check.sh`
   (arm64 Linux has no gate seed: CI runs its lanes with a compiler another job cross-built): every script runs `gate check` (`./gate.sh check`, `.\gate.ps1 check`), which
-  holds the one list of steps (README, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
+  holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.
-- **CI** (`.github/workflows/ci.yml`, README, "Continuous integration") runs the Linux gate (as three jobs at once, `--part=main`,
+- **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") runs the Linux gate (as three jobs at once, `--part=main`,
   `--part=fuzz` and `--part=cross` of `./check.sh`) and the macOS gate (two jobs, `--part=main,fuzz` and `--part=cross`) and, natively on GitHub's
   arm64 Linux runner, the `arm64-linux` lanes (`./gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
   WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\check.ps1 --host-only`, as two jobs at once, `--part=main,fuzz` and `--part=cross`).
-- **A landing on `main` is `.\gate.ps1 land`** (`./gate.sh land`) (README, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
+- **A landing on `main` is `.\gate.ps1 land`** (`./gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
   a rebase and as much of the gate again as what main gained calls for, without the landing lock, then the lock on origin (the branch
   `land-lock`, so that agents on several machines push one at a time) and a fast-forward push, the last round holding the lock through
   its checks. Never push to `main` around it.
@@ -107,11 +108,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 - **Corpus tests** under `tests/` run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
   `// expect-error: CODE [at L:C]`), programs that must only compile clean (`tests/check/`), claims about the optimized IR
   of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call
-  <symbol>`, names only, README "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
+  <symbol>`, names only, docs/COMPILER.md "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
   may only go up. The gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
   `specs/passed.txt` lists does not pass, so a regression in one stops the commit that makes it; a test that passes and
   is not listed is counted as new. `specs.ps1` writes the list again (`--record-passed`): it adds the new passes, each scoped
-  to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; README, "Tests"),
+  to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
   drops a listed test only where the conversion now skips it, and keeps one that fails. A host is held only to the rows that
   are unscoped or name it, and scopes are written by the runner, never by hand. A language change that makes a listed
   test wrong changes its status through the conversion's skips (`maxon-bin/driver/skips.tsv`, `convert/`), never by an
@@ -122,12 +123,12 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 
 ## Structure
 
-- **The modules of `maxon-bin/` are layers** (`README.md`, "Packages"). A module names only the modules below it in the
+- **The modules of `maxon-bin/` are layers** (`docs/COMPILER.md`, "Packages"). A module names only the modules below it in the
   list; a change that needs a cycle is a design problem, not a reason to merge modules. Put new code in the module
   whose phase it belongs to, and export only what another module uses.
 - **A module's stage waits only on the modules it names.** Each stage of a module (parse, resolve, aliases, declare,
   constants, check, generate) is a task that waits for the module's stage before it and for the stages of the modules
-  it names whose results it reads (README, "The modules phase"); there is no barrier across all modules. A stage reads
+  it names whose results it reads (docs/COMPILER.md, "The modules phase"); there is no barrier across all modules. A stage reads
   only results of stages it waited on, and never writes another module's declarations or types.
 - **Data the driver owns stays out of the model.** `ast.Module` holds what describes a module; per-phase products
   such as IR and code units belong to the driver.
@@ -164,5 +165,6 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 - **Scratch files stay out of the repository**: logs, generated test projects, diffs and notes go in the system temp
   directory or your session's scratch directory.
 - **Commit only when the user asks.** Commit messages describe what changed and why; the first line is a summary.
-- **Keep `README.md` true per stage.** When a stage of the plan lands, update the README for what it changed (the
-  language subset, commands and flags, packages, pipeline, IR, and "Where it differs from Maxon").
+- **Keep `docs/` true per stage.** When a stage of the plan lands, update the documents for what it changed: `docs/SUBSET.md`
+  (the language subset), `docs/CLI_REFERENCE.md` (commands and flags), `docs/COMPILER.md` (packages, pipeline, IR) and
+  `docs/DIFFERENCES.md` (where it differs from Maxon).

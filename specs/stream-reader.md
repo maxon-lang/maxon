@@ -160,7 +160,7 @@ pastTheCap|21|short|ended
 ```
 
 <!-- test: a-line-read-without-a-cap-returns-a-line-longer-than-any-cap-whole -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 `readLine()` takes no cap: a line of 1,100,000 bytes, longer than a mebibyte, comes back whole, the line after it reads whole too, and the read after the last line answers `ended`.
 ```maxon
 function shown(read LineOrEnd) returns String
@@ -196,7 +196,7 @@ end 'main'
 ```
 
 <!-- test: a-line-read-within-a-cap-answers-pastTheCap-past-it-and-the-line-within-it -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 `readLineWithin(cap)` answers `pastTheCap` for a line of twelve bytes under a cap of eight and consumes nothing, answers that same line under a cap of twelve, reads the short line after it under the cap of eight, and answers `ended` after the last line.
 ```maxon
 function shown(read LineRead) returns String
@@ -228,7 +228,7 @@ pastTheCap|twelve chars|short|ended
 ```
 
 <!-- test: a-final-line-with-no-newline-is-a-line-and-then-the-stream-has-ended -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 A stream whose last line has no LF answers that text as a `line` and every read after it `ended`, from `readLine()` and from `readLineWithin(cap)` alike, as Go's `bufio.Reader.ReadString` answers the partial text beside its end-of-file.
 ```maxon
 function shownWithin(read LineRead) returns String
@@ -787,7 +787,7 @@ server GET /one
 ```
 
 <!-- test: a-tls-stream-is-read-by-line-until-close-notify -->
-<!-- skip: language difference: a stream that maxon lets die is closed by its close here, which sends close_notify, so the peer sees a clean end where maxon's sees a truncation (README, Where it differs from Maxon: TLS) -->
+<!-- skip: language difference: a stream that maxon lets die is closed by its close here, which sends close_notify, so the peer sees a clean end where maxon's sees a truncation (docs/DIFFERENCES.md: TLS) -->
 A reader over a `TlsStream` answers `ended` once the peer's close_notify arrives, after every line sent before it. A peer that drops its stream without closing ends the TCP connection with no close_notify, and the read that meets it throws `StreamError.secure(truncated)` rather than answering `ended`.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -931,7 +931,7 @@ dropped: client heard [first line;second line;] then secure(truncated)
 ```
 
 <!-- test: a-file-is-read-line-by-line-across-chunks -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 A reader over a file reads every line of one larger than a single read, so lines that straddle two reads come back whole and the count and the last line are exact.
 ```maxon
 function linesOf(path FilePath) returns String
@@ -974,7 +974,7 @@ lines=1000 last=line 999
 ```
 
 <!-- test: a-reader-named-only-as-an-element-type-reads-through-its-source -->
-<!-- skip: language difference: a ByteSource's readSome takes mutates self here, so maxon's source whose readSome writes its receiver without it does not implement the interface (README, Where it differs from Maxon: `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` are minimaxon's own) -->
+<!-- skip: language difference: a ByteSource's readSome takes mutates self here, so maxon's source whose readSome writes its receiver without it does not implement the interface (docs/DIFFERENCES.md: `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` are minimaxon's own) -->
 The user's program names `StreamReader with ZBytes` only as an array's element type: the readers come from a library factory and the source's `readSome` is reached only through `readLine` on each element. Each reader answers its one line, then `ended`.
 ```maxon
 // --- stdlib-overlay: system/stream/Stream.maxon

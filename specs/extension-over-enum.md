@@ -344,7 +344,7 @@ end 'main'
 ```
 
 <!-- test: error.a-private-enum-extension-method-is-not-callable-from-another-file -->
-<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (README, Where it differs from Maxon: extension) -->
+<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (docs/DIFFERENCES.md: extension) -->
 An unmarked extension method is visible only in its declaring directory and its subdirectories, as a type's is.
 ```maxon
 // --- file: suite.maxon
@@ -511,7 +511,7 @@ error E3016: <fragment>:10:11: Partial interface implementation: type 'Suite' is
 ```
 
 <!-- test: error.static-function-in-an-enum-extension -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
 An enum has no `static function`, and an extension of one refuses it with the sentence the body gives.
 ```maxon
 enum Color
@@ -533,7 +533,7 @@ error E2015: <fragment>:7:2: Unsupported: a `static function` on `enum Color` (a
 ```
 
 <!-- test: error.static-function-in-a-union-extension -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
 ```maxon
 union Shape
 	circle(radius ExitCode)
@@ -625,7 +625,7 @@ error E3006: <fragment>:13:11: Duplicate method 'code' in type 'Direction'
 ```
 
 <!-- test: error.an-enum-extension-may-not-declare-storage -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 enum Color
 	red
@@ -777,7 +777,7 @@ end 'main'
 ```
 
 <!-- test: an-enum-extension-may-declare-the-error-conformance -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 `extension Failure implements Error` is the enum's `Error` conformance, so an implementation of an abstract
 `throws Error` requirement may narrow to it, and the error is thrown and caught.
 ```maxon

@@ -224,7 +224,7 @@ end 'main'
 ```
 
 <!-- test: a-let-kept-by-a-let-field-is-moved-into-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `wrap` keeps the record `cell` names in a `let` field, and `cell` is moved into a `var` that writes it: `wrap` reads the write.
 
 ```maxon

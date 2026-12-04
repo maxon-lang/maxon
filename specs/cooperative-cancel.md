@@ -20,7 +20,7 @@ On a tied promise it waits for the coroutine to finish.
 ## Tests
 
 <!-- test: a-cancelled-coroutine-parked-in-sleep-consumes-its-linear-value -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 The coroutine builds a `Resp`, parks in `sleep(20000)`, and is cancelled. The sleep ends early, the second sleep returns at once, and the coroutine's own code consumes the value: the finalizer prints and the exit code is 0.
 ```maxon
@@ -110,7 +110,7 @@ done
 ```
 
 <!-- test: a-sleep-of-a-cancelled-coroutine-lets-a-sibling-run-before-it-returns -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 One processor and no preemption leave the cancelled coroutine's own sleeps as the only point where a sibling can run. The first sleep ends early when the coroutine is cancelled, and the second returns at once but yields once first, so the sibling spawned behind the cancelled coroutine prints before the coroutine finishes its loop.

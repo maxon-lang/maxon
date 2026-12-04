@@ -360,7 +360,7 @@ beta heap string long enough to require an allocation
 ```
 
 <!-- test: the-cursor-keeps-its-source-alive -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- tier: stdlib -->
 ⭐ The source's textual last use is the `createCursor()` call. Without the retain the
 record is released there and every read afterwards is through reclaimed memory — the
@@ -419,7 +419,7 @@ error E2015: <fragment>:9:16: Unsupported: `__ManagedMemoryCursor` member 'frobn
 ```
 
 <!-- test: current-after-the-source-is-cleared-panics -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE RETAIN KEEPS THE RECORD ALIVE, NOT UNCHANGED.** `clear()` releases every element and
 shortens the buffer to nothing while the cursor still names position 0. `current()` reads the
@@ -452,7 +452,7 @@ Stack trace:
 ```
 
 <!-- test: pushing-to-the-source-under-a-live-cursor-is-seen -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 Sixty-four pushes past a one-element buffer reallocate it more than once; the cursor reads `buffer@0` and
 `length` live rather than snapshotting them, so it reads the element it named before the pushes and can
@@ -479,7 +479,7 @@ end 'main'
 ```
 
 <!-- test: a-value-read-from-the-cursor-outlives-a-clear-of-its-source -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ⭐ A value read from the cursor holds its own reference, so clearing the source afterwards releases only
 the array's references and leaves the value intact. The strings are built at run time, so each is a heap
@@ -508,7 +508,7 @@ element 0 of the source, long enough to need a heap record
 ```
 
 <!-- test: current-on-an-empty-slot-panics -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ⭐ **AN EMPTY SLOT OF A MANAGED ELEMENT IS AN ABSENCE, AND `current()` NEVER HANDS IT OUT.** `setLength`
 publishes two slots nothing filled. `current()` reads element 0, and after the advance meets slot 1, whose

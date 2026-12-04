@@ -36,7 +36,7 @@ as a borrow and letting the caller take its own reference leaks the body's — o
 the leak gate reports as exit 101 while the program still prints the right answer.
 
 <!-- test: fresh-owned-value-returned-through-an-opaque-return -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Holder uses Element
 	export var value as Element
@@ -77,7 +77,7 @@ statement's temporary drop is the one that frees it — a hundred times, which m
 (exit 101) and a doubled one (a poison fault) loud.
 
 <!-- test: opaque-owned-return-dropped-by-the-caller-immediately -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Holder uses Element
 	export var value as Element
@@ -166,7 +166,7 @@ The ok edge carries the `+1`; the error edge carries no value at all. A hand-off
 edge either frees a register the throw zeroed or leaves the reference untaken, so both edges are run.
 
 <!-- test: opaque-owned-return-through-a-throwing-edge -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 enum MakeError
 	refused
@@ -217,7 +217,7 @@ every conformer and its `Item` is the conformer's associated type. The value it 
 the same reason it is owned in a generic type's own method.
 
 <!-- test: opaque-owned-return-from-an-interface-extension -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 interface Holder uses Item
 	function get() returns Item
@@ -307,7 +307,7 @@ a held string long enough to force a heap allocationa held string long enough to
 emitted code for `Holder with Integer` is a bare move. Both provenances are exercised on it.
 
 <!-- test: trivial-instantiation-opaque-return-is-inert -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

@@ -49,7 +49,7 @@ leak a token per call and the leak gate would exit 101 instead.
 ## Tests
 
 <!-- test: forward-param-field-borrow -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 Forwarding a self-field-owned iterator borrow through a try-wrapper must not retain.
 ```maxon
 enum IterErr implements Error

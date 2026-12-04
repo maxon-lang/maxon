@@ -111,7 +111,7 @@ end 'main'
 ```
 
 <!-- test: int-vs-float-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (README, Floats) -->
+<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -127,7 +127,7 @@ error E3005: specs/contextual-literal-typing/int-vs-float-error.maxon:5:7: type 
 ```
 
 <!-- test: float-vs-int-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (README, Floats) -->
+<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5.0
@@ -143,7 +143,7 @@ error E3005: specs/contextual-literal-typing/float-vs-int-error.maxon:5:7: type 
 ```
 
 <!-- test: int-literal-vs-float-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (README, Floats) -->
+<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5.0
@@ -158,7 +158,7 @@ error E3005: specs/contextual-literal-typing/int-literal-vs-float-error.maxon:4:
 ```
 
 <!-- test: float-literal-vs-int-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (README, Floats) -->
+<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5

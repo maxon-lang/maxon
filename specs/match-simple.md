@@ -498,7 +498,7 @@ end 'main'
 ```
 
 <!-- test: error.match-expression-fallthrough -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -514,7 +514,7 @@ error E2001: specs/match-simple/error.match-expression-fallthrough.maxon:5:14: u
 ```
 
 <!-- test: error.match-fallthrough-with-return -->
-<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (README, Default parameter values, static fields, default throws and fallthrough) -->
+<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (docs/SUBSET.md, Default parameter values, static fields, default throws and fallthrough) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -549,7 +549,7 @@ error E2026: specs/match-simple/error.match-enum-not-exhaustive.maxon:13:2: matc
 ```
 
 <!-- test: error.match-duplicate-pattern -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -565,7 +565,7 @@ error E2027: specs/match-simple/error.match-duplicate-pattern.maxon:6:3: duplica
 ```
 
 <!-- test: error.match-missing-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -580,7 +580,7 @@ error E2042: specs/match-simple/error.match-missing-block-id.maxon:4:9: missing 
 ```
 
 <!-- test: error.match-mismatched-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -624,7 +624,7 @@ error E2026: specs/match-simple/error.match-not-exhaustive.maxon:7:2: match is n
 ```
 
 <!-- test: error.match-duplicate-bool-pattern -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 
 A repeated `true` arm would be **silently dead code**, so
 it is refused by the same overlap rule every other pattern kind meets.

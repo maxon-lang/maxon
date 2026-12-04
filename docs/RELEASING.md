@@ -12,8 +12,13 @@ Almost all of it is automated. This document exists for the parts that are not.
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
 the one it takes is **the seed: the `seed-*` pre-release named by [`scripts/seed-tag`](../scripts/seed-tag)**,
 for its own target. `scripts/fetch-seed.sh` downloads it, checks the archive against the release's
-`SHA256SUMS`, and places the binary alone at `.bootstrap/maxon`; CI, `release.yml` and the VS Code
-extension workflow all start there, and `scripts/build-from-seed.sh` builds the tree with it.
+`SHA256SUMS`, and places the binary alone at `.bootstrap/maxon`; `gate.ps1` and `gate.sh` fetch it when it is not
+there, and CI, `release.yml` and the VS Code extension workflow all start there. No compiler binary is committed.
+
+The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\build.ps1` (`./gate.sh build`) has
+the seed build `gate/` and the intermediate compiler `C1`, and `C1` build `maxon-bin/`, so the result carries today's code
+generator even where the seed's is older. `scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
+included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves
 `scripts/seed-tag`, so a commit and the compiler that builds it travel together, and a published release can
@@ -24,218 +29,51 @@ be deleted or superseded without breaking the build of any commit. A seed pre-re
 frozen; a different compiler is a different `seed-*` tag. `fetch-seed.sh` refuses an archive that does not
 match the release's `SHA256SUMS`.
 
-### ⛔ A commit the pinned seed refuses lands with its own seed
+### Renewing the seed — `seed.ps1`
 
-`stdlib/` and the compiler's own sources are compiled by the seed on every CI lane and every release runner,
-none of which has another compiler to reach for. A tree that uses something the pinned seed does not accept —
-a `__Managed*` entry (E2015), a `__Builtins` intrinsic (E3004), a language form, a rule that widens a tier
-(E3092, under a seed whose `build` runs the [lint rules](CLI_REFERENCE.md#maxon-lint)) — fails the seed's
-first build, and nothing later on `main` can fix that: the compiler that accepts
-the tree is the one the seed does not contain yet. So the commit and a seed frozen from it are published and
-pinned together, by [`land.yml`](../.github/workflows/land.yml), before `main` moves. `main` never holds a
-commit its pinned seed refuses.
+The seed is renewed only when `maxon-bin/` or `runtime/` is to use a language feature the seed does not compile
+(`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written without using it, then renew, and commit
+the new pin on its own. `.\seed.ps1` is the freeze and the publish in one command, run on x64 Windows with Git for
+Windows' `bash` and an authenticated `gh`:
 
-**The seed chain is how a refusal is found:** `scripts/land.sh verdict [<commit>]` (default `HEAD`) is the
-plan's verdict, run locally. In a git worktree at `temp/land-verdict/tree`, the seed the commit pins builds the
-commit for every native lane of `scripts/targets/targets.tsv` on this one machine: this host's lane first, with
-`scripts/build-from-seed.sh`, then each other lane's `maxon-bin` with `--target`, one after another. The first
-lane that fails ends it, named with its build's tail. A refusal is that failure, whose message names the lane
-(`… refuses <commit> on <lane>`); any other failure, such as fetching the seed, is the run's own error. Its
-work directory, `temp/land-verdict/`, is removed when the run passes, and kept and named when it fails.
+1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1, C1 builds C2, C2 builds a C3
+   identical to it);
+2. `gate build` builds the compiler at `maxon-bin/.maxon/`;
+3. `scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built
+   on Windows) under its final name, and packages each as a release archive with `SHA256SUMS`. It refuses a compiler older
+   than a source under `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them, because the tag is cut at
+   `HEAD`;
+4. `scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives
+   and writes `scripts/seed-tag`, which the caller commits.
 
-#### The bootstrap chain
+CI proves each platform's new seed: every gate whose parts include `main` holds the host's seed to reproducing itself.
+Old seeds stay published, because every `seed-*` release is pinned by some commit, and bisecting and a benchmark's control
+arm build from them.
 
-The pinned seed refuses the change, so the compiler that accepts it is built from an intermediate tree the
-seed does accept — the compiler that knows a new intrinsic, say, before any source calls it. That tree is a
-commit. **A seed-pinning branch is a bootstrap chain: commits on `origin/main` whose first commit the pinned
-seed builds, and each later commit is built by the compiler of the one before it** (two stages each, as
-`build-from-seed.sh` builds). The last commit is the change. A change that needs several intermediate trees
-has several commits.
+---
 
-Only the change reaches `main`, as one commit: the last commit's tree, author, author date and message, with
-a `Bootstrap-Chain: <sha>` trailer per chain commit in order. It is `S` on the chain's base, the merge-base of
-`origin/main` and the head, and `S'` once merged onto `main`'s tip. The intermediate commits never reach
-`main`, which stays linear. The ref `refs/tags/<seed-tag>-chain`, on the chain's last commit, keeps the chain
-reachable; it is published with the seed, never moved, and named in the seed's `NOTES.md` with the chain's
-commits.
+## Landing a change — `gate land`
 
-**To rebuild a seed's compiler from its chain:** fetch the ref
-(`git fetch origin tag <seed-tag>-chain`), then
+Every commit reaches `main` through `.\gate.ps1 land` (`./gate.sh land` on Linux and macOS), run in the worktree of the
+branch with its work committed; the `land` skill (`.claude/skills/land`) is the procedure. It runs the focused gate on the
+branch, rebases onto `origin/main` and repeats as much of the gate as what `main` gained calls for, takes the **landing
+lock** (the branch `land-lock` of the origin, whose commit says `<machine> <branch> <UTC time>`, so that agents on several
+machines push one at a time) and pushes fast-forward only, the last round holding the lock through its checks. Nothing
+pushes to `main` around it. There is no landing workflow, no landing App and no bootstrap chain: a tree the pinned seed
+cannot build waits for a renewed seed, as above.
 
-```bash
-scripts/land.sh chain <S>^ <seed-tag>-chain
-```
-
-walks the chain from the seed `<S>^` pins, exactly as the workflow did, and prints the path of the compiler
-built from the last commit. It works in `temp/land-branch/`, its `tree/` a git worktree: remove it when done with `git worktree remove --force temp/land-branch/tree && rm -rf temp/land-branch`.
-
-#### Landing a branch — `land.yml`
-
-`land.yml` is the one door to `main`: every commit reaches it through a run, which merges the commit at
-`main`'s tip, proves the pinned seed builds the merged tree, mints the scale row and pushes. The maintainer's
-own push to `main` stays possible, as the escape when Actions is down.
-
-A run starts on a push to any branch but `main` whose head commit carries the git trailer `Land: main` or
-`Land: rehearsal`, or on a dispatch of `land.yml` on a branch. Both take write access to the repository.
-The dispatch inputs are `mode` (`main` or `rehearsal`), `head` (the full commit id the dispatch lands; the
-plan fails when the branch has moved from it), `attempt` (which dispatch of this land it is, 1 to 3) and, for
-a chain's re-dispatch, `seed` (the seed tag its first attempt published); `scripts/land.sh submit` and the
-land job fill them in. The rehearsal-only inputs `tip` and `moved` stand in for `main`'s tip when the plan and
-the pin job merge and when the land job pushes, so the paths that need `main` to move can be rehearsed
-without moving it; `main` mode refuses both. Another `Land:` value, or two `Land:` trailers, is an error.
-
-A commit carries its note as a `Scale-Note: <text>` trailer when its author read the scale ladder (below).
-`Land:` and `Scale-Note:` are read by one rule, git's trailer parse of the commit's final paragraph. A line
-with either key anywhere else fails the plan: `move it into the final paragraph`. The steps are
-[`scripts/land.sh`](../scripts/land.sh) subcommands, one per job.
-
-1. **plan** (`contents: read`, no secret) classifies the branch by the pinned seed's verdict on its head
-   tree (`scripts/land.sh verdict`'s, every native lane built on this one runner) and its commits since
-   its base, the merge-base of `origin/main` and the head, and does everything that builds:
-
-   | Commits | Pinned seed | Result |
-   |---|---|---|
-   | 0 | — | error: nothing to land |
-   | 1 | builds it on every native lane | **ordinary** |
-   | more than 1 | builds the head on every native lane | error: an ordinary land is one commit |
-   | 1 | refuses it on a lane | error: the lane, the seed's diagnostic, and the fix — commit the intermediate tree before it |
-   | more than 1 | refuses the head on a lane | **chain** |
-
-   A branch that changes `scripts/seed-tag`, holds a merge commit, or changes a row of the scale-history
-   tables in `docs/optimization-log.md` by hand is refused; the last names the `Scale-Note:` trailer. An
-   **ordinary** land continues:
-
-   - **Merge at the tip.** The overlap is the files the commit changed since the base that `main` also
-     changed since the base, less the files `.gitattributes` declares `merge=union`. A non-empty overlap
-     bounces the land to its author: `rebase by hand and submit again`. An empty one is merged by
-     `git merge-tree --write-tree` onto `main`'s tip as one commit with the author's name, email and date, the
-     message less its `Land:` line, and `github-actions[bot]` as committer. `main` always receives this
-     commit, so every land has one shape.
-   - **Prove the seed.** When the merge changed a seed input — `maxon-bin/`, `stdlib/`, `runtime/`,
-     `vendor/`, `project.maxon`, `maxon.maxtasks`, `scripts/seed-tag`, `scripts/build-from-seed.sh`,
-     `scripts/fetch-seed.sh`, `scripts/fetch-vendor.sh`, `scripts/lib/` — relative to the head the plan already
-     built, the seed pinned at `main`'s tip builds the merged tree for every native lane, as the verdict
-     does, and a refusal on any lane bounces the land. A merge
-     that changed none skips the build. Everything else, including a semantic conflict between disjoint files, is
-     `ci.yml`'s on `main`.
-   - **Mint the row.** With a `Scale-Note:`, the plan runs `maxon scale-test --note=<note>` in the merged tree
-     with the compiler it built there, and the row joins the landed commit. A refused note bounces.
-   - **Hand off.** The landed commit travels to the **land** job as a git bundle artifact, with the tip it
-     merged onto.
-
-   A chain has the same base, so it needs no rebase when `main` has moved. The plan records the tag
-   `seed-<date>-<first 12 hex digits of S>` and refuses one that exists as a tag or a release, and merges
-   `S` onto `main`'s tip as **pin** will, so a chain that overlaps `main` bounces here, before the freeze. A
-   `Scale-Note:` on a chain is refused. A run given the dispatch input `seed` skips the pinned seed's build and
-   the tag check: it reads `S` from that tag, checks that `S` is what this head on this base lands as at
-   the tag's commit time, that the chain ref is on the head and that the release is published, and
-   **chain**, **prove** and **publish** do not run.
-2. **credential** (`main` only) mints the landing App's token and drops it, so a missing or
-   under-permissioned App fails before anything is published.
-3. **chain** walks the chain, checks out `S` as pushed and runs `scripts/freeze-seed.sh`, which builds `maxon-bin`
-   for every native target in `scripts/targets/targets.tsv` with the chain's last compiler and packages each as
-   `maxon-<tag>-<target>` (in the table's `archive` format, the binary alone) with `SHA256SUMS` and
-   `NOTES.md`.
-4. **prove** runs on every native lane's own runner: `scripts/fetch-seed.sh <tag> <lane> --from=<dist>`, then
-   one self-compile of `maxon-bin` with the frozen seed. A seed has to build the tree and nothing more.
-5. **publish** pushes the tag on `S` and the chain ref, creates the pre-release through GitHub's REST API,
-   and fetches every target back against its `SHA256SUMS`.
-6. **pin** (`contents: read`, no secret) reads `main`'s tip as the plan did and merges `S` onto it as `S'`:
-   the same author, date and message, the same `Bootstrap-Chain:` trailers, and a `Frozen-From: <S>` trailer
-   when `S'` differs from `S`. When the merge changed a seed input, it fetches the published seed and builds
-   the merged tree with it for every native lane, as the verdict does, on this one runner.
-   A refusal on any lane fails the job, **retract** deletes the seed and the land bounces: `rebase the chain onto
-   origin/main and submit again`. The job then writes the pin commit on `S'` — the tag in `scripts/seed-tag`,
-   and a message that names `S`. The **land** job, which holds the push credential, runs no compiler, so the
-   merge and the build of the merged tree happen here.
-7. **land** pushes `main`, and in `main` mode holds the App token. It runs git alone, with no build and no
-   `maxon`, for both kinds. An ordinary land checks that the plan's bundle is the head merged onto the plan's
-   tip plus the one minted row. A chain recomputes `S`, `S'` and the pin commit from the plan's and **pin**'s
-   outputs and checks that the seed is still published on `S`. Both push the landed commit (for a chain, the
-   pin commit) with `--force-with-lease` on the tip it was merged onto, a compare-and-swap. When `main` has
-   moved:
-   - by commits that change no seed input, it merges again onto the new tip with git alone — an ordinary
-     land merges the landed commit, a chain merges `S` as a new `S'` and writes a new pin — the overlap check
-     runs again, and a row a concurrent land added to the union log merges, this land's last. It pushes
-     again, up to 3 pushes. The minted row's tree digest reads seed inputs only, so a merge that changed none
-     leaves the row true;
-   - by a seed input, it re-dispatches the run with the next `attempt`, so **plan** merges and proves again
-     against the new tip, up to 3 attempts, and bounces when they are spent. A chain's re-dispatch passes the
-     published tag as `seed`: the seed is reused and never frozen again, and **pin** builds the merged tree
-     against the new tip.
-
-   It records the sha `main` received as the annotation `landed`, and a rehearsal records the sha `main`
-   would receive as `rehearsed`. CI runs on the pin with the new seed.
-8. **retract** runs for every chain run that did not re-dispatch, in both modes, and for a re-dispatched
-   attempt whose plan did not succeed. It deletes the release, the tag and the chain ref — each checked
-   against this run's commits — unless `main` pins the tag, meaning some commit on `main` set it in
-   `scripts/seed-tag`, whichever commit carries the pin; it deletes nothing when `main` cannot be read.
-   Re-running the job is safe.
-9. **consume** runs last, whatever the outcome, landed or bounced, in either mode, unless the run
-   re-dispatched itself. It deletes the branch the run ran on with a compare-and-swap push on the run's
-   head, so a branch pushed again meanwhile is kept. Nobody deletes the branch by hand; a session that
-   cannot force-push submits a rewritten commit under the same name with a plain push.
-
-`S` and the pin commit are committed by `github-actions[bot]` at the time **plan** recorded, so every job
-recomputes the same commits from the plan's outputs. The workflow has no concurrency group: land runs go in
-parallel, no pending run is replaced, and the compare-and-swap push is the only serialisation. The workflow
-never rebases. For a chain, **chain**, **prove** and **publish** run on `S` as pushed, whatever `main` does
-meanwhile, and the merge at the tip is **pin**'s; every other land proceeds while a chain land runs.
-
-⭐ **`Land: rehearsal` is the dry run, and runs every step**: the plan, and for a chain the proofs, the
-publish and the fetch-back. It never mints the token that pushes `main`: the **land** job runs without it,
-stops before the push, and keeps the commit it would push as the artifact `would-push`. A chain
-rehearsal always retracts, so it leaves nothing behind. Like every run, it consumes its branch.
-
-**The scale row** is minted by the door. After the final merge the plan runs `maxon scale-test --note=…`
-with the compiler it built, in the merged tree, and the row lands in the same commit, so `check-scale-rows.sh`
-and `scale-test --check-row` see a row that is last and carries the commit's digest. Every row is minted at
-one path with one corpus, on the runner, in a fixed environment (`env -i` with `PATH`, `HOME` and `TMPDIR`
-set), so row-to-row deltas print: the compiles `scale-test` measures inherit the environment, and its size
-enters the Bytes rows. The author still reads the ladder and
-takes its A/B against a control; it mints nothing (`docs/optimization-log.md`).
-
-**How a commit reaches `main`:**
-
-- an ordinary commit: one commit on `origin/main`, landed with `scripts/land.sh submit [--rehearsal]
-  [--name=<n>]`, which pushes `HEAD` to `land/<n>` (`<n>` defaults to the current branch), dispatches
-  `land.yml` on it and waits for the verdict; or one commit with `Land: main` in its final paragraph, pushed
-  to its branch, followed with `scripts/land.sh await <branch> <head>`;
-- a commit the pinned seed refuses, from any session: only through `land.yml` — push the chain with
-  `Land: main` on its head, or run `scripts/land.sh submit`.
-
-The base of a land, ordinary or chain, is the merge-base with `origin/main`, so the branch needs no rebase
-when `main` has moved. `submit` pushes one name per branch, `land/<n>`, so a rewritten commit goes up under the
-same name; a push the remote refuses because the name still exists means a run of it is going, or a run
-kept it.
-
-**The verdict ends the change.** `scripts/land.sh await` waits for the run and reports success only for a
-successful run, printing the sha `main` received — the door's commit, which has the same author and message as
-the head but is not the head. For a rehearsal it says `main` would receive that sha. A run that ends in any
-other conclusion fails `await`, even after it recorded a sha. A bounce — a file
-both sides changed, a seed that refuses the merged tree, a refused note, a misplaced trailer, a hand-made
-scale row — prints what to fix; the author rebases by hand, re-takes only the results whose inputs changed,
-and submits again under the same name. A chain's `S'` is the commit on `main` whose `Bootstrap-Chain:`
-trailers end with the head commit, with `Frozen-From:` naming `S` when `S'` differs from it; the seed tag
-stays on `S`.
-
-⛔ **Old seeds stay published.** Every `seed-*` release is pinned by some commit, and bisecting and a
-benchmark's control arm build from them. A release nothing pins is a retracted one, and `land.yml`
-deletes it itself.
+CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs on every push to `main`; the full gate
+(`.\check.ps1`, `./check.sh`) is its job, and `gate land` runs the focused one. `gate selftime` adds the row of
+`docs/self-compile-times.md` after a landing that changes `maxon-bin/` or `runtime/`.
 
 ---
 
 ## The version lives in the binary
 
-Nothing writes the version down. `maxon-bin/maxon.maxproj` derives it from git and hands it to the compiler as
-`--define`, the way go's `-ldflags -X` does — a tag `vX.Y.Z` or a branch `release/X.Y.Z` gives the
-number, and anything else is `dev`.
-
-⛔ **`maxon-bin/Compiler/Version.maxon` IS TRACKED SOURCE CARRYING `dev` DEFAULTS, AND GENERATING IT
-INSTEAD CANNOT WORK.** Generating it needs a compiler, and the compiler cannot be built without it, so
-a fresh checkout had no `CompilerVersion` at all and every CI lane failed before reaching the suite.
-A default that is honest makes the file self-sufficient; `--define` is how a build with more to say
-says it, and nothing rewrites the file, so a build never dirties the working tree.
+Nothing writes the version down. The gate's builds of the compiler (`gate selfargs`) derive it from git and pass it as
+`--define`, the way go's `-ldflags -X` does — a tag `vX.Y.Z` or a branch `release/X.Y.Z` gives the number, and anything else
+is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh` and `release.sh` ask the gate for them, so every build
+of the compiler is made the same way.
 
 What ships is whatever the **built compiler reports**:
 
@@ -251,17 +89,9 @@ disagrees with it. That single check is what keeps the archives and the Homebrew
 different releases — a binary built before a version bump reports the old one, and asking the
 artifact is the only way to notice.
 
-⛔ **THE WORKFLOWS BUILD TWICE: THE SEED BUILDS `C1`, AND `C1` BUILDS THE COMPILER THAT SHIPS**
-([`scripts/build-from-seed.sh`](../scripts/build-from-seed.sh)). The seed builds `maxon-bin` as a
-PATH, which leaves `maxon-bin/maxon.maxproj` — where the version comes from — unrun, so its output
-reports `dev`; that output's own runtime is also the seed's. `C1` then runs `maxon run build`, whose
-task in the root `maxon.maxtasks` delegates to `maxon-bin/maxon.maxproj`, so the second build carries
-this ref's version and runtime. MEASURED on the 0.1.1
-rehearsal: one build produced `maxon-dev-x64-windows`.
-
-⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild, then package.** The number follows
-the ref, so there is no file to forget to edit — but packaging without the rebuild still publishes
-whatever the binary already said.
+⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\build.ps1`, `./gate.sh build`, or
+`scripts/build-from-seed.sh`), then package.** The number follows the ref, so there is no file to forget to edit — but
+packaging without the rebuild still publishes whatever the binary already said.
 
 `release.yml`'s **`guard` job refuses any other ref before a runner starts**, because the two checks
 that would otherwise catch it are both late: a compiler built on `main` reports `dev` and is refused
@@ -269,21 +99,8 @@ by `--publish` only after four runners have each built and suite-tested it. A `r
 **builds and tests but publishes nothing** — that is what rehearsing a release is — and only a
 `vX.Y.Z` tag publishes, since a branch has no tag and could only invent a version.
 
----
-
-## ⛔ A runtime change takes two self-compiles
-
-The compiler emits its runtime into every program it builds, itself included. So a change under
-`maxon-bin/Compiler/Runtime/` reaches the programs the new compiler builds after ONE build, but
-reaches **the compiler's own behaviour** only after a second — the first build's output carries a
-runtime emitted by the compiler that predates the change.
-
-That matters for a release because `release.sh --package` runs the suite with the compiler it is about
-to ship, and the spec-test worker IS that compiler. The workflows always build twice from the seed;
-locally, `maxon run build` builds a second time by itself whenever the emitted runtime changed since the
-running compiler was built, and prints why. `fixpoint.sh` is
-blind to it: it compares two stages that are both past the convergence point while the slot still holds
-the one before it.
+The runtime is Maxon source (`runtime/`) loaded as a module of every program, so a change to it reaches the compiler and
+the programs it builds in one build; nothing in a release needs a second self-compile.
 
 ---
 
@@ -358,12 +175,10 @@ its `build` job, and that lane's test jobs download it; its suite jobs come from
 ### Adding a target
 
 1. Add its row.
-2. Run `scripts/targets/generate.sh`. It rewrites `maxon-bin/Compiler/TargetsGenerated.maxon`, the
-   compiler's `supportedTargets()` and `debuggerTargets()`; `ci.yml` runs it with `--check` and fails on
-   drift. A row naming a cpu or os with no `CpuArch` or `Os` case fails the build: what a target means —
-   its backend, its runtime, and the debug interface `debugInterfaceOf` in
-   `maxon-bin/Debug/Backend/BackendChoice.maxon` picks for a `debugger=yes` row — is compiler code.
-3. Build, run `maxon test tests/targets`, and fix what it names: `scripts/fetch-vendor.sh` needs a URL and a
+2. This table is the release matrix only. The compiler's own targets are `maxon-bin/backend/targets.tsv`, from which
+   `gate generate` writes the target model (`docs/COMPILER.md`, "Generated code"): what a target means — its backend,
+   its runtime and its debugger — is compiler code, and a row here without it builds nothing.
+3. Build, run the gate, and fix what it names: `scripts/fetch-vendor.sh` needs a URL and a
    hash for every tool on every native target.
 
 The installers take the new target from the release itself, whose `SHA256SUMS` lists its archive.
@@ -473,13 +288,10 @@ and short, and is checked against the documentation as it stands. The release no
 what a release broke; commands, install steps and usage advice for the product as a whole stay on the
 website's installation page and in each archive's `INSTALL.md`.
 
-**The compiler reads these entries.** `node website/scripts/sync-docs.mjs` compiles every release
-heading and every breaking change into `maxon-bin/Compiler/BreakingChangesGenerated.maxon`, which
-`maxon build` and the MCP `breaking_changes` tool answer from, so a project built with a newer
-compiler is told what changed since the release that last built it. The sync fails on a heading that
-is neither `## Unreleased` nor `## X.Y.Z — YYYY-MM-DD`, on sections out of newest-first order, on a
-`###` heading outside the five above, and on a breaking change with no `Fix:` line; `website.yml`
-fails on drift.
+**The compiler does not read these entries yet.** The report that told a project built with a newer compiler what changed
+since the release that last built it, and the MCP `breaking_changes` tool, return in a later release as a generator of
+`gen/`; until then `RELEASE_NOTES.md` and `docs/DIFFERENCES.md` are where a user finds them. `scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page
+that has drifted from it.
 
 **`## Unreleased` holds the source breaks of the release being prepared: Maxon code that compiled with the
 previous release and does not compile or behaves differently with this one.** The change that causes one adds
@@ -531,8 +343,6 @@ release until someone adds a secret teaches people to ignore red marks.
 | `TAP_TOKEN` | `homebrew.yml` | The formula is generated but not pushed; commit `dist/homebrew/maxon.rb` to the tap by hand. |
 | `VSCE_PAT` | `vscode-extension.yml` | ⛔ **A hard failure when the release must publish the extension.** |
 | `OVSX_PAT` | `vscode-extension.yml` | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
-| `LAND_APP_ID` | `land.yml` | ⛔ **A land in `main` mode fails before it publishes anything.** Rehearsals do not need it. |
-| `LAND_APP_PRIVATE_KEY` | `land.yml` | ⛔ Likewise. |
 
 ⛔ **The two extension secrets are the exception, and only in the case that has already been
 decided.** `scripts/extension-release-gate.sh` answers `skip` when nothing under `vscode-extension/`
@@ -543,14 +353,7 @@ stay on an old version of an extension whose install flow points at a release th
 `GITHUB_TOKEN` covers the release itself and nothing else; it cannot write to another repository,
 which is why the tap needs its own.
 
-**The landing App** pushes `main` for `land.yml`, because a push made with `GITHUB_TOKEN` starts no
-workflow, and CI must run on what lands. It is a GitHub App installed on this repository alone, with the
-repository permissions **Contents: write** and **Workflows: write** — without the second, a land whose
-commit touches `.github/workflows/` is refused. `LAND_APP_ID` is its App ID and `LAND_APP_PRIVATE_KEY` a
-private key generated for it. Only the jobs that mint its token name them: **credential**, which drops the
-token after proving it, and **land**, which holds it for the push and runs git alone. The jobs that build a
-branch's compilers (**plan**, **chain**, **prove**) hold no secret and no write access to `main`. ⚠ A run uses the `land.yml` and `scripts/land.sh` of the branch it lands, so anyone who can push a branch can reach the App: push access to this repository is the access to `main`. `GITHUB_TOKEN` creates the seed's tags and release, so a seed release starts none of the
-`release: published` workflows.
+`GITHUB_TOKEN` creates the seed's tags and release, so a seed release starts none of the `release: published` workflows. `gate land` pushes with the pusher's own credentials.
 
 ---
 
@@ -582,9 +385,7 @@ scripts/release-notes.sh --commits-since
 ```
 
 Read what landed and write the `## 0.1.1` section by hand — what a user would want to know, not what
-each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `node website/scripts/sync-docs.mjs` and commit the regenerated
-`maxon-bin/Compiler/BreakingChangesGenerated.maxon` with the entry: it is how the compiler learns the new
-release, and the preflight fails on a stale one.
+each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `node website/scripts/sync-docs.mjs` and commit what it regenerates with the entry.
 
 ### 3. Write the website's release material
 

@@ -206,7 +206,7 @@ end 'main'
 ```
 
 <!-- test: a-counter-walked-below-zero-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control. `i` is a loop-carried value that the loop's own test bounds to `[-1, 2]`, so its check is
 undecided and stays; the fourth iteration reaches the door with `-1` and the door refuses.
 ```maxon
@@ -242,7 +242,7 @@ Stack trace:
 ```
 
 <!-- test: an-increment-that-wraps-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for wrapping. `big` is loaded, then refined to `[1, i64.max]` by the branch; `big + 1` has a
 corner outside the range, so it is the whole range and the check on `wrapped` stays. The value is
 `i64.min`, and the door refuses it. An interval arithmetic that clamped instead of widening would
@@ -275,7 +275,7 @@ Stack trace:
 ```
 
 <!-- test: a-refinement-stays-on-its-own-edge -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
 Control for refinement scope. `v` is non-negative only below the true edge of `v >= 0`; the access
 sits below the FALSE edge, where `v ≤ -1` is what is known, and the door refuses. A refinement that
 leaked past its edge would delete the check and the program would exit 3.
@@ -307,7 +307,7 @@ Stack trace:
 ```
 
 <!-- test: a-two-sided-alias-keeps-its-upper-check-under-a-runtime-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for the upper bound. `Small = int(0 to 100)` is two-sided; the counter proves the cast's lower
 check and nothing proves the upper one under a bound only known at run time. With `n = 150` the cast
 at `i = 101` is refused, so the program never reaches its return.

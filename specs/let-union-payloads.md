@@ -125,7 +125,7 @@ end 'main'
 ```
 
 <!-- test: a-field-write-through-the-binding-of-a-let-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `cell` is bound out of a `let` payload; the payload forbids only reassigning, so a field write through `cell` writes the record the union holds.
 
 ```maxon
@@ -158,7 +158,7 @@ end 'main'
 ```
 
 <!-- test: a-writing-method-on-the-binding-of-a-let-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `items.push` writes the record bound out of the `let` payload.
 
 ```maxon
@@ -289,7 +289,7 @@ end 'main'
 ```
 
 <!-- test: the-binding-of-a-let-payload-passed-to-a-callee-that-writes-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 `bump` writes its parameter, and the record bound out of the `let` payload may be passed to it.
 
 ```maxon
@@ -544,7 +544,7 @@ end 'main'
 ```
 
 <!-- test: a-var-read-again-after-a-wrapper-that-stores-into-a-let-payload -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 `wrapOp` hands its parameter on to a function that stores it in a `let` payload, and a `var` that is read again names the same record.
 
 ```maxon
@@ -642,7 +642,7 @@ end 'names'
 ```
 
 <!-- test: a-var-read-again-after-a-wrapper-that-stores-it-into-a-let-payload-of-an-alias-over-an-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The payload's type `Grid` is an array of `Row`, which is itself an alias of an instance, so the payload's kind is spelled through both aliases; a `var` stored into it by a wrapper and read again names the same record.
 
 ```maxon

@@ -143,7 +143,7 @@ end 'main'
 ```
 
 <!-- test: contains.false -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let m = [10: 100, 20: 200, 30: 300]
@@ -170,7 +170,7 @@ end 'main'
 ```
 
 <!-- test: get.missing -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let m = [1: 10, 2: 20]
@@ -1118,7 +1118,7 @@ them says nothing about which members `Map` has beyond those. `stdlib/Map.maxon`
 `getCapacity()` and `createIterator()` as well, and the three cases in this section call them.
 
 <!-- test: corpus.get-capacity -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -1420,7 +1420,7 @@ copy 2: apples 30, plums 7, pears false
 ```
 
 <!-- test: table-aliases-admit-two-to-the-63 -->
-<!-- skip: language difference: what maxon's stdlib/helpers declares public is export here, which reaches the library and no program, so the table's TableCapacity and TableSlotIndex are unknown to a program (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: what maxon's stdlib/helpers declares public is export here, which reaches the library and no program, so the table's TableCapacity and TableSlotIndex are unknown to a program (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The hashtable's capacity, slot-index and entry-count aliases are unsigned and reach 2^63, the largest power of two a u64 holds.
 ```maxon
 function main() returns ExitCode
@@ -1556,7 +1556,7 @@ error E3005: <fragment>:11:11: Value 700 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.a-let-map-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal is constant data, so a write through it is refused.
 ```maxon
 function main() returns ExitCode
@@ -1615,7 +1615,7 @@ error E3005: <fragment>:12:10: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.a-top-level-let-map-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A top-level `let` map literal is immutable, so a write through its name is refused.
 ```maxon
 let TABLE = [1: 10]
@@ -1630,7 +1630,7 @@ error E3207: <fragment>:5:2: 'upsert' writes its receiver (line 170: `try values
 ```
 
 <!-- test: error.a-let-map-passed-to-a-mutating-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal handed to a parameter its callee writes is refused at the call, so no callee can change what the literal's range was read from.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1695,7 +1695,7 @@ error E3005: <fragment>:12:18: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.an-unnamed-argument-aliasing-a-let-map-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal is an immutable ROOT: an argument that names no binding but returns the very same record
 (`pass(m)`) reaches the same refusal `grow(m)` does, so no spelling of the argument can write what the range
 column was read from.
@@ -1721,7 +1721,7 @@ error E3207: <fragment>:14:7: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.an-unnamed-receiver-aliasing-a-let-map-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The receiver spelling of the same route: a call whose receiver is an expression that returns the `let` map's own
 record is a write through the `let`.
 ```maxon
@@ -1742,7 +1742,7 @@ error E3207: <fragment>:10:9: 'upsert' writes its receiver (line 170: `try value
 ```
 
 <!-- test: error.a-closure-capturing-a-let-map-cannot-write-it -->
-<!-- skip: language difference: a let is a read-only place, so a closure that writes a captured let is refused as a function value that writes what it captured (E3210), where maxon refuses the write through the let's immutable data (E3197) (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a let is a read-only place, so a closure that writes a captured let is refused as a function value that writes what it captured (E3210), where maxon refuses the write through the let's immutable data (E3197) (docs/DIFFERENCES.md: Function values) -->
 A closure that captures a `let` map and writes it through its receiver is refused at the write, so the captured
 record keeps the values its range column was read from.
 ```maxon
@@ -1760,7 +1760,7 @@ error E3197: <fragment>:4:27: cannot write 'm' through the closure that captures
 ```
 
 <!-- test: error.a-let-map-stored-in-a-var-struct-field-cannot-be-written-through-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal stored into a field of a `var` record stays constant, so a write through that field is refused
 and the range column read from the `let` stays true.
 ```maxon
@@ -1786,7 +1786,7 @@ error E3207: <fragment>:15:5: 'upsert' writes its receiver (line 170: `try value
 ```
 
 <!-- test: error.a-let-map-handed-to-a-function-value-that-writes-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A function value has no callee to summarise, but a `let` map literal is a constant its range columns were read from: handing it to an indirect call is refused, because nothing may write it.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1807,7 +1807,7 @@ error E3207: <fragment>:11:3: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.a-let-map-of-bare-numbers-handed-to-a-function-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 The same for a map of bare numbers, whose columns are what let a read skip the guard.
 ```maxon
@@ -1836,7 +1836,7 @@ error E3207: <fragment>:16:3: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-map-to-a-function-value-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 A `let` map literal captured by a closure is still the constant its range columns were read from: the closure may not hand it to a function value, which may write it.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1858,7 +1858,7 @@ error E3197: <fragment>:12:29: cannot write 'm' through the closure that capture
 ```
 
 <!-- test: a-closure-capturing-a-var-map-may-hand-it-to-a-function-value -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
 A `var` map is writable, so the same closure is accepted.
 ```maxon
 typealias CountMap = Map with (Count, Count)

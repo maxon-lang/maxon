@@ -549,7 +549,7 @@ error E3005: <fragment>:26:20: '<' on type parameter 'T' requires an argument of
 ```
 
 <!-- test: comparable.error.declare-ordering-enum -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 `Ordering` is a declaration the COMPILER owns — a user declaration cannot displace the stdlib's, and the compiler
 has no namespace to tell a user `Ordering` from the builtin one. A user declaration binding the name is
 therefore refused (E2015) rather than half-shadowing it: `Comparable.compare` would still return the
@@ -604,7 +604,7 @@ end 'main'
 ```
 
 <!-- test: comparable.error.declare-hashvalue-type -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
 The same rule covers the sibling compiler-owned name: an admitted user `type HashValue` would make
 `Hashable.hash()`'s witness result resolve as a struct box (the parser reads the struct registry), which is then dropped as one — an access violation. One

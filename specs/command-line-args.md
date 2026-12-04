@@ -260,7 +260,7 @@ two words|é|2
 ```
 
 <!-- test: reading-the-arguments-leaves-no-raw-allocation-live -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- Args: a b c -->
 Whatever a lane holds the arguments in, reading them leaves the public raw-allocation counter at 0 on every
 lane, so `HeapStats` answers alike everywhere.
@@ -372,7 +372,7 @@ end 'main'
 ```
 
 <!-- test: optional-int-argument-negative-throws -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
 <!-- Args: -5 -->
 ```maxon
 function main() returns ExitCode
@@ -393,7 +393,7 @@ invalidFormat
 ```
 
 <!-- test: optional-int-argument-non-numeric-throws -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
 <!-- Args: twelve -->
 ```maxon
 function main() returns ExitCode

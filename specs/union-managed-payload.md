@@ -549,7 +549,7 @@ original payload, long enough to be a real heap allocation|original payload, lon
 ```
 
 <!-- test: returned-alias-of-a-let-struct-union-payload-is-written-through -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same escape with a STRUCT payload: the returned `Body` is the very box `slot` holds, and a `let` forbids only
 reassigning `slot`, so the `var` bound to it names that box and the write is seen through the payload.
 
@@ -2592,7 +2592,7 @@ error E3005: <fragment>:20:30: type mismatch: 'expected Inner, got Other'
 ```
 
 <!-- test: co-owned-container-field-bind-then-the-field-is-read-again -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ⭐⭐ **CO-OWNERSHIP IS THE THIRD STATE, AND A MOVE-OUT OF A CO-OWNED BOX IS A THEFT.** `let borrowed = h.ty`
 reads a union out of a MUTABLE struct field, and a value read out of a rebindable slot is promoted by
 `__mm_retain` — so `borrowed` carries the owned-heap bit while `h.ty` still points at the SAME box.
@@ -3175,7 +3175,7 @@ n=56 again=56
 ```
 
 <!-- test: a-borrowed-payload-outlives-a-callee-that-frees-its-box -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 ⭐⭐ **THE RETAIN IS LOAD-BEARING, AND THIS IS THE PROGRAM THAT SAYS SO.** `retainBorrowedPayload`'s
 `__mm_incref` is unconditional for the writable binding this `var` scrutinee gives the arm, and the
 question is whether an arm that consumes its payload ONCE —
@@ -3438,7 +3438,7 @@ celsius 21.5
 ```
 
 <!-- test: a-read-only-payload-outlives-the-replacement-of-its-owner -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 A payload bound out of a union that no name can write, here a `let` field, is still borrowed from the box that holds
 it, and the box from the record that holds that. `measure` binds `s` and makes one call with it; the call
 replaces the `Holder` a `Shelf` holds, which frees the box and drives the payload's count to zero, and the
@@ -3508,7 +3508,7 @@ measured=68063
 ```
 
 <!-- test: a-read-only-payload-outlives-the-overwrite-of-the-union-field-that-holds-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A `match` on a `var` union field binds a payload nothing can write through, so the binding is borrowed from the box
 the field holds. `measure` binds `s` and makes one call; the call assigns the field, which frees the old box and
 drives the payload's count to zero. `reuse` then reads the payload's length and allocates, so the answer is `68063`
@@ -3566,7 +3566,7 @@ d=68063
 ```
 
 <!-- test: a-read-only-payload-outlives-a-reassignment-through-a-by-reference-parameter -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A `mutable` parameter is handed the caller's storage, not a value, so the callee's store replaces whatever slot the
 argument names. `wipeThenLen` passes `h.slot` to `wipe`, which assigns it, while the arm of the `match` on
 that same field still holds `s`. The binding is counted across the call, so `reuse` reads the payload it bound and the

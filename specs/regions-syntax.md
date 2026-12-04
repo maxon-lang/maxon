@@ -42,7 +42,7 @@ error E2010: <fragment>:4:17: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: capability-word-on-a-payload-free-union-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A union none of whose cases carries a payload is a plain tag value that belongs to no region, so `isolated` is refused as on an enum.
 
 ```maxon
@@ -241,7 +241,7 @@ end 'main'
 ```
 
 <!-- test: capability-word-on-a-value-type-field-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A field of a value type names no region, so a capability word before its type is not a type.
 
@@ -265,7 +265,7 @@ error E2010: <fragment>:5:17: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: capability-word-on-a-function-type-parameter-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A function type's parameter of a value type takes `mutable` and no other capability word.
 
@@ -283,7 +283,7 @@ error E2010: <fragment>:3:30: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: capability-word-on-a-value-type-result-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A result of a value type has no region either.
 
@@ -303,7 +303,7 @@ error E2010: <fragment>:4:24: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: capability-word-on-a-map-key-argument-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `Map`'s key is stored by value, so no capability word qualifies it.
 
@@ -329,7 +329,7 @@ error E2010: <fragment>:12:28: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: isolated-type-argument-without-the-bound-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A generic type that does not bound its parameter by `isolated` takes no `isolated` argument.
 
@@ -382,7 +382,7 @@ error E2010: <fragment>:7:25: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: receiver-capability-on-a-free-function-refused -->
-<!-- skip: language difference: a syntax error has the parser's generic message and code where the parser stops, and a receiver capability on a function that is no instance method is refused here by a diagnostic of its own, E2001, where maxon's parser stops with E2010 (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- skip: language difference: a syntax error has the parser's generic message and code where the parser stops, and a receiver capability on a function that is no instance method is refused here by a diagnostic of its own, E2001, where maxon's parser stops with E2010 (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A free function has no receiver to qualify.
 
 ```maxon
@@ -426,7 +426,7 @@ error E2010: <fragment>:14:15: Expected 'a type' but got 'mutable'
 ```
 
 <!-- test: as-isolated-on-a-value-type-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `as isolated` qualifies a record, and a `Tally` is a number.
 
@@ -444,7 +444,7 @@ error E2010: <fragment>:5:15: Expected 'a type' but got 'isolated'
 ```
 
 <!-- test: as-isolated-outside-an-initializer-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `as isolated` ends a `let` or `var` initializer; as a call argument it qualifies nothing.
 
@@ -474,7 +474,7 @@ error E2010: <fragment>:18:2: Expected newline but got 'eat'
 ```
 
 <!-- test: as-isolated-inside-a-call-argument-of-an-initializer-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 `as isolated` ends a `let` or `var` initializer; inside the call argument of one, with a `let` around it, it is refused as it is in a call statement.
 
@@ -528,7 +528,7 @@ error E2010: <fragment>:12:19: Expected 'a type' but got 'mutable'
 ```
 
 <!-- test: isolated-alias-tuple-item-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 An alias of an `isolated` record cannot be a tuple item either.
 

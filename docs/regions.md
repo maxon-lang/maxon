@@ -134,7 +134,7 @@ Where this document was open, minimaxon does the following. Hylo's rules decide 
   cannot be dropped must be ended explicitly: forgetting it at the end of a scope, over an assignment or in a discard
   is `E3919`, and only the type's own destructors take it apart (`E3922`). This is the compile-time form of Vale's
   linear types, and it lets a value that must be closed (a transaction, a socket) travel through the same moves as
-  any other. The README's "Ownership" (Destructors) and "Generics" (Copyable and Droppable) have the rules.
+  any other. `docs/SUBSET.md`'s "Ownership" (Destructors) and "Generics" (Copyable and Droppable) have the rules.
 - **Receivers.** An instance method is `function m(self…)` with no marker for a `let` receiver, `mutates self` for a
   mutable one and `consumes self` for one that consumes the value. The region keywords the grammar had (`mutable`,
   `immutable`, `isolated`, `consuming`) are gone.
@@ -202,7 +202,7 @@ overlaps its container, so the container cannot remove it while the borrow lasts
 
 ### Choices made in step 3
 
-Where this document was open, minimaxon does the following. The operations and their rules are in the README
+Where this document was open, minimaxon does the following. The operations and their rules are in `docs/SUBSET.md`
 ("Primitives"); these are the decisions behind them.
 
 - **The signatures are the rules.** An operation is a generic method that no source declares, with a receiver
@@ -242,7 +242,7 @@ Where this document was open, minimaxon does the following. The operations and t
   (`E3908`).
 - **No iteration beyond the index.** `for i in 0 upto a.count()` works. A `for x in a` loop would borrow the array for
   its whole body, which the exclusivity rule already covers, but it is not built, and a map has no key walk.
-- **Native and interpreter.** Every operation lowers to a named runtime entry (README, "The primitives in the IR"),
+- **Native and interpreter.** Every operation lowers to a named runtime entry (docs/COMPILER.md, "The primitives in the IR"),
   so the interpreter of step 4 implements the same entries as the backend does, and element ownership is visible in
   each call. Only the array is native, in a unit that is linked only when used. A map, a list and a slot map lower too,
   and the driver refuses a program that needs one when it builds an executable, with a code of its own. Nothing is
@@ -339,7 +339,7 @@ A green thread runs in its own memory: the values it owns. Data reaches another 
 
 ### Choices made in step 5
 
-Where this document was open, minimaxon does the following. The rules and the error codes are in the README ("Immutable
+Where this document was open, minimaxon does the following. The rules and the error codes are in `docs/SUBSET.md` ("Immutable
 values", "Services"); these are the decisions behind them.
 
 -  **Immutability is a type.** `frozen with T` is a built-in generic type, and `freeze` a stdlib function that takes a
@@ -458,7 +458,7 @@ Where this document was open, minimaxon does the following.
   allocation that fails.
 - **Cost.** The routines add a phase after codegen, in parallel in units of 256 routines; on a generated project of 200
   modules about 4,300 routines make about 440 KB of code, and the executable is about 2.5% larger. See "Native freeing" in
-  the README.
+  `docs/COMPILER.md`.
 
 ## Checking the design
 

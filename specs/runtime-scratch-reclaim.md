@@ -57,7 +57,7 @@ through probes only x64-windows builds; the GT-struct case runs on every lane wi
 ## Tests
 
 <!-- test: runtime-scratch-reclaim.read-probe-scratch-returns -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 **THE ~4.2 KB-PER-CALL DEBT.** `spawnReadLine` builds a pipe name, a `SECURITY_ATTRIBUTES`, a
 two-handle out-param block, a mutable command line, a `STARTUPINFOW`, a `PROCESS_INFORMATION` and a
@@ -98,7 +98,7 @@ end 'main'
 ```
 
 <!-- test: runtime-scratch-reclaim.subprocess-scratch-returns -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 **NO REUSED BUFFERS.** Fixed scratch regions taken at scheduler init and reused by every call
@@ -146,7 +146,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: runtime-scratch-reclaim.every-spawn-door-returns-its-scratch -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 <!-- unsupported-targets: wasm32-wasi -->
 **THE PUBLIC SPAWN DOORS, AND EVERY ROAD OUT OF THEM.** A `Subprocess.run` takes scratch in three
 places the program cannot see: the stdlib's `PATH` walk (its state, the variables it reads and the
@@ -256,7 +256,7 @@ streamingWithEnvironment: answered=true took=true gaveBack=true
 ```
 
 <!-- test: runtime-scratch-reclaim.spawn-await-loop-is-bounded -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 <!-- procs: 1 -->
 **THE GT RECORD ITSELF, AND IT IS RECYCLED RATHER THAN RETURNED.** `__gt_reclaim` puts a finished
 thread's record on its processor's free list (Go's `gfput`), and `__gt_spawn` takes the next one from
@@ -279,7 +279,7 @@ stack from `osAllocPages`, and the raw columns count neither), and nothing is le
 while every reclaim and spawn share one processor's list, and a preempted `main` can resume on another.
 ```maxon
 function work(n Integer) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return n + 1
 end 'work'

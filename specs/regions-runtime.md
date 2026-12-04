@@ -188,7 +188,7 @@ end 'main'
 ```
 
 <!-- test: hold-across-may-yield-call -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 `describe` reads `shelf.cell` as its first operand, then `settle` awaits a coroutine that replaces the field with another frozen cell; the first operand is held across that call, so it still reads `old 7` and the leak gate is clean.
 
 ```maxon
@@ -239,7 +239,7 @@ old 7 1 new
 ```
 
 <!-- test: strand-guard-holds-sibling-during-a-one-call-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `h.part.park()` opens the isolated `part` for that one call, and `park` sleeps 150 ms inside it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
 
 ```maxon
@@ -300,7 +300,7 @@ sibling
 ```
 
 <!-- test: strand-guard-holds-sibling-during-a-one-statement-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `h.part.lines.push(pause())` reads through the isolated `part`, which the statement opens for itself, and `pause` sleeps 150 ms in the middle of it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
 
 ```maxon
@@ -426,7 +426,7 @@ after 0
 ```
 
 <!-- test: strand-guard-holds-sibling-during-an-argument-one-call-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `park(part)` passes the isolated `part` in an unmarked position, which opens it for that one call, and `park` sleeps 150 ms inside it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
 
 ```maxon

@@ -22,7 +22,7 @@ the window into a new array, so a view cannot outlive the allocation its bytes l
 ## Tests
 
 <!-- test: a-fixed-array-is-one-allocation-and-one-free -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
+<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
 `Planes.create()` allocates once and the drop frees once.
 ```maxon
 typealias Word = bits(64)
@@ -58,7 +58,7 @@ end 'main'
 ```
 
 <!-- test: a-fixed-array-above-256-bytes-is-one-allocation -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
+<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
 A fixed array created by `create()` never grows, so its buffer shares its record's allocation at 512 bytes as it
 does at 64.
 ```maxon
@@ -95,7 +95,7 @@ end 'main'
 ```
 
 <!-- test: a-runtime-sized-fixed-array-is-one-allocation-at-any-size -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
+<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
 A runtime-sized fixed array is one allocation at 352 bytes, and at 40000 bytes, past the largest slab class, where the
 record and its buffer live in one operating-system mapping. Both ends of the large one are zero and writable.
 ```maxon
@@ -186,7 +186,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-and-a-slice-of-a-large-fixed-array-copy-their-window -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A clone of a record holding a fixed array, and a slice of the fixed array, copy rather than view, at 400 bytes and at
 40000: writing or clearing either side leaves the other alone, and the slice outlives the array it was cut from.
@@ -256,7 +256,7 @@ end 'main'
 ```
 
 <!-- test: a-published-large-fixed-array-is-copied-before-it-is-written -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A fixed array published through a `SharedValue` is frozen at 400 bytes and at 40000: a reader that wants to write
 copies it first, and the published one keeps its elements.
 ```maxon
@@ -274,7 +274,7 @@ type Config
 	end 'create'
 end 'Config'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function check(count ElementIndex) returns ExitCode
@@ -390,7 +390,7 @@ end 'main'
 ```
 
 <!-- test: a-packed-fixed-array-is-one-allocation -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
+<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
 A sub-byte-packed element sizes the buffer in bits, and the single allocation holds all of them.
 ```maxon
 typealias Flags = FixedArray with 16 bool
@@ -635,7 +635,7 @@ mm_free Cells #8
 ```
 
 <!-- test: a-sized-memory-is-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- tier: stdlib -->
 `__ManagedMemory.create(capacity, elementSize)` is the sized creation the standard library's own buffers use.
@@ -670,7 +670,7 @@ end 'main'
 ```
 
 <!-- test: growing-past-the-co-allocated-capacity-moves-the-buffer-and-frees-cleanly -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The record keeps its identity while its buffer leaves the allocation it was born in; the elements survive the move
 and the whole thing is released with no leak.
@@ -713,7 +713,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-co-allocated-array-is-independent-in-both-directions -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `clone` copies a co-allocated array rather than viewing it, so a write on either side never reaches the other.
 ```maxon
@@ -744,7 +744,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-co-allocated-array-is-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -768,7 +768,7 @@ end 'main'
 ```
 
 <!-- test: a-slice-of-a-co-allocated-array-outlives-the-array -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The array that the slice was cut from is released before the slice is read and written.
 ```maxon
@@ -807,7 +807,7 @@ end 'main'
 ```
 
 <!-- test: writing-a-co-allocated-array-after-a-slice-leaves-the-slice-intact -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -853,7 +853,7 @@ end 'main'
 ```
 
 <!-- test: a-deep-clone-of-managed-elements-is-one-allocation-plus-its-elements -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 The deep copy of an array of Strings is its record, its buffer and one record per String; the first two are one
 allocation. The clone owns its Strings: replacing one leaves the original's untouched, and every String is released
 once.
@@ -991,7 +991,7 @@ end 'main'
 ```
 
 <!-- test: the-co-allocation-limit-is-256-bytes-of-words -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
+<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
 32 words, 256 bytes, are one allocation; one word more is two.
 ```maxon
 typealias Word = bits(64)
@@ -1032,7 +1032,7 @@ end 'main'
 ```
 
 <!-- test: the-co-allocation-limit-is-256-bytes-of-bytes -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same boundary at a one-byte element: 256 bytes are one allocation and 257 are two.
 ```maxon
@@ -1057,7 +1057,7 @@ end 'main'
 ```
 
 <!-- test: a-capacity-below-the-minimum-is-floored-and-still-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A buffer asked for fewer elements than the growth policy's minimum of 4 reports the minimum, and a capacity of 0
 is a record with no buffer at all.
@@ -1083,7 +1083,7 @@ end 'main'
 ```
 
 <!-- test: growing-a-co-allocated-memory-keeps-its-bytes-and-frees-cleanly -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `grow` is the exact-capacity reallocation of the buffer surface; the bytes written before it are still there after.
 ```maxon
@@ -1112,7 +1112,7 @@ end 'main'
 ```
 
 <!-- test: swap-and-shift-work-in-place-on-a-co-allocated-buffer -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -1149,7 +1149,7 @@ end 'main'
 ```
 
 <!-- test: a-packed-fixed-array-slice-and-clone-copy-their-window -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A slice of a sub-byte-packed fixed array is a copy, and so is the clone that is a slice of the whole: writing
 either leaves the fixed array's bits alone.
@@ -1204,7 +1204,7 @@ end 'main'
 ```
 
 <!-- test: a-published-co-allocated-array-is-copied-before-it-is-written -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A value published through a `SharedValue` is frozen: a reader that wants to write copies it first, and the copy of
 a co-allocated array owns a buffer of its own while the published one keeps its elements.
 ```maxon
@@ -1222,7 +1222,7 @@ type Config
 	end 'create'
 end 'Config'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -1245,7 +1245,7 @@ end 'main'
 ```
 
 <!-- test: a-co-allocated-array-grown-by-resize-keeps-its-prefix -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `resize` past the capacity reallocates; the part below the old length is carried across.
 ```maxon

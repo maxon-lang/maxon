@@ -369,7 +369,7 @@ end 'main'
 ```
 
 <!-- test: a-root-declaration-is-what-the-bare-name-means-beside-a-subdirectorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` sees both and declares neither, so its bare
 `Box` is the root's; `sub/box.maxon` means its own directory's, which is nearer than the root's. `main.maxon`
 reaches `sub/`'s through its directory.
@@ -411,7 +411,7 @@ end 'fromOther'
 ```
 
 <!-- test: error.a-bare-type-name-is-ambiguous-where-neither-the-readers-directory-nor-the-root-declares-it -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- positions: moved -->
 `a/` and `b/` each export a `type Box`, and `c/` declares none. A bare `Box` in `c/` has no nearer declaration to
 mean, so it is E3063 and lists both directories' spellings.
@@ -450,7 +450,7 @@ error E3063: c/<fragment>:22:12: Ambiguous type name 'Box': more than one visibl
 ```
 
 <!-- test: error.a-diagnostic-names-a-nested-directorys-type-whose-leaf-directory-also-declares-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `deep/` and `sub/deep/` each export a `type Box`, and the file in `sub/deep/` reads a field `Box` does not have. The
 diagnostic names the type as `sub.deep.Box`: the spelling of `deep/`'s type does not stand inside the longer one.
 ```maxon
@@ -492,7 +492,7 @@ error E3018: sub/deep/<fragment>:27:20: type 'sub.deep.Box' has no field named '
 ```
 
 <!-- test: error.a-diagnostic-names-a-nested-directorys-type-declared-before-the-leaf-directorys -->
-<!-- skip: language difference: modules are Go's, so an export reaches the tree of its module's parent, where maxon's export reaches the whole project, so the export of a/deep, which app names with its module, is refused to app (E3008) (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- skip: language difference: modules are Go's, so an export reaches the tree of its module's parent, where maxon's export reaches the whole project, so the export of a/deep, which app names with its module, is refused to app (E3008) (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same pair with the nested directory sorting first (`a/deep/` before `deep/`), so the two orders of one program say
 the same thing.
 ```maxon

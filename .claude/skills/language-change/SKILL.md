@@ -22,11 +22,9 @@ minimaxon is compatible with current maxon (`C:\Users\Eric\Dev\maxon`) except fo
 choosing a spelling, rule or message, see how maxon does it, and follow maxon unless the change is deliberate:
 
 - Syntax: `Grep` the construct in `docs/BNF_SYNTAX.md` and `docs/LANGUAGE_REFERENCE.md` (the reference is ~420 KB:
-  search it, never read it whole). Stdlib and `specs/` show real usage; the parser is `maxon-bin/Compiler/Parser*.maxon`
-  (~600 KB each: grep, then read line ranges).
-- Codes and messages: `maxon-bin/Compiler/ErrorCodeRegistry.maxon` (the code, with a comment saying what it means); grep
-  `ErrorCode.<name>` in `maxon-bin/Compiler/` for the message text where it is raised.
-- A deliberate difference goes in README "Where it differs from Maxon" in the same change. Where maxon code is not
+  search it, never read it whole). Stdlib and `specs/` show real usage; the parser is `maxon-bin/syntax/` (the old compiler's source is `maxon-bin/Compiler/` as of the commit before the cutover (`git show 385da0e54d^:<path>`) for how the old parser did it).
+- Codes and messages: `maxon-bin/diag/codes.tsv` and `messages.tsv`; the old compiler's registry is `git show 385da0e54d^:maxon-bin/Compiler/ErrorCodeRegistry.maxon`.
+- A deliberate difference goes in docs/DIFFERENCES.md "Where it differs from Maxon" in the same change. Where maxon code is not
   converted, it is still the reference for behaviour, edge cases and names.
 
 ## 1. Programs first, while the old syntax still lexes
@@ -35,7 +33,7 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
   `runtime/`, and the code spans and untagged or `maxon` blocks of the docs:
 
   ```powershell
-  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe rewrite --keyword=old=new tests self runtime docs README.md
+  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe rewrite --keyword=old=new tests maxon-bin runtime docs
   ```
 
   It changes only keyword tokens (not names, labels, comments, string text or Markdown prose) and names what it could
@@ -46,7 +44,7 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
   formatter rewrite every program in the new layout, and check:
 
   ```powershell
-  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe fmt tests self runtime docs README.md ; .\maxon-bin\.maxon\maxon.exe fmt --check tests self runtime docs README.md
+  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe fmt tests maxon-bin runtime docs ; .\maxon-bin\.maxon\maxon.exe fmt --check tests maxon-bin runtime docs
   ```
 
   `fmt` reads the old layout through the lenient lexer, so a rule the lexer enforces (`E2001`) may need its lenient case
@@ -71,11 +69,11 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
 ## 3. Words the compiler says
 
 - Grep `maxon-bin/check` (and `maxon-bin/resolve`, `maxon-bin/ir`) for messages that spell the old syntax as a fix:
-  `grep -rn "'[^']*old[^']*'" self --include=*.maxon`. Diagnostics name the fix, so they quote syntax often.
+  `grep -rn "'[^']*old[^']*'" maxon-bin --include=*.maxon`. Diagnostics name the fix, so they quote syntax often.
 - Identifiers named after a keyword (`convMutates`): rename them too, so the code reads like the language.
-- A new diagnostic takes maxon's code and message text where maxon has one (`ErrorCodeRegistry.maxon`). A code with no
+- A new diagnostic takes maxon's code and message text where maxon has one (the old compiler's `ErrorCodeRegistry.maxon`). A code with no
   maxon equivalent takes a number the registry does not use: check with
-  `grep -n '"E3xxx"' C:\Users\Eric\Dev\maxon\maxon-bin\Compiler\ErrorCodeRegistry.maxon` before adding its row to
+  `git show 385da0e54d^:maxon-bin/Compiler/ErrorCodeRegistry.maxon | grep -n '"E3xxx"'` before adding its row to
   `maxon-bin/diag/codes.tsv` (and its text to `messages.tsv` where maxon words it), then `.\gate.ps1 generate`. A
   deliberately different message or code goes in "Where it differs from Maxon".
 
@@ -107,7 +105,7 @@ The converter (`convert/`, a Maxon program of its own) turns maxon code into min
 
 ## 7. Docs
 
-- `README.md`: the subset, layout, "Where it differs from Maxon", examples, reserved words, commands.
+- `docs/SUBSET.md`: the subset, layout, examples, reserved words; `docs/DIFFERENCES.md`: where it differs from Maxon; `docs/CLI_REFERENCE.md`: commands.
 - `docs/regions.md` when the memory model's syntax changes.
 - Reread every edited prose line: articles ("a `mutable`", not "an `mutable`") and English uses of the word are the
   usual mistakes.
@@ -118,6 +116,6 @@ The converter (`convert/`, a Maxon program of its own) turns maxon code into min
 .\check.ps1 --update-positions
 ```
 
-It runs every check (README "Tests"), stopping at the first failure; the corpus step receives the arguments.
+It runs every check (docs/COMPILER.md "Tests"), stopping at the first failure; the corpus step receives the arguments.
 `--update-positions` moves `expect-error` positions that a change of line length shifted; read what moved. Before a
 commit, `.\check.ps1` passes. Commit only when asked, on `main`.

@@ -330,7 +330,7 @@ true true 51
 ```
 
 <!-- test: aes-hardware.error.a-literal-array-is-refused-as-an-output -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 A `var` bound to a literal still names the program's constant data, so the block cannot be stored into it.
@@ -1305,7 +1305,7 @@ true false 102
 ```
 
 <!-- test: aes-hardware.error.a-literal-key-block-is-refused-as-the-gcm-init-target -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 A key block that names a literal cannot be filled by `aesGcmInit`.
@@ -1440,7 +1440,7 @@ fatal error: a hardware crypto routine was handed a buffer or schedule of the wr
 ```
 
 <!-- test: aes-hardware.a-gcm-output-that-partly-overlaps-its-source-ends-the-program -->
-<!-- skip: language difference: a call cannot pass the array it writes as another of its arguments, so the conversion passes a copy of the sealed array and the two regions never overlap (README, Where it differs from Maxon) -->
+<!-- skip: language difference: a call cannot pass the array it writes as another of its arguments, so the conversion passes a copy of the sealed array and the two regions never overlap (docs/DIFFERENCES.md) -->
 <!-- tier: stdlib -->
 `aesGcmOpen` over the array it reads is in place at 0, where the two regions are the same bytes, and refused at 8, where
 they overlap without being the same.

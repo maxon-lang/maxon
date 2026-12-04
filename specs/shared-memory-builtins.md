@@ -250,7 +250,7 @@ end 'main'
 ```
 
 <!-- test: shared-memory-builtins.every-accessor-throws-closed-after-close -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop) -->
+<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 ⛔ **A CLOSED SEGMENT HAS NO MAPPING, SO EVERY ACCESSOR THROWS `closed` INSTEAD OF REACHING THE ADDRESS IT
 USED TO HAVE.** The offset is inside the 4096 bytes the segment was created with, so the bound passes; only
 the `closed` arm can answer each of the three, and a read, write or copy that reached the unmapped view
@@ -289,7 +289,7 @@ end 'copyAfterClose'
 function main() returns ExitCode
 	let segment = try SharedSegment.create("maxon-spec-shm-after-close", bytes: 4096) otherwise return 3
 	try segment.writeWord(0, value: 42) otherwise return 4
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	segment.close()
 	print("read={readAfterClose(segment)} write={writeAfterClose(segment)} copy={copyAfterClose(segment)}\n")
 	return 0
@@ -303,7 +303,7 @@ read=closed write=closed copy=closed
 ```
 
 <!-- test: shared-memory-builtins.a-clone-of-a-segment-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 ⛔ **A SEGMENT HAS ONE OWNER, SO IT HAS NO COPY.** A copy of a segment record would be a second name for one mapping, and closing the original would unmap it under the copy. `SharedSegment` is unique, so `clone()` is refused (E3214) and no program holds a handle whose mapping another handle can close.
 ```maxon
@@ -321,7 +321,7 @@ error E3214: <fragment>:5:13: 'SharedSegment' is unique and cannot be cloned
 ```
 
 <!-- test: shared-memory-builtins.an-adopter-closing-keeps-the-publishers-name -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop) -->
+<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 A second `create` of a published name ADOPTS the section, and its `close()` releases only its own view:
 the name stays published for as long as the publisher holds it. A third `create` of the same name after
 the adopter has closed therefore adopts the publisher's section again and reads the word the publisher
@@ -333,11 +333,11 @@ function main() returns ExitCode
 	try publisher.writeWord(0, value: 77) otherwise return 4
 	let adopter = try SharedSegment.create("maxon-spec-shm-adopter-close", bytes: 4096) otherwise return 5
 	let seen = try adopter.readWord(0) otherwise return 6
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	adopter.close()
 	let later = try SharedSegment.create("maxon-spec-shm-adopter-close", bytes: 4096) otherwise return 7
 	let stillSeen = try later.readWord(0) otherwise return 8
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	later.close()
 	print("adopter={seen} later={stillSeen}\n")
 	return 0
@@ -351,7 +351,7 @@ adopter=77 later=77
 ```
 
 <!-- test: shared-memory-builtins.publish-refuses-a-name-already-published -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop) -->
+<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 `SharedSegment.publish` never adopts: a name some other segment already publishes is refused with
 `createFailed` (3), so a caller that needs a FRESH section can never be handed a stale one. Once the
 publisher closes, the name is free and a second `publish` succeeds (5).
@@ -371,7 +371,7 @@ end 'publishOutcome'
 function main() returns ExitCode
 	let first = try SharedSegment.publish("maxon-spec-shm-publish-twice", bytes: 4096) otherwise return 6
 	let whileHeld = publishOutcome("maxon-spec-shm-publish-twice")
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)
+	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
 	first.close()
 	let afterClose = publishOutcome("maxon-spec-shm-publish-twice")
 	print("while-held={whileHeld} after-close={afterClose}\n")

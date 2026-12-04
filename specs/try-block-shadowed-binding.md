@@ -37,7 +37,7 @@ reading is not the language's. Both halves are pinned here so neither can be "ti
 ## Tests
 
 <!-- test: try-block-shadowed-binding.shadowed-binding-is-not-the-error-union -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 ### The shadow's `match` answers **22**; keyed on the name alone it would answer **11**.
 
 The body routes two error types, so `(e)` is a synthesized error union; `callA(true)` throws, so `ErrA.bad`
@@ -99,7 +99,7 @@ end 'main'
 ```
 
 <!-- test: try-block-shadowed-binding.handler-matching-only-a-shadow-still-compiles -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 E3084's half of the same program: the handler's ONLY `match e` names a shadow, so the error itself is never
 discriminated — and that is accepted, because the rule is about what the author WROTE. The case is the one above with the shadow's arms made unreachable-but-distinct, so a
 regression that revived the union dispatch here would answer 33 rather than 44.
@@ -207,7 +207,7 @@ end 'main'
 ```
 
 <!-- test: try-block-shadowed-binding.shadow-in-a-nested-handler-scope -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 The shadow need not be in an inner block: a handler that re-binds the name at its own top level, and then
 runs a further `match` on it, must still dispatch on the shadow. This is the case an identity test keyed on
 the innermost record rather than on the bound VALUE would get wrong, because both the union record and the
@@ -264,7 +264,7 @@ end 'main'
 ```
 
 <!-- test: error.closure-inside-a-handler-does-not-discharge-e3084 -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
 <!-- positions: moved -->
 A CLOSURE DECLARED INSIDE A HANDLER is a different `IrFunction`, so neither the handler's error-union binding
 nor its E3084 obligation may be visible inside it — a `match e` there names the CLOSURE's own `e`, and a

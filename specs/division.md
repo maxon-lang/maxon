@@ -497,7 +497,7 @@ z=111
 ```
 
 <!-- test: an-unsigned-remainder-at-u64-max-is-not-the-overflow-case -->
-<!-- skip: language difference: a cast between a signed and an unsigned integer type is checked and fails with overflow where the value is outside the target, where maxon's reinterprets the bits (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: a cast between a signed and an unsigned integer type is checked and fails with overflow where the value is outside the target, where maxon's reinterprets the bits (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 ⭐⭐ **THE `-1` OVERFLOW GUARD MUST NOT FIRE ON AN UNSIGNED `mod`, AND IT ANSWERS `0` IF IT DOES.** `mod`
 has a guard because `idiv` raises `#DE` on `i64.min mod -1`, and the guard's answer at that
 divisor is `0` — correct, because `a mod -1` is `0` for every signed `a`. Read UNSIGNED the same bit
@@ -697,7 +697,7 @@ end 'main'
 ```
 
 <!-- test: signed-divisors-near-two-to-the-62-point-5-and-i64-min -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 Signed constant divisors where the old refinement declined agree with the hardware divide.
 ```maxon
 typealias Word = int(i64.min to i64.max)

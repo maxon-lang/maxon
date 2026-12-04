@@ -18,8 +18,9 @@ a revision range or an explicit list of paths.
 
 1. **Not one byte of code changes.** A bug, or a comment describing a shape the code no longer has, is
    fixed in the comment or reported — never in the code.
-2. **Generated files:** `maxon-bin/Compiler/Runtime/SlabClasses.maxon` and any file whose header
-   declares itself generated. (`ErrorCodeRegistry.maxon` is hand-written and in scope.)
+2. **Generated files:** every `*_gen.*` file and any file whose header
+   declares itself generated: it is changed in its source (`maxon-bin/diag/codes.tsv`, the `.tsv` tables, `Maxon.g4`) and
+   regenerated with `gate generate`. (The comments of the `.tsv` tables are hand-written and in scope.)
 3. **`specs/`** is read-only.
 4. **Generated site pages** under `website/src/content/docs/docs/{cli,language,stdlib,spec,best-practices}/`
    — edit the source and re-run the sync.
@@ -101,18 +102,16 @@ reflow only the paragraph it is in.
 
 ### Prose this pass authors (not code comments; the categories do not apply)
 
-1. **A new `ErrorCodeRegistry.maxon` case** needs the `//` block directly above it (no blank line): the
-   text `lookup_error_code` serves and the Error Codes page body. Write it for a user who hit the
-   diagnostic — what was refused and what makes it legal. The sync fails closed on a case without one.
-2. **`///` on a newly exported function** — rendered in LSP hover. One or two sentences.
+1. **A new row of `maxon-bin/diag/codes.tsv`** needs its description, which the Error Codes page shows. Write it for a user who hit
+   the diagnostic — what was refused and what makes it legal. The sync fails closed on a code without one.
+2. **`///` on a newly exported function** — rendered in hover once the language server returns. One or two sentences.
 3. **Agent-facing rules:** a change to a command, workflow or rule an agent follows updates
-   `docs/WRITING_MAXON_CODE.md`'s preamble or its `## Scripts and scriptlib` section; the sync
-   regenerates `maxon-bin/Compiler/Mcp/McpInstructionsGenerated.maxon`.
+   `docs/WRITING_MAXON_CODE.md`'s preamble. (The MCP instructions generated from it return with the MCP server in a later release.)
 
 ## Documentation
 
 A user-visible change (a command, flag or help text; a diagnostic; syntax or semantics; a `public`
-stdlib API; a runtime environment variable; target support; LSP, VS Code or MCP behaviour) updates its
+stdlib API; a runtime environment variable; target support; LSP, VS Code or MCP behaviour, once they return) updates its
 documentation in the same commit.
 
 1. Decide visibility and say so in the report either way.

@@ -68,7 +68,7 @@ The refusal comes from the substituted argument, so it names `'int'` — the typ
 chose — and not `'type parameter'`, the shape of the formal.
 
 <!-- test: generic-type-parameter-slots.error.function-value-into-an-int-argument -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

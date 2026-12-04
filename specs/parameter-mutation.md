@@ -208,7 +208,7 @@ end 'main'
 ```
 
 <!-- test: async-transitive-let-array-ok -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same mutation, one `async` further away: a spawn hands the coroutine a reference to what its caller was
 handed, so `outer` writes `d` whether the write runs before the await or after it.
 
@@ -1177,7 +1177,7 @@ end 'main'
 1
 ```
 <!-- test: function-value-call-keeps-its-argument-in-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same judgement covers what a function value KEEPS: `shelve` stores its parameter in a `let` field, so the
 call through `build`'s `Maker` keeps `v`, which is read again afterwards. The `let` field names the same array
 as `v`, so the later push is seen through the shelf.
@@ -1256,7 +1256,7 @@ end 'main'
 ```
 
 <!-- test: error.function-value-call-with-a-literal-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A call through a function VALUE may still not carry a LITERAL container: `a` is a `let` array literal, a
 constant the compiler read its range columns from, and the call may write it.
@@ -1377,7 +1377,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-literal-callee-that-writes-its-parameter-accepts-a-let -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A closure literal is the exact callee, and its body's write lands in the `let` array.
 
 ```maxon
@@ -1607,7 +1607,7 @@ lit7
 ```
 
 <!-- test: let-record-written-through-an-alias-in-the-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A container method called through a mutable name made from a call's result writes every parameter
 that result may be, so `tag` writes `p`, and a `let` argument takes the write.
 
@@ -1636,7 +1636,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-var-bound-to-a-parameter-writes-that-parameter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `var` made from a parameter names the caller's record, so writing a field of it writes the parameter and a
 `let` argument takes the write.
 
@@ -1667,7 +1667,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-var-bound-to-a-parameter-accepts-a-var-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same call with a `var` argument writes it.
 
 ```maxon
@@ -1697,7 +1697,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-var-bound-to-a-field-of-a-parameter-writes-that-parameter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `var` made from a field of a parameter names a record inside the caller's, so writing it writes the
 parameter, and a `let` argument takes the write.
 
@@ -1736,7 +1736,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-var-bound-to-a-field-of-a-parameter-accepts-a-var-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same call with a `var` argument writes it.
 
 ```maxon
@@ -1774,7 +1774,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-merge-of-two-parameters-writes-both -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 A `var` that is one parameter or the other writes whichever it is, and a `let` argument at either takes the write.
 
 ```maxon
@@ -1805,7 +1805,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-merge-of-two-parameters-accepts-var-arguments -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 The same call with `var` arguments writes the one the merge picks.
 
 ```maxon
@@ -1922,7 +1922,7 @@ abXY
 ```
 
 <!-- test: constant-let-array-to-mutating-param-error -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- positions: moved -->
 A `let` bound to an array literal is immutable image data, so a callee that pushes onto its parameter is refused.
 

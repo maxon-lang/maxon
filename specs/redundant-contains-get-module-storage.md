@@ -25,7 +25,7 @@ rather than merely equivalent to it.
 ## Tests
 
 <!-- test: error.let-global-key-is-linted -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The receiver is a parameter and the key is a top-level `let`, so neither can be rewritten between the two
 lookups.
 ```maxon
