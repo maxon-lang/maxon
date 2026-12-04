@@ -1,21 +1,20 @@
 +++
 name = "chacha20-poly1305"
-version = "1"
-title = "ChaCha20-Poly1305 Authenticated Encryption (RFC 8439)"
-status = "draft"
-keywords = ["aead", "chacha20", "poly1305", "authenticated-encryption", "rfc8439", "constant-time", "cryptography"]
-difficulty = "moderate"
+version = "2"
+title = "ChaCha20, Poly1305 and ChaCha20-Poly1305 AEAD (RFC 8439)"
+keywords = ["chacha20", "poly1305", "aead", "stream-cipher", "mac", "one-time-authenticator", "authenticated-encryption", "rfc8439", "constant-time", "cryptography"]
 
 [api]
-functions = ["seal", "open"]
-types = ["AeadError"]
+functions = ["chacha20_xor_key_stream", "poly1305_mac", "seal", "open"]
+types = ["ChaCha20Poly1305Error"]
 
 [references]
 items = [
   { label = "RFC 8439", url = "https://www.rfc-editor.org/rfc/rfc8439.html" },
   { label = "RFC 5116", url = "https://www.rfc-editor.org/rfc/rfc5116.html" },
-  { label = "chacha20 (Canra spec)" },
-  { label = "poly1305 (Canra spec)" },
+  { label = "Bernstein, ChaCha, a variant of Salsa20", url = "https://cr.yp.to/chacha/chacha-20080128.pdf" },
+  { label = "Bernstein, The Poly1305-AES message-authentication code", url = "https://cr.yp.to/mac/poly1305-20050329.pdf" },
+  { label = "golang.org/x/crypto poly1305 test vectors", url = "https://github.com/golang/crypto/blob/c084706c2272f3d44b722e988e70d4a58e60e7f4/internal/poly1305/vectors_test.go" },
   { label = "Project Wycheproof ChaCha20-Poly1305 test vectors", url = "https://github.com/C2SP/wycheproof/tree/main/testvectors_v1" },
 ]
 
@@ -25,30 +24,64 @@ inline = true
 
 ## Overview
 
-This spec defines AEAD_CHACHA20_POLY1305, the authenticated encryption with associated data (AEAD) of RFC 8439 section 2.8, with a 256-bit key, a 96-bit nonce and a 128-bit tag:
+This spec defines the three constructions of RFC 8439, with a 256-bit key, a 96-bit nonce and a 128-bit tag, as four functions:
 
-- **seal** -- encrypts a plaintext and authenticates it together with associated data (AAD), returning the ciphertext followed by the tag.
+- **chacha20_xor_key_stream** -- the ChaCha20 stream cipher (RFC 8439 section 2.4): XORs `data` with the ChaCha20 keystream that starts at block `counter`. Encryption and decryption are the same operation.
+- **poly1305_mac** -- the Poly1305 one-time authenticator (RFC 8439 section 2.5): computes the 16-byte tag of a message under a 32-byte one-time key.
+- **seal** -- AEAD_CHACHA20_POLY1305 (RFC 8439 section 2.8): encrypts a plaintext and authenticates it together with associated data (AAD), returning the ciphertext followed by the tag.
 - **open** -- verifies the tag and, only if it is valid, returns the plaintext.
 
-The `seal`/`open` contract is common to AEADs (RFC 5116): `seal(key, nonce, plaintext, aad)` returns RFC 5116's ciphertext (the encrypted plaintext with the tag appended), and `open` returns the plaintext or a single authentication failure. The `aes-gcm` spec has the same shape and the same `AeadError` type. The cipher is the `chacha20` spec's `xor_key_stream` and the block function it defines; the authenticator is the `poly1305` spec's `mac`.
+`seal` and `open` are built from the other two functions and the ChaCha20 block function (RFC 8439 section 2.3, specified below as `chacha20_block`). The block function has no function of its own; its test vectors are expressed as keystream, that is `chacha20_xor_key_stream` over 64 zero bytes.
 
-**Out of scope:** XChaCha20-Poly1305 (24-byte nonce) and every other nonce length; truncated tags; the original 64-bit-nonce construction; nonce generation; streaming, in-place or detached-tag interfaces.
+The `seal`/`open` contract is common to AEADs (RFC 5116): `seal(key, nonce, plaintext, aad)` returns RFC 5116's ciphertext (the encrypted plaintext with the tag appended), and `open` returns the plaintext or a single authentication failure. The `aes` spec's AES-GCM AEAD has the same shape.
+
+Poly1305 is secure only when each key authenticates a single message. In `seal` and `open` the key is derived freshly for every nonce; a caller of `poly1305_mac` alone is responsible for never reusing a key.
+
+**Out of scope:**
+
+- The original 64-bit-nonce ChaCha20 variant with a 64-bit counter, XChaCha20 and XChaCha20-Poly1305 (24-byte nonce) and every other nonce length, HChaCha20, and reduced-round variants (ChaCha8, ChaCha12).
+- Seeking within a block (the keystream always starts at the beginning of block `counter`).
+- Poly1305-AES and other ways of deriving a Poly1305 key (RFC 8439 section 2.6 derives it with ChaCha20 inside the AEAD).
+- Tag verification as a single call outside the AEAD (compare with the `hmac` spec's `constant_time_equal`), truncated tags, and nonce generation.
+- Streaming, incremental, in-place or detached-tag interfaces.
 
 ## Types
 
-### AeadError
+### ChaCha20Poly1305Error
+
+One error type serves all four functions.
 
 ```pseudocode
-type AeadError =
-  | InvalidKeyLength       // the key is not exactly 32 bytes
-  | InvalidNonceLength     // the nonce is not exactly 12 bytes
+type ChaCha20Poly1305Error =
+  | InvalidKeyLength       // the key is not exactly 32 bytes (all four functions)
+  | InvalidNonceLength     // the nonce is not exactly 12 bytes (chacha20_xor_key_stream, seal, open)
+  | CounterOverflow        // chacha20_xor_key_stream only: the keystream would need a block counter above 2^32 - 1
   | PlaintextTooLong       // seal only: the plaintext is longer than 2^38 - 64 bytes
   | AuthenticationFailed   // open only: the sealed input is shorter than 16 bytes, or the tag does not verify
 ```
 
-`AuthenticationFailed` carries no detail: a modified ciphertext, tag, AAD, nonce or key, a truncated input and an input too short to hold a tag all give the same error.
+`poly1305_mac` returns only `InvalidKeyLength`. `AuthenticationFailed` carries no detail: a modified ciphertext, tag, AAD, nonce or key, a truncated input and an input too short to hold a tag all give the same error.
 
-### Lengths
+### The counter rule
+
+The ChaCha20 block counter is a 32-bit unsigned integer and never wraps. `chacha20_xor_key_stream` uses the blocks `counter, counter + 1, ..., counter + ceil(length(data) / 64) - 1`, and returns `CounterOverflow` exactly when
+
+```pseudocode
+counter > 4294967295  or  counter + ceil(length(data) / 64) - 1 > 4294967295
+```
+
+Equivalently, `length(data)` may be at most `64 * (2^32 - counter)` bytes. Empty data uses no block and is valid for every `counter` from 0 to `2^32 - 1`; a block whose counter is exactly `2^32 - 1` is valid. A statically typed implementation MAY give `counter` an unsigned 32-bit type; the vectors with `counter` 4294967296 are then compile-time rejections, like a negative counter (see Edge Cases).
+
+### Poly1305 key layout
+
+| Bytes | Name | Use |
+|---|---|---|
+| `key[0..15]` | `r` | Little-endian 128-bit multiplier, clamped before use |
+| `key[16..31]` | `s` | Little-endian 128-bit value added at the end |
+
+Clamping clears the top four bits of `r[3]`, `r[7]`, `r[11]` and `r[15]` and the bottom two bits of `r[4]`, `r[8]` and `r[12]`: `r = r AND 0x0ffffffc0ffffffc0ffffffc0fffffff`.
+
+### AEAD lengths
 
 | Item | Length |
 |---|---|
@@ -61,10 +94,88 @@ type AeadError =
 
 ## Functions
 
+### chacha20_xor_key_stream
+
+```pseudocode
+chacha20_xor_key_stream(key: Bytes, nonce: Bytes, counter: Int, data: Bytes) -> Bytes | ChaCha20Poly1305Error
+```
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `key` | Bytes | yes | Exactly 32 bytes |
+| `nonce` | Bytes | yes | Exactly 12 bytes; MUST be unique per key for a given counter range |
+| `counter` | Int | yes | Initial block counter, `0 <= counter <= 2^32 - 1` |
+| `data` | Bytes | yes | Plaintext or ciphertext, any length within the counter rule |
+
+**Returns:** `length(data)` bytes, or `InvalidKeyLength`, or `InvalidNonceLength`, or `CounterOverflow`.
+
+**Algorithm:**
+
+1. If `length(key) != 32`, return `InvalidKeyLength`.
+2. If `length(nonce) != 12`, return `InvalidNonceLength`.
+3. If the counter rule is violated, return `CounterOverflow`, before producing any output.
+4. For `j` in `0 .. ceil(length(data) / 64) - 1`: `ks = chacha20_block(key, counter + j, nonce)`; output `data[64j .. 64j + 63] XOR ks`, truncating `ks` for the final partial block.
+5. Return the output.
+
+### chacha20_block
+
+An internal helper, not a public function.
+
+```pseudocode
+chacha20_block(key, block_counter, nonce) -> 64 bytes
+  state[0..3]   = 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574   // "expand 32-byte k"
+  state[4..11]  = key as eight 32-bit little-endian words
+  state[12]     = block_counter
+  state[13..15] = nonce as three 32-bit little-endian words
+  working = state
+  repeat 10 times:                       // 20 rounds
+    QR(working, 0, 4,  8, 12); QR(working, 1, 5,  9, 13)   // column rounds
+    QR(working, 2, 6, 10, 14); QR(working, 3, 7, 11, 15)
+    QR(working, 0, 5, 10, 15); QR(working, 1, 6, 11, 12)   // diagonal rounds
+    QR(working, 2, 7,  8, 13); QR(working, 3, 4,  9, 14)
+  return (working + state), each word added mod 2^32, serialized as 16 little-endian words
+
+QR(s, a, b, c, d):
+  s[a] += s[b]; s[d] ^= s[a]; s[d] <<<= 16
+  s[c] += s[d]; s[b] ^= s[c]; s[b] <<<= 12
+  s[a] += s[b]; s[d] ^= s[a]; s[d] <<<= 8
+  s[c] += s[d]; s[b] ^= s[c]; s[b] <<<= 7
+```
+
+`+=` is addition modulo 2^32, `^=` is XOR, and `<<<=` is a left rotation of a 32-bit word.
+
+### poly1305_mac
+
+```pseudocode
+poly1305_mac(key: Bytes, message: Bytes) -> Bytes | ChaCha20Poly1305Error
+```
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `key` | Bytes | yes | Exactly 32 bytes, used for this one message only |
+| `message` | Bytes | yes | Any length including zero |
+
+**Returns:** The 16-byte tag, or `InvalidKeyLength`.
+
+**Algorithm:**
+
+1. If `length(key) != 32`, return `InvalidKeyLength`.
+2. `r = le_bytes_to_num(key[0..15]) AND 0x0ffffffc0ffffffc0ffffffc0fffffff`.
+3. `s = le_bytes_to_num(key[16..31])`.
+4. `p = 2^130 - 5`; `acc = 0`.
+5. For each 16-byte chunk of `message` (the last chunk MAY be 1 to 15 bytes): `n = le_bytes_to_num(chunk || 0x01)`; `acc = ((acc + n) * r) mod p`.
+6. Return the low 128 bits of `acc + s`, as 16 little-endian bytes.
+
+The appended `0x01` byte sets bit `8 * length(chunk)`: `2^128` for a full chunk, and a lower power of two for a short final chunk. An empty message has no chunk, so its tag is `s`.
+
 ### seal
 
 ```pseudocode
-seal(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Bytes | AeadError
+seal(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Bytes | ChaCha20Poly1305Error
 ```
 
 **Parameters:**
@@ -84,15 +195,15 @@ seal(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Bytes | AeadErro
 2. If `length(nonce) != 12`, return `InvalidNonceLength`.
 3. If `length(plaintext) > 2^38 - 64`, return `PlaintextTooLong`.
 4. `otk = first 32 bytes of chacha20_block(key, 0, nonce)` (RFC 8439 section 2.6).
-5. `ciphertext = xor_key_stream(key, nonce, 1, plaintext)`.
+5. `ciphertext = chacha20_xor_key_stream(key, nonce, 1, plaintext)`. Step 3 guarantees the counter rule holds here (`2^38 - 64 = 64 * (2^32 - 1)`), so this step cannot return `CounterOverflow`.
 6. `mac_data = aad || zeros(-length(aad) mod 16) || ciphertext || zeros(-length(ciphertext) mod 16) || le64(length(aad)) || le64(length(ciphertext))`.
-7. `tag = mac(otk, mac_data)`.
+7. `tag = poly1305_mac(otk, mac_data)`.
 8. Return `ciphertext || tag`.
 
 ### open
 
 ```pseudocode
-open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
+open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | ChaCha20Poly1305Error
 ```
 
 **Parameters:**
@@ -101,7 +212,7 @@ open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
 |---|---|---|---|
 | `key` | Bytes | yes | Exactly 32 bytes |
 | `nonce` | Bytes | yes | Exactly 12 bytes, the one given to `seal` |
-| `sealed` | Bytes | yes | `ciphertext \|\| tag` as returned by `seal` |
+| `sealed` | Bytes | yes | `ciphertext` followed by `tag`, as returned by `seal` |
 | `aad` | Bytes | yes | The associated data given to `seal` |
 
 **Returns:** The plaintext, `length(sealed) - 16` bytes, or `InvalidKeyLength`, or `InvalidNonceLength`, or `AuthenticationFailed`.
@@ -112,11 +223,46 @@ open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
 2. If `length(nonce) != 12`, return `InvalidNonceLength`.
 3. If `length(sealed) < 16`, return `AuthenticationFailed`.
 4. Split `sealed` into `ciphertext` (all but the last 16 bytes) and `tag` (the last 16 bytes).
-5. Compute `otk`, `mac_data` and `expected_tag = mac(otk, mac_data)` as `seal` steps 4, 6 and 7 do, over the received `ciphertext`.
+5. Compute `otk`, `mac_data` and `expected_tag = poly1305_mac(otk, mac_data)` as `seal` steps 4, 6 and 7 do, over the received `ciphertext`.
 6. If `expected_tag != tag`, compared in constant time, return `AuthenticationFailed`.
-7. Return `xor_key_stream(key, nonce, 1, ciphertext)`.
+7. Return `chacha20_xor_key_stream(key, nonce, 1, ciphertext)`.
 
 ## Behavioral Contracts
+
+### chacha20_xor_key_stream()
+
+**MUST:**
+
+1. MUST return the RFC 8439 section 2.4 output, with block `j` of the keystream generated with block counter `counter + j`.
+2. MUST check the key length, then the nonce length, then the counter rule, and return an error before writing any output.
+3. MUST return `CounterOverflow` under the counter rule, and MUST NOT wrap the counter to 0, carry it into the nonce, or return a truncated result.
+4. MUST be its own inverse: `chacha20_xor_key_stream(k, n, c, chacha20_xor_key_stream(k, n, c, d)) == d`.
+5. MUST return output of exactly `length(data)` bytes, discarding the unused keystream of the final block.
+6. MUST run in constant time: it uses only 32-bit additions, XORs and fixed rotations, and MUST NOT branch on or index memory by the key, the nonce, the data or the keystream. The length of `data` and the value of `counter` are not secret.
+7. MUST NOT modify its inputs (an in-place variant is out of scope).
+
+**SHOULD:**
+
+1. SHOULD overwrite the state and keystream buffers before returning.
+
+The caller MUST NOT use the same key, nonce and block counter for two different messages: the XOR of the two ciphertexts is the XOR of the plaintexts.
+
+### poly1305_mac()
+
+**MUST:**
+
+1. MUST return the RFC 8439 section 2.5 tag for every message length, including zero.
+2. MUST clamp `r` exactly as above, and MUST NOT clamp or alter `s`.
+3. MUST fully reduce the accumulator modulo `2^130 - 5` before adding `s`: an implementation with a partially reduced accumulator (any value below `2^130` or `2^131`) MUST perform the final conditional subtraction of `p`, without a branch.
+4. MUST add `s` modulo `2^128`, discarding the carry out of bit 127.
+5. MUST run in constant time: no branch on and no memory index derived from the key, the accumulator or the message bytes. Only the message length may affect the running time.
+6. The key MUST be used once: a caller MUST NOT authenticate two different messages with the same key. Two tags under one key reveal `r` (by solving for it) and let an attacker forge tags for any message. `poly1305_mac` cannot detect reuse; the requirement binds its caller, and the key MUST come from a source that guarantees freshness, such as the RFC 8439 section 2.6 key generation.
+7. MUST NOT modify `key` or `message`.
+
+**SHOULD:**
+
+1. SHOULD overwrite `r`, `s` and the accumulator before returning.
+2. Callers SHOULD compare a received tag with the `hmac` spec's `constant_time_equal`.
 
 ### seal()
 
@@ -138,11 +284,11 @@ open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
 4. MUST NOT release any plaintext when authentication fails: not a partial result, not a buffer the caller can read. The tag is computed over the ciphertext, so the check needs no decryption; decrypt only after it succeeds.
 5. MUST return exactly the plaintext `seal` encrypted, for every valid input.
 
-### Common
+### seal() and open() together
 
 **MUST:**
 
-1. MUST run in constant time, as the `chacha20` and `poly1305` specs require: no branch on and no memory index derived from the key, the nonce, the data, the AAD or the tag. Lengths are not secret.
+1. MUST run in constant time, as the contracts of `chacha20_xor_key_stream` and `poly1305_mac` require: no branch on and no memory index derived from the key, the nonce, the data, the AAD or the tag. Lengths are not secret.
 2. `open(k, n, seal(k, n, p, a), a) == p` for every valid `k`, `n`, `p` and `a`.
 
 **SHOULD:**
@@ -151,30 +297,210 @@ open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
 
 The caller MUST NOT seal two different messages with the same key and nonce: a repeated nonce repeats both the keystream and the one-time Poly1305 key, which reveals the XOR of the plaintexts and lets an attacker forge tags. This is a requirement on the caller, not a checkable property of `seal`.
 
+## Edge Cases
+
+### chacha20_xor_key_stream
+
+- **Empty data.** Returns empty bytes for any valid key, nonce and counter, including `2^32 - 1`.
+- **One byte.** The first byte of the keystream block `counter`, XORed with the data byte.
+- **Block boundaries.** 63, 64 and 65 bytes take one, one and two blocks; the 65th byte uses block `counter + 1` from its first byte.
+- **Last counter.** `counter = 2^32 - 1` with 1 to 64 bytes uses exactly that block and is valid. With 65 bytes it would need block `2^32`: `CounterOverflow`. `counter = 2^32 - 2` allows up to 128 bytes.
+- **Counter out of range.** `counter = 2^32` is `CounterOverflow` even for empty data.
+- **Negative counter.** `counter` is non-negative; an implementation SHOULD give it an unsigned or range-restricted type. Where the type admits negatives, a negative counter MUST fail loudly as an argument error and MUST NOT be reduced modulo 2^32. It is a type error, not a vector.
+- **Other nonce lengths.** 8 bytes (the original ChaCha nonce) and 24 bytes (XChaCha20) are `InvalidNonceLength`; this spec never converts between variants.
+- **Key and nonce both wrong.** `InvalidKeyLength`. A wrong nonce with an overflowing counter is `InvalidNonceLength`.
+
+### poly1305_mac
+
+- **Empty message.** The tag is `s`; `r` is unused.
+- **`r = 0`.** After clamping, `r` can be zero (A.3 test vector #2); the tag is then `s` for any message. This is a valid, weak key, not an error.
+- **Short final chunk.** A 1- to 15-byte final chunk gets its `0x01` byte immediately after its last byte, not at position 16. A 16-byte message has one full chunk; a 17-byte message has a full chunk and a 1-byte chunk.
+- **Accumulator equal to `p` or just below.** The final reduction must map `2^130 - 5` to 0 and leave `2^130 - 6` as it is (A.3 #8 and #9, and the `go-edge` vectors).
+- **Overflow of `acc + s`.** The carry beyond 128 bits is dropped (A.3 #6).
+- **All-ones key.** Clamping removes 22 bits of `r`; the `all-ones` vector catches a missing or misplaced clamp mask.
+- **Key length.** 0, 16, 31, 33 and 64 bytes are `InvalidKeyLength`.
+
+### seal and open
+
+- **Empty plaintext.** `seal` returns only the 16-byte tag; the Poly1305 input is then the padded AAD and the two lengths. `open` of exactly 16 bytes returns empty bytes when the tag verifies.
+- **Sealed input shorter than 16 bytes.** `AuthenticationFailed`, not a length error.
+- **Padding.** The AAD and the ciphertext are each zero-padded to a multiple of 16 bytes inside the Poly1305 input; nothing is padded when a length is already a multiple of 16 (including zero). The lengths are 64-bit little-endian BYTE counts.
+- **Poly1305 arithmetic edges.** The Wycheproof `edge-case-poly1305`, `edge-case-poly-key`, `edge-case-tag` and `edge-case-ciphertext` vectors drive the authenticator into its carry and reduction corner cases through the AEAD.
+- **Nonce of another length.** 0, 8, 11, 13, 16 and 24 bytes (and the Wycheproof sizes) are `InvalidNonceLength`; a 24-byte nonce is XChaCha20-Poly1305, which this spec does not implement.
+- **Key and nonce both wrong.** `InvalidKeyLength`. A wrong nonce with an empty `sealed` is `InvalidNonceLength`.
+- **Plaintext too long.** A plaintext of `2^38 - 63` bytes or more is `PlaintextTooLong`. No vector reaches the limit: the shortest such plaintext is 256 GiB.
+- **Wrong key.** Indistinguishable from tampering: `AuthenticationFailed`.
+
+## Implementation Notes
+
+### ChaCha20
+
+- **Endianness.** Key words, nonce words, the counter and the output are all little-endian. Reading the key as big-endian words fails the `rfc8439-2-3-2` vector.
+- **Nonce layout.** RFC 8439 puts the 32-bit counter in word 12 and the 96-bit nonce in words 13-15. The original ChaCha used a 64-bit counter in words 12-13; mixing the layouts passes only the vectors with an all-zero nonce.
+- **Add the input state.** The block output is `rounds(state) + state`. Omitting the final addition makes the block function invertible and fails every vector.
+- **Overflow arithmetic.** All additions are modulo 2^32. In languages that trap on overflow, use wrapping addition; widening `counter + j` past 32 bits silently is exactly what the counter rule forbids.
+- **Performance.** Process several blocks at once with vector registers (four or eight independent blocks with counters `counter + j`); the result is unchanged.
+- **Counter overflow in practice.** With `counter` 0 or 1 the limit is about 256 GiB per nonce, far above typical messages; the check matters for callers that choose a high initial counter.
+
+### Poly1305
+
+- **Limbs.** A common representation stores the 130-bit accumulator in five 26-bit limbs (32-bit platforms) or three limbs of 44, 44 and 42 bits (64-bit platforms), multiplying with `r` pre-multiplied by 5 to fold the reduction (`2^130 = 5 mod p`).
+- **Final reduction.** After the last block, carry-propagate fully, compute `g = acc + 5`, and select `g - 2^130` if `g` reached `2^130`, else `acc`, with a mask derived from the top bit, never with a branch. A.3 #5, #8, #9 and #11 target this step.
+- **Carry chains.** Partial carry propagation between blocks is safe only if the limb bounds are respected; A.3 #7 and #10 and the `go-edge` multiples of `2^130 - 6` catch a missed carry.
+- **Clamp the multiplier, not the key buffer.** Clamping a copy of `r` keeps the caller's key intact (contract 7).
+- **One-time means one message.** Reusing a key for even two messages is a complete break. Inside the AEAD the key is derived per nonce; anywhere else, derive a fresh key per message.
+
+### AEAD
+
+- **Block 0 is the MAC key.** The keystream for the plaintext starts at counter 1. Starting at 0 encrypts with the bytes that became the Poly1305 key and fails every vector.
+- **Little-endian lengths.** Unlike GCM, the length block is little-endian and counts bytes. RFC 8439 section 2.8.2 prints the full Poly1305 input, which is the best reference when a tag is wrong.
+- **Verify, then decrypt.** The tag covers the ciphertext, so `open` authenticates first and decrypts only on success; no plaintext exists on the failure path.
+- **Nonce construction.** Protocols build the 12-byte nonce from a fixed prefix and a counter (RFC 8439 section 2.8.2 uses a 32-bit sender constant and a 64-bit IV; TLS 1.3 XORs a sequence number into a per-connection IV). Random 96-bit nonces are acceptable only for a limited number of messages per key.
+- **Constant-time tag comparison.** Compare all 16 bytes with an accumulate-OR loop, never with a byte comparison that stops at the first difference.
+
+## References
+
+- [RFC 8439 -- ChaCha20 and Poly1305 for IETF Protocols](https://www.rfc-editor.org/rfc/rfc8439.html) -- the governing specification: the quarter round (2.1), the block function (2.3), the cipher (2.4), Poly1305 (2.5) and its example (2.5.2), key generation (2.6), the AEAD construction (2.8) and its example (2.8.2), and the test vectors (2.3.2, 2.4.2, appendix A.1, A.2, A.3 and the decryption example A.5).
+- [RFC 5116 -- An Interface and Algorithms for Authenticated Encryption](https://www.rfc-editor.org/rfc/rfc5116.html) -- the AEAD interface `seal` and `open` follow.
+- [D. J. Bernstein, ChaCha, a variant of Salsa20 (2008)](https://cr.yp.to/chacha/chacha-20080128.pdf) -- the original ChaCha design.
+- [D. J. Bernstein, The Poly1305-AES message-authentication code (2005)](https://cr.yp.to/mac/poly1305-20050329.pdf) -- the original Poly1305 design and its security bound.
+- [golang.org/x/crypto, internal/poly1305/vectors_test.go](https://github.com/golang/crypto/blob/c084706c2272f3d44b722e988e70d4a58e60e7f4/internal/poly1305/vectors_test.go) -- the source of the `go-edge` vectors.
+- [Project Wycheproof](https://github.com/C2SP/wycheproof) -- `testvectors_v1/chacha20_poly1305_test.json`.
+
 ## Test Vectors
 
-Binary arguments are lowercase hex in `key_hex`, `nonce_hex`, `plaintext_hex`, `sealed_hex` and `aad_hex`. A `seal` result is `ciphertext || tag`; an `open` result is the plaintext.
+Binary arguments are lowercase hex: `key_hex`, `nonce_hex` and `data_hex` (`chacha20_xor_key_stream`, whose `counter` is an integer), `key_hex` and `message_hex` (`poly1305_mac`), and `key_hex`, `nonce_hex`, `plaintext_hex`, `sealed_hex` and `aad_hex` (`seal`, `open`). The `chacha20_xor_key_stream` and `poly1305_mac` results are `result_hex`; a `seal` result is `ciphertext || tag`; an `open` result is the plaintext.
+
+Vector ids keep the prefixes of the three specs this one merges: `xor-key-stream-` and `chacha20-err-` (cipher), `mac-` and `poly1305-err-` (authenticator), `seal-`, `open-` and `chacha20-poly1305-err-` (AEAD).
 
 ### Sources
 
+ChaCha20 (`chacha20_xor_key_stream`):
+
+- `rfc8439-2-3-2` is the block function test vector of RFC 8439 section 2.3.2 (block counter 1), as `chacha20_xor_key_stream` over 64 zero bytes; its result is the serialized block.
+- `rfc8439-2-4-2` is the encryption example of section 2.4.2, in both directions.
+- `rfc8439-a1-tvN` are the five block function vectors of appendix A.1, each over 64 zero bytes; the results are the published keystreams.
+- `rfc8439-a2-tv2` and `rfc8439-a2-tv3` are appendix A.2 test vectors #2 and #3. Test vector #1 of A.2 has the same inputs and output as A.1 test vector #1 and is not repeated.
+- `prefix` vectors take the first 1 byte of the section 2.4.2 plaintext, or the first 63, 64, 65 and 128 bytes of the A.2 test vector #2 plaintext; their expected outputs are the same prefixes of the published ciphertexts, because the keystream does not depend on the data length.
+- `computed` vectors (the `counter-max` vectors with data) have no published source; their outputs were computed with two independent implementations, and they test that the block with counter `2^32 - 1` is produced and that the counter is not wrapped before it.
+- The error vectors follow from the counter rule and the length checks, and were confirmed with an independent reference implementation.
+
+Poly1305 (`poly1305_mac`):
+
+- `rfc8439-2-5-2` is the example of RFC 8439 section 2.5.2 ("Cryptographic Forum Research Group").
+- `rfc8439-a3-tv1` to `rfc8439-a3-tv11` are all eleven Poly1305 vectors of appendix A.3. Test vector #2 has `r = 0`, so its tag is `s`.
+  Test vectors #5 to #11 are the published edge vectors for the final carry and reduction: a partially reduced result that is not fully reduced (#5), the addition of `s` overflowing `2^128` (#6), a carry into an all-ones limb (#7), a polynomial result of exactly `2^130 - 5` (#8) and `2^130 - 6` (#9), and a `5*H + L` reduction producing a 131-bit intermediate (#10) and final (#11) result.
+  Their keys are given in the RFC as separate `R` and `S`; here `key = R || S`.
+- `go-edge-N` are the edge-case vectors at the head of `internal/poly1305/vectors_test.go` in golang.org/x/crypto (commit `c084706c`), in order: one regression vector, then messages under `r = 1` whose polynomial value before the final reduction is `2^130 - 1`, or `k * (2^130 - 6)` or `k * (2^130 - 5)` for `k` of 1, 2, 3, 4, 8 and 16, which exercise the final carry and full reduction.
+- `empty` takes the section 2.5.2 key with an empty message; the tag is that key's `s` as RFC 8439 prints it (`01 03 80 8a ...`).
+- `computed` vectors (prefixes of the section 2.5.2 message of 1, 15, 16, 17 and 32 bytes, and an all-ones key with an all-ones message) have no published source. Their tags were computed with two independent implementations, OpenSSL through the `cryptography` package and a direct big-integer transcription of the algorithm above, and agree.
+- Every published tag was recomputed with both implementations and matched.
+
+AEAD (`seal`, `open`):
+
 - `rfc8439-2-8-2` is the AEAD example of RFC 8439 section 2.8.2; its nonce is the 32-bit constant `07 00 00 00` followed by the 64-bit IV `40 41 .. 47`. `rfc8439-a5` is the decryption example of appendix A.5. Each is a `seal` and an `open` vector.
 - `wycheproof-tc-N` vectors are from Project Wycheproof `testvectors_v1/chacha20_poly1305_test.json` (test-case id `N`), with Wycheproof's flags as tags.
-  `seal` vectors are every `valid` entry with a 12-byte nonce except the `Pseudorandom` entries whose plaintext or AAD exceeds 64 bytes (27 of the 256 valid entries are left out to keep this file within the format's 200 KB limit); every `EdgeCase*` and `Ktv` entry is included. The `open` vectors from Wycheproof are the included valid entries with an empty plaintext.
+  `seal` vectors are every `valid` entry with a 12-byte nonce except the `Pseudorandom` entries whose plaintext or AAD exceeds 64 bytes (27 of the 256 valid entries are not included); every `EdgeCase*` and `Ktv` entry is included. The `open` vectors from Wycheproof are the included valid entries with an empty plaintext.
   Every `invalid` entry is an `open` vector: those with a 12-byte nonce (all `ModifiedTag`) expect `AuthenticationFailed`, and the `InvalidNonceSize` entries (nonces of 0, 8, 11, 13, 14, 16, 20, 24 and 32 bytes) expect `InvalidNonceLength`.
 - `constructed` vectors modify the section 2.8.2 sealed output: a flipped ciphertext bit, a flipped tag bit, changed, truncated or removed AAD, a flipped nonce bit, a flipped key bit, a removed first byte, tag and ciphertext swapped, and inputs of 15 and 0 bytes. Wycheproof's invalid entries modify only the tag, so these cover the other changes.
-  Each was confirmed to fail authentication by both oracle implementations.
+  Each was confirmed to fail authentication by both independent implementations.
 - The `invalid-key-length` and `invalid-nonce-length` vectors without a source tag use the section 2.8.2 inputs (plaintext shortened to 16 bytes) with the stated lengths; `check-order` vectors have two faults and expect the earlier check's error.
 - Every expected value was recomputed with two independent implementations and matched its source.
 
 ### Long outputs
 
-Wycheproof `seal` results longer than 64 bytes are given as an assertion, to keep this file within the format's 200 KB limit:
+Wycheproof `seal` results longer than 64 bytes are given as an assertion, to keep the vectors compact:
 
 ```pseudocode
 length(result) == N and hex(sha256(result)) == '<64 hex digits>'
 ```
 
 `length(result)` is in bytes, `sha256` is SHA-256 of the whole result (the `sha-2` spec), and `hex` is lowercase hex. The digest was computed over Wycheproof's `ct || tag`, which was recomputed and matched.
+
+### chacha20_xor_key_stream()
+
+```test-vectors
+{"id": "xor-key-stream-001", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000090000004a00000000", "counter": 1, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"}, "tags": ["rfc8439", "rfc8439-2-3-2", "block-function", "keystream"]}
+{"id": "xor-key-stream-002", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e"}}, "expected": {"result_hex": "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d"}, "tags": ["rfc8439", "rfc8439-2-4-2"]}
+{"id": "xor-key-stream-003", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d"}}, "expected": {"result_hex": "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e"}, "tags": ["rfc8439", "rfc8439-2-4-2", "decrypt"]}
+{"id": "xor-key-stream-004", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000000000000000", "counter": 0, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7da41597c5157488d7724e03fb8d84a376a43b8f41518a11cc387b669b2ee6586"}, "tags": ["rfc8439", "rfc8439-a1-tv1", "block-function", "keystream"]}
+{"id": "xor-key-stream-005", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f"}, "tags": ["rfc8439", "rfc8439-a1-tv2", "block-function", "keystream"]}
+{"id": "xor-key-stream-006", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "3aeb5224ecf849929b9d828db1ced4dd832025e8018b8160b82284f3c949aa5a8eca00bbb4a73bdad192b5c42f73f2fd4e273644c8b36125a64addeb006c13a0"}, "tags": ["rfc8439", "rfc8439-a1-tv3", "block-function", "keystream"]}
+{"id": "xor-key-stream-007", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "00ff000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000000000000000", "counter": 2, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "72d54dfbf12ec44b362692df94137f328fea8da73990265ec1bbbea1ae9af0ca13b25aa26cb4a648cb9b9d1be65b2c0924a66c54d545ec1b7374f4872e99f096"}, "tags": ["rfc8439", "rfc8439-a1-tv4", "block-function", "keystream"]}
+{"id": "xor-key-stream-008", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000000000000002", "counter": 0, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "c2c64d378cd536374ae204b9ef933fcd1a8b2288b3dfa49672ab765b54ee27c78a970e0e955c14f3a88e741b97c286f75f8fc299e8148362fa198a39531bed6d"}, "tags": ["rfc8439", "rfc8439-a1-tv5", "block-function", "keystream"]}
+{"id": "xor-key-stream-009", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000002", "counter": 1, "data_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c69636174696f6e20617320616c6c206f722070617274206f6620616e204945544620496e7465726e65742d4472616674206f722052464320616e6420616e792073746174656d656e74206d6164652077697468696e2074686520636f6e74657874206f6620616e204945544620616374697669747920697320636f6e7369646572656420616e20224945544620436f6e747269627574696f6e222e20537563682073746174656d656e747320696e636c756465206f72616c2073746174656d656e747320696e20494554462073657373696f6e732c2061732077656c6c206173207772697474656e20616e6420656c656374726f6e696320636f6d6d756e69636174696f6e73206d61646520617420616e792074696d65206f7220706c6163652c207768696368206172652061646472657373656420746f"}}, "expected": {"result_hex": "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb6250d4042e02785ececfa4b4bb5e8ead0440e20b6e8db09d881a7c6132f420e52795042bdfa7773d8a9051447b3291ce1411c680465552aa6c405b7764d5e87bea85ad00f8449ed8f72d0d662ab052691ca66424bc86d2df80ea41f43abf937d3259dc4b2d0dfb48a6c9139ddd7f76966e928e635553ba76c5c879d7b35d49eb2e62b0871cdac638939e25e8a1e0ef9d5280fa8ca328b351c3c765989cbcf3daa8b6ccc3aaf9f3979c92b3720fc88dc95ed84a1be059c6499b9fda236e7e818b04b0bc39c1e876b193bfe5569753f88128cc08aaa9b63d1a16f80ef2554d7189c411f5869ca52c5b83fa36ff216b9c1d30062bebcfd2dc5bce0911934fda79a86f6e698ced759c3ff9b6477338f3da4f9cd8514ea9982ccafb341b2384dd902f3d1ab7ac61dd29c6f21ba5b862f3730e37cfdc4fd806c22f221"}, "tags": ["rfc8439", "rfc8439-a2-tv2"]}
+{"id": "xor-key-stream-010", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0", "nonce_hex": "000000000000000000000002", "counter": 42, "data_hex": "2754776173206272696c6c69672c20616e642074686520736c6974687920746f7665730a446964206779726520616e642067696d626c6520696e2074686520776162653a0a416c6c206d696d737920776572652074686520626f726f676f7665732c0a416e6420746865206d6f6d65207261746873206f757467726162652e"}}, "expected": {"result_hex": "62e6347f95ed87a45ffae7426f27a1df5fb69110044c0d73118effa95b01e5cf166d3df2d721caf9b21e5fb14c616871fd84c54f9d65b283196c7fe4f60553ebf39c6402c42234e32a356b3e764312a61a5532055716ead6962568f87d3f3f7704c6a8d1bcd1bf4d50d6154b6da731b187b58dfd728afa36757a797ac188d1"}, "tags": ["rfc8439", "rfc8439-a2-tv3"]}
+{"id": "xor-key-stream-011", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": ""}}, "expected": {"result_hex": ""}, "tags": ["empty", "edge"]}
+{"id": "xor-key-stream-012", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "4c"}}, "expected": {"result_hex": "6e"}, "tags": ["rfc8439-2-4-2", "prefix", "one-byte", "edge"]}
+{"id": "xor-key-stream-013", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000002", "counter": 1, "data_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c"}}, "expected": {"result_hex": "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb625"}, "tags": ["rfc8439-a2-tv2", "prefix", "length-63", "edge"]}
+{"id": "xor-key-stream-014", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000002", "counter": 1, "data_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c69"}}, "expected": {"result_hex": "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb6250d"}, "tags": ["rfc8439-a2-tv2", "prefix", "length-64", "edge"]}
+{"id": "xor-key-stream-015", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000002", "counter": 1, "data_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c6963"}}, "expected": {"result_hex": "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb6250d40"}, "tags": ["rfc8439-a2-tv2", "prefix", "length-65", "edge"]}
+{"id": "xor-key-stream-016", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000001", "nonce_hex": "000000000000000000000002", "counter": 1, "data_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c69636174696f6e20617320616c6c206f722070617274206f6620616e204945544620496e7465726e65742d4472616674206f722052464320616e6420616e792073"}}, "expected": {"result_hex": "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb6250d4042e02785ececfa4b4bb5e8ead0440e20b6e8db09d881a7c6132f420e52795042bdfa7773d8a9051447b3291ce1411c680465552aa6c405b7764d5e87bea85a"}, "tags": ["rfc8439-a2-tv2", "prefix", "length-128", "edge"]}
+{"id": "xor-key-stream-017", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967295, "data_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "6d29da5bd16a472910e8c0bdb47edfc8499c3222cc168d3721747fc2b21266d9f15c8339f10f354d16cc9b8e118eb182bf858ce5718fa4e76389ea4eb50a9475"}, "tags": ["counter-max", "last-block", "edge", "computed"]}
+{"id": "xor-key-stream-018", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967295, "data_hex": "00"}}, "expected": {"result_hex": "6d"}, "tags": ["counter-max", "last-block", "edge", "computed"]}
+{"id": "xor-key-stream-019", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967294, "data_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "143d2a137837a2a369b90769dd68f5ae394a28786b03f80c2a1e8d3d1ebdf4f0181e597e89f42939e94c717d60b681d34cf82dda79827ab2455b13428e525fd96d29da5bd16a472910e8c0bdb47edfc8499c3222cc168d3721747fc2b21266d9f15c8339f10f354d16cc9b8e118eb182bf858ce5718fa4e76389ea4eb50a9475"}, "tags": ["counter-max", "last-block", "edge", "computed"]}
+{"id": "xor-key-stream-020", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967295, "data_hex": ""}}, "expected": {"result_hex": ""}, "tags": ["counter-max", "empty", "edge"]}
+{"id": "chacha20-err-001", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967295, "data_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"error": "CounterOverflow"}, "tags": ["counter-overflow", "edge"]}
+{"id": "chacha20-err-002", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967294, "data_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"error": "CounterOverflow"}, "tags": ["counter-overflow", "edge"]}
+{"id": "chacha20-err-003", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967295, "data_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"error": "CounterOverflow"}, "tags": ["counter-overflow", "edge"]}
+{"id": "chacha20-err-004", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967296, "data_hex": ""}}, "expected": {"error": "CounterOverflow"}, "tags": ["counter-overflow", "counter-out-of-range", "edge"]}
+{"id": "chacha20-err-005", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000004a00000000", "counter": 4294967296, "data_hex": "00"}}, "expected": {"error": "CounterOverflow"}, "tags": ["counter-overflow", "counter-out-of-range", "edge"]}
+{"id": "chacha20-err-006", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-err-007", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "00000000000000000000000000000000", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-err-008", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "00000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-err-009", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "000000000000004a00000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-err-010", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-011", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "0000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-012", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "0000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-013", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "00000000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-014", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "00000000000000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-015", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000000000000000000000000000000000000000000000000", "counter": 1, "data_hex": "00000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-err-016", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "00000000000000000000000000000000", "nonce_hex": "0000000000000000", "counter": 4294967295, "data_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "check-order"]}
+{"id": "chacha20-err-017", "function": "chacha20_xor_key_stream", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "0000000000000000", "counter": 4294967295, "data_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "check-order"]}
+```
+
+### poly1305_mac()
+
+```test-vectors
+{"id": "mac-001", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43727970746f6772617068696320466f72756d2052657365617263682047726f7570"}}, "expected": {"result_hex": "a8061dc1305136c6c22b8baf0c0127a9"}, "tags": ["rfc8439", "rfc8439-2-5-2"]}
+{"id": "mac-002", "function": "poly1305_mac", "input": {"args": {"key_hex": "0000000000000000000000000000000000000000000000000000000000000000", "message_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv1"]}
+{"id": "mac-003", "function": "poly1305_mac", "input": {"args": {"key_hex": "0000000000000000000000000000000036e5f6b5c5e06070f0efca96227a863e", "message_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c69636174696f6e20617320616c6c206f722070617274206f6620616e204945544620496e7465726e65742d4472616674206f722052464320616e6420616e792073746174656d656e74206d6164652077697468696e2074686520636f6e74657874206f6620616e204945544620616374697669747920697320636f6e7369646572656420616e20224945544620436f6e747269627574696f6e222e20537563682073746174656d656e747320696e636c756465206f72616c2073746174656d656e747320696e20494554462073657373696f6e732c2061732077656c6c206173207772697474656e20616e6420656c656374726f6e696320636f6d6d756e69636174696f6e73206d61646520617420616e792074696d65206f7220706c6163652c207768696368206172652061646472657373656420746f"}}, "expected": {"result_hex": "36e5f6b5c5e06070f0efca96227a863e"}, "tags": ["rfc8439", "rfc8439-a3-tv2", "r-zero"]}
+{"id": "mac-004", "function": "poly1305_mac", "input": {"args": {"key_hex": "36e5f6b5c5e06070f0efca96227a863e00000000000000000000000000000000", "message_hex": "416e79207375626d697373696f6e20746f20746865204945544620696e74656e6465642062792074686520436f6e7472696275746f7220666f72207075626c69636174696f6e20617320616c6c206f722070617274206f6620616e204945544620496e7465726e65742d4472616674206f722052464320616e6420616e792073746174656d656e74206d6164652077697468696e2074686520636f6e74657874206f6620616e204945544620616374697669747920697320636f6e7369646572656420616e20224945544620436f6e747269627574696f6e222e20537563682073746174656d656e747320696e636c756465206f72616c2073746174656d656e747320696e20494554462073657373696f6e732c2061732077656c6c206173207772697474656e20616e6420656c656374726f6e696320636f6d6d756e69636174696f6e73206d61646520617420616e792074696d65206f7220706c6163652c207768696368206172652061646472657373656420746f"}}, "expected": {"result_hex": "f3477e7cd95417af89a6b8794c310cf0"}, "tags": ["rfc8439", "rfc8439-a3-tv3"]}
+{"id": "mac-005", "function": "poly1305_mac", "input": {"args": {"key_hex": "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0", "message_hex": "2754776173206272696c6c69672c20616e642074686520736c6974687920746f7665730a446964206779726520616e642067696d626c6520696e2074686520776162653a0a416c6c206d696d737920776572652074686520626f726f676f7665732c0a416e6420746865206d6f6d65207261746873206f757467726162652e"}}, "expected": {"result_hex": "4541669a7eaaee61e708dc7cbcc5eb62"}, "tags": ["rfc8439", "rfc8439-a3-tv4"]}
+{"id": "mac-006", "function": "poly1305_mac", "input": {"args": {"key_hex": "0200000000000000000000000000000000000000000000000000000000000000", "message_hex": "ffffffffffffffffffffffffffffffff"}}, "expected": {"result_hex": "03000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv5", "edge", "reduction"]}
+{"id": "mac-007", "function": "poly1305_mac", "input": {"args": {"key_hex": "02000000000000000000000000000000ffffffffffffffffffffffffffffffff", "message_hex": "02000000000000000000000000000000"}}, "expected": {"result_hex": "03000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv6", "edge", "reduction"]}
+{"id": "mac-008", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000"}}, "expected": {"result_hex": "05000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv7", "edge", "reduction"]}
+{"id": "mac-009", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv8", "edge", "reduction"]}
+{"id": "mac-010", "function": "poly1305_mac", "input": {"args": {"key_hex": "0200000000000000000000000000000000000000000000000000000000000000", "message_hex": "fdffffffffffffffffffffffffffffff"}}, "expected": {"result_hex": "faffffffffffffffffffffffffffffff"}, "tags": ["rfc8439", "rfc8439-a3-tv9", "edge", "reduction"]}
+{"id": "mac-011", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000040000000000000000000000000000000000000000000000", "message_hex": "e33594d7505e43b900000000000000003394d7505e4379cd01000000000000000000000000000000000000000000000001000000000000000000000000000000"}}, "expected": {"result_hex": "14000000000000005500000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv10", "edge", "reduction"]}
+{"id": "mac-012", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000040000000000000000000000000000000000000000000000", "message_hex": "e33594d7505e43b900000000000000003394d7505e4379cd010000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "13000000000000000000000000000000"}, "tags": ["rfc8439", "rfc8439-a3-tv11", "edge", "reduction"]}
+{"id": "mac-013", "function": "poly1305_mac", "input": {"args": {"key_hex": "3b3a29e93b213a5c5c3b3b053a3a8c0d00000000000000000000000000000000", "message_hex": "81d8b2e46a25213b58fee4213a2a28e921c12a9632516d3b73272727becf2129"}}, "expected": {"result_hex": "6dc18b8c344cd79927118bbe84b7f314"}, "tags": ["go-x-crypto", "go-edge-1", "edge", "reduction"]}
+{"id": "mac-014", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "04000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-2", "edge", "reduction"]}
+{"id": "mac-015", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "faffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "faffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-3", "edge", "reduction"]}
+{"id": "mac-016", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-4", "edge", "reduction"]}
+{"id": "mac-017", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fafffffffffffffffffffffffffffffffaffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "f9ffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-5", "edge", "reduction"]}
+{"id": "mac-018", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbfffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-6", "edge", "reduction"]}
+{"id": "mac-019", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffaffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "f8ffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-7", "edge", "reduction"]}
+{"id": "mac-020", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-8", "edge", "reduction"]}
+{"id": "mac-021", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffaffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "f7ffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-9", "edge", "reduction"]}
+{"id": "mac-022", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-10", "edge", "reduction"]}
+{"id": "mac-023", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffaffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "f3ffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-11", "edge", "reduction"]}
+{"id": "mac-024", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-12", "edge", "reduction"]}
+{"id": "mac-025", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffafffffffffffffffffffffffffffffffaffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "ebffffffffffffffffffffffffffffff"}, "tags": ["go-x-crypto", "go-edge-13", "edge", "reduction"]}
+{"id": "mac-026", "function": "poly1305_mac", "input": {"args": {"key_hex": "0100000000000000000000000000000000000000000000000000000000000000", "message_hex": "fbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbfffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}}, "expected": {"result_hex": "00000000000000000000000000000000"}, "tags": ["go-x-crypto", "go-edge-14", "edge", "reduction"]}
+{"id": "mac-027", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": ""}}, "expected": {"result_hex": "0103808afb0db2fd4abff6af4149f51b"}, "tags": ["empty", "edge", "tag-equals-s"]}
+{"id": "mac-028", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43"}}, "expected": {"result_hex": "daac489302b7a450c327c3c11359943c"}, "tags": ["rfc8439-2-5-2", "prefix", "length-1", "edge", "computed"]}
+{"id": "mac-029", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43727970746f677261706869632046"}}, "expected": {"result_hex": "a17a7bc3861570a57868c353ac8a29b0"}, "tags": ["rfc8439-2-5-2", "prefix", "length-15", "edge", "computed"]}
+{"id": "mac-030", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43727970746f6772617068696320466f"}}, "expected": {"result_hex": "fd861c7184f98f45dc6d5b4dc6c081e4"}, "tags": ["rfc8439-2-5-2", "prefix", "length-16", "edge", "computed"]}
+{"id": "mac-031", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43727970746f6772617068696320466f72"}}, "expected": {"result_hex": "cf08de7399e44923fc2b568debef0eec"}, "tags": ["rfc8439-2-5-2", "prefix", "length-17", "edge", "computed"]}
+{"id": "mac-032", "function": "poly1305_mac", "input": {"args": {"key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "message_hex": "43727970746f6772617068696320466f72756d2052657365617263682047726f"}}, "expected": {"result_hex": "df33cbbee5c281caf23e2a6065f8a2f4"}, "tags": ["rfc8439-2-5-2", "prefix", "length-32", "edge", "computed"]}
+{"id": "mac-033", "function": "poly1305_mac", "input": {"args": {"key_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "message_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}}, "expected": {"result_hex": "900fe32bc15fa8d7bca8efe4c7e37eb1"}, "tags": ["all-ones", "clamping", "edge", "computed"]}
+{"id": "poly1305-err-001", "function": "poly1305_mac", "input": {"args": {"key_hex": "", "message_hex": "616263"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "poly1305-err-002", "function": "poly1305_mac", "input": {"args": {"key_hex": "00000000000000000000000000000000", "message_hex": "616263"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "poly1305-err-003", "function": "poly1305_mac", "input": {"args": {"key_hex": "00000000000000000000000000000000000000000000000000000000000000", "message_hex": "616263"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "poly1305-err-004", "function": "poly1305_mac", "input": {"args": {"key_hex": "000000000000000000000000000000000000000000000000000000000000000000", "message_hex": "616263"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "poly1305-err-005", "function": "poly1305_mac", "input": {"args": {"key_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "message_hex": "616263"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+```
 
 ### seal()
 
@@ -410,6 +736,17 @@ length(result) == N and hex(sha256(result)) == '<64 hex digits>'
 {"id": "seal-229", "function": "seal", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000102030405060703e76f6f", "plaintext_hex": "19de9b9ec8b247d42bbee2016d6715babd286fd979807951b183a188930ad15ee3f0b056a2eecc51d30838e640615e14f25e78fe1b53ae416d1fbc698522618f0cd14da7b4f76f9f68fa8903138d563c48e7e6310bb6c91bb475d26ff27ee0da", "aad_hex": "ffffffff"}}, "expected": {"assertion": "length(result) == 112 and hex(sha256(result)) == '1f3b80aff4b2bb92c8ac9bbaf64a13d5e688ae69792ff36778824d71af58e7f5'"}, "tags": ["wycheproof", "wycheproof-tc-314", "edge-case-poly1305"]}
 {"id": "seal-230", "function": "seal", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000102030405060703e76f6f", "plaintext_hex": "3dde9b9ec8b247d42bbee2016d6715bac5629699cfd4d9036cef478ed705be5650f575882c3800f757ea6e0f8c6d47acc6e551e0be2fd7029fa1341352da1ac3", "aad_hex": "ffffffff"}}, "expected": {"assertion": "length(result) == 80 and hex(sha256(result)) == '40e19d94dece3efd2fef7632ee79d7c26c4c1edda5dd351df7e09a110b1d6b84'"}, "tags": ["wycheproof", "wycheproof-tc-315", "edge-case-poly1305"]}
 {"id": "seal-231", "function": "seal", "input": {"args": {"key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "nonce_hex": "000102030405060703e76f6f", "plaintext_hex": "1fde9b9ec8b247d42bbee2016d6715ba66d624f288f52941ca24865ce96f0d9736ff33a27c23f4976fc74f1fcd82f5cca0ef17caee342362a78c15031335a8a3", "aad_hex": "ffffffff"}}, "expected": {"assertion": "length(result) == 80 and hex(sha256(result)) == '4dd2964435d25588f53c9ec0e0a7d4f7e50209e3e7d1ce95c6a1133afc146762'"}, "tags": ["wycheproof", "wycheproof-tc-316", "edge-case-poly1305"]}
+{"id": "chacha20-poly1305-err-083", "function": "seal", "input": {"args": {"key_hex": "", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-poly1305-err-084", "function": "seal", "input": {"args": {"key_hex": "00000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-poly1305-err-085", "function": "seal", "input": {"args": {"key_hex": "00000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-poly1305-err-086", "function": "seal", "input": {"args": {"key_hex": "000000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
+{"id": "chacha20-poly1305-err-088", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-089", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-090", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-091", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "00000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-092", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "00000000000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-093", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "000000000000000000000000000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
+{"id": "chacha20-poly1305-err-096", "function": "seal", "input": {"args": {"key_hex": "", "nonce_hex": "0000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "invalid-nonce-length", "check-order"]}
 ```
 
 ### open()
@@ -419,11 +756,6 @@ length(result) == N and hex(sha256(result)) == '<64 hex digits>'
 {"id": "open-002", "function": "open", "input": {"args": {"key_hex": "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0", "nonce_hex": "000000000102030405060708", "sealed_hex": "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb24c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c8559797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523eaf4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a1049e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29a6ad5cb4022b02709beead9d67890cbb22392336fea1851f38", "aad_hex": "f33388860000000000004e91"}}, "expected": {"result_hex": "496e7465726e65742d4472616674732061726520647261667420646f63756d656e74732076616c696420666f722061206d6178696d756d206f6620736978206d6f6e74687320616e64206d617920626520757064617465642c207265706c616365642c206f72206f62736f6c65746564206279206f7468657220646f63756d656e747320617420616e792074696d652e20497420697320696e617070726f70726961746520746f2075736520496e7465726e65742d447261667473206173207265666572656e6365206d6174657269616c206f7220746f2063697465207468656d206f74686572207468616e206173202fe2809c776f726b20696e2070726f67726573732e2fe2809d"}, "tags": ["rfc8439", "rfc8439-a5"]}
 {"id": "open-003", "function": "open", "input": {"args": {"key_hex": "80ba3192c803ce965ea371d5ff073cf0f43b6a2ab576b208426e11409c09b9b0", "nonce_hex": "4da5bf8dfd5852c1ea12379d", "sealed_hex": "76acb342cf3166a5b63c0c0ea1383c8d", "aad_hex": ""}}, "expected": {"result_hex": ""}, "tags": ["wycheproof", "wycheproof-tc-2", "pseudorandom"]}
 {"id": "open-004", "function": "open", "input": {"args": {"key_hex": "7a4cd759172e02eb204db2c3f5c746227df584fc1345196391dbb9577a250742", "nonce_hex": "a92ef0ac991dd516a3c6f689", "sealed_hex": "906fa6284b52f87b7359cbaa7563c709", "aad_hex": "bd506764f2d2c410"}}, "expected": {"result_hex": ""}, "tags": ["wycheproof", "wycheproof-tc-3", "pseudorandom"]}
-```
-
-### Errors
-
-```test-vectors
 {"id": "chacha20-poly1305-err-001", "function": "open", "input": {"args": {"key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f", "nonce_hex": "000102030405060708090a0b", "sealed_hex": "f5409bb729039d0814ac514054323f44", "aad_hex": "000102"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["wycheproof", "wycheproof-tc-146", "modified-tag"]}
 {"id": "chacha20-poly1305-err-002", "function": "open", "input": {"args": {"key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f", "nonce_hex": "000102030405060708090a0b", "sealed_hex": "f6409bb729039d0814ac514054323f44", "aad_hex": "000102"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["wycheproof", "wycheproof-tc-147", "modified-tag"]}
 {"id": "chacha20-poly1305-err-003", "function": "open", "input": {"args": {"key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f", "nonce_hex": "000102030405060708090a0b", "sealed_hex": "74409bb729039d0814ac514054323f44", "aad_hex": "000102"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["wycheproof", "wycheproof-tc-148", "modified-tag"]}
@@ -506,44 +838,8 @@ length(result) == N and hex(sha256(result)) == '<64 hex digits>'
 {"id": "chacha20-poly1305-err-080", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "070000004041424344454647", "sealed_hex": "1ae10b594f09e26a7e902ecbd0600691d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["swapped-ciphertext-and-tag", "rfc8439-2-8-2", "constructed"]}
 {"id": "chacha20-poly1305-err-081", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "070000004041424344454647", "sealed_hex": "e10b594f09e26a7e902ecbd0600691", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["short-sealed", "rfc8439-2-8-2", "constructed"]}
 {"id": "chacha20-poly1305-err-082", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "070000004041424344454647", "sealed_hex": "", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "AuthenticationFailed"}, "tags": ["short-sealed", "rfc8439-2-8-2", "constructed"]}
-{"id": "chacha20-poly1305-err-083", "function": "seal", "input": {"args": {"key_hex": "", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
-{"id": "chacha20-poly1305-err-084", "function": "seal", "input": {"args": {"key_hex": "00000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
-{"id": "chacha20-poly1305-err-085", "function": "seal", "input": {"args": {"key_hex": "00000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
-{"id": "chacha20-poly1305-err-086", "function": "seal", "input": {"args": {"key_hex": "000000000000000000000000000000000000000000000000000000000000000000", "nonce_hex": "070000004041424344454647", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
 {"id": "chacha20-poly1305-err-087", "function": "open", "input": {"args": {"key_hex": "", "nonce_hex": "070000004041424344454647", "sealed_hex": "def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "edge"]}
-{"id": "chacha20-poly1305-err-088", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-089", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-090", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-091", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "00000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-092", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "00000000000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-093", "function": "seal", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "000000000000000000000000000000000000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
 {"id": "chacha20-poly1305-err-094", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000000000", "sealed_hex": "def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
 {"id": "chacha20-poly1305-err-095", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "00000000000000000000000000", "sealed_hex": "def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "edge"]}
-{"id": "chacha20-poly1305-err-096", "function": "seal", "input": {"args": {"key_hex": "", "nonce_hex": "0000000000000000", "plaintext_hex": "4c616469657320616e642047656e746c", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidKeyLength"}, "tags": ["invalid-key-length", "invalid-nonce-length", "check-order"]}
 {"id": "chacha20-poly1305-err-097", "function": "open", "input": {"args": {"key_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", "nonce_hex": "0000000000000000", "sealed_hex": "", "aad_hex": "50515253c0c1c2c3c4c5c6c7"}}, "expected": {"error": "InvalidNonceLength"}, "tags": ["invalid-nonce-length", "short-sealed", "check-order"]}
 ```
-
-## Edge Cases
-
-- **Empty plaintext.** `seal` returns only the 16-byte tag; the Poly1305 input is then the padded AAD and the two lengths. `open` of exactly 16 bytes returns empty bytes when the tag verifies.
-- **Sealed input shorter than 16 bytes.** `AuthenticationFailed`, not a length error.
-- **Padding.** The AAD and the ciphertext are each zero-padded to a multiple of 16 bytes inside the Poly1305 input; nothing is padded when a length is already a multiple of 16 (including zero). The lengths are 64-bit little-endian BYTE counts.
-- **Poly1305 arithmetic edges.** The Wycheproof `edge-case-poly1305`, `edge-case-poly-key`, `edge-case-tag` and `edge-case-ciphertext` vectors drive the authenticator into its carry and reduction corner cases through the AEAD.
-- **Nonce of another length.** 0, 8, 11, 13, 16 and 24 bytes (and the Wycheproof sizes) are `InvalidNonceLength`; a 24-byte nonce is XChaCha20-Poly1305, which this spec does not implement.
-- **Key and nonce both wrong.** `InvalidKeyLength`. A wrong nonce with an empty `sealed` is `InvalidNonceLength`.
-- **Plaintext too long.** A plaintext of `2^38 - 63` bytes or more is `PlaintextTooLong`. No vector reaches the limit: the shortest such plaintext is 256 GiB.
-- **Wrong key.** Indistinguishable from tampering: `AuthenticationFailed`.
-
-## Implementation Notes
-
-- **Block 0 is the MAC key.** The keystream for the plaintext starts at counter 1. Starting at 0 encrypts with the bytes that became the Poly1305 key and fails every vector.
-- **Little-endian lengths.** Unlike GCM, the length block is little-endian and counts bytes. RFC 8439 section 2.8.2 prints the full Poly1305 input, which is the best reference when a tag is wrong.
-- **Verify, then decrypt.** The tag covers the ciphertext, so `open` authenticates first and decrypts only on success; no plaintext exists on the failure path.
-- **Nonce construction.** Protocols build the 12-byte nonce from a fixed prefix and a counter (RFC 8439 section 2.8.2 uses a 32-bit sender constant and a 64-bit IV; TLS 1.3 XORs a sequence number into a per-connection IV). Random 96-bit nonces are acceptable only for a limited number of messages per key.
-- **Constant-time tag comparison.** Compare all 16 bytes with an accumulate-OR loop, never with a byte comparison that stops at the first difference.
-
-## References
-
-- [RFC 8439 -- ChaCha20 and Poly1305 for IETF Protocols](https://www.rfc-editor.org/rfc/rfc8439.html) -- the governing specification: key generation (2.6), the AEAD construction (2.8), its example (2.8.2) and the decryption example (appendix A.5).
-- [RFC 5116 -- An Interface and Algorithms for Authenticated Encryption](https://www.rfc-editor.org/rfc/rfc5116.html) -- the AEAD interface `seal` and `open` follow.
-- [Project Wycheproof](https://github.com/C2SP/wycheproof) -- `testvectors_v1/chacha20_poly1305_test.json`.
