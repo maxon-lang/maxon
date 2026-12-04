@@ -24,7 +24,6 @@ items = [
 
 [test-vectors]
 inline = true
-external = []
 +++
 
 ## Overview

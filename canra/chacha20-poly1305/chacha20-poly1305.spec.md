@@ -21,7 +21,6 @@ items = [
 
 [test-vectors]
 inline = true
-external = []
 +++
 
 ## Overview
@@ -102,7 +101,7 @@ open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes | AeadError
 |---|---|---|---|
 | `key` | Bytes | yes | Exactly 32 bytes |
 | `nonce` | Bytes | yes | Exactly 12 bytes, the one given to `seal` |
-| `sealed` | Bytes | yes | `ciphertext || tag` as returned by `seal` |
+| `sealed` | Bytes | yes | `ciphertext \|\| tag` as returned by `seal` |
 | `aad` | Bytes | yes | The associated data given to `seal` |
 
 **Returns:** The plaintext, `length(sealed) - 16` bytes, or `InvalidKeyLength`, or `InvalidNonceLength`, or `AuthenticationFailed`.

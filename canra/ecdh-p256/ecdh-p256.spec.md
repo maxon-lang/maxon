@@ -22,7 +22,6 @@ items = [
 
 [test-vectors]
 inline = true
-external = []
 +++
 
 ## Overview
@@ -64,7 +63,7 @@ n  = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 | Value | Encoding |
 |---|---|
 | Private key `d` | Exactly 32 bytes, the big-endian integer `d`; valid when `1 <= d <= n - 1` |
-| Public key `(x, y)` | Exactly 65 bytes: `04 || be32(x) || be32(y)` (SEC 1 section 2.3.3, uncompressed), with `x < p` and `y < p` |
+| Public key `(x, y)` | Exactly 65 bytes: `04 \|\| be32(x) \|\| be32(y)` (SEC 1 section 2.3.3, uncompressed), with `x < p` and `y < p` |
 | Shared secret `Z` | Exactly 32 bytes: `be32(x)` of the shared point, leading zero bytes kept (SP 800-56A section 5.7.1.2, SEC 1 section 2.3.5) |
 
 `be32(v)` is `v` as a 32-byte big-endian integer. The point at infinity has no 65-byte encoding; its SEC 1 encoding is the single byte `00`, which `shared_secret` rejects.
