@@ -4,6 +4,8 @@
 # runs it in the repository's root with the arguments, a path in them taken from where it was started (MINIMAXON_LAUNCH_DIR). It
 # holds no step of the gate: those are gate/'s.
 $ErrorActionPreference = 'Stop'
+# Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux.
+$gitBash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin\bash.exe'
 $root = $PSScriptRoot
 $seed = '.\.bootstrap\maxon.exe'
 $gate = '.\bin\gate.exe'
@@ -30,7 +32,7 @@ function Get-GateFingerprint {
 # The seed is the release scripts/seed-tag pins, fetched by the script every host uses (bash from Git for Windows, an authenticated gh).
 if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
 	Push-Location $root
-	try { & bash scripts/fetch-seed.sh } finally { Pop-Location }
+	try { & $gitBash scripts/fetch-seed.sh } finally { Pop-Location }
 	if ($LASTEXITCODE -ne 0) { Write-Host 'gate.ps1: scripts/fetch-seed.sh failed'; exit 1 }
 }
 $env:MINIMAXON_LAUNCH_DIR = (Get-Location).ProviderPath
