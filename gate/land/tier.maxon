@@ -10,8 +10,8 @@ export enum Tier
 	library
 	// compiler: both sides touch maxon-bin/ or runtime/ and share no file. Also the corpus.
 	compiler
-	// regenerated: the sides share only files that a generator or the regeneration of specs/ writes. Tier ii with those files
-	// written again from the merged inputs, and the spec step on them.
+	// regenerated: the sides share only files that a generator writes or a tool merges. Tier ii with those files written again
+	// from the merged inputs, and the spec steps on them.
 	regenerated
 	// full: a common hand-written file, or either side touches the library, its converter or the gate. The full focused gate.
 	full
@@ -37,15 +37,14 @@ export enum Tier
 	end 'rank'
 
 	// stepNames are the steps of the gate that a tier below the full gate runs, in the order of the gate. The compiler is built
-	// first, since the check of the library and the corpus run on it. The regeneration of specs/ is among a tier's steps only when what changed calls for it,
-	// and comes before the spec step that holds the listed tests to pass.
+	// first, since the check of the library and the corpus run on it.
 	export function stepNames() returns StringArray
 		var names = StringArray.create(0)
 		match self 'tier'
 			none then return names
 			library then names.append([check.compilerFromSeedStep, check.stdlibStep])
 			compiler then names.append([check.compilerFromSeedStep, check.stdlibStep, "envrun", "corpus"])
-			regenerated then names.append([check.compilerFromSeedStep, check.stdlibStep, "envrun", "corpus", check.specsRegenerates, check.specsStep, check.specsUnsharedStep])
+			regenerated then names.append([check.compilerFromSeedStep, check.stdlibStep, "envrun", "corpus", check.specsStep, check.specsUnsharedStep])
 			full then panic("land: the full tier is the whole focused gate, not a list of steps")
 		end 'tier'
 		return names
@@ -84,31 +83,20 @@ export enum Resolution
 	end 'text'
 end 'Resolution'
 
-export let specsDir = "specs"
-
 let specsPassedPath = "specs/passed.txt"
 
 export let skipTable = "maxon-bin/driver/skips.tsv"
 
 let readme = "README.md"
 
-// specsOutput is whether a path, with slashes, is a file that the regeneration of specs/ writes: the converted spec files and the
-// list of passes.
-function specsOutput(path String) returns bool
-	if not path.startsWith("{specsDir}/") then return false
-	let name = path.sliceBytes(specsDir.byteLength() + 1, endPos: path.byteLength())
-	if name.contains("/") then return false
-	return name.endsWith(".md") and name.toLower() != readme.toLower()
-end 'specsOutput'
-
-// resolutionOf says how a conflict in the file is resolved. The files that a generator writes and those that the regeneration of
-// specs/ writes are written again; the list of passes, the skip table and the table of the self compile times are the union of the
-// rows of the two sides.
+// resolutionOf says how a conflict in the file is resolved. The files that a generator writes are written again; the list of
+// passes, the skip table and the table of the self compile times are the union of the rows of the two sides. A spec file is
+// written by hand, as any test is.
 export function resolutionOf(path String) returns Resolution
 	if path == specsPassedPath then return Resolution.rowsSorted
 	if path == skipTable then return Resolution.rowsInFileOrder
 	if path == selftime.tablePath then return Resolution.selfTimes
-	if check.isGenerated(path) or specsOutput(path) then return Resolution.regenerate
+	if check.isGenerated(path) then return Resolution.regenerate
 	return Resolution.byHand
 end 'resolutionOf'
 

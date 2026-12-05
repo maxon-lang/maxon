@@ -9,13 +9,7 @@ let focusedFlag = "--focused"
 
 let sinceFlag = "--since="
 
-let maxonSpecsFlag = "--maxon-specs="
-
-let maxonSpecsVariable = "MAXON_SPECS"
-
-export let specsRegenerates = "specs regeneration"
-
-// specsStep is the suites' spec step, before which the regeneration of the specs runs.
+// specsStep is the suites' spec step.
 export let specsStep = "specs"
 
 // stdlibStep is the suites' check of the library, which a landing's tiers below the full gate run on the merged compiler.
@@ -37,13 +31,6 @@ let programExtension = ".maxon"
 
 let unsupportedTargetsDirective = "// unsupported-targets:"
 
-// libraryOnlyTables is the file that gen/builtin writes from the tables of built-ins, whose test of a name the converter
-// consults only for a source file of maxon's library, never for a spec test: a change of it, whichever row, writes the same
-// specs/.
-let libraryOnlyTables = "convert/builtins_gen.maxon"
-
-let libraryOnlyWhy = "the specs' conversion never reads its tables, only the library's does"
-
 // generatorInputs are the files outside gen/ that a generator reads (the generators name them by path).
 function generatorInputs() returns StringArray
 	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/driver/skips.tsv maxon-bin/syntax/Maxon.g4 runtime/hashfold.maxon runtime/textops.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv")
@@ -54,7 +41,6 @@ union Match
 	// prefixed are the paths that begin with one of the prefixes: the paths below a directory, or the files of a name.
 	prefixed(prefixes StringArray)
 	suffixed(suffixes StringArray)
-	named(paths StringArray)
 	// scheduling is a program or a test of the corpus that has one of the words of a program that schedules behaviours.
 	scheduling
 	// skippedOnATarget is a program or a project file of the corpus that lists targets it does not run on, one of which may be
@@ -67,7 +53,6 @@ union Match
 		return match self 'match'
 			prefixed(prefixes) gives startsWithOne(path, prefixes: prefixes)
 			suffixed(suffixes) gives endsWithOne(path, suffixes: suffixes)
-			named(paths) gives paths.contains(path)
 			scheduling gives corpusProgramHasOne(path, words: schedulerWords())
 			skippedOnATarget gives corpusProgramHasOne(path, words: oneOf(unsupportedTargetsDirective))
 			generated gives generatorInputs().contains(path) or isGenerated(path)
@@ -108,18 +93,15 @@ end 'corpusProgramHasOne'
 
 typealias Matches = Array with Match
 
-// Trigger is the paths that a step reads, what they are for the line that tells why a step was left out, and the paths among
-// them that the step does not read after all, with why: a change of one of them alone calls for nothing, and the plan says so.
+// Trigger is the paths that a step reads, and what they are for the line that tells why a step was left out.
 type Trigger
 	var about as String
 	var matches as Matches
-	var exempt as StringArray
-	var exemptWhy as String
 
 	static function of(about String, consumes kind Match) returns Trigger
 		var kinds = Matches.create(0)
 		kinds.push(kind)
-		return Trigger{about: about.clone(), matches: kinds, exempt: StringArray.create(0), exemptWhy: ""}
+		return Trigger{about: about.clone(), matches: kinds}
 	end 'of'
 
 	// under is the paths below the directories, or the files of the prefixes, that the text names separated by spaces.
@@ -132,16 +114,8 @@ type Trigger
 	function plus(other Trigger) returns Trigger
 		var kinds = matches.clone()
 		kinds.append(other.matches.clone())
-		return Trigger{about: "{about}, {other.about}", matches: kinds, exempt: StringArray.create(0), exemptWhy: ""}
+		return Trigger{about: "{about}, {other.about}", matches: kinds}
 	end 'plus'
-
-	// except is the trigger without the paths that the step does not read, whose change the plan names as not counting.
-	function except(why String, paths String) returns Trigger
-		var t = self.clone()
-		t.exempt = suites.words(paths)
-		t.exemptWhy = why.clone()
-		return t
-	end 'except'
 
 	function covers(path String) returns bool
 		for m in matches 'matches'
@@ -154,26 +128,10 @@ type Trigger
 	function matching(changed StringArray) returns StringArray
 		var out = StringArray.create(0)
 		for path in changed 'paths'
-			if self.covers(path) and not exempt.contains(path) then out.push(path.clone())
+			if self.covers(path) then out.push(path.clone())
 		end 'paths'
 		return out
 	end 'matching'
-
-	// exempted is the changed paths of the trigger that its step does not read after all.
-	function exempted(changed StringArray) returns StringArray
-		var out = StringArray.create(0)
-		for path in changed 'paths'
-			if self.covers(path) and exempt.contains(path) then out.push(path.clone())
-		end 'paths'
-		return out
-	end 'exempted'
-
-	// notCounting says, for the plan's line, which changed paths do not call for the step and why.
-	function notCounting(changed StringArray) returns String
-		let ignored = self.exempted(changed)
-		if ignored.count() == 0 then return ""
-		return "; {summarize(ignored)} does not count: {exemptWhy}"
-	end 'notCounting'
 end 'Trigger'
 
 // frontEndChange is a change to the stages that every program passes before it has a target: a check, a name or a node that a
@@ -190,7 +148,7 @@ end 'loweringChange'
 
 // interpretChange is what puts the spec step under the interpreter.
 function interpretChange() returns Trigger
-	return Trigger.under("specs/ stdlib/ convert/ maxon-bin/interp/ maxon-bin/driver/").except(libraryOnlyWhy, paths: libraryOnlyTables)
+	return Trigger.under("specs/ stdlib/ maxon-bin/interp/ maxon-bin/driver/")
 end 'interpretChange'
 
 // reachChange is the scan itself, which decides which modules of the library a program's compile parses: the scan of the
@@ -200,16 +158,6 @@ end 'interpretChange'
 function reachChange() returns Trigger
 	return Trigger.under("maxon-bin/project/libscan maxon-bin/driver/libindex")
 end 'reachChange'
-
-// conversionChange is what writes specs/: the converter and the skip table, stdlib/ and specs/ themselves, and fix as it
-// rewrites a converted test: its driver files and the checker whose diagnostics it applies, a fix chosen by the code (maxon-bin/diag's
-// codes and messages). The rest of the front end rarely changes what fix writes, and a file it left stale is regenerated by the
-// next landing that runs the step.
-function conversionChange() returns Trigger
-	var fix = Trigger.of("fix: maxon-bin/driver/fix*.maxon, qualify.maxon, maxon-bin/diag/codes.tsv, messages.tsv", kind: Match.prefixed(oneOf("maxon-bin/driver/fix")))
-	fix.matches.push(Match.named(suites.words("maxon-bin/driver/qualify.maxon maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv")))
-	return Trigger.under("convert/ maxon-bin/driver/skips stdlib/ specs/ maxon-bin/check/").plus(fix).except(libraryOnlyWhy, paths: libraryOnlyTables)
-end 'conversionChange'
 
 // generatorChange is a change to a generator (gen/) or to a file one reads outside it, or to a generated file itself.
 function generatorChange() returns Trigger
@@ -245,7 +193,6 @@ function ruleOf(name String) returns Rule
 	// The debug info step proves the code and the frames the back end gives the locals of a program, which an optimization that
 	// moves a value changes, and the reader of the sidecar and the step itself.
 	if name == "debug info" then return Rule.when(Trigger.under("maxon-bin/opt/ maxon-bin/ir/ maxon-bin/backend/ maxon-bin/mxdbg/ maxon-bin/debugger/ gate/suites/debuginfo.maxon tests/check/debug-info-"))
-	if name == specsRegenerates then return Rule.when(conversionChange())
 	// Every function of the library through code generation, for each target: what decides whether one compiles is the library,
 	// the runtime it calls, and the passes from the lowering to the back end, which a program reaches only in part.
 	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("stdlib/ runtime/ maxon-bin/ir/ maxon-bin/opt/ maxon-bin/backend/"))
@@ -254,11 +201,10 @@ function ruleOf(name String) returns Rule
 	return Rule.none
 end 'ruleOf'
 
-// Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or the regeneration of specs/.
+// Doing is what a step of the focused gate does: a step of `gate check` or a step of the suites.
 union Doing
 	gate(work Work)
 	suite(step suites.Step)
-	specsRegeneration
 end 'Doing'
 
 export type Candidate
@@ -288,14 +234,13 @@ typealias Plan = Array with Planned
 export type Focused
 	var gate as Gate
 	var suite as suites.Suite
-	var maxonSpecs as String
 	var changed as StringArray
 	var interpret as bool
 	var reach as bool
 
 	// make is the run for the paths that changed, which decide whether the spec step runs under the interpreter and whether the
 	// unshared spec step runs every test. The other targets' executables are CI's, and a focused gate asks nothing of WSL.
-	export static function make(consumes changed StringArray, maxonSpecs String) returns Focused throws sys.Failure
+	export static function make(consumes changed StringArray) returns Focused throws sys.Failure
 		let interpret = interpretChange().matching(changed).count() > 0
 		let reach = reachChange().matching(changed).count() > 0
 		let host = suites.Host.of(hosts.target(), hostOnly: true, part: "")
@@ -303,19 +248,17 @@ export type Focused
 		suite.onlyHostTarget = true
 		suite.plainSpecs = not interpret
 		suite.everySpecUnshared = reach
-		return Focused{gate: Gate.make(host), suite: suite, maxonSpecs: maxonSpecs.clone(), changed: changed, interpret: interpret, reach: reach}
+		return Focused{gate: Gate.make(host), suite: suite, changed: changed, interpret: interpret, reach: reach}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
-	// suites, the suites' steps with the regeneration of the specs in front of the spec step, then the proof that the compiler
-	// reproduces itself.
+	// suites, the suites' steps, then the proof that the compiler reproduces itself.
 	function candidates() returns Candidates
 		var all = Candidates.create(0)
 		for s in before() 'before'
 			all.push(Candidate.make(s.name, doing: Doing.gate(s.work.clone())))
 		end 'before'
 		for s in suite.steps() 'suite'
-			if s.name == specsStep then all.push(Candidate.make(specsRegenerates, doing: Doing.specsRegeneration))
 			all.push(Candidate.make(s.name, doing: Doing.suite(s.clone())))
 		end 'suite'
 		let chain = chainStep()
@@ -340,18 +283,18 @@ export type Focused
 	function choose(c Candidate, trigger Trigger, mutates run Plan, mutates notNeeded StringArray)
 		let hit = trigger.matching(changed)
 		if hit.count() > 0 'hit'
-			run.push(Planned.make(c, why: "changed: {summarize(hit)}{trigger.notCounting(changed)}"))
+			run.push(Planned.make(c, why: "changed: {summarize(hit)}"))
 			return
 		end 'hit'
-		notNeeded.push("{c.name} (needs a change under {trigger.about}){trigger.notCounting(changed)}")
+		notNeeded.push("{c.name} (needs a change under {trigger.about})")
 	end 'choose'
 
 	// alwaysWhy is what the line of a step that always runs adds: how the spec steps run.
 	function alwaysWhy(name String) returns String
 		if name == specsStep 'specs'
 			let t = interpretChange()
-			if not interpret then return ", without --interpret: nothing under {t.about} changed{t.notCounting(changed)}"
-			return ", with --interpret: changed {summarize(t.matching(changed))}{t.notCounting(changed)}"
+			if not interpret then return ", without --interpret: nothing under {t.about} changed"
+			return ", with --interpret: changed {summarize(t.matching(changed))}"
 		end 'specs'
 		if name == specsUnsharedStep 'unshared'
 			if not reach then return ", over the tests that expect a compile error: nothing under {reachChange().about} changed"
@@ -365,39 +308,16 @@ export type Focused
 		return match c.doing 'doing'
 			gate(work) gives gate.failureOfStep(Step.make(c.name, work: work.clone()))
 			suite(s) gives suite.failureOfStep(s)
-			specsRegeneration gives self.regenerationFailure()
 		end 'doing'
 	end 'failureOf'
 
-	function regenerationFailure() returns String
-		try specs.regenerateReporting(maxonSpecs) otherwise (error) 'failed'
-			return error.text()
-		end 'failed'
-		return ""
-	end 'regenerationFailure'
-
-	// requireMaxon refuses a run before it starts when a chosen step reads maxon's checkout and none is named: skipping the step
-	// would pass a gate that did not hold what the change touched.
-	function requireMaxon(names StringArray) throws sys.Failure
-		if names.contains(specsRegenerates) then try self.requireMaxonSpecs()
-	end 'requireMaxon'
-
-	// requireMaxonSpecs refuses the regeneration of specs/ when maxon's specs directory is not named.
-	function requireMaxonSpecs() throws sys.Failure
-		if not isDirectory(maxonSpecs) then throw sys.fail("the change calls for the regeneration of specs/: name maxon's specs directory with {maxonSpecsFlag}<dir> or {maxonSpecsVariable} (\"{maxonSpecs}\" is not a directory)")
-	end 'requireMaxonSpecs'
-
-	// tier are the candidates of the names, in the order of the candidates, for a landing's tier below the full gate: the
-	// regeneration of specs/ among them only when what changed calls for it.
+	// tier are the candidates of the names, in the order of the candidates, for a landing's tier below the full gate.
 	export function tier(names StringArray) returns Candidates throws sys.Failure
-		var wanted = names.clone()
-		if conversionChange().matching(changed).count() == 0 then wanted = without(wanted, name: specsRegenerates)
 		var out = Candidates.create(0)
 		for c in self.candidates() 'candidates'
-			if wanted.contains(c.name) then out.push(c.clone())
+			if names.contains(c.name) then out.push(c.clone())
 		end 'candidates'
-		if out.count() != wanted.count() then throw sys.fail("the landing's tier names the steps {wanted.joined(separator: ", ")}, and the gate has {out.count()} of them")
-		if wanted.contains(specsRegenerates) then try self.requireMaxonSpecs()
+		if out.count() != names.count() then throw sys.fail("the landing's tier names the steps {names.joined(separator: ", ")}, and the gate has {out.count()} of them")
 		return out
 	end 'tier'
 
@@ -416,19 +336,6 @@ export type Focused
 		return times.ended(c.name, start: start, failure: self.failureOf(c))
 	end 'ranOne'
 end 'Focused'
-
-function without(names StringArray, name String) returns StringArray
-	var out = StringArray.create(0)
-	for each in names 'names'
-		if each != name then out.push(each.clone())
-	end 'names'
-	return out
-end 'without'
-
-function isDirectory(dir String) returns bool
-	if dir == "" then return false
-	return Directory.isDirectory(try sys.pathOf(dir) otherwise return false)
-end 'isDirectory'
 
 // summarize names the first of the paths and counts the rest.
 export function summarize(paths StringArray) returns String
@@ -460,19 +367,16 @@ end 'generalized'
 // FocusedOptions are what the command line of `gate check --focused` asks for.
 type FocusedOptions
 	var since as String
-	var maxonSpecs as String
 
 	static function parse(args StringArray) returns FocusedOptions throws sys.Failure
-		var o = FocusedOptions{since: "", maxonSpecs: try Process.environmentVariable(maxonSpecsVariable) otherwise ""}
+		var o = FocusedOptions{since: ""}
 		for arg in args 'args'
 			if arg == focusedFlag 'focused'
 				continue 'args'
 			end 'focused' else if arg.startsWith(sinceFlag) 'since'
 				o.since = flagValue(arg, flag: sinceFlag)
-			end 'since' else if arg.startsWith(maxonSpecsFlag) 'specs'
-				o.maxonSpecs = flagValue(arg, flag: maxonSpecsFlag)
-			end 'specs' else 'unknown'
-				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev> and {maxonSpecsFlag}<dir>")
+			end 'since' else 'unknown'
+				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev>")
 			end 'unknown'
 		end 'args'
 		return o
@@ -493,30 +397,26 @@ end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
 // to).
-export function changedRun(maxonSpecs String, mutates since String) returns Focused throws sys.Failure
+export function changedRun(mutates since String) returns Focused throws sys.Failure
 	let changed = try changedPaths(since)
-	return try Focused.make(changed, maxonSpecs: maxonSpecs)
+	return try Focused.make(changed)
 end 'changedRun'
 
-// planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out; it refuses a run
-// whose steps read a checkout of maxon that is not named.
-export function planned(run Focused, since String) returns Candidates throws sys.Failure
+// planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out.
+export function planned(run Focused, since String) returns Candidates
 	var notNeeded = StringArray.create(0)
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
 	print("focused gate on {head()} since {shortRevision(since)}: {run.changed.count()} changed paths\n")
-	var names = StringArray.create(0)
 	var steps = Candidates.create(0)
 	for p in chosen 'chosen'
 		print("  run  {sys.padRight(p.candidate.name, width: planNameWidth)} {p.why}\n")
-		names.push(p.candidate.name.clone())
 		steps.push(p.candidate.clone())
 	end 'chosen'
 	for n in notNeeded 'skipped'
 		print("  skip {n}\n")
 	end 'skipped'
 	print("left out, as CI runs them: {generalized(leftOut).joined(separator: ", ")}\n")
-	try run.requireMaxon(names)
 	return steps
 end 'planned'
 
@@ -525,8 +425,8 @@ function focusedFailure(args StringArray) returns String throws sys.Failure
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	let run = try changedRun(o.maxonSpecs, since: since)
-	let steps = try planned(run, since: since)
+	let run = try changedRun(since)
+	let steps = planned(run, since: since)
 	var times = suites.Times.create()
 	let failure = run.ran(steps, times: times)
 	times.printSummary(sys.since(started))

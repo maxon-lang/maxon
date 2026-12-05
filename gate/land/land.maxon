@@ -20,8 +20,6 @@ let messageFileFlag = "--message-file="
 
 let dryRunFlag = "--dry-run"
 
-let maxonSpecsFlag = "--maxon-specs="
-
 // defaultRounds is how many rounds a landing makes unless --rounds says otherwise: two that check without the lock, and the last,
 // which holds it.
 let defaultRounds = 3
@@ -40,10 +38,9 @@ export type Options
 	export var messageFile as String
 	// dryRun does everything but the push to main, the lock included.
 	export var dryRun as bool
-	export var maxonSpecs as String
 
 	export static function parse(args StringArray, hostname String) returns Options throws sys.Failure
-		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, maxonSpecs: try Process.environmentVariable("MAXON_SPECS") otherwise ""}
+		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false}
 		for a in args 'args'
 			if a.startsWith(whoFlag) 'who'
 				o.who = value(a, flag: whoFlag)
@@ -62,10 +59,8 @@ export type Options
 				o.messageFile = value(a, flag: messageFileFlag)
 			end 'message' else if a == dryRunFlag 'dry'
 				o.dryRun = true
-			end 'dry' else if a.startsWith(maxonSpecsFlag) 'specs'
-				o.maxonSpecs = value(a, flag: maxonSpecsFlag)
-			end 'specs' else 'unknown'
-				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {maxonSpecsFlag}<dir>")
+			end 'dry' else 'unknown'
+				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag}")
 			end 'unknown'
 		end 'args'
 		if o.who == "" or sys.fields(o.who).count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
@@ -105,7 +100,7 @@ end 'durationSeconds'
 // Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
 // logic, which passes every check but the one it names (focused, tier <name>, regenerate) and runs no compiler.
 export union Checks
-	gate(maxonSpecs String)
+	gate
 	scripted(failing String)
 
 	function isScripted() returns bool
@@ -195,7 +190,7 @@ export type Landing
 			try self.focused() otherwise (error) 'failed'
 				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
 			end 'failed'
-			// The gate writes the generated files and the regeneration of specs/ again, which go into the tip's commit as they do after
+			// The gate writes the generated files again, which go into the tip's commit as they do after
 			// a rebase; a tracked file that no generator writes stops the landing.
 			try self.commitRegenerated("the focused gate")
 		end 'gate'
@@ -426,7 +421,7 @@ export type Landing
 		let changed = try repo.trackedChanges()
 		let paths = porcelainPaths(changed)
 		for p in paths 'paths'
-			if not regeneratedFile(p) then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit and that no generator or regeneration of specs/ writes: commit them if they belong to the landing, or restore them, and land again:\n{changed}")
+			if not regeneratedFile(p) then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit and that no generator writes: commit them if they belong to the landing, or restore them, and land again:\n{changed}")
 		end 'paths'
 		if paths.count() > 0 then print("The files written again that differ from the commit are put into the tip's commit ({paths.count()}): {paths.joined(separator: ", ")}\n")
 		try repo.commitRegenerated()
@@ -533,40 +528,36 @@ export type Landing
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted("focused", failing: failing)
-			gate(maxonSpecs) then try self.focusedGate(maxonSpecs)
+			gate then try self.focusedGate()
 		end 'checks'
 	end 'focused'
 
-	function focusedGate(mutates self, maxonSpecs String) throws sys.Failure
+	function focusedGate(mutates self) throws sys.Failure
 		let held = try self.underMachine()
 		check.mainCINote()
 		var since = ""
-		let run = try check.changedRun(maxonSpecs, since: since) otherwise (error) 'unchanged'
+		let run = try check.changedRun(since) otherwise (error) 'unchanged'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
-		let steps = try check.planned(run, since: since) otherwise (error) 'unplanned'
-			sys.releaseMachineLock(held)
-			throw error
-		end 'unplanned'
+		let steps = check.planned(run, since: since)
 		let failure = self.ranSteps(run, steps: steps)
 		sys.releaseMachineLock(held)
 		if failure != "" then throw sys.fail(failure)
 	end 'focusedGate'
 
-	// tiered runs the steps of a tier below the full gate: those of the tier's names, and the regeneration of specs/ among them only
-	// when what changed calls for it.
+	// tiered runs the steps of a tier below the full gate, those of the tier's names.
 	function tiered(mutates self, level Tier, changed StringArray) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted("tier {level.name()}", failing: failing)
-			gate(maxonSpecs) then try self.tieredGate(level, changed: changed, maxonSpecs: maxonSpecs)
+			gate then try self.tieredGate(level, changed: changed)
 		end 'checks'
 	end 'tiered'
 
-	function tieredGate(mutates self, level Tier, changed StringArray, maxonSpecs String) throws sys.Failure
+	function tieredGate(mutates self, level Tier, changed StringArray) throws sys.Failure
 		let held = try self.underMachine()
-		let run = try check.Focused.make(changed.clone(), maxonSpecs: maxonSpecs) otherwise (error) 'unmade'
+		let run = try check.Focused.make(changed.clone()) otherwise (error) 'unmade'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unmade'
@@ -711,6 +702,6 @@ function runLanding(args StringArray) throws sys.Failure
 	let o = try Options.parse(args, hostname: hostname)
 	var timing = Timing.standard()
 	timing.wait = o.wait
-	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate(o.maxonSpecs.clone()), timing: timing)
+	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate, timing: timing)
 	try landing.run()
 end 'runLanding'

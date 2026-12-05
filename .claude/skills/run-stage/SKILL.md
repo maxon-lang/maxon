@@ -154,12 +154,10 @@ git worktree add --detach .claude/worktrees/<task> HEAD
 - The brief names the worktree's absolute path as the agent's tree, says every command starts with `cd` into it and
   every Read/Edit/Write path lies under it, and that the main tree must not be touched.
 - An agent's PowerShell and Bash tools start in the main checkout every call, so `.\check.ps1` or `.\specs.ps1`
-  written relative runs the main tree's script on the main tree (`specs.ps1` deletes `specs/*.md` first). The brief
+  written relative runs the main tree's script on the main tree. The brief
   gives each script by its absolute path in the worktree (`pwsh -NoProfile -File <worktree>\check.ps1`).
-- A feature task does not regenerate `specs/` in its worktree: parallel regenerations conflict over hundreds of
-  files. It measures by converting into a scratch directory and running only the spec files its feature unskips
-  (the user wants no full spec run until Phase 3); the main session runs `specs.ps1` after merging, which adds
-  the new passes to `specs/passed.txt`.
+- A feature task edits the spec tests its feature changes or unskips in their files and runs those files; the main
+  session runs `specs.ps1` after merging, which adds the new passes to `specs/passed.txt`.
 - `git stash` is one stack shared by every worktree: an agent that stashes to build a "before" compiler can pop
   another agent's work. The brief says never to use it; a "before" measurement is taken first, on the unchanged
   tree, or from a copy of the tree in the scratch directory.

@@ -39,17 +39,16 @@ exact error.
 ## The landing queue
 
 ```
-.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>]
+.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
 
 1. the focused gate on the branch as it is, **without** the lock (`--gated` skips this when you have just run it on this
-   tip; `--maxon-specs` goes to it). A branch cut before the last change to `gate/` runs its own,
+   tip). A branch cut before the last change to `gate/` runs its own,
    older `gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `gate/`. The files that this gate
-   (and the checks of any tier below) writes again, which a generator or the regeneration of `specs/` writes (`specs/services.md`,
-   `specs/passed.txt`, `*_gen.*`), are amended into your commit and printed, as after a rebase; any other tracked file they
+   (and the checks of any tier below) writes again, which a generator writes (`*_gen.*`), are amended into your commit and printed, as after a rebase; any other tracked file they
    change stops the landing;
 2. at most `--rounds` rounds (default 3: two that check without the lock, and the last). A round:
    1. fetches and rebases onto `origin/main`, **without the lock**. A conflict in a file that no tool merges aborts the
@@ -60,14 +59,12 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       rarely needs the full gate; a hand-written file your commits share with the new ones still is), prints the **tier** and why, and repeats it: **i**, no
       common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `check stdlib` on the
       merged compiler; **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
-      the corpus; **ii+regenerated**, the only files in common are ones that a generator or the regeneration of `specs/`
-      writes (`*_gen.*`, `specs/passed.txt`, `specs/*.md` but `specs/README.md`, `maxon-bin/driver/skips.tsv`): tier ii with them
-      written again from the merged inputs (`gate generate`, then the regeneration of `specs/` when it is called for, needing
-      `--maxon-specs`) and the spec step with the listed passes required, and what the regeneration changed goes into your
-      commit; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
-      `stdlib/`, `convert/`, `gate/` or `envrun/`: the full focused gate, whose generators and regeneration of `specs/` write
-      those files again too: what they changed (`specs/passed.txt` without the scopes a union made full, `specs/*.md`,
-      `*_gen.*`) is amended into your commit and printed, and any other tracked file the checks changed stops the
+      the corpus; **ii+regenerated**, the only files in common are ones that a generator writes or a tool merges
+      (`*_gen.*`, `specs/passed.txt`, `maxon-bin/driver/skips.tsv`): tier ii with them written again from the merged inputs
+      (`gate generate`) and the spec steps with the listed passes required, and what the regeneration changed goes into your
+      commit; a spec file (`specs/*.md`) is hand-written, as any test; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
+      `stdlib/`, `convert/`, `gate/` or `envrun/`: the full focused gate, whose generators write
+      those files again too: what they changed (`*_gen.*`) is amended into your commit and printed, and any other tracked file the checks changed stops the
       landing. A rebase conflict in those written-again files is
       resolved by tool (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that a side deleted, the scopes of a row both
       sides hold united; the others:
@@ -135,12 +132,11 @@ command runs (a lock whose command died is stale after 15 minutes), and never pu
 One command, the same on every machine and from every script (`land.ps1`, the Mac's `focused-gate.sh`, a hand-run landing):
 
 ```
-.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>]
+.\gate.ps1 check --focused [--since=<rev>]
 ```
 
 (`.\check.ps1 --focused` and `./check.sh --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
-the paths that count are those changed since it plus the working tree. `--maxon-specs` is maxon's `specs`
-directory (or `MAXON_SPECS`); the run asks for it only when the change calls for the step that reads it.
+the paths that count are those changed since it plus the working tree.
 It is built from the gate's own step list (`gate/check`), each step having a rule by its name (`ruleOf` in `gate/check/focused.maxon`), so
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time.
 
@@ -150,12 +146,8 @@ as the gate runs it, the spec step (`spec-test specs --require-passed`) and the 
 
 By the paths changed: `gen/`, a generator's input (`codes.tsv`, `messages.tsv`, `skips.tsv`, `Maxon.g4`,
 `runtime/hashfold.maxon`, `runtime/textops.maxon`) or a `*_gen.*` file adds the generators, which fail on a stale generated file; `runtime/`, `maxon-bin/backend/`, `maxon-bin/ir/`, `maxon-bin/interp/` or a test program that uses the scheduler adds the
-behaviours (`--worker-counts=1,2,4`); `convert/`, `maxon-bin/driver/skips*`, `stdlib/`, `specs/`, `maxon-bin/driver/fix*.maxon`,
-`qualify.maxon`, `maxon-bin/check/` or `maxon-bin/diag/codes.tsv`/`messages.tsv` (what `fix` writes them by) adds the regeneration of
-`specs/` (`gate specs`); `specs/`, `stdlib/`, `convert/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
-step; `convert/builtins_gen.maxon` alone counts for neither (the converter reads its tables only for the library's files,
-never for a spec, whichever row of the built-ins' tables changed: `TestSpecConversionNeverReadsTheBuiltinTables`), and the plan's line says
-so; `stdlib/crypto/` or `gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
+behaviours (`--worker-counts=1,2,4`); `specs/`, `stdlib/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
+step; `stdlib/crypto/` or `gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
 again and compared); `maxon-bin/opt/`, `maxon-bin/ir/`,
 `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
 `maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
@@ -196,10 +188,10 @@ green: a Mac change to the Windows timed wait is the example.
 - **Modest repeats.** A fix lands with a test that fails before and passes after. Once a mechanism is proven, do not
   run hundred-fold campaigns.
 - **No long test in the gate.** A test over about 2 s a run on a quiet machine is `// runs: manual` (corpus and
-  behaviours), `<name>.manual.maxtest` (module tests) or a `manual` row of `maxon-bin/driver/skips.tsv` (specs), run by name
+  behaviours), `<name>.manual.maxtest` (module tests) or a `<!-- manual: reason -->` line after the test's marker in its spec file (specs), run by name
   when its area is touched. A test that is slow only because it sleeps or polls too long is shortened instead.
 - **Slow only under the interpreter is not manual.** Compute-heavy library code (big numbers, field arithmetic) runs
-  40 to 300 times slower there: give the spec file, or the named tests, a `native` row of `maxon-bin/driver/skips.tsv`.
+  40 to 300 times slower there: give the named tests a `<!-- native: reason -->` line in their spec file.
   Time a new spec both ways before landing it.
 - **`// runs: alone` is for a short test that needs a quiet machine**, not for a slow one, and not for a test that
   holds nothing a late wake can break. Each alone run costs its lane a drain.

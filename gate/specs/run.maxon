@@ -1,6 +1,5 @@
-// The runs of the spec tests: `gate specs`, which regenerates specs/ and records the list of the tests that pass, `gate specs
-// --record`, which records it from specs/ as they are, and `gate specstep`, the gate's spec step, which holds the tests of the
-// list to passing. Every run is replayed when it can (specRun), and on Windows a run that records also runs, under WSL, the
+// The runs of the spec tests: `gate specs --record`, which records the list of the tests that pass from specs/ as they are, and
+// `gate specstep`, the gate's spec step, which holds the tests of the list to passing. Every run is replayed when it can (specRun), and on Windows a run that records also runs, under WSL, the
 // tests of the rows scoped without x64-linux for x64-linux (recordOnLinux).
 
 // hashSeedPin is the hash seed of every program a test runner starts, as maxon's harness hands the programs of a run its own:
@@ -66,14 +65,9 @@ let recordCommand = "./gate.ps1 specs --record (./gate.sh specs --record)"
 
 let recordFlag = "--record"
 
-let summaryFlag = "--summary"
-
 let namesScopedFlag = "--names-scoped"
 
-// lastLinesOfAFailure is how many of the runner's last lines a regeneration that failed with no lost test shows.
-let lastLinesOfAFailure = 20
-
-let specsUsage = "usage: gate specs --record | gate specs [--advance-source | --summary] <maxon specs dir>"
+let specsUsage = "usage: gate specs --record"
 
 let stepUsage = "usage: gate specstep [--record] [--interpret] [--names-scoped] <compiler>"
 
@@ -84,11 +78,6 @@ end 'resultsPath'
 function resultsStampPath() returns String
 	return binPath("spec-results.stamp")
 end 'resultsStampPath'
-
-// skipRowsPath is the conversion's table of skips, which the specs are converted by.
-function skipRowsPath() returns String
-	return sys.joined(sys.joined("maxon-bin", rel: "driver"), rel: "skips.tsv")
-end 'skipRowsPath'
 
 function passedPath() returns String
 	return sys.joined(specsDirectory, rel: passedName)
@@ -104,29 +93,8 @@ export function runSpecs(args StringArray) returns ExitCode
 end 'runSpecs'
 
 function specsCommand(args StringArray) throws sys.Failure
-	if args.count() == 1 and args.get(0) == recordFlag 'record'
-		try record()
-		return
-	end 'record'
-	var advance = false
-	var summary = false
-	var dirs = StringArray.create(0)
-	for arg in args 'args'
-		if arg == advanceSourceFlag 'advance'
-			advance = true
-		end 'advance' else if arg == summaryFlag 'summary'
-			summary = true
-		end 'summary' else 'dir'
-			dirs.push(arg.clone())
-		end 'dir'
-	end 'args'
-	if dirs.count() != 1 or (advance and summary) then throw sys.fail("specs: name maxon's specs directory\n{specsUsage}")
-	let maxonSpecs = dirs.get(0).clone()
-	if summary 'summary'
-		try regenerateReporting(maxonSpecs)
-		return
-	end 'summary'
-	try regenerate(maxonSpecs, advance: advance)
+	if args.count() != 1 or args.get(0) != recordFlag then throw sys.fail("specs: the spec files are edited by hand, and the command records the list of the tests that pass\n{specsUsage}")
+	try record()
 end 'specsCommand'
 
 // runStep is `gate specstep`.
@@ -199,14 +167,13 @@ function variable(env EnvMap, name String) returns String
 end 'variable'
 
 // stampOf is the text a spec run's results are kept under, equal texts being equal inputs: the compiler, which holds the runner
-// and finds the runtime and the library beside itself, the spec files (the conversion's skips are lines of them), the skip table
-// the conversion reads, the sources that every test is compiled with, and the environment. The list of the tests that passed is
+// and finds the runtime and the library beside itself, the spec files, whose skips are lines of them, the sources that every
+// test is compiled with, and the environment. The list of the tests that passed is
 // read again by every run, which is why it is left out.
 function stampOf(compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
 	let compilerDigest = try stamp.fileDigest(compiler)
 	var inputs = StringArray.create(0)
 	inputs.append(["specs", "runtime", "stdlib"])
-	inputs.push(skipRowsPath())
 	var passed = StringArray.create(0)
 	passed.push(try sys.absolute(passedPath()))
 	let inputsDigest = try stamp.pathsDigest(inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
@@ -419,7 +386,7 @@ end 'scopedCount'
 // required is the spec step: it runs every spec test (or replays the results of an earlier run of the same inputs, specRun), and
 // fails when a test that specs/passed.txt lists does not pass (the line "LOST file.md: test: what"). The tests that pass and are
 // not listed are counted (the line "NEW file.md: test"), so that the list can be extended. A run that records also writes the
-// list again in the same run, as `gate specs` does: the new passes are added, a listed test that the conversion now skips is
+// list again in the same run, as `gate specs --record` does: the new passes are added, a listed test that its spec file now skips is
 // dropped (the line "DROPPED"), and a listed test that fails stays, so the gate fails on it until it is fixed.
 export function required(compiler String, recording bool, interpret bool, namesScoped bool) throws sys.Failure
 	var flags = StringArray.create(0)
@@ -458,9 +425,8 @@ function runFailure(out sys.Ran) returns sys.Failure
 	return sys.fail("spec-test: {out.ending}")
 end 'runFailure'
 
-// record writes specs/passed.txt again from a run of every spec test as specs/ are, with no conversion (`gate specs --record`):
-// the run of the regeneration, under the same pins of the hash's seed and tier and with the interpreter, so that what it records
-// is what the gate's spec step requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and
+// record writes specs/passed.txt again from a run of every spec test as specs/ are (`gate specs --record`), under the pins
+// of the hash's seed and tier and with the interpreter, so that what it records is what the gate's spec step requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and
 // records what passes under the processor's own hash tier.
 function record() throws sys.Failure
 	let compiler = try compilers.Builder.make().current()
@@ -476,65 +442,6 @@ function record() throws sys.Failure
 	let out = run.ran.output.clone()
 	print("specs: {countsOf(out)}; {linesStarting(out, prefix: "NEW ").count()} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
 end 'record'
-
-// regenerated converts maxon's spec tests and fixes them with the compiler of the sources as they are, built first when it is
-// not current, then runs every test (replayed when it can, specRun) and writes specs/passed.txt again: the new passes are added,
-// a listed test that the conversion now skips is dropped (the line "DROPPED"), and a listed test that fails stays, so the gate
-// goes on failing until it is fixed. A run that ended as required records x64-linux too.
-function regenerated(maxonSpecs String, advance bool) returns SpecRun throws sys.Failure
-	let compiler = try compilers.Builder.make().current()
-	try convertIfStale(compiler, maxonSpecs: maxonSpecs, advance: advance)
-	var flags = StringArray.create(0)
-	flags.push(recordPassedFlag.clone())
-	let run = try specRun(compiler, interpret: true, classifying: flags)
-	if run.ran.succeeded then try recordOnLinux(compiler)
-	return run
-end 'regenerated'
-
-// regenerate is `gate specs [--advance-source] <maxon specs dir>`, which prints what the runner wrote.
-function regenerate(maxonSpecs String, advance bool) throws sys.Failure
-	let run = try regenerated(maxonSpecs, advance: advance)
-	print(run.ran.output)
-	if run.replayed != "" then print("{run.replayed}\n")
-	if not run.ran.succeeded then throw runFailure(run.ran)
-	print("specs/passed.txt: {try scopedCount()}\n")
-end 'regenerate'
-
-// regenerateReporting is `gate specs --summary`, the focused gate's step, which says in a line what its run counted (the
-// runner's list of the failures of the tests that are not listed is some thousand lines) and what failed it, then the files it
-// changed in specs/, which are the change's to commit.
-export function regenerateReporting(maxonSpecs String) throws sys.Failure
-	let run = try regenerated(maxonSpecs, advance: false)
-	let out = run.ran.output.clone()
-	let counts = countsOf(out)
-	if counts != "" then print("specs regenerated: {counts}; {linesStarting(out, prefix: "NEW ").count()} new, {linesStarting(out, prefix: "DROPPED ").count()} dropped; {try scopedCount()}\n")
-	if run.replayed != "" then print("{run.replayed}\n")
-	if not run.ran.succeeded 'failed'
-		let lost = lostLines(out)
-		if lost.count() > 0 'lost'
-			print("{lost.joined(separator: "\n")}\n")
-		end 'lost' else 'last'
-			print("{lastLines(out.trim(), count: lastLinesOfAFailure).joined(separator: "\n")}\n")
-		end 'last'
-	end 'failed'
-	var gitArgs = StringArray.create(0)
-	gitArgs.append(["status", "--short", "--", "specs"])
-	let changes = try sys.ran("", env: sys.noEnvironment(), name: "git", args: gitArgs)
-	if changes.output.trim() != "" then print("NOTE: the regeneration left these files of specs/ differing from the commit, which the landing carries:\n{changes.output}")
-	if not run.ran.succeeded then throw runFailure(run.ran)
-end 'regenerateReporting'
-
-// lastLines are the last count lines of the text.
-function lastLines(text String, count Count) returns StringArray
-	let all = text.split("\n")
-	var first = 0 as Count
-	if all.count() > count then first = all.count() - count
-	var out = StringArray.create(0)
-	for (i, line) in all.enumerated() 'lines'
-		if i >= first then out.push(line.clone())
-	end 'lines'
-	return out
-end 'lastLines'
 
 // assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.
 export function assertWsl() throws sys.Failure

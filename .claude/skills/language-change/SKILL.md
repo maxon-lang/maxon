@@ -102,6 +102,10 @@ The converter (`convert/`, a Maxon program of its own) turns maxon code into min
   A new rule or diagnostic does not need its own test by default; when one is added, an error test carries
   `// expect-error: CODE at L:C` and a behaviour test goes in `tests/run/`.
 - Test files named after the old syntax (`generic-mutates-argument-is-a-let.maxon`) are renamed with `git mv`.
+- The spec tests (`specs/*.md`) are edited directly, as any test is: a spec test that the change makes wrong is
+  rewritten in its file to the new form (a tool for many files), or skipped there with a `<!-- skip: reason -->` line
+  after its marker when the language no longer has what it tests. Never edit `specs/passed.txt` for it: `gate specs
+  --record` writes the list again. No conversion writes `specs/`.
 
 ## 7. Docs
 

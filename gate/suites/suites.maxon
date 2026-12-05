@@ -45,13 +45,11 @@ let cacheVariable = "MAXON_RUN_CACHE_ROOT"
 
 let wslVariable = "WSLENV"
 
-export let recordSpecsFlag = "--record-specs="
-
 export let hostOnlyFlag = "--host-only"
 
 export let partFlag = "--part="
 
-let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [--record-specs=<maxon specs dir>] [corpus args...]"
+let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [corpus args...]"
 
 // The lanes.
 let preludeLane = "prelude"
@@ -255,7 +253,6 @@ union Work
 	compilesFor(target String)
 	selfTestsCompileFor(target String)
 	stdlibCompilesFor(target String)
-	specsConversion
 	selftestOn(target String)
 	corpusOn(target String)
 	behavioursOn(target String)
@@ -281,9 +278,6 @@ export type Suite
 	export var host as Host
 	export var compiler as String
 	export var testArgs as StringArray
-	// recordSpecs is maxon's specs directory when the run converts the specs and records the list of the tests that pass, and
-	// empty for a run that only requires the list.
-	export var recordSpecs as String
 	// onlyHostTarget has the checks of the runtime and the library run for the host's target alone, and the spec step leave out
 	// the names of the list's scoped rows (a focused gate's: the other targets' are CI's); plainSpecs has the spec step run without
 	// the interpreter; everySpecUnshared has the unshared spec step run every test (specsUnsharedStep).
@@ -294,7 +288,7 @@ export type Suite
 	var env as EnvMap
 
 	export static function make(consumes host Host, compiler String) returns Suite
-		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), recordSpecs: "", onlyHostTarget: false, plainSpecs: false, everySpecUnshared: false, env: pinnedEnvironment()}
+		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), onlyHostTarget: false, plainSpecs: false, everySpecUnshared: false, env: pinnedEnvironment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -363,8 +357,6 @@ export type Suite
 		for t in targets() 'library'
 			all.push(Step.make("{stdlibCompilesStep}{t}", lane: crossLane, work: Work.stdlibCompilesFor(t.clone())))
 		end 'library'
-		// The conversion writes specs/, which the other lanes read: it runs before any of them.
-		if recordSpecs != "" then all.push(Step.make("specs conversion", lane: preludeLane, work: Work.specsConversion))
 		for t in otherRunTargets(host) 'others'
 			all.push(Step.make("selftest on {t}", lane: t, work: Work.selftestOn(t.clone())))
 			all.push(Step.make("corpus on {t}", lane: t, work: Work.corpusOn(t.clone())))
@@ -426,14 +418,13 @@ export type Suite
 			selfForArm64 then try self.selfCompilesForArm64()
 			cache then try cachetest.run(compiler)
 			debugInfo then try checkDebugInfo(self)
-			specs then try specs.required(compiler, recording: recordSpecs != "", interpret: not plainSpecs, namesScoped: not onlyHostTarget)
+			specs then try specs.required(compiler, recording: false, interpret: not plainSpecs, namesScoped: not onlyHostTarget)
 			specsUnshared then try self.specsUnshared()
 			corpus then try self.compile(self.withTestArgs(words("corpus {verifyIrFlag}")))
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
 			selfTestsCompileFor(t) then try self.compile(words("selftest --compile-only --target={t} --verify-ir"))
 			stdlibCompilesFor(t) then try self.compile(words("check stdlib --codegen --verify-ir --target={t}"))
-			specsConversion then try specs.convertIfStale(compiler, maxonSpecs: recordSpecs, advance: false)
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
@@ -712,12 +703,11 @@ end 'pinnedEnvironment'
 type Options
 	var compilers as StringArray
 	var testArgs as StringArray
-	var recordSpecs as String
 	var hostOnly as bool
 	var part as String
 
 	static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), recordSpecs: "", hostOnly: false, part: ""}
+		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), hostOnly: false, part: ""}
 		for arg in args 'args'
 			o.take(arg)
 		end 'args'
@@ -725,9 +715,7 @@ type Options
 	end 'parse'
 
 	function take(mutates self, arg String)
-		if arg.startsWith(recordSpecsFlag) 'record'
-			recordSpecs = flagValue(arg, flag: recordSpecsFlag)
-		end 'record' else if arg.startsWith(partFlag) 'part'
+		if arg.startsWith(partFlag) 'part'
 			part = flagValue(arg, flag: partFlag)
 		end 'part' else if arg == hostOnlyFlag 'hostOnly'
 			hostOnly = true
@@ -760,7 +748,6 @@ export function run(args StringArray) returns ExitCode
 	end 'path'
 	var suite = Suite.make(Host.of(hosts.target(), hostOnly: o.hostOnly, part: checked), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
-	suite.recordSpecs = o.recordSpecs.clone()
 	var times = Times.create()
 	let failure = failureOf(suite, times: times)
 	times.printTable(sys.since(started))

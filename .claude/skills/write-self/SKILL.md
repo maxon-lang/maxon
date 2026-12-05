@@ -41,7 +41,7 @@ Follow what `maxon-bin/` does now; `docs/SUBSET.md` ("Ownership", "Generics", "P
 Programs use maxon's built-in names (`Array`, `Map`, `push`, `append(other)`, `contains`, `clone()`, `ByteArray`,
 `File.readText(path)` with `FilePath`, `Subprocess.run`), built-ins that fail throw (`try a.pop() otherwise ...`), error
 enums and `throws` exist (docs/SUBSET.md "Errors of the program"), there is no built-in `Option` (the library's core `Option`, named bare), and another
-module's names are always qualified (`ast.Tree`; `maxon qualify maxon-bin` writes missing qualifiers). `minimaxon
+module's names are always qualified (`ast.Tree`; `maxon qualify maxon-bin` writes missing qualifiers). `maxon
 rename` rewrites built-in names by what the checker resolved. New code follows the error style of the code around it
 (result unions in the front end).
 

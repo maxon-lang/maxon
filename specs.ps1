@@ -1,4 +1,4 @@
-# Regenerates specs/ from maxon's spec tests, whose directory is the argument, and writes specs/passed.txt again: gate specs, as on
-# Linux, with maxon-bin\.maxon\maxon.exe, which it builds first when it is not of the sources as they are.
-& "$PSScriptRoot\gate.ps1" specs @args
+# Writes specs/passed.txt again from a run of every spec test of specs/ as they are: gate specs --record, as on Linux, with
+# maxon-bin\.maxon\maxon.exe, which it builds first when it is not of the sources as they are.
+& "$PSScriptRoot\gate.ps1" specs --record
 exit $LASTEXITCODE

@@ -113,10 +113,10 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   `specs/passed.txt` lists does not pass, so a regression in one stops the commit that makes it; a test that passes and
   is not listed is counted as new. `specs.ps1` writes the list again (`--record-passed`): it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
-  drops a listed test only where the conversion now skips it, and keeps one that fails. A host is held only to the rows that
-  are unscoped or name it, and scopes are written by the runner, never by hand. A language change that makes a listed
-  test wrong changes its status through the conversion's skips (`maxon-bin/driver/skips.tsv`, `convert/`), never by an
-  edit of the list.
+  drops a listed test only where its spec file now skips it, and keeps one that fails. A host is held only to the rows that
+  are unscoped or name it, and scopes are written by the runner, never by hand. The spec files are edited by hand, as any
+  test is: a language change that makes a listed test wrong edits the test in its spec file (or skips it there, with the
+  reason), never the list.
 - **Determinism.** Never let the iteration order of a map, in the compiler or a generator, reach output, diagnostics,
   or the order in which registers, slots, blocks, strings or symbols are allocated: iterate lists or sorted keys, and
   merge parallel results in source order.

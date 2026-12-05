@@ -1,6 +1,6 @@
 ---
 name: convert-from-maxon
-description: How to pull code and tests from the maxon repository (c:\Users\Eric\Dev\maxon) into minimaxon with the converter (convert/). Use when bringing a stdlib file, a self-contained maxon-bin piece or a spec test into maxon-bin/ or the corpus, when triaging convert warnings, or when changing the converter itself.
+description: How to pull code and tests from the maxon repository (c:\Users\Eric\Dev\maxon) into minimaxon with the converter (convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
 ---
 
 # Converting from maxon
@@ -21,7 +21,7 @@ regeneration of `stdlib/` is gone: `gate stdlib` now writes only the curves' `Co
 converted and present, and a file that left it makes the files still converted over-export. Landing a graduation also
 deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `convert/convert.maxtest`),
 and the docs that describe it (docs/COMPILER.md "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
-<program> --emit-ir` before and after, on a program that reaches every module of the group) and that `gate specs` loses no
+<program> --emit-ir` before and after, on a program that reaches every module of the group) and that the spec step loses no
 test. A file that was split by `stdlib/split.txt` graduates with its other half (`String.maxon`: `text/string/String.maxon`
 and `core/String.maxon`; `Array.maxon`: `collections/array/Array.maxon` and `core/Array.maxon`; `FilePath.maxon`: `system/filepath/FilePath.maxon` and
 `core/FilePath.maxon`; `Subprocess.maxon`: its `Pid` went to `system/process`; the routes stay in the table as the record of the
@@ -59,7 +59,7 @@ the spec conversion is run too (`dropBufferCStrings`, which `Process.maxon` need
 
 The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\build.ps1`), or name a
 compiler in the environment variable `MAXON_COMPILER`, then the tool itself (the gate builds it the same way, once in each run that
-converts). Run from `c:\Users\Eric\Dev\minimaxon`:
+converts). Run from the repository's root:
 
 ```powershell
 maxon-bin\.maxon\maxon.exe build convert --output=bin\convert.exe
@@ -85,7 +85,7 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
   `// TODO: message` comment on that line, so a converted file shows what blocks it.
 - The output is passed through the compiler's strict formatter (`fmt`). If the formatter rejects it, the unformatted
   candidate is written (`ConvertResult.formatted` is false); treat that as a failure to fix in the tool, not as a file to keep.
-- Without `--specs` the tool handles `.maxon` only; `--specs` converts maxon's spec files (see "Spec tests").
+- Without `--specs` the tool handles `.maxon` only; `--specs` converted maxon's spec files, and is no longer run (see "Spec tests").
 
 ## Where outputs go
 
@@ -129,36 +129,18 @@ module's names bare as Maxon writes them, where minimaxon requires them qualifie
 
 ## Spec tests
 
-maxon's tests are `c:\Users\Eric\Dev\maxon\specs\*.md` (664 files, 17,649 tests). Each is front matter, prose, then a
+The spec tests are `specs/*.md`. Each is front matter, prose, then a
 `## Tests` section of `<!-- test: name -->` followed by optional directive comments, a ```` ```maxon ```` block (several
 files when it holds `// --- file:` markers) and its expected result in ```` ```exitcode ````, ```` ```stdout ````,
 ```` ```stderr ```` or ```` ```maxoncstderr ```` (a compile error, with `<fragment>:L:C` positions) blocks. The format is
 maxon's `docs/SPECS.md`.
 
-`specs/` holds them converted, regenerated from maxon, never edited. From the repository root:
-
-```powershell
-.\gate.ps1 specs C:\Users\Eric\Dev\maxon\specs   # convert, fix and record, as specs.ps1 does
-bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs   # what blocks the rest, without writing
-```
-
-- `--specs` converts each test's ```` ```maxon ```` block (each `// --- file:` section of it) through the source
-  conversion and copies everything else, with line endings made LF. A file with no test (maxon's `AGENTS.md`) is left out.
-- **The marker.** A test whose conversion warned, or whose source minimaxon cannot parse (and whose expectation is neither a
-  syntax error nor an error line ending with the parser's very message, either of which is then the point of the test;
-  a section of a data file, a `.maxonignore`, is copied as it is), gets one `<!-- skip: kind -->` line per kind of warning right after
-  its `<!-- test: ... -->` line. The kind is the warning's message, or `minimaxon does not parse the converted source:`
-  and the parser's message. The runner skips and counts a test that carries the line, and runs every other test. Existing
-  `skip` lines in an input are dropped and regenerated.
-- The warnings are not printed one by one (there are tens of thousands); each is a `// TODO: message` in its test. The
-  summary, which `--check` and a conversion both print, is one line per kind: the number of **tests** it blocks (a test
-  counts under each of its kinds), the files, the kind, most blocking first, then `N tests: C converted cleanly, S skipped`.
-- Triage as for any file: a feature minimaxon lacks is left (its tests stay skipped until it lands); a construct with
-  an equivalent is rewritten by the tool, which regenerates `specs/`.
-- `maxon.exe spec-test specs` runs them (docs/COMPILER.md "Tests"). Until Phase 3 no script runs them all: `.\check.ps1` runs
-  only the tests not in `specs/passed.txt`, and `specs.ps1` adds the new passes to that list. The positions in a `maxoncstderr` block are
-  authored against maxon's layout of the block, which the conversion changes (blank lines, indentation), so such a
-  test carries `<!-- positions: moved -->` and the runner compares codes and messages only.
+`specs/` holds them as they were converted up to the cutover, and from then on they are **edited directly**, as any test is:
+no step of the gate converts or rewrites a spec file, and the converter's `--specs` mode is no longer run. A language change
+that makes a listed test wrong edits that test in its file (or skips it there, `<!-- skip: reason -->` after its marker), never
+`specs/passed.txt`, which `.\gate.ps1 specs --record` (`specs.ps1`) writes again. `maxon.exe spec-test specs` runs them
+(docs/COMPILER.md "Tests"). A test whose `maxoncstderr` positions the conversion moved carries `<!-- positions: moved -->`,
+and the runner compares codes and messages only.
 
 
 ## Finish
