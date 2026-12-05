@@ -49,12 +49,9 @@ function paramsToMemory(mutates fn MirFunction, g MirGraph, convs Conventions) r
 	end 'blocks'
 	if not any then return moved
 	let weights = useWeights(fn, g: g, convs: convs)
-	var memory = BoolList.create(0)
-	ir.resetFlags(memory, n: fn.vregCount())
-	var slotOf = project.CountList.create(0)
-	ir.resetCounts(slotOf, n: fn.vregCount())
-	var touched = BoolList.create(0)
-	ir.resetFlags(touched, n: fn.blocks.count())
+	var memory = BoolList.create(fn.vregCount())
+	var slotOf = project.CountList.create(fn.vregCount())
+	var touched = BoolList.create(fn.blocks.count())
 	for b in 0 upto fn.blocks.count() 'choose'
 		for c in 0 upto classCount 'classes'
 			var over = try excess.get(addCounts(pointSlots(b), b: c)) otherwise panic("excess: index out of range")
@@ -79,7 +76,7 @@ end 'paramsToMemory'
 function paramsOfClass(fn MirFunction, b Count, c Count) returns Count
 	var n = 0 as Count
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
-		if classIndex(fn.classAt(vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))))) == c 'class'
+		if classIndex(fn.classAt(vregIndex(fn.paramOf(fn.blockAt(b), i: p)))) == c 'class'
 			n = nextCount(n)
 		end 'class'
 	end 'params'
@@ -88,8 +85,7 @@ end 'paramsOfClass'
 
 // useWeights is, for each virtual register, its uses, each weighed by the depth of the loop it is in.
 function useWeights(fn MirFunction, g MirGraph, convs Conventions) returns project.CountList
-	var weights = project.CountList.create(0)
-	ir.resetCounts(weights, n: fn.vregCount())
+	var weights = project.CountList.create(fn.vregCount())
 	var ops = Operands.new()
 	for b in 0 upto fn.blocks.count() 'blocks'
 		var weight = 1 as Count
@@ -117,7 +113,7 @@ function lightestParam(fn MirFunction, b Count, c Count, weights project.CountLi
 	var best = noDef
 	var bestWeight = 0 as Count
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
-		let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+		let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 		if (try memory.get(v) otherwise panic("memory: index out of range")) or classIndex(fn.classAt(v)) != c then continue 'params'
 		if best == noDef or (try weights.get(v) otherwise panic("weights: index out of range")) <= bestWeight 'lighter'
 			best = indexOfCount(v)
@@ -142,10 +138,7 @@ function rewriteMemoryParams(mutates fn MirFunction, over BoolList, memory BoolL
 	reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
 	var k = 0 as Count
 	for x in old.drain() 'instrs'
-		while walk.endsAt(fn, k: k) 'blocks'
-			walk.next(fn, k: k, written: fn.instrs.count())
-			reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
-		end 'blocks'
+		advanceBlocks(fn, walk: walk, k: k, over: over, memory: memory, slotOf: slotOf)
 		if x.ref == MRef.edge 'edge'
 			let edge = refIndex(x)
 			if (try over.get(fn.edgeAt(edge).target as Count) otherwise panic("over: index out of range")) then storeMemoryArgs(fn, edge: edge, memory: memory, slotOf: slotOf)
@@ -155,10 +148,7 @@ function rewriteMemoryParams(mutates fn MirFunction, over BoolList, memory BoolL
 		keepSpan(spans, fn: fn, k: k)
 		k = nextCount(k)
 	end 'instrs'
-	while walk.endsAt(fn, k: k) 'rest'
-		walk.next(fn, k: k, written: fn.instrs.count())
-		reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
-	end 'rest'
+	advanceBlocks(fn, walk: walk, k: k, over: over, memory: memory, slotOf: slotOf)
 	walk.finish(fn, k: k, written: fn.instrs.count())
 	padSpans(spans, fn: fn, count: fn.instrs.count())
 	if fn.keepsSpans then fn.spans = spans
@@ -178,13 +168,20 @@ function rewriteMemoryParams(mutates fn MirFunction, over BoolList, memory BoolL
 	end 'params'
 end 'rewriteMemoryParams'
 
+function advanceBlocks(mutates fn MirFunction, mutates walk LayoutWalk, k Count, over BoolList, memory BoolList, slotOf project.CountList)
+	while walk.endsAt(fn, k: k) 'blocks'
+		walk.next(fn, k: k, written: fn.instrs.count())
+		reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
+	end 'blocks'
+end 'advanceBlocks'
+
 // reloadsOf writes the reloads of the memory parameters of the block the walk has opened, where it is over its registers.
 function reloadsOf(mutates fn MirFunction, walk LayoutWalk, over BoolList, memory BoolList, slotOf project.CountList)
 	if not walk.inBlock(fn) then return
 	let b = walk.block(fn)
 	if (try over.get(b) otherwise panic("over: index out of range")) 'reloads'
 		for p in 0 upto fn.blockAt(b).paramCount 'params'
-			let r = fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))
+			let r = fn.paramOf(fn.blockAt(b), i: p)
 			if (try memory.get(vregIndex(r)) otherwise panic("memory: index out of range")) then fn.instrs.push(newReload(r, slot: spillSlotOfCount(try slotOf.get(vregIndex(r)) otherwise panic("slotOf: index out of range"))))
 		end 'params'
 	end 'reloads'
@@ -223,7 +220,7 @@ end 'storeMemoryArgs'
 
 function isParamOf(fn MirFunction, r MReg, b Count) returns bool
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
-		if fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)) == r then return true
+		if fn.paramOf(fn.blockAt(b), i: p) == r then return true
 	end 'params'
 	return false
 end 'isParamOf'

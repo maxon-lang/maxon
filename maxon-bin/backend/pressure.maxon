@@ -291,7 +291,7 @@ type BlockScan
 			if slot < firstListUse or fn.instrAt(k).ref != MRef.edge then return readCounted
 			let edge = refIndex(fn.instrAt(k))
 			let target = fn.edgeAt(edge).target as Count
-			let param = fn.blockParamAt(addCounts(fn.blockAt(target).params, b: slot - firstListUse))
+			let param = fn.paramOf(fn.blockAt(target), i: slot - firstListUse)
 			if (try webs.get(vregIndex(param)) otherwise panic("webs: index out of range")) != (try webs.get(vregIndex(r)) otherwise panic("webs: index out of range")) then return readCounted
 			kind = readOnlyCarried
 		end 'reads'
@@ -333,15 +333,10 @@ type BlockScan
 		end 'deadRestore' else if x.kind == MKind.restore 'restore'
 			let v = vregIndex(x.a)
 			if (try out.get(v) otherwise panic("out: index out of range")) then panic("backend: a value restored twice in one bracket")
-			try out.set(v, value: true) otherwise panic("out: index out of range")
-			let c = classIndex(fn.classAt(v))
-			try outCount.set(c, value: nextCount(try outCount.get(c) otherwise panic("outCount: index out of range"))) otherwise panic("outCount: index out of range")
+			setOut(fn, out: out, outCount: outCount, v: v, isOut: true)
 		end 'restore' else if x.kind == MKind.spill and (try out.get(vregIndex(x.a)) otherwise panic("out: index out of range")) 'opens'
-			let v = vregIndex(x.a)
-			try out.set(v, value: false) otherwise panic("out: index out of range")
+			setOut(fn, out: out, outCount: outCount, v: vregIndex(x.a), isOut: false)
 			try opens.set(i, value: true) otherwise panic("opens: index out of range")
-			let c = classIndex(fn.classAt(v))
-			try outCount.set(c, value: prevCount(try outCount.get(c) otherwise panic("outCount: index out of range"))) otherwise panic("outCount: index out of range")
 		end 'opens'
 	end 'step'
 
@@ -440,6 +435,19 @@ type BlockScan
 		return try pools.get(at) otherwise panic("BlockScan.pools: an index past the end")
 	end 'poolAt'
 end 'BlockScan'
+
+// setOut marks v out of its register, or back in it, and keeps the count of its class's values out in step.
+function setOut(fn MirFunction, mutates out BoolList, mutates outCount project.CountList, v Count, isOut bool)
+	try out.set(v, value: isOut) otherwise panic("out: index out of range")
+	let c = classIndex(fn.classAt(v))
+	var n = try outCount.get(c) otherwise panic("outCount: index out of range")
+	if isOut 'out'
+		n = nextCount(n)
+	end 'out' else 'in'
+		n = prevCount(n)
+	end 'in'
+	try outCount.set(c, value: n) otherwise panic("outCount: index out of range")
+end 'setOut'
 
 // pointSlots is where the counts of the i-th point start.
 function pointSlots(i Count) returns Count
@@ -550,7 +558,7 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		for p in 0 upto fn.blockAt(b).paramCount 'params'
-			touch(slotsStart, slotsList: slotsList, r: fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)), b: b, slots: touchSlot, blocks: touchBlock)
+			touch(slotsStart, slotsList: slotsList, r: fn.paramOf(fn.blockAt(b), i: p), b: b, slots: touchSlot, blocks: touchBlock)
 		end 'params'
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
 			if isSpillCode(fn.instrAt(k)) 'code'
@@ -574,8 +582,7 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 	var codeStart = project.CountList.create(0)
 	var codeList = project.CountList.create(0)
 	ir.buildCsr(codeSlot, targets: codeAt, nodes: slots, starts: codeStart, list: codeList)
-	var stamp = project.CountList.create(0)
-	ir.resetCounts(stamp, n: g.loops.loopCount())
+	var stamp = project.CountList.create(g.loops.loopCount())
 	for s in 0 upto slots 'slots'
 		let mark = nextCount(s)
 		for e in (try touchStart.get(s) otherwise panic("touchStart: index out of range")) upto (try touchStart.get(nextCount(s)) otherwise panic("touchStart: index out of range")) 'touching'
@@ -713,8 +720,7 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	for p in 0 upto points 'nests'
 		nestOf.push(outermostLoop(g, b: scan.logBlock.get(p)))
 	end 'nests'
-	var done = BoolList.create(0)
-	ir.resetFlags(done, n: points)
+	var done = BoolList.create(points)
 	for p in 0 upto points 'groups'
 		if (try done.get(p) otherwise panic("done: index out of range")) then continue 'groups'
 		var group = project.CountList.create(0)
@@ -767,8 +773,8 @@ function websOf(fn MirFunction) returns project.CountList
 	for e in 0 upto fn.edges.count() 'edges'
 		let target = fn.edges.get(e).target as Count
 		for i in 0 upto fn.edges.get(e).argCount 'args'
-			let arg = fn.edgeArgAt(addCounts(fn.edges.get(e).args, b: i))
-			let param = fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i))
+			let arg = fn.argOf(fn.edgeAt(e), i: i)
+			let param = fn.paramOf(fn.blockAt(target), i: i)
 			if isVirtual(arg) 'virtual'
 				let a = webRoot(parent, v: vregIndex(arg))
 				let b = webRoot(parent, v: vregIndex(param))
@@ -823,12 +829,9 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 	let nest = outermostLoop(g, b: scan.logBlockAt(try group.get(0) otherwise panic("group: index out of range")))
 	var candidates = project.CountList.create(0)
 	var reads = project.CountList.create(0)
-	var isCandidate = BoolList.create(0)
-	ir.resetFlags(isCandidate, n: fn.vregCount())
-	var counted = BoolList.create(0)
-	ir.resetFlags(counted, n: fn.vregCount())
-	var readsOfWeb = project.CountList.create(0)
-	ir.resetCounts(readsOfWeb, n: fn.vregCount())
+	var isCandidate = BoolList.create(fn.vregCount())
+	var counted = BoolList.create(fn.vregCount())
+	var readsOfWeb = project.CountList.create(fn.vregCount())
 	for i in 0 upto group.count() 'collect'
 		let p = group.get(i)
 		for e in scan.logStartAt(p) upto scan.logStartAt(nextCount(p)) 'entries'
@@ -844,8 +847,7 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 			end 'reads'
 		end 'entries'
 	end 'collect'
-	var removed = BoolList.create(0)
-	ir.resetFlags(removed, n: fn.vregCount())
+	var removed = BoolList.create(fn.vregCount())
 	var chosen = MRegList.create(0)
 	while true 'choose'
 		var over = false
@@ -862,20 +864,10 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 			var gain = 0 as Count
 			for i in 0 upto group.count() 'gain'
 				let p = group.get(i)
-				var freed = 0 as Count
-				var loaded = 0 as Count
-				var handed = 0 as Count
-				for e in scan.logStartAt(p) upto scan.logStartAt(nextCount(p)) 'entries'
-					if (try webs.get(vregIndex(scan.logRegAt(e))) otherwise panic("webs: index out of range")) == web 'member'
-						let kind = scan.logKindAt(e)
-						if kind == entryIdle or kind == entryRead or kind == entryCarried then freed = nextCount(freed)
-						if kind == entryRead then loaded = nextCount(loaded)
-						if kind == entryLastCarried then handed = nextCount(handed)
-					end 'member'
-				end 'entries'
-				if freed > 0 or handed > 0 'reduces'
+				let effect = WebEffect.at(scan, webs: webs, p: p, web: web)
+				if effect.freed > 0 or effect.handed > 0 'reduces'
 					let before = excessOf(try t.get(i) otherwise panic("t: index out of range"), d: try d.get(i) otherwise panic("d: index out of range"), f: scan.logFAt(p), pool: pool)
-					let after = excessOf(try (try t.get(i) otherwise panic("t: index out of range")) - freed otherwise 0, d: try addCounts(try d.get(i) otherwise panic("d: index out of range"), b: loaded) - handed otherwise 0, f: scan.logFAt(p), pool: pool)
+					let after = excessOf(try (try t.get(i) otherwise panic("t: index out of range")) - effect.freed otherwise 0, d: try addCounts(try d.get(i) otherwise panic("d: index out of range"), b: effect.loaded) - effect.handed otherwise 0, f: scan.logFAt(p), pool: pool)
 					gain = addCounts(gain, b: try before - after otherwise 0)
 				end 'reduces'
 			end 'gain'
@@ -889,24 +881,11 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 		try removed.set(best, value: true) otherwise panic("removed: index out of range")
 		chosen.push(vregAt(best))
 		for i in 0 upto group.count() 'apply'
-			let p = group.get(i)
-			for e in scan.logStartAt(p) upto scan.logStartAt(nextCount(p)) 'entries'
-				if (try webs.get(vregIndex(scan.logRegAt(e))) otherwise panic("webs: index out of range")) == best 'member'
-					let kind = scan.logKindAt(e)
-					if kind == entryIdle or kind == entryRead or kind == entryCarried 'idle'
-						let old = try t.get(i) otherwise panic("t: index out of range")
-						try t.set(i, value: prevCount(old)) otherwise panic("t: index out of range")
-					end 'idle'
-					if kind == entryRead 'read'
-						let old = try d.get(i) otherwise panic("d: index out of range")
-						try d.set(i, value: nextCount(old)) otherwise panic("d: index out of range")
-					end 'read'
-					if kind == entryLastCarried 'carried'
-						let old = try d.get(i) otherwise panic("d: index out of range")
-						try d.set(i, value: prevCount(old)) otherwise panic("d: index out of range")
-					end 'carried'
-				end 'member'
-			end 'entries'
+			let effect = WebEffect.at(scan, webs: webs, p: group.get(i), web: best)
+			let across = try t.get(i) otherwise panic("t: index out of range")
+			try t.set(i, value: try across - effect.freed otherwise panic("backend: a point frees more values than it holds")) otherwise panic("t: index out of range")
+			let dying = try d.get(i) otherwise panic("d: index out of range")
+			try d.set(i, value: try addCounts(dying, b: effect.loaded) - effect.handed otherwise panic("backend: a point hands on more values than die there")) otherwise panic("d: index out of range")
 		end 'apply'
 	end 'choose'
 	var left = 0 as Count
@@ -916,6 +895,27 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 	let header = g.loops.headerAt(countOfIndex(g.loops.loopOfAt(scan.logBlockAt(worst))))
 	return PressureRefusal.make(blockIdOf(header), class: class, held: held, available: pool, needed: addCounts(chosen.count(), b: left), values: chosen)
 end 'refusalOf'
+
+// WebEffect is what taking a web out of registers does at one logged point: the registers it frees, the reads it turns
+// into loads, and the last reads it hands to its own parameters.
+type WebEffect
+	var freed as Count
+	var loaded as Count
+	var handed as Count
+
+	static function at(scan BlockScan, webs project.CountList, p Count, web Count) returns WebEffect
+		var effect = WebEffect{freed: 0, loaded: 0, handed: 0}
+		for e in scan.logStartAt(p) upto scan.logStartAt(nextCount(p)) 'entries'
+			if (try webs.get(vregIndex(scan.logRegAt(e))) otherwise panic("webs: index out of range")) == web 'member'
+				let kind = scan.logKindAt(e)
+				if kind == entryIdle or kind == entryRead or kind == entryCarried then effect.freed = nextCount(effect.freed)
+				if kind == entryRead then effect.loaded = nextCount(effect.loaded)
+				if kind == entryLastCarried then effect.handed = nextCount(effect.handed)
+			end 'member'
+		end 'entries'
+		return effect
+	end 'at'
+end 'WebEffect'
 
 // readsInLoop is how many times the instructions of a loop read the virtual register with index v, which ranks the
 // values to move out of it: the one read least costs least in memory.

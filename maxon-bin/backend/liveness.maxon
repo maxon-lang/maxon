@@ -183,9 +183,8 @@ type Operands
 		end 'uses'
 		if x.ref == MRef.edge 'edge'
 			let edge = refIndex(x)
-			let args = fn.edgeAt(edge).args
 			for i in 0 upto fn.edgeAt(edge).argCount 'args'
-				self.addRead(fn.edgeArgAt(addCounts(args, b: i)), slot: addCounts(firstListUse, b: i))
+				self.addRead(fn.argOf(fn.edgeAt(edge), i: i), slot: addCounts(firstListUse, b: i))
 			end 'args'
 		end 'edge'
 		// The stack and frame pointers are never a value's, so nothing counts them as held.
@@ -227,7 +226,7 @@ function useOperand(fn MirFunction, k Count, slot Count) returns MReg
 	if slot < firstListUse then return operandAt(fn.instrAt(k), index: slot)
 	let i = slot - firstListUse
 	if fn.instrAt(k).kind == MKind.parallelCopy then return fn.copyAt(addCounts(refIndex(fn.instrAt(k)), b: i)).src
-	return fn.edgeArgAt(addCounts(fn.edgeAt(refIndex(fn.instrAt(k))).args, b: i))
+	return fn.argOf(fn.edgeAt(refIndex(fn.instrAt(k))), i: i)
 end 'useOperand'
 
 // renameUse makes the use of slot slot in the instruction at k name r.
@@ -470,12 +469,10 @@ function writeLayout(mutates fn MirFunction)
 	var order = project.CountList.create(0)
 	order.reserve(fn.instrs.count())
 	var spans = ir.SpanList.create(0)
-	// placed, by block, has the room of arrange's flags, by instruction, which it then holds.
-	var placed = BoolList.create(fn.instrs.count(), zeroed: false)
-	ir.resetFlags(placed, n: fn.blocks.count())
+	// flags has the room of arrange's flags, by instruction, which it then holds.
+	var flags = BoolList.create(fn.instrs.count(), zeroed: false)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
-		try placed.set(b, value: true) otherwise panic("placed: index out of range")
 		let first = order.count()
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
 			order.push(k)
@@ -484,15 +481,30 @@ function writeLayout(mutates fn MirFunction)
 		fn.blockAt(b).first = first
 		fn.blockAt(b).endAt = order.count()
 	end 'blocks'
-	for b in 0 upto fn.blocks.count() 'unreached'
-		if not (try placed.get(b) otherwise panic("placed: index out of range")) 'empty'
+	arrangeLayout(fn, order: order, spans: spans, flags: flags)
+end 'writeLayout'
+
+// arrangeLayout ends a pass that listed in order the instructions of fn it keeps, block by block in the order of the
+// layout, with their spans beside them, and gave those blocks their new ranges: a block the layout leaves out is left
+// empty, the instructions move to their places and the spans become fn's. flags is room it reuses, by block and then by
+// instruction, and spans is left holding what it can reuse.
+function arrangeLayout(mutates fn MirFunction, mutates order project.CountList, mutates spans ir.SpanList, mutates flags BoolList)
+	ir.resetFlags(flags, n: fn.blocks.count())
+	for o in 0 upto fn.order.count() 'placed'
+		try flags.set(fn.order.get(o) as Count, value: true) otherwise panic("flags: index out of range")
+	end 'placed'
+	for b in 0 upto fn.blocks.count() 'unplaced'
+		if not (try flags.get(b) otherwise panic("flags: index out of range")) 'empty'
 			fn.blocks.get(b).first = order.count()
 			fn.blocks.get(b).endAt = order.count()
 		end 'empty'
-	end 'unreached'
-	table.arrange(fn.instrs, source: order, taken: placed)
-	if fn.keepsSpans then fn.spans = spans
-end 'writeLayout'
+	end 'unplaced'
+	table.arrange(fn.instrs, source: order, taken: flags)
+	if fn.keepsSpans 'spans'
+		let kept = exchange(spans, value: ir.SpanList.create(0))
+		spans = exchange(fn.spans, value: kept)
+	end 'spans'
+end 'arrangeLayout'
 
 // inLayout is whether the instructions of fn are in the order of its layout already, each block's following the one
 // before it, and no block is left out.
@@ -540,7 +552,7 @@ function addPreheaders(mutates fn MirFunction, g MirGraph) returns bool
 		let params = fn.blockParams.count()
 		var args = MRegList.create(0)
 		for i in 0 upto fn.blockAt(head).paramCount 'params'
-			let like = fn.blockParamAt(addCounts(fn.blockAt(head).params, b: i))
+			let like = fn.paramOf(fn.blockAt(head), i: i)
 			let r = fn.newVRegLike(like)
 			fn.blockParams.push(r)
 			args.push(r)
@@ -726,7 +738,7 @@ type Liveness
 
 	function defineParams(mutates self, fn MirFunction, b Count)
 		for p in 0 upto fn.blockAt(b).paramCount 'params'
-			let r = fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))
+			let r = fn.paramOf(fn.blockAt(b), i: p)
 			self.define(r, block: b, at: noDef)
 		end 'params'
 	end 'defineParams'
