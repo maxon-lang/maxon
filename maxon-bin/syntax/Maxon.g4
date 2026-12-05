@@ -176,8 +176,8 @@ constDecl
 // A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle`,
 // `self.stop()` and `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
 typeDecl
-    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline
-      (Indent ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline)+ Dedent)?
+    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
+      (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       'end' end=endLabel?
     ;
 
@@ -194,14 +194,14 @@ fieldDecl
 // a union, a built-in generic type, String, bool or the integers (`extension int`), or methods to every type that implements
 // an interface. A `where` makes its methods those of the instances whose type arguments meet it.
 extensionDecl
-    : visibility=('export' | 'public')? 'extension' (isInt='int' | target=typeRef) conforms=conformsClause? where=whereClause? Newline
-      (Indent ((aliases+=aliasDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline)+ Dedent)?
+    : visibility=('export' | 'public')? 'extension' (isInt='int' | target=typeRef) conforms=conformsClause? where=whereClause? Newline{opensMembers}
+      (Indent{passesMembers} ((aliases+=aliasDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       'end' end=endLabel?
     ;
 
 enumDecl
-    : visibility=('export' | 'public')? 'enum' name=Name{declares} conforms=conformsClause? Newline
-      (Indent (({atCaseName}? cases+=enumCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline)+ Dedent)?
+    : visibility=('export' | 'public')? 'enum' name=Name{declares} conforms=conformsClause? Newline{opensMembers}
+      (Indent{passesMembers} (({atCaseName}? cases+=enumCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       'end' end=endLabel?
     ;
 
@@ -210,8 +210,8 @@ enumCaseDecl
     ;
 
 unionDecl
-    : visibility=('export' | 'public')? 'union' name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline
-      (Indent (({atCaseName}? cases+=unionCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline)+ Dedent)?
+    : visibility=('export' | 'public')? 'union' name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
+      (Indent{passesMembers} (({atCaseName}? cases+=unionCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       'end' end=endLabel?
     ;
 
@@ -319,8 +319,8 @@ extendsClause returns [[]*TypeRef interfaces]
 // of a service that a source outside the program feeds (docs/SUBSET.md, "Services"), so a message may call it through a value of
 // the interface. It does not make the type that implements the interface a service.
 interfaceDecl
-    : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires' requiresService='service')? Newline
-      (Indent (aliases+=aliasDecl Newline | methods+=funcSig)+ Dedent)?
+    : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires' requiresService='service')? Newline{opensMembers}
+      (Indent{passesMembers} (aliases+=aliasDecl Newline{passesMembers} | methods+=funcSig)+ Dedent)?
       'end' end=endLabel?
     ;
 
@@ -330,8 +330,8 @@ funcSig
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
-      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? Newline
-      (Indent (requires+=requiresStmt Newline)+ Dedent)?
+      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? Newline{passesMembers}
+      (Indent (requires+=requiresStmt Newline)+ Dedent{passesMembers})?
     ;
 
 @ast::FuncSig {

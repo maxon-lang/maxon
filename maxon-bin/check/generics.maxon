@@ -153,7 +153,7 @@ function checkConformance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		checkInterface(c, p: p, ms: ms, site: site, nt: nt, iface: iface, conditions: ast.ParamBoundList.create(0), lacks: lacks, errs: errs)
 		if failedSince(errs, mark: mark) then return
 	end 'interfaces'
-	failIncomplete(c, p: p, ms: ms, site: site, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone(), lacks: lacks, errs: errs)
+	failIncomplete(c, p: p, ms: ms, site: site, owner: orig, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone(), lacks: lacks, errs: errs)
 end 'checkConformance'
 
 // Shortfall is what a type lacks of the interfaces it implements: the methods it does not have, those whose signature
@@ -188,8 +188,14 @@ type Shortfall
 end 'Shortfall'
 
 // failIncomplete files the one error for a type that implements an interface incompletely: the methods it lacks, or else the
-// methods whose signature differs, with the fix where every difference has one.
-function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
+// methods whose signature differs, with the fix where every difference has one. Where an error refused a member of the
+// declaration of owner (ast.TypeEntry.refused), which may be the method, the shortfall is a consequence of that error.
+function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, owner ast.TypeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
+	if lacks.missing.count() == 0 and lacks.wrong.count() == 0 then return
+	if ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).refused 'refused'
+		diag.pushConsequence(errs, code: diag.errConformance, message: diag.missingMethods(typeName, count: "{lacks.missing.count() + lacks.wrong.count()}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: site))
+		return
+	end 'refused'
 	if lacks.missing.count() > 0 'missing'
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "{diag.missingMethods(typeName, count: "{lacks.missing.count()}")}\n{bulletLines(lacks.missing)}", errs: errs)
 	end 'missing' else if lacks.wrong.count() > 0 'wrong'

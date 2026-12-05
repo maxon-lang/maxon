@@ -1,0 +1,68 @@
+// recoveredModule parses text as a module whose parse recovers from syntax errors, and is what it kept, which its errors refused
+// a part of.
+function recoveredModule(text String) returns ast.ParsedModule
+	var paths = ast.StringList.create(0)
+	paths.push("m.maxon")
+	var texts = ast.StringList.create(0)
+	texts.push(text.clone())
+	return match consumes parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, target: ast.Target.windowsX64(), debugStream: false, libraryTier: false, recovers: true, minted: ast.StringList.create(0)) 'parsed'
+		ok(_) gives panic("a module with a syntax error parsed clean")
+		err(e) panic("a parse that recovers was refused: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+		recovered(m, _) gives m
+	end 'parsed'
+end 'recoveredModule'
+
+// checkedKept is how many of text's declarations with members were checked to keep their other members when a syntax error
+// refused one: each type, union, interface and extension.
+function checkedKept(text String) returns Count
+	let m = recoveredModule(text)
+	var checked = 0 as Count
+	for d in m.decls 'decls'
+		let one = match d 'k'
+			typeDecl(td) gives checkKeptPoint(m.tree, td: td)
+			unionDecl(ud) gives checkKept(m.tree, id: ud.id, kept: ud.cases.count(), expected: 2)
+			interfaceDecl(ifd) gives checkKept(m.tree, id: ifd.id, kept: ifd.methods.count(), expected: 2)
+			extensionDecl(xd) gives checkKept(m.tree, id: xd.id, kept: xd.methods.count(), expected: 2)
+			funcDecl(_) gives 0 as Count
+			constDecl(_) gives 0 as Count
+			enumDecl(_) gives 0 as Count
+			aliasDecl(_) gives 0 as Count
+		end 'k'
+		checked = try checked + one otherwise panic("checked: more declarations than a Count holds")
+	end 'decls'
+	return checked
+end 'checkedKept'
+
+test 'a type keeps its other members when a syntax error refuses one'
+	let checked = checkedKept("type Point\n\texport var x as Count\n\texport var y as Count\n\n\texport function sum() returns Count\n\t\treturn self.x + self.y\n\n\tfunction twice() returns Count\n\t\treturn self.x * 2\n\tend 'twice'\nend 'Point'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	if checked != 1 then panic("expected the type, got {checked} declarations with members")
+end 'a type keeps its other members when a syntax error refuses one'
+
+function checkKeptPoint(tree ast.Tree, td ast.TypeDecl) returns Count
+	if td.fields.count() != 2 then panic("expected the type's 2 fields, got {td.fields.count()}")
+	if td.fields.get(0).name != "x" or td.fields.get(1).name != "y" then panic("the type's fields are not x and y")
+	if td.methods.count() != 2 then panic("expected the abandoned method and the other, got {td.methods.count()} methods")
+	let checked = checkKept(tree, id: td.id, kept: td.methods.count(), expected: 2)
+	checkMethod(tree, f: td.methods.get(0), name: "sum", abandoned: true)
+	if td.methods.get(0).visibility != "export" then panic("the refused method lost its visibility")
+	checkMethod(tree, f: td.methods.get(1), name: "twice", abandoned: false)
+	return checked
+end 'checkKeptPoint'
+
+function checkMethod(tree ast.Tree, f ast.FuncDecl, name String, abandoned bool)
+	if f.name != name then panic("expected the method {name}, got {f.name}")
+	if tree.isAbandoned(f.id) != abandoned then panic("the method {name} is abandoned: {tree.isAbandoned(f.id)}, expected {abandoned}")
+end 'checkMethod'
+
+test 'a union, an interface and an extension keep their other members when a syntax error refuses one'
+	let checked = checkedKept("union Shape\n\tcircle(r Count)\n\tsquare(,)\n\tdot\nend 'Shape'\n\ninterface Sized\n\tfunction width() returns Count\n\tfunction height(,) returns Count\n\tfunction depth() returns Count\nend 'Sized'\n\nextension Count\n\tfunction halved() returns Count\n\t\treturn self / 2\n\n\tfunction doubled() returns Count\n\t\treturn self * 2\n\tend 'doubled'\nend 'Count'\n")
+	if checked != 3 then panic("expected the union, the interface and the extension, got {checked} of them")
+end 'a union, an interface and an extension keep their other members when a syntax error refuses one'
+
+// checkKept holds that the declaration id kept its other members, and is one declaration checked.
+function checkKept(tree ast.Tree, id ast.NodeID, kept Count, expected Count) returns Count
+	if tree.isAbandoned(id) then panic("a declaration was abandoned whole")
+	if not tree.refusedMembers.contains(id) then panic("a declaration is not noted as one a syntax error refused a member of")
+	if kept != expected then panic("expected {expected} members kept, got {kept}")
+	return 1
+end 'checkKept'

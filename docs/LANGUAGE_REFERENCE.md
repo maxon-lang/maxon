@@ -6738,7 +6738,9 @@ A compile reports every independent error in the program at once. An error that 
 covered by it: a call to a function whose declaration was refused, an argument typed by that function's
 result, a closure written for its parameter, a conformance a refused `extension` would supply, or a use
 of a binding whose initializer was refused, is reported through that refusal. A parse error abandons the
-function body, initializer or declaration it is in, and the rest of its file is checked; one inside a
+function body, initializer, member or declaration it is in, and the rest of its file is checked: a type,
+union, interface or extension keeps its other members, and a use of the abandoned one, or a conformance
+it was to supply, is reported through that error. One inside a
 generic function's body, or one that leaves the file's block structure unreadable, fails the whole file. A
 generic function's body is parsed for each instantiation, so it is checked once something instantiates it;
 a generic type's methods are parsed with the type. An

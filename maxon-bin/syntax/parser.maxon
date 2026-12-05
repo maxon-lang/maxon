@@ -185,6 +185,12 @@ type Parser
 	// those that a syntax error refused, which the parse that recovers from the error passes over (readsBody).
 	var bodies as Offsets
 	var passing as Offsets
+	// members are the tokens that start the members of the declaration being parsed that it reads; passingMembers are those
+	// that a syntax error refused, which the parse that recovers from the error passes over (passesMembers).
+	var members as Offsets
+	var passingMembers as MemberSpans
+	// keptMembers are the members passed over that the declaration keeps by their name alone (keepMember).
+	var keptMembers as ast.NodeIDList
 	// recovers is whether a syntax error abandons only what it is in, a function body or a declaration, and the parse goes on
 	// with the next declaration (recoverDeclaration); otherwise it abandons the rest of its file.
 	var recovers as bool
@@ -196,7 +202,7 @@ type Parser
 		let text = src.text.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), recovers: false, layoutRefusals: Offsets.create(0)}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, layoutRefusals: Offsets.create(0)}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -527,6 +533,63 @@ type Parser
 		end 'pass'
 		return false
 	end 'readsBody'
+
+	// opensMembers passes over the indented members of a declaration, whose Indent is the current token, where a syntax error
+	// refused every one of them: the declaration is then read as one with no member.
+	function opensMembers(mutates self, t Token) throws SyntaxError
+		if passingMembers.count() == 0 or not self.at(TokenKind.indent) then return
+		let close = closingDedent(toks, indent: pos)
+		if passedUntil(passingMembers, from: after(pos)) != close then return
+		self.advance()
+		self.passMembersUntil(close)
+		self.advance()
+	end 'opensMembers'
+
+	// passesMembers passes over each member at the current token that a syntax error refused, and notes where the member read
+	// next starts, so that a syntax error in it refuses that member alone (recoverDeclaration).
+	function passesMembers(mutates self, t Token) throws SyntaxError
+		self.passMembersUntil(passedUntil(passingMembers, from: pos))
+		let kind = self.cur().kind
+		if kind != TokenKind.indent and kind != TokenKind.dedent then members.push(pos)
+	end 'passesMembers'
+
+	// passMembersUntil passes over the members passed over from the current token to until, keeping each by its name alone
+	// where its words say one (keepMember).
+	function passMembersUntil(mutates self, until Count)
+		while pos < until 'members'
+			let span = passedAt(passingMembers, start: pos)
+			self.keepMember(span)
+			while pos < span.until 'tokens'
+				self.advance()
+			end 'tokens'
+		end 'members'
+	end 'passMembersUntil'
+
+	// keepMember keeps the member span, which a syntax error refused, by its name alone where its words say a method or a
+	// static let, as abandonDeclaration keeps a declaration: its uses are then consequences of the error. The parse that
+	// recovers from the error marks it abandoned once the declaration parses (recoverDeclaration).
+	function keepMember(mutates self, span MemberSpan)
+		if not span.keepsName then return
+		match consumes stubWords(self, at: span.start, until: span.until, member: true) 'words'
+			some(words) then self.keepMemberStub(words)
+			none then return
+		end 'words'
+	end 'keepMember'
+
+	function keepMemberStub(mutates self, words StubWords)
+		let stub = stubDecl(tree, words: words)
+		keptMembers.push(stub.nodeID())
+		match consumes stub 'stub'
+			funcDecl(f) then lists.ptr_FuncDecl.push(f)
+			constDecl(cd) then lists.ptr_ConstDecl.push(cd)
+			typeDecl(_) then panic("a member is kept as a method or a static let alone")
+			enumDecl(_) then panic("a member is kept as a method or a static let alone")
+			unionDecl(_) then panic("a member is kept as a method or a static let alone")
+			aliasDecl(_) then panic("a member is kept as a method or a static let alone")
+			interfaceDecl(_) then panic("a member is kept as a method or a static let alone")
+			extensionDecl(_) then panic("a member is kept as a method or a static let alone")
+		end 'stub'
+	end 'keepMemberStub'
 
 	function atTuple() returns bool
 		return self.scanParen().hasComma
@@ -1627,6 +1690,8 @@ end 'layoutAsConsequences'
 // error refused it.
 function parsesDeclaration(mutates p Parser, mutates decls ast.DeclList) returns bool
 	p.bodies.truncate(0)
+	p.members.truncate(0)
+	p.keptMembers.truncate(0)
 	try 'decl'
 		let d = parseDeclaration(p)
 		p.pass(TokenKind.newline, what: "the end of the line")
@@ -1704,38 +1769,142 @@ function rewindTo(mutates p Parser, mark ParseMark)
 end 'rewindTo'
 
 // recoverDeclaration goes on past the syntax error that refused the declaration that starts at mark, as maxon does: an error in
-// a function's body refuses that body alone, and the declaration is parsed again passing over it, so the function keeps its
-// signature; an error anywhere else abandons the declaration, which is kept by its name alone, and the parse goes on with the
-// next declaration.
+// a function's body refuses that body alone, so the function keeps its signature, and an error in a member of a type, an enum,
+// a union, an interface or an extension refuses that member alone, so the declaration keeps its other members; the
+// declaration is parsed again passing over what was refused. An error anywhere else abandons the declaration, which is kept by
+// its name alone, and the parse goes on with the next declaration.
 function recoverDeclaration(mutates p Parser, mark ParseMark, rule BlankRule, mutates decls ast.DeclList)
 	var passed = Offsets.create(0)
+	var passedMembers = MemberSpans.create(0)
+	var passedBody = false
+	// An interface's requirements are no functions of the program, so the interface keeps none of them by its name.
+	let keepsNames = p.tokAt(keywordAfterModifiers(p.toks, at: mark.pos)).kind != TokenKind.kw_interface
 	while true 'attempts'
 		let errorAt = p.pos
 		let body = outermostBodyAround(p, at: errorAt)
-		if body == noBody 'abandon'
-			rewindTo(p, mark: mark)
-			abandonDeclaration(p, decls: decls)
-			skipToNextDeclaration(p, from: errorAt, start: mark.pos)
-			p.passing = Offsets.create(0)
-			return
-		end 'abandon'
-		passed.push(body)
+		passedBody = body != noBody
+		if passedBody 'body'
+			passed.push(body)
+		end 'body' else 'member'
+			match consumes memberAround(p, at: errorAt, keepsNames: keepsNames) 'held'
+				some(span) then passMember(span, bodies: passed, members: passedMembers)
+				none then break 'attempts'
+			end 'held'
+		end 'member'
 		rewindTo(p, mark: mark)
 		p.passing = passed.clone()
+		p.passingMembers = passedMembers.clone()
 		p.blanks = rule
 		let first = decls.count()
 		if parsesDeclaration(p, decls: decls) 'recovered'
-			noteRefusedBodies(p, decl: try decls.get(first) otherwise panic("decls: index out of range"), passed: passed)
+			let decl = try decls.get(first) otherwise panic("decls: index out of range")
+			if passed.count() > 0 then noteRefusedBodies(p, decl: decl, passed: passed)
+			if passedMembers.count() > 0 'members'
+				p.tree.refusedMembers.push(decl.nodeID())
+				p.tree.abandoned.append(p.keptMembers.clone())
+			end 'members'
 			p.passing = Offsets.create(0)
+			p.passingMembers = MemberSpans.create(0)
 			return
 		end 'recovered'
-		if outermostBodyAround(p, at: p.pos) == noBody 'outside'
+		if passedBody and outermostBodyAround(p, at: p.pos) == noBody 'outside'
 			// What follows a refused body fails only for what the error there left, as the end of a truncated file does: it is
 			// no error of its own.
 			_ = try p.errors.pop() otherwise panic("a declaration that a syntax error refused again has no error")
 		end 'outside'
 	end 'attempts'
+	let errorAt = p.pos
+	rewindTo(p, mark: mark)
+	abandonDeclaration(p, decls: decls)
+	skipToNextDeclaration(p, from: errorAt, start: mark.pos)
+	p.passing = Offsets.create(0)
+	p.passingMembers = MemberSpans.create(0)
 end 'recoverDeclaration'
+
+// MemberSpan is a member of a declaration that a syntax error refused: its tokens from start up to until, which starts the
+// next member or closes the declaration's members, and whether the declaration keeps it by its name alone (keepMember).
+type MemberSpan
+	var start as Count
+	var until as Count
+	var keepsName as bool
+
+	static function make(start Count, until Count, keepsName bool) returns MemberSpan
+		return MemberSpan{start: start, until: until, keepsName: keepsName}
+	end 'make'
+end 'MemberSpan'
+
+// passedAt is the member passed over that starts at the token start.
+function passedAt(spans MemberSpans, start Count) returns MemberSpan
+	for span in spans 'spans'
+		if span.start == start then return MemberSpan.make(span.start, until: span.until, keepsName: span.keepsName)
+	end 'spans'
+	panic("a member passed over does not start where the one before it ends")
+end 'passedAt'
+
+typealias MemberSpans = Array with MemberSpan
+
+// passMember adds span to the members passed over, and drops the bodies passed over inside it, which the parse no longer reads.
+function passMember(span MemberSpan, mutates bodies Offsets, mutates members MemberSpans)
+	if passedUntil(members, from: span.start) != span.start then panic("a member that the parse passed over refused it again")
+	var kept = Offsets.create(0)
+	for body in bodies 'bodies'
+		if body < span.start or body >= span.until then kept.push(body)
+	end 'bodies'
+	bodies = kept
+	members.push(MemberSpan.make(span.start, until: span.until, keepsName: span.keepsName))
+end 'passMember'
+
+// passedUntil is where the members passed over that follow one another from the token from stop: from itself where none
+// starts there.
+function passedUntil(spans MemberSpans, from Count) returns Count
+	var at = from
+	var moved = true
+	while moved 'chain'
+		moved = false
+		for span in spans 'spans'
+			if span.start == at 'passed'
+				at = span.until
+				moved = true
+			end 'passed'
+		end 'spans'
+	end 'chain'
+	return at
+end 'passedUntil'
+
+// memberAround is the member that the parse read last before the token at and that holds it, from where it starts to the first
+// line at its depth, at or after the token, that starts another member, or to the Dedent that closes the members: an `end`
+// line closes the member it follows. There is none where the token is outside every member read, as in the declaration's
+// first line or past its members.
+function memberAround(p Parser, at Count, keepsNames bool) returns Option with MemberSpan
+	var start = 0 as Count
+	var found = false
+	for s in p.members 'starts'
+		if s <= at 'before'
+			start = s
+			found = true
+		end 'before'
+	end 'starts'
+	if not found then return Option.none
+	var depth = 0 as Count
+	var i = after(start)
+	while i < p.toks.count() 'tokens'
+		let kind = p.toks.get(i).kind
+		if kind == TokenKind.fileEnd or kind == TokenKind.eof then return Option.none
+		if kind == TokenKind.indent 'deeper'
+			depth = after(depth)
+		end 'deeper' else if kind == TokenKind.dedent 'shallower'
+			if depth == 0 'closes'
+				if at > i then return Option.none
+				return Option.some(MemberSpan.make(start, until: i, keepsName: keepsNames))
+			end 'closes'
+			depth = before(depth)
+		end 'shallower' else if depth == 0 and i >= at and kind != TokenKind.kw_end and startsLine(p.tokAt(before(i)).kind) 'next'
+			return Option.some(MemberSpan.make(start, until: i, keepsName: keepsNames))
+		end 'next'
+		i = after(i)
+	end 'tokens'
+	return Option.none
+end 'memberAround'
 
 // noBody is outermostBodyAround's answer where no function body holds the token.
 let noBody = 0 as Count
@@ -1767,7 +1936,8 @@ end 'closingDedent'
 let noOwner = 0 as ast.NodeID
 
 // noteRefusedBodies records of the declaration d the functions whose body a recovered syntax error refused: each body passed
-// over belongs to the declaration's function that starts last before it.
+// over belongs to the declaration's function that starts nearest before it, which a method kept by its name alone (keepMember)
+// is not, though it comes last of the methods.
 function noteRefusedBodies(mutates p Parser, decl ast.Decl, passed Offsets)
 	var funcs = ast.FuncDeclList.create(0)
 	match decl 'k'
@@ -1783,8 +1953,13 @@ function noteRefusedBodies(mutates p Parser, decl ast.Decl, passed Offsets)
 	for body in passed 'bodies'
 		let at = p.tokAt(body).start
 		var owner = noOwner
+		var ownerStart = 0 as diag.U32
 		for f in funcs 'funcs'
-			if p.tree.startOf(f.id) < at then owner = f.id
+			let start = p.tree.startOf(f.id)
+			if start < at and (owner == noOwner or start > ownerStart) 'nearer'
+				owner = f.id
+				ownerStart = start
+			end 'nearer'
 		end 'funcs'
 		if owner == noOwner 'none'
 			panic("a function body that a syntax error refused belongs to no function of its declaration")
@@ -1796,35 +1971,92 @@ end 'noteRefusedBodies'
 // abandonDeclaration keeps the declaration at the parser's place, which a syntax error refused outside every function body, by
 // its name alone, where its words say one: a function, a constant, or a type of any kind. Its uses are then consequences of the error.
 function abandonDeclaration(mutates p Parser, mutates decls ast.DeclList)
-	var i = p.pos
-	while i < p.toks.count() and (p.toks.get(i).kind == TokenKind.kw_export or p.toks.get(i).kind == TokenKind.kw_public or p.toks.get(i).kind == TokenKind.kw_static) 'modifiers'
+	match consumes stubWords(p, at: p.pos, until: p.toks.count(), member: false) 'words'
+		some(words) then keepAbandoned(p.tree, decls: decls, words: words)
+		none then return
+	end 'words'
+end 'abandonDeclaration'
+
+function keepAbandoned(mutates tree ast.Tree, mutates decls ast.DeclList, words StubWords)
+	let stub = stubDecl(tree, words: words)
+	tree.abandoned.push(stub.nodeID())
+	decls.push(stub)
+end 'keepAbandoned'
+
+// StubWords are the words that a declaration or a member which a syntax error refused writes before its name, and the name: a
+// stub kept by its name alone keeps its visibility and its `static` too, so that a use of it is checked as one of what was
+// written and is a consequence of the error, never refused for words the stub lost.
+type StubWords
+	var keyword as TokenKind
+	var start as diag.U32
+	var name as String
+	var visibility as String
+	var isStatic as bool
+
+	static function make(keyword TokenKind, start diag.U32, name String, visibility String, isStatic bool) returns StubWords
+		return StubWords{keyword: keyword, start: start, name: name.clone(), visibility: visibility.clone(), isStatic: isStatic}
+	end 'make'
+end 'StubWords'
+
+// stubWords are the words of the declaration or the member at the token at, read no further than until, where they name what
+// a stub keeps: a function, a constant or a type of any kind at the top level, and a method or a static let among members.
+function stubWords(p Parser, at Count, until Count, member bool) returns Option with StubWords
+	var from = at
+	if p.tokAt(from).kind == TokenKind.at 'attribute'
+		// An attribute stands on the line above what it applies to.
+		while from < until and p.tokAt(from).kind != TokenKind.newline 'line'
+			from = after(from)
+		end 'line'
+		from = after(from)
+	end 'attribute'
+	let keyword = keywordAfterModifiers(p.toks, at: from)
+	let nameAt = after(keyword)
+	if nameAt >= until or p.tokAt(nameAt).kind != TokenKind.name then return Option.none
+	var visibility = ""
+	var isStatic = false
+	for i in from upto keyword 'modifiers'
+		if p.tokAt(i).kind == TokenKind.kw_static 'static'
+			isStatic = true
+		end 'static' else 'visibility'
+			visibility = p.text(p.tokAt(i))
+		end 'visibility'
+	end 'modifiers'
+	let kind = p.tokAt(keyword).kind
+	let isType = kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_interface or kind == TokenKind.kw_typealias
+	let kept = kind == TokenKind.kw_function or (kind == TokenKind.kw_let and (isStatic or not member)) or (isType and not member)
+	if not kept then return Option.none
+	return Option.some(StubWords.make(kind, start: p.tokAt(at).start, name: p.text(p.tokAt(nameAt)), visibility: visibility, isStatic: isStatic))
+end 'stubWords'
+
+// keywordAfterModifiers is the token at or after at that follows the visibility and the `static` of a declaration or a member.
+function keywordAfterModifiers(toks Tokens, at Count) returns Count
+	var i = at
+	while i < toks.count() and (toks.get(i).kind == TokenKind.kw_export or toks.get(i).kind == TokenKind.kw_public or toks.get(i).kind == TokenKind.kw_static) 'modifiers'
 		i = after(i)
 	end 'modifiers'
-	let nameAt = after(i)
-	if nameAt >= p.toks.count() or p.toks.get(nameAt).kind != TokenKind.name then return
-	let start = p.tokAt(p.pos).start
-	let kind = p.tokAt(i).kind
-	if kind == TokenKind.kw_function 'function'
-		var f = ast.newFuncDecl(p.tree, start: start)
-		f.name = p.text(p.toks.get(nameAt))
-		p.tree.abandoned.push(f.id)
-		decls.push(ast.Decl.funcDecl(f))
-		return
+	return i
+end 'keywordAfterModifiers'
+
+// stubDecl is the declaration that the words of one a stub keeps name (stubWords), kept by them alone.
+function stubDecl(mutates tree ast.Tree, words StubWords) returns ast.Decl
+	if words.keyword == TokenKind.kw_function 'function'
+		var f = ast.newFuncDecl(tree, start: words.start)
+		f.name = words.name.clone()
+		f.visibility = words.visibility.clone()
+		f.isStatic = words.isStatic
+		return ast.Decl.funcDecl(f)
 	end 'function'
-	if kind == TokenKind.kw_let 'constant'
-		var cd = ast.newConstDecl(p.tree, start: start)
-		cd.name = p.text(p.toks.get(nameAt))
-		p.tree.abandoned.push(cd.id)
-		decls.push(ast.Decl.constDecl(cd))
-		return
+	if words.keyword == TokenKind.kw_let 'constant'
+		var cd = ast.newConstDecl(tree, start: words.start)
+		cd.name = words.name.clone()
+		cd.visibility = words.visibility.clone()
+		return ast.Decl.constDecl(cd)
 	end 'constant'
-	if kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_interface or kind == TokenKind.kw_typealias 'type'
-		var td = ast.newTypeDecl(p.tree, start: start)
-		td.name = p.text(p.toks.get(nameAt))
-		p.tree.abandoned.push(td.id)
-		decls.push(ast.Decl.typeDecl(td))
-	end 'type'
-end 'abandonDeclaration'
+	var td = ast.newTypeDecl(tree, start: words.start)
+	td.name = words.name.clone()
+	td.visibility = words.visibility.clone()
+	return ast.Decl.typeDecl(td)
+end 'stubDecl'
 
 // startsDeclaration is whether a token of kind starts a declaration: its annotation, its visibility or its keyword.
 function startsDeclaration(kind TokenKind) returns bool
