@@ -60,7 +60,9 @@ let trackOff = 0 as Count
 // token and its length, and the host's part: Windows' job; on Linux the ids of the children the process started (on macOS
 // their unique ids), their count and room, the lock that a start and a reap of the orphans take for a moment each (reapAdoptedOrphans), and how many starts are
 // on their way, between the moment a start counts itself and the moment it records its child; and on macOS the entry of the
-// tracking's variable that every process below this one inherits (hostSeal), which an end looks for in an orphan's environment.
+// tracking's variable that every process below this one inherits (hostSeal), which an end looks for in an orphan's environment,
+// this process's unique id, below which no process is a descendant (hostTrack), and the table of launchd's children that an end
+// has read to be below it (predatingTake), which the host list's lock guards.
 let trackGateOffset = 0 as Count
 
 let trackTokenOffset = 8 as Count
@@ -79,7 +81,11 @@ let trackHostStartingOffset = 56 as Count
 
 let trackNeedleOffset = 64 as Count
 
-let trackRecordBytes = 72 as Count
+let trackMarkOffset = 72 as Count
+
+let trackPredatingOffset = 80 as Count
+
+let trackRecordBytes = 88 as Count
 
 let unlocked = 0 as Count
 
@@ -1393,8 +1399,8 @@ end 'foundReport'
 			memberRelease(member)
 			return list
 		end 'unlinked'
+		confirmStopped(member, greenThread: greenThread)
 		let pid = wordAt(member, offset: openPidOffset)
-		confirmStopped(pid, greenThread: greenThread)
 		let grown = foundPush(list, pid: pid, name: name, nameLength: nameLength)
 		foundRecordSet(grown, index: __Raw.wrappingSub(foundCount(grown), right: 1), record: member)
 		return grown
@@ -1520,7 +1526,7 @@ end 'foundReport'
 		if root != osProcessId() 'stopping'
 			let stopped = signalOpen(record, number: stopSignal)
 			if stopped != 0 then return stopped
-			confirmStopped(root, greenThread: true)
+			confirmStopped(record, greenThread: true)
 		end 'stopping'
 		var found = foundNew(root)
 		foundRecordSet(found, index: 0, record: record)
@@ -2418,7 +2424,7 @@ end 'foundReport'
 
 	// confirmStopped has nothing to wait for: a stop is delivered as the process returns to user mode, after any fork it was in has made
 	// its child, which the next listing finds.
-	function confirmStopped(pid Count, greenThread bool)
+	function confirmStopped(record Count, greenThread bool)
 	end 'confirmStopped'
 
 	// statusValue is whether a line of a status's bytes starts with the key, and then stores the number after the key (and its
@@ -2762,6 +2768,11 @@ end 'foundReport'
 		return true
 	end 'startMicros'
 
+	// kinfoStart stores the start of a struct kinfo_proc as microseconds since 1970 at an address, and says whether it fits.
+	function kinfoStart(info Count, startAddress Count) returns bool
+		return startMicros(__Raw.loadWord(info, offset: kinfoStartOffset), micros: __Raw.loadWord32(info, offset: kinfoStartMicrosOffset), startAddress: startAddress)
+	end 'kinfoStart'
+
 	// taskTimes converts the two CPU times of a struct proc_taskinfo from mach ticks to nanoseconds, into the words at the addresses,
 	// at a frequency of ticks a second, and says whether both fit (a frequency or a figure outside what a system gives is absent).
 	function taskTimes(taskInfo Count, frequency Count, userAddress Count, systemAddress Count) returns bool
@@ -2790,9 +2801,7 @@ end 'foundReport'
 			let pid = kinfoPid(info)
 			var known = 0 as Count
 			var start = 0 as Count
-			let seconds = __Raw.loadWord(info, offset: kinfoStartOffset)
-			let micros = __Raw.loadWord32(info, offset: kinfoStartMicrosOffset)
-			if startMicros(seconds, micros: micros, startAddress: __Raw.addressOf(start)) then known = known or processKnownStart
+			if kinfoStart(info, startAddress: __Raw.addressOf(start)) then known = known or processKnownStart
 			var userNanos = 0 as Count
 			var systemNanos = 0 as Count
 			var resident = 0 as Count
@@ -2836,6 +2845,8 @@ end 'foundReport'
 	let startedFirstCapacity = 64 as Count
 
 	function hostTrack(tracking Count) returns bool
+		var parent = 0 as Count
+		if not uniqueIdOf(osProcessId(), uniqueAddress: fieldAt(tracking, offset: trackMarkOffset), parentAddress: __Raw.addressOf(parent)) then return false
 		__Raw.storeWord(tracking, offset: trackHostOffset, value: keep(entriesBytes(startedFirstCapacity, each: wordBytes)))
 		__Raw.storeWord(tracking, offset: trackHostCapacityOffset, value: startedFirstCapacity)
 		return true
@@ -2925,7 +2936,7 @@ end 'foundReport'
 		let info = alloc(kinfoProcBytes)
 		var size = kinfoProcBytes
 		var read = intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: info, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 and size == kinfoProcBytes and kinfoPid(info) == pid
-		if read then read = startMicros(__Raw.loadWord(info, offset: kinfoStartOffset), micros: __Raw.loadWord32(info, offset: kinfoStartMicrosOffset), startAddress: startAddress)
+		if read then read = kinfoStart(info, startAddress: startAddress)
 		free(info)
 		free(mib)
 		return read
@@ -3233,13 +3244,17 @@ end 'foundReport'
 		return size
 	end 'procArgsOf'
 
-	// confirmStopped waits until a process it stopped is stopped, or has ended, a bounded number of looks.
-	// Every look reads into one buffer, which is given back where the confirmation ends.
-	function confirmStopped(pid Count, greenThread bool)
+	// confirmStopped waits until the process of a record that an end stopped reads stopped, or has ended, a bounded number of looks,
+	// and sends the stop again, by the record's identity, at every look that reads it running: macOS can answer a SIGSTOP as delivered
+	// and never apply it (one sent to a shell that is forking was measured so, and a second stop takes at once), and a stop is
+	// idempotent, so the resend touches nothing that took the first. Every look reads into one buffer, which is given back where the
+	// confirmation ends.
+	function confirmStopped(record Count, greenThread bool)
+		let pid = wordAt(record, offset: openPidOffset)
 		let info = alloc(shortInfoBytes)
 		for _ in 0 upto stopConfirmRounds 'looks'
 			let state = stateIn(pid, info: info)
-			if state == 0 or state == stateStopped or state == stateZombie 'settled'
+			if state == 0 or state == stateStopped or state == stateZombie or signalOpen(record, number: stopSignal) == processSignalNotFound 'settled'
 				free(info)
 				return
 			end 'settled'
@@ -3261,9 +3276,104 @@ end 'foundReport'
 		return memberAdopted(list, member: member, linked: linked, name: name, nameLength: nameLength, greenThread: greenThread)
 	end 'adoptOrphan'
 
+	// A process whose unique id is below the tracking's mark was forked before this process was: xnu's forkproc takes every unique id
+	// from one counter of the boot, and an exec keeps its process's. So no such process is a descendant, and an end skips each of
+	// launchd's children that it has read to be one (predatesTracking) with no call of the system: the table holds them by their
+	// id and start, as kern.proc.all lists them, and each round writes it again of those its listing still holds, so that no entry
+	// outlives its process. It is open-addressed: a word of its capacity, a power of two, then an entry of each, its id
+	// (predatingEmpty where none) and its start.
+	let predatingCapacityOffset = 0 as Count
+
+	let predatingEntriesOffset = 8 as Count
+
+	let predatingPidOffset = 0 as Count
+
+	let predatingStartOffset = 8 as Count
+
+	let predatingEntryBytes = 16 as Count
+
+	let predatingEmpty = 0 as Count
+
+	let predatingFirstCapacity = 64 as Count
+
+	function predatingBytes(capacity Count) returns Count
+		return __Raw.wrappingAdd(predatingEntriesOffset, right: entriesBytes(capacity, each: predatingEntryBytes))
+	end 'predatingBytes'
+
+	// predatingNew is an empty table with room for twice a number of entries, kept rather than allocated: it outlives the end that
+	// writes it.
+	function predatingNew(entries Count) returns Count
+		var capacity = predatingFirstCapacity
+		while capacity / 2 < entries 'grow'
+			capacity = __Raw.wrappingAdd(capacity, right: capacity)
+		end 'grow'
+		let table = keep(predatingBytes(capacity))
+		__Raw.storeWord(table, offset: predatingCapacityOffset, value: capacity)
+		return table
+	end 'predatingNew'
+
+	function predatingRelease(table Count)
+		if table != 0 then unkeep(table, bytes: predatingBytes(__Raw.loadWord(table, offset: predatingCapacityOffset)))
+	end 'predatingRelease'
+
+	// predatingSlot is the entry of a table that holds an id, or the empty one where it would go.
+	function predatingSlot(table Count, pid Count) returns Count
+		let capacity = __Raw.loadWord(table, offset: predatingCapacityOffset)
+		let mask = __Raw.wrappingSub(capacity, right: 1)
+		var index = pid and mask
+		for _ in 0 upto capacity 'probes'
+			let entry = __Raw.wrappingAdd(table, right: __Raw.wrappingAdd(predatingEntriesOffset, right: entriesBytes(index, each: predatingEntryBytes)))
+			let held = __Raw.loadWord(entry, offset: predatingPidOffset)
+			if held == pid or held == predatingEmpty then return entry
+			index = __Raw.wrappingAdd(index, right: 1) and mask
+		end 'probes'
+		panic("the table of the processes that predate the tracking is full")
+	end 'predatingSlot'
+
+	// predatingHas is whether a table, or 0 for none, holds the process of an id and a start.
+	function predatingHas(table Count, pid Count, start Count) returns bool
+		if table == 0 then return false
+		let entry = predatingSlot(table, pid: pid)
+		return __Raw.loadWord(entry, offset: predatingPidOffset) == pid and __Raw.loadWord(entry, offset: predatingStartOffset) == start
+	end 'predatingHas'
+
+	function predatingPut(table Count, pid Count, start Count)
+		let entry = predatingSlot(table, pid: pid)
+		__Raw.storeWord(entry, offset: predatingPidOffset, value: pid)
+		__Raw.storeWord(entry, offset: predatingStartOffset, value: start)
+	end 'predatingPut'
+
+	// predatingTake takes the table out of the tracking's record, or 0 where it holds none, so that no lock is held across a round,
+	// which parks: an end that runs meanwhile finds none and reads the unique ids itself.
+	function predatingTake(tracking Count) returns Count
+		lockHostList(tracking)
+		let table = __Raw.loadWord(tracking, offset: trackPredatingOffset)
+		__Raw.storeWord(tracking, offset: trackPredatingOffset, value: 0)
+		unlockHostList(tracking)
+		return table
+	end 'predatingTake'
+
+	// predatingGive puts a round's table in the tracking's record, and gives back the one an end that ran meanwhile put there.
+	function predatingGive(tracking Count, table Count)
+		lockHostList(tracking)
+		let other = __Raw.loadWord(tracking, offset: trackPredatingOffset)
+		__Raw.storeWord(tracking, offset: trackPredatingOffset, value: table)
+		unlockHostList(tracking)
+		predatingRelease(other)
+	end 'predatingGive'
+
+	// predatesTracking is whether the process of an id was forked before this process: its unique id is below the mark. A process
+	// that has the id since the listing named it is newer than the mark, so one that reads below it is the process listed.
+	function predatesTracking(tracking Count, pid Count) returns bool
+		var unique = 0 as Count
+		var parent = 0 as Count
+		return uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) and unique < __Raw.loadWord(tracking, offset: trackMarkOffset)
+	end 'predatesTracking'
+
 	// adoptRound lists every process and adds to the list each live one whose parent the list holds, or whose parent is launchd
 	// and was a child the process started (orphanOfStarted) or whose environment holds the tracking's entry (carriesNeedle),
 	// stopped, its stop confirmed, and gives the list. Each is opened first and linked by its identity (adoptChild, adoptOrphan).
+	// A child of launchd that predates the tracking is none of them, and is not opened.
 	function adoptRound(tracking Count, found Count, greenThread bool, unlistedAddress Count) returns Count
 		var count = 0 as Count
 		let block = allProcesses(__Raw.addressOf(count))
@@ -3271,6 +3381,8 @@ end 'foundReport'
 			__Raw.storeWord(unlistedAddress, offset: 0, value: set)
 			return found
 		end 'unlisted'
+		let predating = predatingTake(tracking)
+		let kept = predatingNew(count)
 		let args = alloc(procArgsBytes)
 		var list = found
 		for i in 0 upto count 'processes'
@@ -3285,11 +3397,19 @@ end 'foundReport'
 			if parentRecord != noMember 'child'
 				list = adoptChild(list, pid: pid, parent: parentRecord, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes), greenThread: greenThread, unlistedAddress: unlistedAddress)
 			end 'child' else if parent == launchdPid 'orphan'
-				list = adoptOrphan(list, tracking: tracking, pid: pid, args: args, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes), greenThread: greenThread)
+				var start = 0 as Count
+				let started = kinfoStart(info, startAddress: __Raw.addressOf(start))
+				if (started and predatingHas(predating, pid: pid, start: start)) or predatesTracking(tracking, pid: pid) 'predating'
+					if started then predatingPut(kept, pid: pid, start: start)
+				end 'predating' else 'candidate'
+					list = adoptOrphan(list, tracking: tracking, pid: pid, args: args, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes), greenThread: greenThread)
+				end 'candidate'
 			end 'orphan'
 		end 'processes'
 		free(args)
 		free(block)
+		predatingRelease(predating)
+		predatingGive(tracking, table: kept)
 		return list
 	end 'adoptRound'
 
