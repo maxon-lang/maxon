@@ -201,8 +201,9 @@ pushed at once, after every stage. ⛔ It is never a commit to the repository.
 ⛔ **Do not wait for CI** — not after the last stage, and not between stages: the next stage starts from
 the pushed commit.
 
-Unrelated defects found on the way are fixed **after the LAST stage** (never between stages), one at a
-time, each as its own landing (`AGENTS.md`); a fleet worker sends each as a `FOUND` instead. A gap in the
+Unrelated defects found on the way are fixed **after the LAST stage** (never between stages) and before
+the landing, in the change's own commit (`AGENTS.md`); a fleet worker sends each as a `FOUND` and fixes
+the ones a `RULING` joins to its task. A gap in the
 converter is the exception: it is fixed when it is met (`maxon-bin/AGENTS.md`).
 
 ---
@@ -221,7 +222,7 @@ is invisible in the report.** ⇒ **the halt quoted in §6's brief.** It binds e
 > ⛔ **NOT a design-flaw halt, and each will be offered as one:** it is bigger than the plan said · it
 > touches more files than §4 listed · a cleaner design occurred to me · the plan did not mention X · this
 > wants a refactor first · a pre-existing defect is in the way (fixed now if it blocks the acceptance,
-> after the landing if it does not). Each of those is **carry on and say so in the report**.
+> after the last stage in the same commit if it does not). Each of those is **carry on and say so in the report**.
 
 | What the report refutes | Do | User? |
 |---|---|---|

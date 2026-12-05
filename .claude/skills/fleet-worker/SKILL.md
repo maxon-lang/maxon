@@ -69,7 +69,7 @@ skill and never this one.
   `QUESTION`), not part of your task, unless your red set cannot go green without it; say which in the
   message. You hold one task: while it is held you wait, and you take no second one.
 - **A second landing inside your task is made in your own checkout.** When part of the task lands first
-  (a converter fix, a defect found on the way), commit the work in progress to a `wip/<task>` branch,
+  (a converter fix, a fix the orchestrator says cannot wait), commit the work in progress to a `wip/<task>` branch,
   make the landing from `main`, then rebase the branch over it and carry on. No second worktree: a
   session may be refused one, and a second tree needs its own build of the compiler.
 - **Split your task, and pick each piece's model.** Break the `/land` into implementer pieces, and
@@ -84,8 +84,10 @@ skill and never this one.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
   An unrelated defect is a `FOUND` carrying the issue's fields (`ci-red.md`, beside this file); you fix
-  none of them yourself, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
-  hands you the next issue. Your fix's
+  none of them unasked, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
+  hands you the next issue. A finding that a `RULING` joins to your task, yours or another worker's, has
+  no issue: its fix goes in your task's main commit, not a landing of its own, and the commit message
+  says what it fixed. Your fix's
   commit still carries `Fixes #<n>` for the issue it was assigned.
 - **A task that changes `maxon-bin/` or `runtime/` starts with a self-compile of its base commit on this
   machine:** copy `docs/self-compile-times.md` to your scratchpad and run

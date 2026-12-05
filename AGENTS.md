@@ -1,6 +1,6 @@
 You do not care if a defect is pre-existing. Just debug and fix it. One found while a change is in
-progress, and not related to it, is fixed after that change has landed, as its own landing, and named in
-your report (the `land` skill).
+progress, and not related to it, is fixed in that change's own commit, with no landing of its own, and
+named in the commit message and your report (the `land` skill).
 
 A symptom with no mechanism (a one-off hang, a flake that will not reproduce) is the next thing to debug,
 not a risk to record: never ship it described as "unexplained". A hang and a crash in the same subsystem
