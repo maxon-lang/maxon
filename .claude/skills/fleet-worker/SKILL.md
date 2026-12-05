@@ -35,7 +35,8 @@ skill and never this one.
   answer is `STOP`; its `ASSIGN` gives the task its number.
 - **At every step boundary, run `fleet.mjs step --as <id> --model <model id> --state working --task <n>`**,
   with `--ack <id>,<id>` naming the messages you have acted on since the last one. It acknowledges them,
-  heartbeats with your plan's usage and your context size — the orchestrator sizes the fleet to the
+  heartbeats with the account you run on, the usage your machine's `claude` login reads (which can be the
+  other account's) and your context size — the orchestrator sizes the fleet to the
   plans' usage from it — and prints your unread messages. A cloud session cannot name its account
   itself: it steps with `--account <label>`, or with `MAXON_FLEET_ACCOUNT` set in its environment,
   the label `fleet.mjs status` shows for the account it runs on.

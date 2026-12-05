@@ -315,25 +315,37 @@ function contextTokens() {
 
 const ACCOUNT_LABEL_PATTERN = new RegExp(`^[0-9a-f]{${ACCOUNT_LABEL_LENGTH}}$`);
 const ACCOUNT_ENV = 'MAXON_FLEET_ACCOUNT';
+const SESSION_ORG_ENV = 'CLAUDE_CODE_ORGANIZATION_UUID';
+const UNKNOWN_PLAN_TIER = 'unknown';
 const ACCOUNT_OPTION_HINT = `pass --account <label> or set ${ACCOUNT_ENV}, the account's label as \`fleet.mjs status\` shows it`;
+
+function accountLabel(orgId) {
+  return createHash('sha256').update(orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
+}
 
 function account(options) {
   const given = options.account ?? process.env[ACCOUNT_ENV];
   if (given !== undefined && !ACCOUNT_LABEL_PATTERN.test(given)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits; ${ACCOUNT_OPTION_HINT}`);
 
   const result = spawnSync('claude auth status', { encoding: 'utf8', shell: true });
-  const status = result.status === 0 ? JSON.parse(result.stdout) : {};
-  const planTier = status.planTier ?? status.subscriptionType ?? 'unknown';
+  const login = result.status === 0 ? JSON.parse(result.stdout) : {};
+  const loginTier = login.planTier ?? login.subscriptionType ?? UNKNOWN_PLAN_TIER;
+  const sessionOrg = process.env[SESSION_ORG_ENV] || login.orgId;
 
-  if (!status.orgId) {
-    if (given !== undefined) return { label: given, planTier };
+  if (!sessionOrg) {
+    if (given !== undefined) return { label: given, planTier: loginTier, sampled: given };
     if (result.status !== 0) fail(`claude auth status exited ${result.status}; ${ACCOUNT_OPTION_HINT}`);
     fail(`claude auth status names no organisation, as in a cloud session; ${ACCOUNT_OPTION_HINT}`);
   }
 
-  const label = createHash('sha256').update(status.orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
+  const label = accountLabel(sessionOrg);
   if (given !== undefined && given !== label) fail(`account label ${given} is not this session's account, ${label}`);
-  return { label, planTier };
+
+  return {
+    label,
+    planTier: login.orgId === sessionOrg ? loginTier : UNKNOWN_PLAN_TIER,
+    sampled: login.orgId ? accountLabel(login.orgId) : label,
+  };
 }
 
 function limitKey(limit) {
@@ -372,13 +384,18 @@ function statusLineUsage() {
   };
 }
 
-async function usageSample() {
+async function usageSample(session, sampled) {
   try {
-    return await sdkUsage();
+    return { ...await sdkUsage(), account: sampled };
   } catch (error) {
     console.error(`fleet: the SDK usage report failed (${error.message}); using the status line's sample. If the SDK is missing, run \`npm ci --prefix .claude/fleet\` once in this checkout`);
-    return statusLineUsage();
+    const sample = statusLineUsage();
+    return sample && { ...sample, account: session };
   }
+}
+
+function usageAccount(row) {
+  return row.usage.account ?? row.account;
 }
 
 function commandInit() {
@@ -495,8 +512,8 @@ async function commandHeartbeat(options) {
   if (!STATES.includes(state)) fail(`--state must be one of ${STATES.join(', ')}`);
   if (state === STATE.paused && options.task === undefined) fail('--state paused needs --task: a session paused with no task is idle (--state idle)');
   const model = required(options, 'model');
-  const { label, planTier } = account(options);
-  const usage = await usageSample();
+  const { label, planTier, sampled } = account(options);
+  const usage = await usageSample(label, sampled);
   const context = contextTokens();
   const data = {
     id,
@@ -512,7 +529,8 @@ async function commandHeartbeat(options) {
   };
   const { issue, heartbeats } = readFleet();
   upsertComment(issue, heartbeats.find(entry => entry.key === id)?.comment, 'heartbeat', id, data);
-  console.log(`heartbeat ${id} ${state} on account ${label}${usage ? '' : ' (no usage sample yet)'}${context === null ? ' (no context size)' : ''}`);
+  const sampleNote = !usage ? ' (no usage sample yet)' : usage.account === label ? '' : ` (its usage sample is account ${usage.account}'s)`;
+  console.log(`heartbeat ${id} ${state} on account ${label}${sampleNote}${context === null ? ' (no context size)' : ''}`);
 }
 
 function ageMinutes(at) {
@@ -575,15 +593,16 @@ function allowedConsumers(current, rate, now) {
 function budgetPlan(fleet = readFleet()) {
   const { issue, heartbeats, histories } = fleet;
   const now = nowSeconds();
-  const accounts = [...new Set(heartbeats.map(entry => entry.data.account))].sort();
+  const rows = heartbeats.map(entry => entry.data);
+  const live = rows.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
+  const accounts = [...new Set(rows.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]))].sort();
   const plan = [];
 
   for (const acct of accounts) {
-    const live = heartbeats.map(entry => entry.data).filter(row => row.account === acct && ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
-    const workers = live.filter(row => row.id !== ORCHESTRATOR_ID);
+    const workers = live.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
     const working = workers.filter(row => row.state === STATE.working).length;
     const available = workers.length;
-    const liveSample = live.map(row => row.usage).filter(Boolean).sort((a, b) => b.at - a.at)[0] ?? null;
+    const liveSample = live.filter(row => row.usage && usageAccount(row) === acct).map(row => row.usage).sort((a, b) => b.at - a.at)[0] ?? null;
 
     const stored = histories.find(entry => entry.key === acct);
     const recorded = JSON.stringify(stored?.data ?? []);

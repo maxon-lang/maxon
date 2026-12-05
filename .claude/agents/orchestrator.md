@@ -201,7 +201,8 @@ resets, with an `action`:
 - **`hold`** — change nothing. `hold (no usage sample)` means no live session on that account has
   reported usage yet; it is not a licence to start workers there.
 
-Only a desktop session signed in to an account can read its usage; cloud sessions report none. With no
+A heartbeat names the account its session runs on, and its usage sample is recorded under the account
+the machine's `claude` login reads, which can be the other account; cloud sessions report none. With no
 live sampler, `budget` paces on the account's last recorded sample and says how old it is. Ask the user
 to keep one desktop session on each account when its sample grows stale.
 
