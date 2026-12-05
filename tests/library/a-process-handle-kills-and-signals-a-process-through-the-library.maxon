@@ -5,9 +5,11 @@
 // Linux and macOS) ends a child by that number, which `Signal.fromNumber` names; Windows has none but the kill, so `interrupt`
 // is `unsupported` there and the child runs on. The host's most protected process (the system process on Windows, launchd and
 // init and launchd elsewhere) opens, and refuses the signal to the user: `notPermitted` from the signal itself, where the user is not the
-// one it belongs to (a Linux or macOS user that is root, or that init or launchd belongs to, is let signal it, which SIGCONT does
-// nothing to, and is held to the delivery; any other user is held to the refusal of the signal itself, so the run of the Windows gate
-// under WSL, which is no root, proves it). `StreamingSubprocess.kill()` and `signal` do the same over the open process a child holds, and `notFound`
+// one it belongs to (a Linux or macOS user that is root, or that init or launchd belongs to, is let signal it and is held to the
+// delivery; any other user is held to the refusal of the signal itself, so the run of the Windows gate under WSL, which is no root,
+// proves it). The signal is the kill on every host, which does init and launchd no harm where it is let (Linux drops it at an init,
+// macOS refuses it to launchd even from root) and which no host lets past its rule of users: SIGCONT is, to any process of the
+// sender's session (POSIX), and macOS 15 delivered it to launchd from a GitHub runner, whose processes are in launchd's session. `StreamingSubprocess.kill()` and `signal` do the same over the open process a child holds, and `notFound`
 // once the child is released.
 // native-only
 //> the kill ends a child, with the status of its host: true
@@ -45,16 +47,11 @@
 	let probeSignal = Signal.user1
 #endif
 
-// The id of the host's most protected process, and a signal that does it no harm where the user is let signal it (Windows has only
-// the kill, which the system process refuses to every user).
+// The id of the host's most protected process.
 #if os(Windows)
 	let protectedId = 4 as Pid
-
-	let protectedSignal = Signal.kill
 #else
 	let protectedId = 1 as Pid
-
-	let protectedSignal = Signal.resume
 #endif
 
 // child reads its standard input to the end, which the parent never closes before it ends the child.
@@ -289,7 +286,7 @@ function protectedRefuses() returns bool
 	let handle = try Process.open(protectedId) otherwise (e) 'unopened'
 		return openMayRefuse() and errorName(e) == "notPermitted"
 	end 'unopened'
-	let answer = signalOutcome(handle, signal: protectedSignal)
+	let answer = signalOutcome(handle, signal: Signal.kill)
 	handle.close()
 	if deliveryIsAllowed() then return answer == "notPermitted" or answer == "delivered"
 	return answer == "notPermitted"

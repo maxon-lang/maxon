@@ -2,7 +2,9 @@
 // user), where the system refuses the user proc_bsdinfo: launchd, another user's process and a setuid child. Its start is read then
 // from kern.proc.pid, which the system gives for every process too, so such a handle's details give the start and the path and say
 // the owner is denied; its wait and its signal act by the identity, and a signal that the user may not send is refused at the signal
-// (launchd's, `notPermitted`), as on Linux. `ProcessEntry.open` holds the process to the start that the listing gave, which the open
+// (launchd's kill, `notPermitted`), as on Linux. The kill is refused to launchd even from root, and no rule lets it past the user's,
+// as POSIX lets SIGCONT reach any process of the sender's session (macOS 15 delivered it to launchd from a GitHub runner, whose
+// processes are in launchd's session). `ProcessEntry.open` holds the process to the start that the listing gave, which the open
 // reads for every process, so launchd's entry, a setuid child's and this process's own open. A setuid child that has ended and is not
 // yet reaped reads as ended. Two records of an id are told apart by the identity as well as the start: a record of an ended child,
 // re-aimed at the id of a live one by the door of the test (__Builtins.debugProcessRetarget, which keeps the identity, as a record of
@@ -23,8 +25,6 @@
 //> a record of an ended child leaves the live child of its id running: true
 
 let launchd = 1 as Pid
-
-let probeSignal = Signal.resume
 
 let rawKill = 9 as Count
 
@@ -105,7 +105,7 @@ function theLaunchd()
 	end 'waited'
 	print("launchd still runs after a wait of a millisecond: {running}\n")
 	var refused = false
-	try handle.signal(probeSignal) otherwise (e) 'signal'
+	try handle.signal(Signal.kill) otherwise (e) 'signal'
 		refused = e == ProcessError.notPermitted
 	end 'signal'
 	print("launchd refuses the signal: {refused}\n")
