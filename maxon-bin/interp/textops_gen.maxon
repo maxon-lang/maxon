@@ -9,9 +9,9 @@
 // interpreter, which keeps none, as false) has one byte to each grapheme cluster and to each code point, so the operations
 // that walk clusters or code points take the byte at a time, or answer by its length, there. The search of a text for one byte
 // is strFindByte, which each module defines as well: the runtime on the target's vectors (runtime/bytesearch.maxon), the
-// interpreter and the parser, which have no vectors, by strFindByteWords. The renderers fill a room (strRoomNew,
-// strRoomPut, strRoomCopy, strRoomText), defined by each module too: the runtime's is raw memory that strRoomText
-// takes over; the interpreter's and the parser's, a byte array.
+// interpreter and the parser, which have no vectors, by strFindByteWords. The renderers, stringReplace and
+// stringMapCase fill a room (strRoomNew, strRoomPut, strRoomCopy, strRoomText), defined by each module too: the
+// runtime's is raw memory that strRoomText takes over; the interpreter's and the parser's, a byte array.
 
 let strAsciiLimit = 0x80 as Byte
 
@@ -586,23 +586,35 @@ end 'stringHasAffix'
 // empty old, or one that is not in text, changes nothing.
 function stringReplace(text String, old String, replacement String, all bool) returns String
 	let size = text.byteLength()
-	var result = ""
+	let oldLength = old.byteLength()
+	var matches = 0 as Count
+	var found = strReplaceMatch(text, old: old, from: 0, searching: oldLength != 0)
+	while found != 0 'count'
+		matches = strAdd(matches, right: 1)
+		found = strReplaceMatch(text, old: old, from: strAdd(strSub(found, right: 1), right: oldLength), searching: all)
+	end 'count'
+	let removed = try matches * oldLength otherwise panic("a replaced text's length overflows")
+	let added = try matches * replacement.byteLength() otherwise panic("a replaced text's length overflows")
+	let length = strSub(strAdd(size, right: added), right: removed)
+	var room = strRoomNew(length)
+	var at = 0 as Count
 	var done = 0 as Count
-	if old.byteLength() != 0 'searching'
-		var found = stringFind(text, needle: old, from: 0)
-		while found != 0 'each'
-			let at = found - 1
-			result = "{result}{text.sliceBytes(done, endPos: at)}{replacement}"
-			done = strAdd(at, right: old.byteLength())
-			if all 'more'
-				found = stringFind(text, needle: old, from: done)
-			end 'more' else 'once'
-				found = 0
-			end 'once'
-		end 'each'
-	end 'searching'
-	return "{result}{text.sliceBytes(done, endPos: size)}"
+	found = strReplaceMatch(text, old: old, from: 0, searching: oldLength != 0)
+	while found != 0 'each'
+		let matchAt = strSub(found, right: 1)
+		at = fmtPutSpan(room, at: at, text: text, from: done, until: matchAt)
+		at = fmtPutSpan(room, at: at, text: replacement, from: 0, until: replacement.byteLength())
+		done = strAdd(matchAt, right: oldLength)
+		found = strReplaceMatch(text, old: old, from: done, searching: all)
+	end 'each'
+	at = fmtPutSpan(room, at: at, text: text, from: done, until: size)
+	return fmtSealed(room, length: length, written: at)
 end 'stringReplace'
+
+function strReplaceMatch(text String, old String, from Count, searching bool) returns Count
+	if not searching then return 0
+	return stringFind(text, needle: old, from: from)
+end 'strReplaceMatch'
 
 function strIn(code Count, first Count, last Count) returns bool
 	return code >= first and code <= last
@@ -663,17 +675,19 @@ function stringMapCase(text String, upper bool) returns String
 		letters = strUpperLetters
 	end 'upper'
 	let size = text.byteLength()
-	var result = ""
+	var room = strRoomNew(size)
+	var at = 0 as Count
 	var done = 0 as Count
 	for i in 0 upto size 'each'
 		let byte = text.byteAt(i)
 		if byte >= first and byte <= last 'letter'
-			let letter = (byte - first) as Count
-			result = "{result}{text.sliceBytes(done, endPos: i)}{letters.sliceBytes(letter, endPos: letter + 1)}"
+			at = fmtPutSpan(room, at: at, text: text, from: done, until: i)
+			at = fmtPutByte(room, at: at, byte: letters.byteAt((byte - first) as Count))
 			done = strAdd(i, right: 1)
 		end 'letter'
 	end 'each'
-	return "{result}{text.sliceBytes(done, endPos: size)}"
+	at = fmtPutSpan(room, at: at, text: text, from: done, until: size)
+	return fmtSealed(room, length: size, written: at)
 end 'stringMapCase'
 
 // The text of an interpolation's format specifier, `{value:08x}` (the Fmt entries of maxon-bin/ir/runtime_entries.tsv). A width is a minimum:
