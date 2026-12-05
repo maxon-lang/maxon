@@ -631,6 +631,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | f228b1bd | A macOS end of a process's descendants skips what predates the tracker, and sends a stop again until it takes | 213411 | 1853 | 1886 | 1873 | 8806660 | 844.7 | — | joyces-macbook-pro.local arm64-macos | C2 +4.0% | 1180 |
 | 2026-12-05 | 18c67deb | A project file's resolution returns its refusals and lets its caller own the runner's streams | 213505 | 2752 | 2737 | 2711 | 9089909 | 846.0 | 880.1 | desky x64-windows |  | 1848 |
 | 2026-12-05 | 6120cec9 | The gate holds duplicated code to a ledger per area, and dupescan names a place's declaration from the parse | 213644 | 3794 | 3695 | 3685 | 9123253 | 830.6 | 865.1 | eric-pc x64-windows |  | 2472 |
+| 2026-12-05 | 0c4de7b5 | A test's build runner is a script it writes, never a copy of a system binary | 213644 | 2789 | 2945 | 2744 | 9123253 | 842.8 | 876.4 | desky x64-windows |  | 1869 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
