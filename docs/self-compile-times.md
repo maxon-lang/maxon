@@ -634,6 +634,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 0c4de7b5 | A test's build runner is a script it writes, never a copy of a system binary | 213644 | 2789 | 2945 | 2744 | 9123253 | 842.8 | 876.4 | desky x64-windows |  | 1869 |
 | 2026-12-05 | bef0bde3 | The runtime's entry stubs are one skeleton over the four targets, and their x64 and arm64 halves share their helpers | 213607 | 3703 | 3747 | 3753 | 9122677 | 846.4 | 876.8 | eric-pc x64-windows | C2 +3.7% | 2464 |
 | 2026-12-05 | 3b9741ad | The backend's tests build their MIR through one emitter set for both targets, and share their harness and object-file checks | 213606 | 3825 | 3733 | 3645 | 9122741 | 826.1 | 857.4 | eric-pc x64-windows |  | 2490 |
+| 2026-12-05 | 888241f1 | A landing gates on the build, the chain and the change's own cases, chosen by one table of its paths | 213752 | 3781 | 3721 | 3648 | 9131061 | 832.1 | 863.4 | eric-pc x64-windows |  | 2466 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
