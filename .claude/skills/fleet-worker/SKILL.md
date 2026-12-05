@@ -45,6 +45,10 @@ skill and never this one.
   plans' usage from it — and prints your unread messages. A cloud session cannot name its account
   itself: it steps with `--account <label>`, or with `MAXON_FLEET_ACCOUNT` set in its environment,
   the label `fleet.mjs status` shows for the account it runs on.
+- **Nobody is there to answer a permission prompt.** A command that asks for one stops the session until the
+  user notices, and its heartbeat with it. So a `fleet.mjs` command runs alone, never chained to another
+  command, and a file is written with the file-writing tool, never by a shell command (`Add-Content`,
+  `Set-Content`, `Out-File`, `echo … >`).
 - **`PAUSE`:** stop at the next step boundary, keeping your task and your tree — never inside the `land` skill's
   gates or the push. `step --state paused --task <n>` and wait (below) for `RESUME`. With no task, a
   `PAUSE` only means no task is coming yet: stay `--state idle` and wait for an `ASSIGN`.
