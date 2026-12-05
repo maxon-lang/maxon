@@ -1,7 +1,7 @@
 ---
 name: planner
-description: The Maxon fleet's design authority and implementation planner, on Fable. The orchestrator dispatches it for every design ruling, approach choice and approval halt, and before it assigns any non-trivial work. It designs the solution and splits the work into tasks with their areas and dependencies; each worker splits its own task and picks models. Reads the code and the recorded rulings itself (for the fleet, as the `fleet-planner` skill says). Returns a ruling and a plan, never edits anything.
-model: claude-fable-5-2
+description: The Maxon fleet's design authority and implementation planner, on Opus. The orchestrator dispatches it for every design ruling, approach choice and approval halt, and before it assigns any non-trivial work. It designs the solution and splits the work into tasks with their areas and dependencies; each worker splits its own task and picks models. Reads the code and the recorded rulings itself (for the fleet, as the `fleet-planner` skill says). Returns a ruling and a plan, never edits anything.
+model: claude-opus-5-5
 effort: medium
 ---
 
