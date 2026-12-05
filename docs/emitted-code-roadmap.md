@@ -1612,9 +1612,7 @@ commit, interleaved, n=11): **5,860 → 4,442 ms**; n=12 **82,132 → 60,762 ms 
 **43,305 → 41,920 ms**. On the self-compile: 1,178 compares decided, 1,151 branches folded in 594 of
 12,521 functions, 0 at the round cap. Also: `stdOpDefinedValue` returned a boxed union on the per-op
 walk of eight passes and is now a caller-owned record (whole-compile allocations −4.2% at rung 5,
-emitted binary byte-identical); `IrModule.blockAtPosition` replaced five copies. Not yet modelled:
-array lengths (`loadIndirect` at +8 is any struct field at the Std tier), so the unsigned bound itself
-survives; inclusive `to` loops with a runtime top (`i + 1` may wrap).
+emitted binary byte-identical); `IrModule.blockAtPosition` replaced five copies. Array lengths and inclusive `to` loops with a runtime top are not modelled (#441).
 
 **`EC26` · Loop unswitching on the managed shape guards.** — ✅ **CLOSED 2026-09-09 (round 4 of the
 fannkuch loop): fannkuch −13.1%, self-compile +0.6% (inside the band).**
@@ -1675,8 +1673,7 @@ census ops 2244 → 2175, `call-direct` 166 → 159. Sabotage: a strict compare 
 deletes the check on `get(i + 1)` under `i < a.count()` (90 for 1090) — ⛔ **and the compiler that
 sabotaged compiler then BUILT panicked inside its own CSE, spec-green**: a sabotage/revert cycle must
 restart from `.bootstrap`, and every rebuild must compile a real program, both now in the skill.
-Not yet: symbolic LOWER bounds, a `mul` step, an element VALUE as a bound source (nothing bounds
-`p[i]` by the length), the inclusive `to` counter (its `i + 1` may wrap).
+Symbolic lower bounds, a `mul` step, an element value as a bound source and the inclusive `to` counter are not modelled (#441).
 
 **`EC28` · Cold-call spilling — a call in a cold block pays for its own registers.** — ✅ **CLOSED
 2026-09-10 (round 6 of the fannkuch loop): fannkuch −4.2%, and the compiler's own self-compile

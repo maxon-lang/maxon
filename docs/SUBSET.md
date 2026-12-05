@@ -610,8 +610,7 @@ type (a record's length) or is known below the count: it records how far the cou
 does a guard that compares the difference of the two with a constant, `if buffer.count() - until >= n` where the subtraction
 cannot fail, as `n <= buffer.count() - until`, `buffer.count() - until > n - 1` and the `else` of `buffer.count() - until < n` do.
 
-Not yet: a side that combines two places (`i + j`, `xs.count() - i`), a call other than `count()`, a function with
-preconditions as a function value or a message, and the lines shown where a method is hovered or documented.
+A side that combines two places, a call other than `count()`, and a function with preconditions as a value are not proven (#442).
 
 A divisor that is not 0 may still be -1, so a signed `a / b` needs `b > 0`, or `b != 0` and `b != -1`. Proven code is
 faster than it was before checked arithmetic, when every operation was checked.
@@ -2811,9 +2810,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   The table keeps the records of ended services for reuse: its memory is that of the most services alive at once, 168
   bytes each (about 168 MB after a peak of a million). A send decodes its handle once: `rt.service.reserve` gives the
   record where it took a place, which the message's behaviour names, and else the case of `SendError` plus 1, every one
-  below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Not yet: free lists per processor; every take and
-  free of a record takes the table's one lock (`svcTableLockOffset`), and the retired records are not counted against the
-  table's 64M.
+  below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Every take and free of a record takes the table's one lock, and the retired records are not counted against the table's 64M (#443).
 - A call through the handle of an export or public instance method of `T` is a **message** (`E3136` for any other method): the
   service runs it on its own green thread, one at a time, in the order the sends were made, so a handler that sleeps or
   is preempted still holds the service. A send fails, with `SendError`, only as `serviceStopped`, after `h.shutdown()`,
@@ -2831,8 +2828,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
     `DropOldest`, `Latest`, `PerClientFair` and a program's own all may drop a message), and its service does not implement `StopsNow`
     (`E3969`, naming the kind: an ordinary end drains the queue);
   - no posted message names it (`E3968`, beside `E3955`, at the post: a source of posted messages cancels or outlives them);
-  - it is sent through its service's own handle, so a service that has one does not become an `I.handle` (`E3177`; "After the
-    cutover: a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md).
+  - it is sent through its service's own handle, so a service that has one does not become an `I.handle` (`E3177`; "a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md).
 
   Its send is not dropped when it fails but handed back: **the send's error** is a union the compiler makes for the kind, named as
   maxon's is, `Sink.take.sendError`, with one case `serviceStopped(token, label)` whose payload is every argument the send was given,
@@ -2959,8 +2955,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `T.request.unionCases` are declared by nothing: the checker makes each where code of any module first names it, in a type, a
   case it makes or a member it reads (`check.requestUnionOf`, `requestTypeOf`), as a structure keyed by the service
   (`ast.nestedShape`), so every module that names it has the one type, the text of a string makes none, and a service whose body
-  declares a member `request` has none, and so has one that has type parameters until after the cutover ("After the
-  cutover: the request union of a generic service" in "Where it differs from Maxon" in DIFFERENCES.md); its payloads are the parameters alone,
+  declares a member `request` has none, and so has one that has type parameters ("the request union of a generic service" in "Where it differs from Maxon" in DIFFERENCES.md); its payloads are the parameters alone,
   where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(clientOf)`,
   a field of the service) is fair to the clients of a service that is behind: it sheds the oldest messages of each client
   that holds more than its share of a turn, the client named by the key function it is given, which reads the message's
@@ -2989,7 +2984,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   by a coin of its own stream, one in four, so every `admit` and `shed` runs in ordinary programs; a view's messages are
   boxes whose cells hold the behaviour's arguments until it is closed; its oracles count a shed message as delivered once, in
   its sender's order. `fuzz --services` sends walks as kinds of the library's `PerClientFair` and of a program's policy that
-  reads their hops in admit and shed. `age(i)` comes after the cutover ("After the cutover: a `PendingView`'s `age(i)`" in "Where
+  reads their hops in admit and shed. `age(i)` is not provided ("a `PendingView`'s `age(i)`" in "Where
   it differs from Maxon").
 - **Fed from outside** (`verifyFirstHops` in `maxon-bin/check/policies.maxon`): a kind that a post names,
   `h.post(Conn.Message.readable())` or `h.post(Sup.Message.childStopped(id))`, is fed by a source that cannot be slowed, the
@@ -3133,8 +3128,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `rt.service.shedStart`, which answers the stop too), a load of the gate, whose stopped-at-once flag beside `serviceClosed`
   it reads. The interpreter models both stops, and its oracles count a message dropped at a stop as delivered once and hold
   every reply a sender keeps to one answer; `fuzz --services` stops a service by its shutdown or at once from its own
-  message, with replies of a kept and of a shed kind pending. Naming the error of such an await in a type comes after the
-  cutover ("After the cutover: naming a message's compiler-made error in a type" in "Where it differs from Maxon" in DIFFERENCES.md), so a
+  message, with replies of a kept and of a shed kind pending. Naming the error of such an await in a type is not possible ("naming a message's compiler-made error in a type" in "Where it differs from Maxon" in DIFFERENCES.md), so a
   program keeps an array of such replies only as `[first]` and `push` infer it.
 - **Deferred replies** (`maxon-bin/check/replies.maxon`, `lowerReplyLater` and `lowerReplyAnswer` in `maxon-bin/ir/services.maxon`,
   "Deferred reply" in `runtime/service.maxon`, `stdlib/services/Reply.maxon`), maxon's (`specs/deferred-reply.md`): written as
@@ -3193,8 +3187,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   send may reach. A kind without a reply keeps its policy, and its send through the interface handle runs its type's admit.
   `stopped()`, `mostQueued()`, `notifyStopped(m)`, `clone()` and `shutdown()` are every handle's; `stopNow()` is `E3952`, since no
   requirement fails with `serviceStopped`, and `post(m)` is `E3954`, since a posted message is a value of the message union of
-  the service's own type. A message that takes a value that cannot be dropped is not met by a service whose handle becomes an `I.handle` (`E3177`, "After the
-  cutover: a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md: its
+  the service's own type. A message that takes a value that cannot be dropped is not met by a service whose handle becomes an `I.handle` (`E3177`, "a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md: its
   send fails with an error of its own that holds the arguments, which no requirement declares). A posted kind's handler that sends through an `I.handle` is `E3957`: the handle does not name the
   policy of each service behind it. An interface handle is an interface value (see "Interface values in the IR" in COMPILER.md): one word, the
   box of the table of the type's handle as `I.handle` and the type's handle, made where the handle becomes one (in the frame,
@@ -3471,9 +3464,7 @@ end 'load'
   and the caller's `__file__` and `__line__`. Each is copied into its call as `if floor <= rank` and one call of the logger's
   `emit`, which is out of line: a refused call loads the floor (from the logger's box where it is a parameter or a local,
   through one more load where it is a field), compares it with the level's rank and branches, with no call, no allocation and
-  nothing zeroed in the caller's prologue (`tests/ir/a-disabled-log-call-over-two-sinks-is-one-compare.maxon`). Not yet: the
-  rank of `LogLevel.debug`, a field of a `static let` laid out as data, is loaded from the data where it could be the
-  compare's constant. An admitted call formats its record into the thread's scratch bytes (see "Scratch bytes" in COMPILER.md in "The
+  nothing zeroed in the caller's prologue (`tests/ir/a-disabled-log-call-over-two-sinks-is-one-compare.maxon`). The rank of `LogLevel.debug`, a field of a `static let` laid out as data, is loaded from the data (#444). An admitted call formats its record into the thread's scratch bytes (see "Scratch bytes" in COMPILER.md in "The
   runtime") and writes it to each sink whose own floor admits it, whole, under the sink's lock, before it returns: the record
   allocates nothing of its own. What the call's arguments make is theirs: an interpolated message allocates its String, an
   attribute array its array and each attribute, a float attribute its digits, and the default of `attrs`, an empty array,

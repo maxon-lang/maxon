@@ -586,10 +586,7 @@
   spec test).
   There is no top-level `default` (`default Key = value`, which Maxon reads with `Key.current()` and `Key.register(value)`): it
   needs a global that the program initialises before `main` and replaces, and the read-only values of Maxon's regions.
-- **After the cutover: a report of the breaking changes since a project's last build.** maxon's build and test of a
-  project read the compiler release the project last recorded (`Run/CompilerVersionRecord.maxon`), report the language
-  changes since it (and refuse to go on where the record cannot be read), and record the release after a run that
-  succeeded. minimaxon records and reports nothing until after the cutover.
+- **No report of the breaking changes since a project's last build.** minimaxon records and reports nothing (#413).
 - **maxon's `@heap` is not taken.** maxon writes `@heap` before a `let` or a `var` to put the binding's record on the heap;
   every record is a box here and where a value lies is the compiler's choice, so no attribute stands on a binding and the
   line is a syntax error. The converter drops the word from converted code and keeps the binding; a spec test that expects
@@ -1507,14 +1504,7 @@
   requirement another way ("Interface handles"; the spec tests that pin maxon's place for it are skipped with that reason).
   A method of a service with type parameters of its own is no message, as maxon's is not (`ServiceCompanions.maxon`): it
   is a plain method that the service's own code calls, and a send of it through a handle is refused as a send of what the
-  service does not declare as a message. Not yet: `@abandon`, the form that
-  a later loosening of the rules of a linear kind would take ("Services", "A linear kind"): a one-line mark on a destructor of the
-  type that can be given up without being ended, `@abandon function cancel(destructs self)`, which takes nothing, returns nothing and
-  never throws, and which waits on no other party (the rule of a holder's code, E3221), since it runs on whatever thread drops the
-  message. Only the places that lose a message would call it: a dropping policy, a cancelled or late posted message, stopNow's queue
-  and a failed send. The type would stay one that cannot be dropped everywhere else, with no implicit drop and nothing for a type
-  that merely holds one, and the mark would count only for a message's own parameter. A message that takes one could then be posted,
-  name any policy and live in a service that implements `StopsNow`; today none of those is allowed of a type with a destructor.
+  service does not declare as a message. `@abandon` is not provided (#437).
 - `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` (`Console.stdin()`, a `StreamReader` over a `StdinSource`) are minimaxon's own,
   written from maxon's (with `helpers/stream/streamBytes.maxon`) until they convert: maxon's name the network's, TLS's, files'
   and child processes' sources, which this library has not got, and spell a constant (`64 * 1024 * 1024 as LineCap`),
@@ -1769,7 +1759,7 @@
   an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a one-value range pattern
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
   enum's accessor (`E3097`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`), which its `build` leaves to its `lint`,
-  are not checked either ("After the cutover: `lint`").
+  are not checked either ("`lint`").
 - A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
   minimaxon's own, and the spec runner compares a diagnostic by its code, line and column alone. The text keeps
   minimaxon's own words where it names a keyword or a form that maxon spells otherwise (`mutates` for `mutable`, so a
@@ -1794,99 +1784,38 @@
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, gets a `<!-- positions: moved -->` line from `fix` (`stopsElsewhereInGrammar`), so its code is
   compared and its place is not.
-- **After the cutover: an enum whose cases are written as string or character literals.** maxon's `enum E` whose cases are
-  `"North"` or `'N'` lines, a case named after its raw value, is not in the grammar, which wants a name per case, until after
-  the cutover; an enum names its cases and gives a raw value with `= value`. Its spec tests are skipped with this reason.
-- **After the cutover: a float pattern in a `match`.** A float range or value as an arm's pattern (`0.0 to 5.0 then ...`) is not in
-  the grammar until after the cutover; a float is matched by an `if` chain. Its spec tests are skipped with this reason.
-- **After the cutover: `if let _ = try f()`.** An `if let` binds a name; the discard `_` there, which runs the call for its
-  success alone, is not in the grammar until after the cutover. Its spec tests are skipped with this reason.
-- **After the cutover: a swap as a match's subject.** `match swap x with y 'm'`, which matches the value a swap took out, is not
-  read until after the cutover; the program swaps first and matches the value it took. Its spec test is skipped with this reason.
-- **After the cutover: `FilePath` as the library's type.** `FilePath` is a built-in record that keeps its `toString` (the row `FilePathToString` in `maxon-bin/ast/builtins_functions.tsv`) beside the interpolation that writes it, and
-  the library extends it with maxon's methods (`stdlib/system/filepath/FilePath.maxon`). Making `FilePath` the library's own type, declared in `stdlib` with no built-in row and with `toString` removed, is done after the cutover.
-- **After the cutover: a send of a kind that holds a value that cannot be dropped through an `I.handle`.** Such a kind (a
-  message whose parameter takes a value that cannot be dropped `consumes`, see "Services" in SUBSET.md) is sent through its service's own
-  handle until after the cutover: a service that has one does not become an `I.handle` (`E3177`), since a failed send gives
-  the arguments back in an error of the kind's own (`Sink.take.sendError`), which no requirement of an interface declares.
-- **After the cutover: a `PendingView`'s `age(i)`.** A shedding policy reads a waiting message's place, size and hops
-  through its `PendingView`; how long the message has waited, `age(i)`, is not provided until after the cutover.
-- **After the cutover: naming a message's compiler-made error in a type.** The error of an await of a message that may be
-  shed or stopped is an enum the compiler makes (`Worker.work.Error`); a program cannot name it in a type until after the
-  cutover, so it keeps an array of such replies only as `[first]` and `push` infer its type.
-- **After the cutover: the request union of a generic service.** maxon makes one `Box.request` for a generic service that it
-  can spawn, which serves each of its instances; here a service has a request union only when it has no type parameters
-  (see "The message union" in SUBSET.md), and naming a generic service's, `Box.request` in a type, is refused (`E2015`,
-  `check.requestTypeOf`) until after the cutover.
-- **After the cutover: debug info for an inlined callee's locals and a box split into slots.** The debug sidecar does not
-  describe the locals of a function copied into its caller, at the copy, nor a record whose box the optimizer made a slot
-  per field, which reads as optimized out, until after the cutover (see "Debug info" in COMPILER.md).
-- **After the cutover: `lsp-server`.** maxon's `lsp-server` speaks the Language Server Protocol over standard input and output,
-  publishing a document's diagnostics with their quick fixes; minimaxon has no language server until after the cutover.
-- **After the cutover: `dap-server`.** maxon's `dap-server` speaks the Debug Adapter Protocol over standard input and output, so
-  that an editor drives the debugger; minimaxon has none until after the cutover. Its `debug` has maxon's batch mode and its
-  prompt (see "The debugger" in COMPILER.md).
-- **After the cutover: `mcp-server`.** maxon's `mcp-server` speaks the Model Context Protocol over standard input and output, or
-  over HTTP on the loopback, giving an agent the compiler's checks and runs as tools; minimaxon has none until after the cutover.
-- **After the cutover: scriptlib and `check-scriptlib`.** maxon's scripts share packages through `scriptlib/`, a directory of
-  the user's own beside the compiler's library, and `check-scriptlib` compiles every package of one with every function body
-  built; minimaxon has neither until after the cutover, and a top-level directory named `scriptlib` is refused (`E3182`, see
-  "Modules").
-- **After the cutover: `lint`.** maxon's `lint` checks a program with every rule and stops before code generation, the lint rules
-  that `build` leaves out among them (a discarded pure result `E3064`, an impure result dropped by a bare call `E3065`, an
-  `export` nothing outside its subtree uses `E3092`, an unmarked declaration nothing names `E3219`), and `--fix` writes each
-  finding's one repair; minimaxon has no `lint` until after the cutover and checks none of those four rules. The spec tests that
-  expect one of them are skipped with this reason; those that expect a style rule that maxon's `build` checks are skipped under
-  "It checks only the rules that the generated code depends on".
-- **After the cutover: `coverage`.** maxon's `coverage run` and `coverage report` run a program built with `--coverage` and
-  report its line and branch coverage; minimaxon has neither the command nor the build option until after the cutover.
-- **After the cutover: `profile`.** maxon's `profile run <exe>` samples a running program and reports where its CPU time went;
-  minimaxon has no `profile` command until after the cutover. The library's sampler it is built on is here
-  (`stdlib/system/sampler`), and the repository profiles the compiler with its own `sample/` (see "Use" in COMPILER.md).
-- **After the cutover: maxon's diagnostic and measurement options of `build`.** maxon's `build` takes these, and minimaxon's
-  has none of them until after the cutover. `--async-trace`, a line on standard error for each spawn, sleep, I/O wait, resume
-  and await of a green thread: nothing here writes one; `monitor` takes maxon's `--filter=sched` and prints nothing for it,
-  decoding the `log` family alone. `--poison-freed`, each freed box filled with `0x3F`: nothing here fills one;
-  `--count-allocations` (development only) is a different check, a count of the boxes still live when the program ends.
-  `--census-by-tag` and `--allocations-by-tag`, the compile's live heap and its allocations by tag at each phase: nothing here
-  measures the compile's memory. `--metrics=<path>`, each phase's time and memory as TSV: `--timings` prints the time of each
-  stage and of the slowest modules on standard error, and `--trace=<file>` writes the timeline of the compile's tasks in
-  Chrome's trace format, neither of them memory. `--log=`, the levels of the compiler's own log categories (`compiler`,
-  `codegen` and the rest): the compiler keeps no log of its own. `--emit-ir-function=<names>`: `--emit-ir` writes the IR of
-  every function, and of no function alone. `--coverage`: see "After the cutover: `coverage`". `MAXON_SOURCE_ORDER=reversed`,
-  the program's and the library's files and each file's top-level declarations read in reverse, so that a run shows that no
-  result depends on their order: `--reverse-modules` (development only) runs the modules of each stage in another order that
-  keeps each after the modules it names, and must make the same executable; nothing reverses the files or the declarations.
-- **After the cutover: the up-to-date build and its locks.** maxon's `build` keeps a build record beside its output and skips a
-  compile whose output is current, printing `Up to date -> <path>` (`Compiled -> <path>` when it compiled), and `--rebuild`
-  compiles anyway; a tree lock keeps a second command out of one checkout and a build lock a second build out of one output; and
-  the output is written in a `.staging-<hex>/` directory and renamed into place, a running compiler's image being moved aside to
-  `maxon.previous`, and a failure to replace the output is `E6002`, which leaves the previous output in place. minimaxon has
-  none of these until after the cutover. Its `build` always compiles: a module whose key has not changed is linked from the build
-  cache and runs none of its stages after its constants (see "Build cache" in COMPILER.md), and the executable is linked and written again, so
-  a second build of an unchanged tree writes the same file again and prints nothing, as the first does. The output is written in
-  place, under no lock. The cache is safe for builds at once, since each entry is written to a file of its writer's own and then
-  renamed; two builds of one output both write that file.
-- **After the cutover: maxon's corpora of its driver's commands, and `ir-specs/`.** maxon's `tests/` holds 2,796 tracked files,
-  most of them the 22 corpora that `scripts/run-test-corpora.sh` runs with `maxon test`, one for each directory of `tests/` that
-  holds a `.maxtest` file: `cli` (627 files), `fmt` (381), `lsp` (360), `debug` (347), `specHarness` (285), `buildManifest`
-  (131), `test-fixtures` (129), `warmRebuild` (69), `mcp` (68), `ladders` (64), `emittedRuntime` (49), `testCommand` (43),
-  `dap` (42), `execute` (41), `parallelCompile` (34), `profile` (32), `examples` (28), `define` (14), `docs` (11), `coverage`
-  (8), `targets` (5) and `consoleWrite` (3); its `ir-specs/` holds 46 files of claims about the IR. minimaxon's gate runs none
-  of them. It carries the cases of `tests/buildManifest` and of the `run` and `test` commands that apply, as `tests/modules` cases
-  (see "Modules" in COMPILER.md). After the cutover each corpus is converted, replaced by minimaxon's own tests, or dropped.
+- **An enum whose cases are written as string or character literals.** The grammar wants a name per case; an enum names its cases and gives a raw value with `= value` (#426).
+- **A float pattern in a `match`.** It is not in the grammar; a float is matched by an `if` chain (#427).
+- **`if let _ = try f()`.** An `if let` binds a name; the discard `_` is not in the grammar (#428).
+- **A swap as a match's subject.** `match swap x with y 'm'` is not read; the program swaps first and matches the value it took (#429).
+- **`FilePath` as the library's type.** `FilePath` is a built-in record that keeps its `toString` (the row `FilePathToString` in `maxon-bin/ast/builtins_functions.tsv`), and the library extends it with maxon's methods (`stdlib/system/filepath/FilePath.maxon`) (#420).
+- **A send of a kind that holds a value that cannot be dropped through an `I.handle`.** Such a kind is sent through its service's own handle; a service that has one does not become an `I.handle` (`E3177`) (#430).
+- **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
+- **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
+- **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`) (#433).
+- **Debug info for an inlined callee's locals and a box split into slots.** The sidecar does not describe them; they read as optimized out (see "Debug info" in COMPILER.md) (#434).
+- **`lsp-server`.** minimaxon has no language server (#405).
+- **`dap-server`.** minimaxon has no Debug Adapter Protocol server (#411).
+- **`mcp-server`.** minimaxon has no MCP server (#407).
+- **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
+- **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
+- **`coverage`.** minimaxon has neither the command nor the build option (#412).
+- **`profile`.** minimaxon has no `profile` command; the library's sampler is in `stdlib/system/sampler` and the repository profiles the compiler with its own `sample/` (#417).
+- **maxon's diagnostic and measurement options of `build`.** `--timings`, `--trace=<file>`, `--emit-ir`, `--reverse-modules` and `--count-allocations` exist; the others have no counterpart (#418).
+- **The up-to-date build and its locks.** `build` always compiles, linking unchanged modules from the build cache and writing the executable in place under no lock (#419).
+- **maxon's corpora of its driver's commands, and `ir-specs/`.** The gate runs none of them; it carries the cases of `tests/buildManifest` and of the `run` and `test` commands that apply, as `tests/modules` cases (see "Modules" in COMPILER.md) (#421).
 - **maxon-bin's own developer commands have no counterpart.** The commands maxon-bin has for working on the compiler are not
   carried; the ground each covers is covered here by the gate or by another command, or needs no cover. `check-stdlib`:
   `check stdlib --codegen --verify-ir --target=<target>`, the gate's `stdlib compiles for <target>` for each of the four targets,
   carries every library function through code generation (see "Tests" in COMPILER.md). `check-scriptlib` as a check: there is no scriptlib to
-  check ("After the cutover: scriptlib and `check-scriptlib`"). `stage-library-tier`: `spec-test` stages a test's library or
+  check ("scriptlib and `check-scriptlib`"). `stage-library-tier`: `spec-test` stages a test's library or
   runtime section in a copy of that tier of its own, and a `tier: stdlib` test in the library tier (see "Tests" in COMPILER.md).
   `verify-warm-rebuild`: the gate's build-cache step (`gate cache`) holds a cached build to an uncached one, `--verify-cache`
   holds each module to its cache entry, `--verify-reads` (in `check maxon-bin`) the reads of each stage, and `compiler reproduces
   itself` holds C2 and C3 to the same bytes; its checks of maxon-bin's parse store and in-process memos have nothing here to
   test. `verify-recheck`: it tests the in-process re-check of maxon's language server, and every `check` here is a fresh
-  process with the build cache as its only memory, until `lsp-server` ("After the cutover: `lsp-server`"). maxon's lint of
-  its own compiler (`scripts/lint-tree.sh`) waits for `lint` ("After the cutover: `lint`"). `scale-test` is the one whose
+  process with the build cache as its only memory, until `lsp-server` ("`lsp-server`"). maxon's lint of
+  its own compiler (`scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
   ground nothing here covers: nothing measures how compile time and memory grow with the size of a program; `gate selftime`
   times the build of `maxon-bin/` alone (see "Tests" in COMPILER.md).
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and
@@ -2318,7 +2247,7 @@
   its port back.
   A service whose state holds a socket implements `Ends` and closes it in its `finish`, which the compiler requires
   (`E3956`, "Stops"), where maxon's drop of the state closes it. `finish` may not wait on another party (`E3221`), so a
-  graceful close that waits on the peer is a message the service handles before its shutdown. Not yet: the 1M-connection benchmark.
+  graceful close that waits on the peer is a message the service handles before its shutdown. There is no 1M-connection benchmark (#438).
 - **`TlsError` is a module of its own, `tlserror` (`stdlib/net/tlserror`), with `TlsAlert`, the type of its cases**,
   where maxon's are files of its library's root and of `helpers/tls`: `StreamError` has maxon's case `secure(error
   TlsError)`, and the stream module is below the tls module, whose streams are its sources. A program names them bare, as any
@@ -2502,16 +2431,7 @@
   is read whole before the handler is called and a refusal from the head closes, so no answer leaves a body unread; the drain
   comes with bodies streamed to the handler. maxon's `accept()`, `HttpServerLimits` and `HttpServeEnd` are not provided; the spec tests of maxon's server
   and responder (`http-server.md`, `http-responder.md`), which are written to its handler, are skipped with this reason.
-- **After the cutover: the HTTP server's deferred speed-ups.** The owner has deferred each of these past the cutover:
-  - the Linux clock read through the vDSO's `clock_gettime` (`__kernel_clock_gettime` on arm64, `__vdso_clock_gettime`
-    on x64), found from the auxiliary vector's AT_SYSINFO_EHDR as Go's `runtime/vdso_linux.go` does and called on a stack
-    large enough for it, which would take the system call out of each answer's Date;
-  - a `ByteArray` append of a byte view, as a speed-up of the head writer, which needs `append` generalised, since neither
-    maxon nor minimaxon overloads;
-  - further allocation work, the count of `tests/run/a-kept-answer-allocates-only-the-boxes-the-compiler-has-yet-to-place`
-    going down as the compiler's items land;
-  - removing the `zeroRange` calls that follow an `alloc` that already zeroes, and the ranged-count rules for `copyBytes`
-    and the fills.
+- **The HTTP server's deferred speed-ups** (the vDSO clock read, a byte-view append, further allocation work, `zeroRange` removal) are not made (#435).
 - **Where RFC 9110 and RFC 9112 say SHOULD or MAY, the server's choices** (the cases Http11Probe and h1spec raised; every
   MUST they test is met and has its test in `tests/run`):
   - A transfer coding other than chunked is a 400, where §6.1 says SHOULD 501 (decided: it is malformed framing first).

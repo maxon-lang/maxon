@@ -703,7 +703,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `printError` are built in (see "The subset" in SUBSET.md); `helpers/string/views.maxon`, since `ByteView`, `CodepointView` and `UTF16View`
   are built-in records (`maxon-bin/ast/builtins_types.tsv`); `OwnerLatch.maxon`, a close flag over a `SharedValue`, which goes with
   it (see "There is no `SharedValue`"); and `helpers/stream/contentLengthFrame.maxon`, the Content-Length framing of a
-  stream that maxon's language server reads, which comes with the language server, after the cutover.
+  stream that maxon's language server reads, which comes with the language server (#405).
 
   **A group directory is a namespace for naming and nothing else.** A module of the library is named, by the library's own
   code, by the last name of its path (`chacha` for `stdlib/crypto/chacha`: `chacha.Key`) wherever no other module of the
@@ -2035,7 +2035,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   CodeView, no DWARF); a closure's capture, and the locals and parameters of an inlined callee, are not described. The
   locals of a function copied into its caller, at the copy (a function every call of which was copied has no locals of its
   own in the sidecar), and a record whose box became a slot per field, which is optimized out, are described after the
-  cutover ("After the cutover: debug info for an inlined callee's locals and a box split into slots" in "Where it differs
+  cutover ("debug info for an inlined callee's locals and a box split into slots" in "Where it differs
   from Maxon"). A local the optimizer
   takes out of memory has no location, as any local promoted to registers: a box made a slot per field, a frame area made
   a slot per word (a tuple or a record that a copied factory fills in place), and a slot whose address only a copied
@@ -2180,11 +2180,7 @@ what a later pass such as reference counting or an optimization changes.
   P-256's complete addition from 940 to 798 ns on x64 Windows, where the same functions written out by hand take 233 and
   735 ns (`bench/inline-cases`; `tests/ir/a-straight-function-a-loop-calls-copies-the-field-operations-it-calls.maxon` and
   `tests/ir/a-straight-addition-a-loop-calls-copies-its-wrappers-and-word-helpers.maxon`), and the compiler is 1% smaller
-  (8,161,280 to 8,082,944 bytes). Not yet: a kernel that a loop of another module calls keeps its calls, since the callers
-  are looked up in the function's own module (the summary that the inliner keeps for bodies would carry the fact across
-  modules); `p256FieldMultiply` (388 operations on its hot path) and `p256AddPoints` (315) are over `maxBodyOps`, so the 14
-  field multiplications of an addition and the addition itself stay calls (raising `maxBodyOps` to 600 made the addition
-  slower, 827 ns); and a function with a loop of its own has the rules of its loops alone.
+  (8,161,280 to 8,082,944 bytes). A kernel that a loop of another module calls keeps its calls, and bodies over `maxBodyOps` stay calls (#439).
 - **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
   words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its words names,
   whose words are each of one kind and no vector, and whose frame boxes no other area, string bytes or interface value
@@ -2200,9 +2196,7 @@ what a later pass such as reference counting or an optimization changes.
   (`tests/ir/a-local-an-inlined-helper-mutates-stays-in-a-register.maxon`). A slot whose address goes to a call that stays,
   a store, a block's argument, a return or a field address stays in the frame. P-256's field multiply written with `mutates`
   word helpers went from 56 to 38 ns on x64 Windows, and X25519, whose field multiply accumulates through `mutates`
-  helpers, from 6,557 to 7,782 operations a second. Not yet: a pair returned in registers by a call that stays (it is
-  written to the frame area its caller lends, though the result registers of the convention could hold two words), and
-  any of these promotions (frame areas, boxes, slot addresses) in the bodies of closures and message handlers.
+  helpers, from 6,557 to 7,782 operations a second. A pair returned by a call that stays is written to the caller's frame area, and closures and message handlers are not promoted (#440).
 - **Boxes made slots** (`maxon-bin/opt/boxes.maxon`): after the copies into a function, each box it allocates (a record's,
   once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` of a
   `fieldaddr` that nothing else reads, which becomes a `moveslot`) and its drops names,
