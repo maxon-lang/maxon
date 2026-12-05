@@ -21,6 +21,8 @@ const DEFAULT_WAKE_MAX_SECONDS = 3000;
 const WAITING_HEARTBEAT_SECONDS = 600;
 const WAIT_TIMEOUT_EXIT = 3;
 const ACCOUNT_LABEL_LENGTH = 8;
+const ACCOUNT_NAME_KIND = 'account';
+const ACCOUNT_NAME_WIDTH = 12;
 const ORCHESTRATOR_ID = 'orchestrator';
 const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
 const STATES = Object.values(STATE);
@@ -266,7 +268,8 @@ function readFleet() {
   const pick = kind => all
     .filter(comment => comment.body.startsWith(`<!-- fleet-${kind}:`))
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
-  return { issue, heartbeats: pick('heartbeat'), histories: pick('history') };
+  const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
+  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), names };
 }
 
 function configDir() {
@@ -554,9 +557,25 @@ function contextFigure(row) {
   return row.contextTokens == null ? UNKNOWN_FIGURE : `${Math.round(row.contextTokens / TOKENS_PER_THOUSAND)}k`;
 }
 
+function accountTitle(names, label) {
+  return names.has(label) ? `${names.get(label)} (${label})` : label;
+}
+
+function commandName(options) {
+  const label = required(options, 'account');
+  if (!ACCOUNT_LABEL_PATTERN.test(label)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
+  const name = required(options, 'name');
+  const issue = fleetIssue();
+  const existing = comments(issue).find(comment => comment.body.startsWith(marker(ACCOUNT_NAME_KIND, label)));
+  upsertComment(issue, existing, ACCOUNT_NAME_KIND, label, { name });
+  console.log(`account ${label} is named ${name}`);
+}
+
 function commandStatus() {
-  for (const row of heartbeatRows(readFleet())) {
-    console.log(`${row.account}  ${row.id.padEnd(24)} ${row.state.padEnd(8)} ${String(row.model).padEnd(18)} ${row.machine.padEnd(16)} ${liveness(row)} ${Math.round(ageMinutes(row.at))}m  ctx ${contextFigure(row).padEnd(6)} ${row.task ?? ''}`);
+  const fleet = readFleet();
+
+  for (const row of heartbeatRows(fleet)) {
+    console.log(`${row.account}  ${(fleet.names.get(row.account) ?? '').padEnd(ACCOUNT_NAME_WIDTH)} ${row.id.padEnd(24)} ${row.state.padEnd(8)} ${String(row.model).padEnd(18)} ${row.machine.padEnd(16)} ${liveness(row)} ${Math.round(ageMinutes(row.at))}m  ctx ${contextFigure(row).padEnd(6)} ${row.task ?? ''}`);
   }
 }
 
@@ -591,7 +610,7 @@ function allowedConsumers(current, rate, now) {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const { issue, heartbeats, histories } = fleet;
+  const { issue, heartbeats, histories, names } = fleet;
   const now = nowSeconds();
   const rows = heartbeats.map(entry => entry.data);
   const live = rows.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
@@ -636,7 +655,7 @@ function budgetPlan(fleet = readFleet()) {
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
-    plan.push({ account: acct, working, available, target, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, target, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows });
   }
 
   return plan;
@@ -762,7 +781,7 @@ const WAKE_CHECKS = [
   },
   {
     name: 'budget',
-    findings: ({ fleet }) => budgetPlan(fleet).map(entry => ({ key: `${entry.account} ${entry.pace}`, line: `account ${entry.account}: ${entry.action}` })),
+    findings: ({ fleet }) => budgetPlan(fleet).map(entry => ({ key: `${entry.account} ${entry.pace}`, line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}` })),
   },
   {
     name: 'unprioritized',
@@ -867,6 +886,7 @@ const COMMANDS = {
   wake: commandWake,
   heartbeat: commandHeartbeat,
   status: commandStatus,
+  name: commandName,
   budget: commandBudget,
 };
 

@@ -125,7 +125,8 @@ on the other account. Your fleet id is `orchestrator`.
   only on the user's word, and `--account <label>` names the account of a worker with no heartbeat yet.
 - The `wake` checks on demand: `… inbox --as orchestrator` — unread messages, each with its id. `… status`
   — every session's last heartbeat and context size. `… budget` — the sizing below. `… waiting` — the
-  parked tasks.
+  parked tasks. `… name --account <label> --name <text>` — names an account, shown by `status`, `budget`
+  and the digest; the name is kept in the fleet repository, never in this public one.
 
 ## The loop
 
