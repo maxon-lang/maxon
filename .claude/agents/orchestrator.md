@@ -182,6 +182,13 @@ still gets the `silent` `PING`; idle is not the same as gone.
 | `ARCHIVING` | the session archives itself: `fleet.mjs retire --id <id> --archived yes`. A retired session that does not send it gets `fleet.mjs retire --id <id> --task <n>`, which posts the finished marker the panel shows until the user presses its "Reap" button |
 | `BLOCKED` | a ruling → the `planner`; another task's area → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
 
+**A worker that does not run on Claude is reviewed before it lands.** It does not load this repository's
+skills the way a Claude session does, so its brief has it push one commit to its own branch and send
+`DONE`, never `gate land`. On that `DONE`, dispatch a fresh agent with the `code-review` skill on the
+branch's commit, and read the diff yourself against the task's Area and Must-not-touch. Findings go back
+to the worker as messages; it fixes them in the same commit and pushes again. Land the commit as below
+only when the review is clean.
+
 **Landing a worker's branch.** A cloud session pushes only to its own branch, so you land its commit
 with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 - it refuses a branch that is not exactly one commit fast-forwarding `origin/main`, or that holds a merge commit; the worker then rebases it;
