@@ -11,16 +11,15 @@ let sinceFlag = "--since="
 
 let maxonSpecsFlag = "--maxon-specs="
 
-let maxonStdlibFlag = "--maxon-stdlib="
-
 let maxonSpecsVariable = "MAXON_SPECS"
 
 export let specsRegenerates = "specs regeneration"
 
-export let libraryRegeneratesStep = "library regenerates"
-
 // specsStep is the suites' spec step, before which the regeneration of the specs runs.
 export let specsStep = "specs"
+
+// stdlibStep is the suites' check of the library, which a landing's tiers below the full gate run on the merged compiler.
+export let stdlibStep = "stdlib"
 
 export let specsUnsharedStep = "specs unshared"
 
@@ -230,7 +229,7 @@ function ruleOf(name String) returns Rule
 	for each in suites.words("envrun layout self converter selftest corpus specs runtime stdlib") 'always'
 		if name == each then return Rule.always
 	end 'always'
-	for each in [compilerFromSeedStep, "single-line ifs", "nightly fuzz runner", "bench runner", "gate's tests", specsUnsharedStep, chainStep().name.clone()] 'alwaysNamed'
+	for each in [compilerFromSeedStep, suites.samplesStep, "single-line ifs", "nightly fuzz runner", "bench runner", "gate's tests", specsUnsharedStep, chainStep().name.clone()] 'alwaysNamed'
 		if name == each then return Rule.always
 	end 'alwaysNamed'
 	if name == "generators" then return Rule.when(generatorChange())
@@ -250,10 +249,8 @@ function ruleOf(name String) returns Rule
 	// Every function of the library through code generation, for each target: what decides whether one compiles is the library,
 	// the runtime it calls, and the passes from the lowering to the back end, which a program reaches only in part.
 	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("stdlib/ runtime/ maxon-bin/ir/ maxon-bin/opt/ maxon-bin/backend/"))
-	// What the library's conversion reads: stdlib/ and the converter, and the compiler's front end, whose diagnostics the
-	// conversion's fix applies to the converted library. A graduated file of stdlib/ counts too: the fix and the curves'
-	// generated tables compile the whole library.
-	if name == libraryRegeneratesStep then return Rule.when(Trigger.under("stdlib/ convert/ gate/library/ gate/listing/ gate/sys/ maxon-bin/check/ maxon-bin/resolve/ maxon-bin/ast/ maxon-bin/syntax/ maxon-bin/diag/ maxon-bin/project/ maxon-bin/driver/"))
+	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
+	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ gate/library/"))
 	return Rule.none
 end 'ruleOf'
 
@@ -298,7 +295,7 @@ export type Focused
 
 	// make is the run for the paths that changed, which decide whether the spec step runs under the interpreter and whether the
 	// unshared spec step runs every test. The other targets' executables are CI's, and a focused gate asks nothing of WSL.
-	export static function make(consumes changed StringArray, maxonSpecs String, maxonStdlib String) returns Focused throws sys.Failure
+	export static function make(consumes changed StringArray, maxonSpecs String) returns Focused throws sys.Failure
 		let interpret = interpretChange().matching(changed).count() > 0
 		let reach = reachChange().matching(changed).count() > 0
 		let host = suites.Host.of(hosts.target(), hostOnly: true, part: "")
@@ -306,7 +303,7 @@ export type Focused
 		suite.onlyHostTarget = true
 		suite.plainSpecs = not interpret
 		suite.everySpecUnshared = reach
-		return Focused{gate: Gate.make(host, maxonStdlib: maxonStdlib), suite: suite, maxonSpecs: maxonSpecs.clone(), changed: changed, interpret: interpret, reach: reach}
+		return Focused{gate: Gate.make(host), suite: suite, maxonSpecs: maxonSpecs.clone(), changed: changed, interpret: interpret, reach: reach}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -383,7 +380,6 @@ export type Focused
 	// would pass a gate that did not hold what the change touched.
 	function requireMaxon(names StringArray) throws sys.Failure
 		if names.contains(specsRegenerates) then try self.requireMaxonSpecs()
-		if names.contains(libraryRegeneratesStep) and not isDirectory(gate.maxonStdlib) then throw sys.fail("the change calls for the check that stdlib/ regenerates: name maxon's stdlib directory with {maxonStdlibFlag}<dir> or {maxonStdlibVariable} (\"{gate.maxonStdlib}\" is not a directory)")
 	end 'requireMaxon'
 
 	// requireMaxonSpecs refuses the regeneration of specs/ when maxon's specs directory is not named.
@@ -465,10 +461,9 @@ end 'generalized'
 type FocusedOptions
 	var since as String
 	var maxonSpecs as String
-	var maxonStdlib as String
 
 	static function parse(args StringArray) returns FocusedOptions throws sys.Failure
-		var o = FocusedOptions{since: "", maxonSpecs: try Process.environmentVariable(maxonSpecsVariable) otherwise "", maxonStdlib: try Process.environmentVariable(maxonStdlibVariable) otherwise ""}
+		var o = FocusedOptions{since: "", maxonSpecs: try Process.environmentVariable(maxonSpecsVariable) otherwise ""}
 		for arg in args 'args'
 			if arg == focusedFlag 'focused'
 				continue 'args'
@@ -476,10 +471,8 @@ type FocusedOptions
 				o.since = flagValue(arg, flag: sinceFlag)
 			end 'since' else if arg.startsWith(maxonSpecsFlag) 'specs'
 				o.maxonSpecs = flagValue(arg, flag: maxonSpecsFlag)
-			end 'specs' else if arg.startsWith(maxonStdlibFlag) 'stdlib'
-				o.maxonStdlib = flagValue(arg, flag: maxonStdlibFlag)
-			end 'stdlib' else 'unknown'
-				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev>, {maxonSpecsFlag}<dir> and {maxonStdlibFlag}<dir>")
+			end 'specs' else 'unknown'
+				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev> and {maxonSpecsFlag}<dir>")
 			end 'unknown'
 		end 'args'
 		return o
@@ -500,9 +493,9 @@ end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
 // to).
-export function changedRun(maxonSpecs String, maxonStdlib String, mutates since String) returns Focused throws sys.Failure
+export function changedRun(maxonSpecs String, mutates since String) returns Focused throws sys.Failure
 	let changed = try changedPaths(since)
-	return try Focused.make(changed, maxonSpecs: maxonSpecs, maxonStdlib: maxonStdlib)
+	return try Focused.make(changed, maxonSpecs: maxonSpecs)
 end 'changedRun'
 
 // planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out; it refuses a run
@@ -532,7 +525,7 @@ function focusedFailure(args StringArray) returns String throws sys.Failure
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	let run = try changedRun(o.maxonSpecs, maxonStdlib: o.maxonStdlib, since: since)
+	let run = try changedRun(o.maxonSpecs, since: since)
 	let steps = try planned(run, since: since)
 	var times = suites.Times.create()
 	let failure = run.ran(steps, times: times)

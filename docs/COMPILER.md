@@ -49,7 +49,7 @@ seeds' renewal, the regeneration of `specs/` and of `stdlib/`, the build and the
 scripts only call them, so that every host runs the same steps. A script builds `gate/` with the host's seed into `bin\gate.exe`
 (`bin/gate`) when the fingerprint of what that build reads (the files of `gate/`, `runtime/` and `stdlib/`, and the seed) changed,
 which it keeps in `bin\gate.fingerprint`, and then runs it in the repository's root with the arguments; a path given to `--tree=`,
-`--table=`, `--message-file=`, `--maxon-specs=` or `--maxon-stdlib=` is taken from the directory it was started in
+`--table=`, `--message-file=` or `--maxon-specs=` is taken from the directory it was started in
 (`MINIMAXON_LAUNCH_DIR`). When nothing changed, the start costs well under a tenth of a second. The seed's own `build gate` is no
 such no-op: with its build cache it still takes a quarter of a second and writes the executable again, which Windows refuses
 while another command of the checkout runs it.
@@ -215,7 +215,7 @@ and "Building on macOS"). In
 order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
 (`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`gen/` built by the seed) and fails if a generated file
 (`*_gen.*`) changed; and then runs the
-suites on it (`.\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` for each target, `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests`, `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the corpus (`corpus --verify-ir`, with no standard
+suites on it (`.\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` for each target, `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests stdlib docs` (the Maxon blocks of the documents included), the samples of the documents (below), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the corpus (`corpus --verify-ir`, with no standard
 input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
 counts; `behaviourWorkers` in `gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
@@ -232,10 +232,24 @@ every gate rather than only after a renewal, and is how CI proves each platform'
 own target (`ownLanes` in `gate/suites`), names each step of the other lanes that it leaves out, compiles for the other targets as the hosts that do not run
 them do, and ends, as every gate does, with the proof that the seed reproduces itself.
 
-`--focused` (`.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]`, or `check.ps1 --focused`,
+**The samples of the documents** (the step `samples`, `gate/suites/samples.maxon`) hold every Maxon code block of `docs/*.md` to
+the compiler, so that a page of the website, which is made from these documents, never teaches what the compiler refuses. Each block
+fenced ` ```maxon ` is a program of its own, written to a scratch directory and checked with `check` (all of them at once, in a
+`parallel` loop: about five seconds for some four hundred blocks): a block with no line that begins `function main(` has an empty
+`main` added after it, so a block of declarations alone is checked as written, and a block with a line that begins `test '` is a file of
+tests, checked with `check --tests` beside a `main`. Two markers, the word after the language on the fence, leave a block out:
+` ```maxon fragment ` is a block that is not a whole program (statements out of their function, a declaration cut short with `...`,
+several files in one block), and ` ```maxon error ` shows code the compiler refuses, with the error it gives in a comment or in the
+prose. Any other word there stops the step, so that a misspelt marker never hides a sample, and a block of another language
+(` ```text `, ` ```bash `) is not Maxon. A block that teaches by a program is written as one and checked; a marker is for a block
+that cannot be. The site highlights a marked block as Maxon, since its language is the fence's first word. The step fails naming the
+document and the line of the fence of each block the compiler refused, with the compiler's errors, whose lines count from the line
+after the fence.
+
+`--focused` (`.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>]`, or `check.ps1 --focused`,
 `check.sh --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main, and a landing runs on its rebased
 tip the steps that what it changed calls for. It is no list of steps of its own: `ruleOf` in `gate/check/focused.maxon` gives each step of the gate's
-lists a rule by its name, and a test holds every rule to a step that exists. Always: the compiler from the seed, `fmt --check maxon-bin runtime tests stdlib`,
+lists a rule by its name, and a test holds every rule to a step that exists. Always: the compiler from the seed, `fmt --check maxon-bin runtime tests stdlib docs`, the samples of the documents,
 `rewrite --single-line-if --check maxon-bin runtime stdlib`, `check maxon-bin --tests --verify-reads`, `check runtime` and `check stdlib` for the host's target, `selftest`, the host corpus, the spec step
 (`spec-test specs --require-passed`), the unshared spec step (`specs unshared`, below) and the proof that the compiler reproduces itself (C2 and C3 are the same bytes). By the paths changed since `--since` (the
 merge base with `origin/main` unless given) and in the working tree: `gate/land/` or what a landing merges and regenerates by (`gate/main.maxon`, `gate/programs/`, `gate/rows/`, `gate/passedrows/`, `gate/selftime/table.maxon`) adds `real git tests` (`gate/land/landing.manual.maxtest`, the tests that run git); `gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`,
@@ -248,8 +262,8 @@ the table of built-ins (a runtime-only `__Raw` one too), counts for neither it n
 for a source file of maxon's library, never for a spec test (`TestSpecConversionNeverReadsTheBuiltinTables` holds it to that), and the plan
 says so on the step's line; after a regeneration the spec step replays the regeneration's saved results with `--require-passed`
 instead of running every test again (a listed test that stopped passing is `LOST` there, which the regeneration's record mode does not fail); `specs/`,
-`stdlib/`, `convert/` (but not `builtins_gen.maxon`), `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec step; `stdlib/`, `convert/` (whose tables only the library's conversion reads) or the front end whose diagnostics the conversion's fix applies (`maxon-bin/check/`, `resolve/`, `ast/`, `syntax/`, `diag/`, `project/`, `driver/`) adds the check that the library regenerates from maxon's
-(`--maxon-stdlib` or `MAXON_STDLIB`); `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or `maxon-bin/backend/` adds `stdlib compiles for <target>`
+`stdlib/`, `convert/` (but not `builtins_gen.maxon`), `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec step; `stdlib/crypto/` or `gate/library/` adds `curve tables`, the check that the library's one generated file, `stdlib/crypto/curves/CombTables.maxon`, is what
+`gate stdlib` writes; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or `maxon-bin/backend/` adds `stdlib compiles for <target>`
 for each of the four targets (above); `maxon-bin/opt/`, `maxon-bin/ir/`, `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info step, whose
 locals an optimization that moves a value changes; `maxon-bin/check/`, `ast/`, `syntax/`, `resolve/` or `ir/` (a lowering can refuse a program for one target alone) adds `benchmarks compile` (every program of `tests/bench/`
 compiled for each of the four targets with `--verify-ir`, about 3 s; a change of `tests/bench/` adds it too) and `programs the host skips compile`
@@ -261,10 +275,10 @@ other targets' lanes and compiles, fuzz and the cache: CI runs them), prints eac
 `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI run (the newest that succeeded or failed; a cancelled one is passed over) as a NOTE when it is red (a red main with a known owner
 does not stop a landing), and exits 1 at the first step that fails.
 
-`land` (`.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]`)
+`land` (`.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>]`)
 lands the checked-out branch on `main` for agents on several machines (and the cloud agent) that all push there, so that a tip is never pushed on a main it
-was not checked against. In order: **(a)** the focused gate on the branch as it is, without the lock, through the code of `check --focused` (the two maxon flags
-go to it; `--gated` skips it when the caller has just run it on this tip, which is how a branch cut before the last change to `gate/` is landed after its own focused gate, since its own older `gate/` runs this first gate and may stop on a regenerated file); then at most `--rounds` rounds (default 3: two that check without the lock, and the last), each of which does **(b)** a fetch and a
+was not checked against. In order: **(a)** the focused gate on the branch as it is, without the lock, through the code of `check --focused` (`--maxon-specs`
+goes to it; `--gated` skips it when the caller has just run it on this tip, which is how a branch cut before the last change to `gate/` is landed after its own focused gate, since its own older `gate/` runs this first gate and may stop on a regenerated file); then at most `--rounds` rounds (default 3: two that check without the lock, and the last), each of which does **(b)** a fetch and a
 rebase onto `origin/main`, and when main moved since the tip was last checked the part of the gate that what main gained calls for, **without the lock**; **(c)** takes
 the landing lock; **(d)** fetches, and when main is where (b) rebased onto, `git push origin HEAD:main`, never forced, so only a fast-forward. When main moved again
 meanwhile, the new commits alone are classified (the merge base is where (b) rebased onto, and so is a later round's: **after a round's recheck passed, a round classifies only what main gained since the main that recheck ran on**, against the landing's own files for the files in common and for what is compiled together, so a landing that changes `stdlib/`, `convert/`, `gate/` or `envrun/` is the full gate once, against the main it was rebased onto first, and not again for commits that only came after that gate passed): a change that calls for no more than tier i is rebased over, checked
@@ -333,8 +347,8 @@ in the table. The gate lowers its own priority class, as it does for every comma
   on without the lock; a push that main refuses is then rebased over and tried again in the next round.
 - **The tier** is how much of the gate (b) repeats, from the files of the landing's own commits and of the commits it was rebased over
   (`classify` in `gate/land/tier.maxon`; once a recheck has passed (`Landing.checked`) the commits it was rebased over are those gained since that recheck, and the landing's own `stdlib/`, `convert/`, `gate/` or `envrun/` no longer calls for iii by itself), and the landing prints the tier and why. None: main has not moved since the tip was checked, so there is no rebase and no
-  check. **i**: the two sides share no file and neither touches `stdlib/`, `convert/`, `gate/` or `envrun/`: the library regenerates (`--maxon-stdlib`, skipped with a
-  printed line when none is named), on a compiler built from the seed. **ii**: both sides touch `maxon-bin/` or `runtime/` and share no file (or, after a passed recheck, the landing touches `maxon-bin/`, `runtime/` or `stdlib/` and the commits gained since touch `maxon-bin/` or `runtime/`): tier i, the
+  check. **i**: the two sides share no file and neither touches `stdlib/`, `convert/`, `gate/` or `envrun/`: the library checked (`check stdlib`) by a compiler built from the seed
+  of the merged tree. **ii**: both sides touch `maxon-bin/` or `runtime/` and share no file (or, after a passed recheck, the landing touches `maxon-bin/`, `runtime/` or `stdlib/` and the commits gained since touch `maxon-bin/` or `runtime/`): tier i, the
   compiler built and the corpus. **ii+regenerated**: the sides share no hand-written file, and share files that a generator or the regeneration of `specs/` writes (below):
   tier ii on the generated files written again from the merged inputs (`gate generate`), then the regeneration of `specs/` when what changed calls for it
   (`conversionChange`, with `--maxon-specs`), then the spec step with the listed passes required; whatever the regeneration changed is put into the tip's commit
@@ -743,28 +757,22 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `FilePath.maxon` are the core's, the methods stay): each of those files has graduated, so no run reads
   the table and the flag is gone. Its lines stay as the record of the layout the conversions gave (the conformance halves are
   `stdlib/core/String.maxon`, `stdlib/core/Array.maxon` and `stdlib/core/FilePath.maxon`, the methods
-  `stdlib/text/string/String.maxon`, `stdlib/collections/array/Array.maxon` and `stdlib/system/filepath/FilePath.maxon`). `.\stdlib.ps1 <maxon's stdlib directory>` (`gate stdlib`,
-  on every host) regenerates them, then applies the compiler's `fix` to them as `specs.ps1` does to the
-  spec tests (a `let` that is changed becomes a `var`, a name of another library module is qualified, and a call of a member
-  that an extension of another library module adds makes the caller name that module, by a function that has a parameter of one of its types);
-  none is edited here, and a declaration of a name the compiler builds in (`BytePos`) is left out. `gate stdlib --check
-  <maxon's stdlib directory>` fails when a regeneration differs from what is committed, a graduated file apart, and puts the files back; the gate runs
-  it as the step "library regenerates" when `MAXON_STDLIB` names that directory, and skips it otherwise, since it cannot
-  assume where maxon is checked out.
+  `stdlib/text/string/String.maxon`, `stdlib/collections/array/Array.maxon` and `stdlib/system/filepath/FilePath.maxon`). The conversion of maxon's library ended when its last file graduated (below): every file of `stdlib/` is edited by hand, and
+  nothing converts one again. `convert/` stays, for porting code of the old compiler from git history.
   **Graduation.** Conversion is part of implementing a file, not an ongoing process: a converted file that is complete
   (every name of maxon's file that minimaxon can have is there, and the specs that fail do so for what is outside the
   file) graduates, one group directory of `stdlib/` at a time. The word `graduated` ends its line of `stdlib/files.txt`,
-  and from then on the file is minimaxon's own and edited by hand: `gate stdlib`, `stdlib.ps1` and the step "library
-  regenerates" neither convert it nor write it nor compare it, and a conversion rule that is keyed to a type or a function
+  and from then on the file is minimaxon's own and edited by hand: the regeneration of the library neither converted it nor wrote it nor
+  compared it again, and a conversion rule that is keyed to a type or a function
   name is deleted once the last file it acts on has graduated, its effect being the file's text from then on. The line
   stays in the listing, because the rule for `export` (`convert/library.maxon`) reads the listing as the files that
   are converted and present, and a file that left it would count as not converted yet, so the files still converted would
   export what only it names. The compiler's `fix` still compiles the whole library, graduated files among it, and the
   regeneration puts a graduated file back as it was if `fix` would change it. The group `crypto/` has graduated (`aead`,
   `aes`, `chacha`, `curves`, `der`, `pem`, `poly1305`, `random`, `rsa`, `sha2`, `x509`: 22 files) but for
-  `crypto/curves/CombTables.maxon`, which stays generated by the same step (`gate stdlib`, `gate/library/combtables.maxon`: it runs the build
-  code of the graduated `NistCurves.maxon` and `Curve25519.maxon` and of minimaxon's own `P256.maxon` and writes the limbs as data), and the step compares it
-  with what is committed as before. The group `text/`
+  `crypto/curves/CombTables.maxon`, which stays generated (`gate stdlib`, `.\stdlib.ps1`, `gate/library/combtables.maxon`: it runs the build
+  code of the graduated `NistCurves.maxon` and `Curve25519.maxon` and of minimaxon's own `P256.maxon` and writes the limbs as data), and the gate's step `curve tables`
+  (`gate stdlib --check`) fails when that differs from what is committed. The group `text/`
   has graduated too (`ascii`, `base64`, `characterset`, `json`, `string`, `unicode`: the 8 files `Ascii.maxon`,
   `Base64.maxon`, `CharacterSet.maxon`, `Json.maxon` with its `utf8.maxon` and `utf16.maxon`, `String.maxon` and
   `Unicode.maxon`) and maxon's `helpers/string/unicodeCategory.maxon` (in `text/generalcategory`) and

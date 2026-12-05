@@ -39,13 +39,13 @@ exact error.
 ## The landing queue
 
 ```
-.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]
+.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
 
 1. the focused gate on the branch as it is, **without** the lock (`--gated` skips this when you have just run it on this
-   tip; `--maxon-specs` and `--maxon-stdlib` go to it). A branch cut before the last change to `gate/` runs its own,
+   tip; `--maxon-specs` goes to it). A branch cut before the last change to `gate/` runs its own,
    older `gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `gate/`. The files that this gate
    (and the checks of any tier below) writes again, which a generator or the regeneration of `specs/` writes (`specs/services.md`,
@@ -58,8 +58,8 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       gained since the main that recheck ran on**: your changes to `stdlib/`, `convert/`, `gate/` or `envrun/` are the full gate
       once and are not again a reason for it when later commits touch none of them, so the last round, which holds the lock,
       rarely needs the full gate; a hand-written file your commits share with the new ones still is), prints the **tier** and why, and repeats it: **i**, no
-      common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `library regenerates` (with
-      `--maxon-stdlib`); **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
+      common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `check stdlib` on the
+      merged compiler; **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
       the corpus; **ii+regenerated**, the only files in common are ones that a generator or the regeneration of `specs/`
       writes (`*_gen.*`, `specs/passed.txt`, `specs/*.md` but `specs/README.md`, `maxon-bin/driver/skips.tsv`): tier ii with them
       written again from the merged inputs (`gate generate`, then the regeneration of `specs/` when it is called for, needing
@@ -135,16 +135,16 @@ command runs (a lock whose command died is stale after 15 minutes), and never pu
 One command, the same on every machine and from every script (`land.ps1`, the Mac's `focused-gate.sh`, a hand-run landing):
 
 ```
-.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]
+.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>]
 ```
 
 (`.\check.ps1 --focused` and `./check.sh --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
-the paths that count are those changed since it plus the working tree. The two maxon directories are maxon's `specs` and
-`stdlib` (or `MAXON_SPECS` and `MAXON_STDLIB`); the run asks for them only when the change calls for the step that reads them.
+the paths that count are those changed since it plus the working tree. `--maxon-specs` is maxon's `specs`
+directory (or `MAXON_SPECS`); the run asks for it only when the change calls for the step that reads it.
 It is built from the gate's own step list (`gate/check`), each step having a rule by its name (`ruleOf` in `gate/check/focused.maxon`), so
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time.
 
-Always, on the rebased tip: build from the seed, `fmt --check maxon-bin runtime tests stdlib`,
+Always, on the rebased tip: build from the seed, `fmt --check maxon-bin runtime tests stdlib docs`, the samples of `docs/*.md`,
 `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib` (the host's target), `selftest`, the host corpus
 as the gate runs it, the spec step (`spec-test specs --require-passed`) and the chain (C2 identical to C3).
 
@@ -155,10 +155,8 @@ behaviours (`--worker-counts=1,2,4`); `convert/`, `maxon-bin/driver/skips*`, `st
 `specs/` (`gate specs`); `specs/`, `stdlib/`, `convert/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
 step; `convert/builtins_gen.maxon` alone counts for neither (the converter reads its tables only for the library's files,
 never for a spec, whichever row of the built-ins' tables changed: `TestSpecConversionNeverReadsTheBuiltinTables`), and the plan's line says
-so; `stdlib/`, `convert/` or the front end (`maxon-bin/check/`, `resolve/`, `ast/`, `syntax/`, `diag/`, `project/`, `driver/`,
-whose diagnostics the conversion's fix applies) adds the check that the library regenerates from maxon's (it converts the files
-of `stdlib/files.txt` that have not graduated and runs the curves' generated tables, so a hand edit of a graduated file in
-`stdlib/` still calls for it: `fix` and the tables compile the whole library); `maxon-bin/opt/`, `maxon-bin/ir/`,
+so; `stdlib/crypto/` or `gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
+again and compared); `maxon-bin/opt/`, `maxon-bin/ir/`,
 `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
 `maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
 targets, `check stdlib --codegen --verify-ir`). The run prints which steps it chose and the paths that
@@ -182,7 +180,7 @@ green: a Mac change to the Windows timed wait is the example.
 - **The machine lock.** Several agents share the Mac: every build, gate, test, fuzz, bench and selfab run goes through
   `python3 ~/Dev/agents/minimaxon/out/dev/spec-triage/withlock.py <script>`, heavy steps batched into one script. A
   benchmark runs only under the lock, so nothing else perturbs it.
-- **The environment.** `TMPDIR=/private/tmp/claude-502`, `MAXON_STDLIB=$HOME/Dev/maxon/stdlib`,
+- **The environment.** `TMPDIR=/private/tmp/claude-502`,
   `MAXON_RUN_CACHE_ROOT=off`; tests get `< /dev/null`. Nothing ever runs with its working directory inside `~/Dev/maxon`,
   which is read-only: name its files by absolute path from elsewhere.
 - **No Rosetta.** x64 targets are compiled (`build maxon-bin --target=x64-windows`), never run.

@@ -2158,8 +2158,9 @@ named arguments from the second onwards.
 
 **`arr.maxon`** — the anchor loop (§THE ANCHOR):
 
-```maxon
+```maxon fragment
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function sum(a IntArray) returns Integer
@@ -2184,8 +2185,9 @@ end 'main'
 reorder `main` held a `callDirect Array.isEmpty` and `inlineLeaves` reported *"0 site(s) inlined"* on this
 program. It now reports 1, and `total`'s loop goes with it:
 
-```maxon
+```maxon fragment
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function total(a IntArray) returns Integer
@@ -2212,7 +2214,7 @@ end 'main'
 **`cse2.maxon`** — the CSE probe (`EC13`) and, with `x` a literal, the constant-folding probe
 (`EC12`). The compiler emits `imul`/`lea` three times; the ideal is one `mov rax,97`:
 
-```maxon
+```maxon fragment
 typealias Integer = int(i64.min to i64.max)
 
 function work(x Integer, y Integer) returns Integer
@@ -2233,8 +2235,9 @@ end 'main'
 and every guard it pays is dead. Measured: **4 of the loop's 11 instructions are the dead guard**,
 and the `__il_slow` arm re-issues the CALL, defeating `EC5`'s inlining on this shape:
 
-```maxon
+```maxon fragment
 typealias RegNum = int(0 to 63)
+
 typealias Word = int(i64.min to i64.max)
 
 function weigh(table Word, regNum RegNum) returns Word
@@ -2270,7 +2273,7 @@ nbody and fannkuch hold 11 `idiv` between them and every one is in cold or amort
 nothing — this one formats floats deliberately. 300,000 numbers, **3,586 / 3,554 / 3,559 ms**,
 carrying 8 of the corpus's 22 `idiv`:
 
-```maxon
+```maxon fragment
 typealias Real = float(f64.min to f64.max)
 
 function main() returns ExitCode
@@ -2295,7 +2298,7 @@ through, so the three copies survive folding and only CSE can remove them. Befor
 `imul`/`lea` three times into three simultaneously-live registers; it now emits the pair ONCE
 (`imul-imm` 3 → 1, ops 26 → 22), which is what the row was opened for:
 
-```maxon
+```maxon fragment
 typealias Integer = int(i64.min to i64.max)
 
 // The operand is a RUNTIME value the compiler cannot see through, so foldConstants
@@ -2324,7 +2327,7 @@ end 'main'
 `2 + 3 * 4`; does not CSE `(a+b)*(a+b)`. It also inlines every one of them into `main`
 and dead-function-eliminates the bodies:
 
-```maxon
+```maxon fragment
 typealias Integer = int(i64.min to i64.max)
 
 function mulPow2(x Integer) returns Integer

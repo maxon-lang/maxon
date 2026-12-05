@@ -576,7 +576,7 @@ an integer field of the receiver or of a parameter (two deep, `self.window.start
 nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
 this one take it alike:
 
-```maxon
+```maxon fragment
 public function sealInPlace(mutates buffer ByteArray, from Count, until Count)
 	requires from <= until
 	requires until <= buffer.count() - tagBytes
@@ -1711,7 +1711,7 @@ names no type parameter of the extended declaration is `E2015`.
 **Conditional conformance.** An extension that says `implements` and has a `where` declares a conformance that holds at the
 instances whose type arguments meet the `where`, in any code, a program's as the library's:
 
-```maxon
+```maxon fragment
 extension Pair implements Hashable, Equatable where A implements Hashable and Equatable
 	public function hash() returns HashValue
 		var hasher = Hasher.create()

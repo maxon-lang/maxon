@@ -74,11 +74,11 @@ not built from the sources as they are.
 
 is the gate (`.\gate.ps1 check`): it builds one compiler from the seed (`maxon-bin\.maxon\maxon.exe`), runs the generators
 (`gen/`, built by the seed) and fails if a generated file changed, and then has that compiler run `selftest`, `check runtime`, `check maxon-bin`,
-`fmt --check`, the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
+`fmt --check`, the samples of `docs/*.md` (each Maxon block is checked; one fenced ```` ```maxon fragment ```` or
+```` ```maxon error ```` is left out: `docs/COMPILER.md`, "Tests"), the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
 a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
-`specs/passed.txt` lists does not pass) and `fuzz`. Where maxon is checked out, `MAXON_STDLIB` naming its `stdlib`
-directory adds a step that fails when regenerating `stdlib/` (`.\stdlib.ps1 <that directory>`, `.\gate.ps1 stdlib`)
-gives anything but what is committed (the files that have not graduated, and the curves' generated `CombTables.maxon`).
+`specs/passed.txt` lists does not pass) and `fuzz`. Every file of `stdlib/` is edited by hand but the curves' generated
+`CombTables.maxon`, which the step `curve tables` holds to what `.\stdlib.ps1` (`.\gate.ps1 stdlib`) writes.
 `.\seed.ps1` freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
 itself), `gate build`, `scripts/freeze-seed.sh` (that compiler builds `maxon-bin/` for each native target, packaged as a
 release archive) and `scripts/publish-seed.sh` (the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release

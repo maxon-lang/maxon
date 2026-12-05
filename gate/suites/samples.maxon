@@ -1,0 +1,211 @@
+// The documents' samples: every Maxon code block of docs/*.md that is meant to compile is checked as a program of its own, so
+// that a page never teaches what the compiler refuses (docs/COMPILER.md, "The gate"). A block fenced ```maxon is a program: one
+// with no line that begins `function main(` has an empty main added, so a block of declarations is checked as written, and one
+// with a line that begins `test '` is a file of tests, checked with --tests. A block fenced ```maxon fragment is not a whole
+// program and ```maxon error shows code the compiler refuses: neither is checked. Any other word after the language is refused,
+// so a misspelt marker never hides a sample.
+
+let samplesDirectory = "docs"
+
+let markdownExtension = ".md"
+
+let fenceByte = 96 as Byte
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let maxonLanguage = "maxon"
+
+// fragmentMarker and errorMarker are the words that follow the language on the fence of a block that is not checked.
+let fragmentMarker = "fragment"
+
+let errorMarker = "error"
+
+let mainStart = "function main("
+
+let testStart = "test '"
+
+// emptyMain is the main added to a block that has none.
+function emptyMain() returns StringArray
+	var all = StringArray.create(0)
+	all.append(["function main() returns ExitCode", "\treturn 0", "end 'main'"])
+	return all
+end 'emptyMain'
+
+// Sample is a block to check: the document, the line of its opening fence counted from 1, and its lines without the fence's
+// indent.
+type Sample
+	var document as String
+	var line as Count
+	var lines as StringArray
+
+	static function make(document String, line Count) returns Sample
+		return Sample{document: document.clone(), line: line, lines: StringArray.create(0)}
+	end 'make'
+
+	// name is the sample's name in a failure, the document and the line of its fence.
+	function name() returns String
+		return "{document}:{line}"
+	end 'name'
+
+	function hasLineStarting(prefix String) returns bool
+		for l in lines 'lines'
+			if l.startsWith(prefix) then return true
+		end 'lines'
+		return false
+	end 'hasLineStarting'
+end 'Sample'
+
+typealias Samples = Array with Sample
+
+// Samples found in the documents, and how many blocks were marked as not checked.
+type Found
+	var samples as Samples
+	var marked as Count
+
+	static function create() returns Found
+		return Found{samples: Samples.create(0), marked: 0}
+	end 'create'
+end 'Found'
+
+// backticks is how many backticks the line begins with after its indent.
+function backticks(line String) returns Count
+	let bare = line.trimStart()
+	var n = 0 as Count
+	while n < bare.byteLength() and bare.byteAt(n) == fenceByte 'ticks'
+		n = n + 1
+	end 'ticks'
+	return n
+end 'backticks'
+
+// indentOf is the spaces and tabs the line begins with.
+function indentOf(line String) returns String
+	var n = 0 as Count
+	while n < line.byteLength() and (line.byteAt(n) == spaceByte or line.byteAt(n) == tabByte) 'indent'
+		n = n + 1
+	end 'indent'
+	return line.sliceBytes(0, endPos: n).clone()
+end 'indentOf'
+
+// addBlocksOf adds the samples of the document's text: a fence of three or more backticks opens a block, which a line of at least
+// as many backticks and nothing else closes.
+function addBlocksOf(document String, text String, mutates found Found) throws sys.Failure
+	var open = 0 as Count
+	var indent = ""
+	var current = Sample.make(document, line: 0)
+	var checked = false
+	var number = 0 as Count
+	for each in sys.lines(text) 'lines'
+		number = try number + 1 otherwise panic("gate: a document has more lines than a count holds")
+		let line = each.trimEnd()
+		let ticks = backticks(line)
+		if open > 0 'inBlock'
+			if ticks >= open and line.trimStart().byteLength() == ticks 'close'
+				if checked then found.samples.push(current.clone())
+				open = 0
+				continue 'lines'
+			end 'close'
+			if not checked then continue 'lines'
+			if line.startsWith(indent) 'indented'
+				current.lines.push(line.sliceBytes(indent.byteLength(), endPos: line.byteLength()).clone())
+			end 'indented' else 'unindented'
+				current.lines.push(line.clone())
+			end 'unindented'
+			continue 'lines'
+		end 'inBlock'
+		if ticks < 3 then continue 'lines'
+		open = ticks
+		indent = indentOf(line)
+		checked = false
+		let info = line.trimStart().sliceBytes(ticks, endPos: line.trimStart().byteLength()).trim()
+		let words = info.split(" ")
+		if words.count() == 0 or words.get(0) != maxonLanguage then continue 'lines'
+		if words.count() == 1 'program'
+			checked = true
+			current = Sample.make(document, line: number)
+			continue 'lines'
+		end 'program'
+		if words.count() == 2 and (words.get(1) == fragmentMarker or words.get(1) == errorMarker) 'marked'
+			found.marked = try found.marked + 1 otherwise panic("gate: more marked blocks than a count holds")
+			continue 'lines'
+		end 'marked'
+		throw sys.fail("{document}:{number}: a Maxon block's fence says \"{info}\": write ```{maxonLanguage} for a program, or ```{maxonLanguage} {fragmentMarker} or ```{maxonLanguage} {errorMarker} for a block that is not checked")
+	end 'lines'
+end 'addBlocksOf'
+
+// documentSamples are the samples of docs/*.md, the documents in the order of their names.
+function documentSamples() returns Found throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(samplesDirectory)) otherwise throw sys.fail("cannot list {samplesDirectory}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if name.endsWith(markdownExtension) then names.push(name.clone())
+	end 'entries'
+	names.sort()
+	var found = Found.create()
+	for name in names 'documents'
+		let path = "{samplesDirectory}/{name}"
+		try addBlocksOf(path, text: try sys.readText(path), found: found)
+	end 'documents'
+	return found
+end 'documentSamples'
+
+// failureOfSample writes the sample as a program in a directory of its own below scratch and checks it, and gives what the
+// compiler said when it refused it, or "".
+function failureOfSample(s Sample, number Count, compiler String, env EnvMap, scratch String) returns String throws sys.Failure
+	let dir = sys.joined(scratch, rel: "{number}")
+	try sys.makeDirectories(dir)
+	var program = s.lines.clone()
+	var mainFile = StringArray.create(0)
+	let tests = s.hasLineStarting(testStart)
+	if not s.hasLineStarting(mainStart) 'noMain'
+		if tests 'apart'
+			mainFile.append(emptyMain())
+		end 'apart' else 'within'
+			// A blank line, as between any two declarations.
+			program.push("")
+			program.append(emptyMain())
+		end 'within'
+	end 'noMain'
+	var args = StringArray.create(0)
+	args.push("check")
+	if tests 'tests'
+		try sys.writeText(sys.joined(dir, rel: "sample.maxtest"), text: "{program.joined(separator: "\n")}\n")
+		if mainFile.count() > 0 then try sys.writeText(sys.joined(dir, rel: "main.maxon"), text: "{mainFile.joined(separator: "\n")}\n")
+		args.append(["--tests", dir.clone()])
+	end 'tests' else 'program'
+		let file = sys.joined(dir, rel: "main.maxon")
+		try sys.writeText(file, text: "{program.joined(separator: "\n")}\n")
+		args.push(file.clone())
+	end 'program'
+	let out = try sys.ran("", env: env, name: compiler, args: args)
+	if out.succeeded then return ""
+	return "{s.name()}: the sample does not compile ({out.ending}); its lines are counted from the line after the fence:\n{out.output}"
+end 'failureOfSample'
+
+// outcomeOf is what checking the sample failed with, the gate's own failure to check it included, or "".
+function outcomeOf(s Sample, number Count, compiler String, env EnvMap, scratch String) returns String
+	return try failureOfSample(s, number: number, compiler: compiler, env: env, scratch: scratch) otherwise (error) 'failed'
+		return "{s.name()}: {error.text()}"
+	end 'failed'
+end 'outcomeOf'
+
+// checkSamples checks every sample of the documents with the compiler, and fails naming each one it refused.
+export function checkSamples(compiler String, env EnvMap) throws sys.Failure
+	let found = try documentSamples()
+	let scratch = try sys.scratchDirectory("samples-")
+	// Each sample is a compile of its own, so they run at once, each writing what it failed with into its own element.
+	var outcomes = StringArray.filled(found.samples.count(), value: "")
+	parallel (i, outcome) in outcomes.enumerated() 'samples'
+		let sample = try found.samples.get(i) otherwise panic("gate: an outcome has no sample")
+		outcome = outcomeOf(sample, number: i as Count, compiler: compiler, env: env, scratch: scratch)
+	end 'samples'
+	sys.removeTree(scratch)
+	var failures = StringArray.create(0)
+	for outcome in outcomes 'outcomes'
+		if outcome != "" then failures.push(outcome.clone())
+	end 'outcomes'
+	if failures.count() == 0 then return
+	throw sys.fail("{failures.joined(separator: "\n")}\n{failures.count()} of the {found.samples.count()} samples of {samplesDirectory}/*.md do not compile ({found.marked} more are marked {fragmentMarker} or {errorMarker} and not checked): fix each, or mark a block that is not a whole program ```{maxonLanguage} {fragmentMarker} (docs/COMPILER.md, \"The gate\")")
+end 'checkSamples'

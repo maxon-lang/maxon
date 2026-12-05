@@ -149,8 +149,8 @@ live within minutes.
 
 ## Targets are rows of `scripts/targets/targets.tsv`
 
-Every target the compiler accepts is one row of `scripts/targets/targets.tsv`, and the compiler, the scripts, the
-workflows and the installers read their targets from it. It is TAB-separated with a header row, `-` marks an
+Every target of the release matrix is one row of `scripts/targets/targets.tsv`, and the scripts, the workflows and the
+installers read their targets from it. It is TAB-separated with a header row, `-` marks an
 empty cell, and a cell that holds several values is a comma list. Readers find a column by its header name.
 
 | Column | Holds |
@@ -159,7 +159,6 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `runner` | the GitHub runner that builds and suite-tests it natively. `-` makes it a cross target, whose suite runs on the `cross-suite` lane |
 | `executable` | the extension of its executables |
 | `archive` | the extension of its release archive |
-| `debugger` | `yes` when `maxon debug` serves a program on that host, else `no` |
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |

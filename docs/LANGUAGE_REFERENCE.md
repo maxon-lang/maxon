@@ -45,8 +45,7 @@ child the program starts begins with the default `SIGPIPE` action.
 - An unmarked declaration is visible to its directory and that directory's subdirectories; `export` and
   `public` make it visible to every file (see [Visibility](#visibility)).
 - Declaration order does not matter: a function may call one declared later or in another file.
-- The standard library is available to every file. A program that is one file also compiles your
-  scriptlib packages ([The scriptlib directory](CLI_REFERENCE.md#the-scriptlib-directory)).
+- The standard library is available to every file. (Maxon's scriptlib packages return in a later release.)
 
 ### Blocks and Labels
 
@@ -67,22 +66,21 @@ end 'countDown'
 A function's label is its name; a type's, enum's, union's, interface's or extension's label is the type's
 name; a test's label is its quoted name. Labels on `if`, `else`, `while`, `for`, `match`, `try` and `otherwise`
 blocks are chosen by you and name the block for `break` and `continue`. A label written after `end` must be
-the block's own label: anything else is **E2008** (`Mismatched end label: expected 'tick', got 'loop'`), and
-**E2043** for a `match`. Only a `test` must write it; on every other block the label after `end` may be
+the block's own label: anything else is **E2008** (`Mismatched end label: expected 'tick', got 'loop'`), for a `match` too. Only a `test` must write it; on every other block the label after `end` may be
 omitted. A block may not reuse the label of a block that encloses it, nor the name of the function, method
 or type it sits in (**E2081**), because `end '<label>'` closes the innermost block it names; two blocks
 that do not enclose one another may share a label. Statements end at the end of the line, except inside
 an open `(`, `[` or `{` (see
 [Line Breaks Inside Brackets](#line-breaks-inside-brackets)), and a block runs from its label to its
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
-of its own; a token after one on the same line is **E2001**:
+of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
-```maxon
-if ready() 'x' return 1 end 'x'   // error E2001: Expected newline after block label, got 'return'
+```maxon error
+if ready() 'x' return 1 end 'x' // error E2010: Expected the end of the line but got 'return'
 ```
 
 A token after a statement or a match arm that is an error in its own right is reported as that error
-ahead of E2001: an `otherwise` with no `try` is **E3058**, a statement after a `return`, `throw`, `panic`,
+ahead of E2001: an `otherwise` with no `try` is an error, a statement after a `return`, `throw`, `panic`,
 `break` or `continue` is **E3071** (even when it is also a self-assignment), a self-assignment is
 **E3067**, a token that opens no statement is **E2001** `unexpected token`, and an arm after a `default`
 is **E2029**.
@@ -93,9 +91,9 @@ is **E2029**.
 
 ```maxon
 #if os(Windows)
-let separator = "\\"
+	let separator = "\\"
 #else
-let separator = "/"
+	let separator = "/"
 #endif
 
 function main() returns ExitCode
@@ -104,15 +102,14 @@ function main() returns ExitCode
 	#else
 		print("separator {separator}\n")
 	#endif
-
 	return 0
 end 'main'
 ```
 
 **Conditions:**
 
-- `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)` — the target operating system
-- `arch(x64)`, `arch(arm64)`, `arch(wasm32)` — the target architecture
+- `os(Windows)`, `os(Linux)`, `os(Macos)` — the target operating system
+- `arch(x64)`, `arch(arm64)` — the target architecture
 - `testing(...)`, `rcSanitize(...)` and `leakReport(...)` name build flags the compiler does not have, so
   each flag is off: `testing(false)` holds and `testing(true)` never does, including under `maxon test`
 - `debugstream(true)` holds in a `--debugstream` build and `debugstream(false)` otherwise
@@ -139,12 +136,11 @@ string literals and comments, every character belongs to a token. Any other char
 
 ```maxon
 // A line comment runs to the end of the line.
-
-/* A block comment
-   may span lines. */
+// A comment on its own line is written one line at a time.
 ```
 
-Block comments do not nest: the first `*/` ends the comment. An unterminated block comment is **E1007**.
+A block comment (`/* ... */`) is refused by the layout (**E2001**, `a block comment is not allowed; write // comments on
+their own lines or after code`); an unterminated one is **E1007**. A comment after code is separated from it by one space.
 
 ### Doc Comments
 
@@ -158,7 +154,7 @@ typealias Size = int(0 to 100)
 /// Doubles a size.
 /// Shown when hovering over `twice` in an editor.
 function twice(n Size) returns Size
-	return n * 2
+	return try n * 2 otherwise 100
 end 'twice'
 ```
 
@@ -217,18 +213,14 @@ else:
 | Word | Special when |
 |------|--------------|
 | `test` | at the top level, followed by a quoted name (see [Testing](#testing)) |
-| `spawn` | followed by a type's static factory call, optionally after `(capacity: n)` (see [Services](#services--spawn)) |
+| `spawn` | followed by a service's factory call (see [Services](#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutable` | before a parameter's type, or a function-type parameter's, and as `mutable self` (see [Parameter Passing](#parameter-passing)) |
-| `isolated`, `immutable` | before a type, and before `self` as a receiver capability; `isolated` also after `is` in a `where` constraint (see [Regions and Capabilities](#regions-and-capabilities)) |
-| `modify` | at the start of a statement, followed by a name or `self` and ending its line with a label (see [`modify` Blocks](#modify-blocks)) |
-| `freeze`, `swap`, `merge` | before an operand: a name, `self`, `Self`, `try`, or a parenthesis set apart by a space; `swap path with value` (see [Regions and Capabilities](#regions-and-capabilities)) |
-| `unique` | after `is` in a `type` header (see [Unique Types](#unique-types)) |
-| `sendable` | after `is` in a `where` constraint of a generic type (see [Region Bounds](#region-bounds)) |
-| `mutates`, `captures` | the clause `mutates captures` ending a function type (see [Capabilities at Function Types and Requirements](#capabilities-at-function-types-and-requirements)) |
+| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](#parameter-passing)) |
+| `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](#concurrency)) |
+| `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](#frozen-values)) |
+| `requires` | a precondition of a function, or a `while` invariant |
 
-`mutable`, `isolated` and `immutable` are qualifiers exactly where the grammar expects a type, and
-ordinary names or operands everywhere else (see [Regions and Capabilities](#regions-and-capabilities)).
+`mutates`, `consumes` and `sets` are reserved where the grammar expects a convention.
 
 `__line__` and `__file__` are valid only as parameter defaults (see
 [Caller-Location Defaults](#caller-location-defaults-__line__-__file__)).
@@ -237,11 +229,16 @@ ordinary names or operands everywhere else (see [Regions and Capabilities](#regi
 
 ```maxon
 let decimal = 42
+
 let negative = -17
-let hex = 0xff           // 255
-let binary = 0b1010      // 10
-let octal = 0o17         // 15
-let million = 1_000_000  // underscores separate digits
+
+let hex = 0xff // 255
+
+let binary = 0b1010 // 10
+
+let octal = 0o17 // 15
+
+let million = 1_000_000 // underscores separate digits
 ```
 
 An integer literal in any radix lies between `-9223372036854775808` (`i64.min`) and `18446744073709551615`
@@ -256,8 +253,10 @@ range admits it: write '9223372036854775808 as <alias>'`); into a signed or narr
 
 ```maxon
 let pi = 3.14159
+
 let small = -2.5
-let big = 1.5e3          // 1500.0
+
+let big = 1.5e3 // 1500.0
 ```
 
 A float literal contains a decimal point, optionally followed by an exponent (`e` or `E`, with an optional
@@ -280,7 +279,7 @@ function main() returns ExitCode
 	let emoji = '🎉'
 	let quote = '\''
 	let sigma = 'Σ'
-	print("{letter}{accented}{cjk}{emoji}{quote}{sigma}\n")     // Aé中🎉'Σ
+	print("{letter}{accented}{cjk}{emoji}{quote}{sigma}\n") // Aé中🎉'Σ
 	return 0
 end 'main'
 ```
@@ -298,10 +297,14 @@ surrogate as a number; a `Character` or `String` is built from scalar values onl
 
 ```maxon
 let greeting = "Hello, World!"
+
 let lines = "Line1\nLine2"
+
 let quoted = "Quote: \"text\""
-let hi = "\x48\x69"          // "Hi"
-let bang = "hello!"     // "hello!"
+
+let hi = "\x48\x69" // "Hi"
+
+let bang = "hello!" // "hello!"
 ```
 
 A string literal cannot contain a raw newline; use `\n`.
@@ -328,9 +331,9 @@ UTF-8.
 function main() returns ExitCode
 	let name = "World"
 	let x = 5
-	print("Hello, {name}!\n")          // Hello, World!
-	print("{x} * 2 = {x * 2}\n")       // 5 * 2 = 10
-	print("Use \{braces\}\n")          // Use {braces}
+	print("Hello, {name}!\n") // Hello, World!
+	print("{x} * 2 = {x * 2}\n") // 5 * 2 = 10
+	print("Use \{braces\}\n") // Use {braces}
 	return 0
 end 'main'
 ```
@@ -354,10 +357,9 @@ Numbers, `bool`, `Character` and `String` interpolate directly. A type interpola
 ```maxon
 function main() returns ExitCode
 	let n = 42
-	print("{n:04} {n:6} {n:x} {n:04X} {-42:06} {255:08b}\n")   // 0042     42 2a 002A -00042 11111111
-
+	print("{n:04} {n:6} {n:x} {n:04X} {-42:06} {255:08b}\n") // 0042     42 2a 002A -00042 11111111
 	let f = 3.14159
-	print("{f:.2} {f:.4} {f:8.2} {-3.14:08} {2.5:.0}\n")       // 3.14 3.1416     3.14 -0003.14 2
+	print("{f:.2} {f:.4} {f:8.2} {-3.14:08} {2.5:.0}\n") // 3.14 3.1416     3.14 -0003.14 2
 	return 0
 end 'main'
 ```
@@ -370,37 +372,41 @@ specifier text in `toString(format String)`, so `{value:verbose}` calls `value.t
 `b"..."` creates a `ByteArray` (`Array with Byte`) directly:
 
 ```maxon
-let bytes = b"hello"        // [104, 101, 108, 108, 111]
+let bytes = b"hello" // [104, 101, 108, 108, 111]
+
 let empty = b""
-let raw = b"\xFF\x00"       // [255, 0]
-let latin = b"À"            // [192]
+
+let raw = b"\xFF\x00" // [255, 0]
+
+let latin = b"À" // [192]
 ```
 
 Every character becomes exactly one byte: `\xNN` is the byte `NN`, and a character or `\uXXXX` escape from
 `U+0000` to `U+00FF` is its Latin-1 byte. A character above `U+00FF` has no single-byte encoding and is
 **E1004**. `\{` and `\}` are not valid in a byte string.
 
-Every `b"..."` literal is `immutable` image data (see [Constant Data](#constant-data)): it allocates nothing at
-run time and nothing may write it. A mutable copy comes from `.clone()`, or from building the array with
-`ByteArray.create` and `push`; `"text".toByteArray()` makes a mutable array from text. Binding a literal with
-`var` and then writing it is refused (**E3207**).
+Every `b"..."` literal is a fresh `ByteArray` each time it is evaluated, copied from its bytes in the executable's
+data, and the program may write it.
 
 ### Array and Dictionary Literals
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias AgeArray = Array with Age
 
-let primes = [2, 3, 5, 7]              // a constant Array
-let ages = ["ada": 36, "alan": 41]     // a constant Map
-let known = ["ada": 36 as Age].clone() // a Map with (String, Age) that can grow
-let seen = AgeArray from [36, 41]      // an AgeArray that can grow
+function main() returns ExitCode
+	let primes = [2, 3, 5, 7] // a constant Array
+	let ages = ["ada": 36, "alan": 41] // a constant Map
+	var known = ["ada": 36 as Age].clone() // a Map with (String, Age) that can grow
+	var seen = AgeArray from [36, 41] // an AgeArray that can grow
+	return 0
+end 'main'
 ```
 
 The element type comes from the first element (or pair), and every later element is converted to it the
 way an argument is to its parameter: `[1.5, 1]` holds `1.0`, and `["a", 1]` is **E3005**. A `let` bound to a literal of bare numbers is a
-constant: its elements fit any element alias that admits them at each use, and it is `immutable` image data
-(see [Constant Data](#constant-data)) — a method that writes it is refused (**E3207**). A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an
+constant: its elements fit any element alias that admits them at each use, and it is a fresh `Array` or `Map` like any other value. A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an
 `Array`, `Set`, `List` or `FixedArray` (`AgeArray from [...]`). See
 [Initializing From Literals](#initializing-from-literals) for literals of other collection types.
 
@@ -431,6 +437,7 @@ parameter, a return type, a field, a cast target, a generic type argument — na
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Celsius = float(-273.15 to 1000.0)
 
 function connect(port Port) returns bool
@@ -446,11 +453,14 @@ is **E2061**. `bool` and `cstring` are used bare. A variable takes its type from
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-let limit = 10         // a constant: fits any alias its value fits
-let ratio = 0.5        // a float constant
-let done = false       // bool
-var count = 0 as Tally // a Tally
-// var total = 0       // E2004: A var cannot start from a bare number
+function main() returns ExitCode
+	let limit = 10 // a constant: fits any alias its value fits
+	let ratio = 0.5 // a float constant
+	let done = false // bool
+	var count = 0 as Tally // a Tally
+	// var total = 0 // E2004: A var cannot start from a bare number
+	return 0
+end 'main'
 ```
 
 See [Variables](#variables) for the rules.
@@ -469,7 +479,9 @@ Bounds are literals or the limits of a sized type: `u8`, `u16`, `u32`, `u64`, `i
 
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias Offset = int(i64.min to i64.max)
+
 typealias Tally = int(0 to u64.max)
 ```
 
@@ -516,9 +528,9 @@ function area(radius Real) returns Real
 end 'area'
 
 function main() returns ExitCode
-	print("{area(2)}\n")        // 12.56636
-	print("{1.0 / 3.0}\n")      // 0.3333333333333333
-	print("{100.0} {1.5e3}\n")  // 100.0 1500.0
+	print("{area(2)}\n") // 12.56636
+	print("{1.0 / 3.0}\n") // 0.3333333333333333
+	print("{100.0} {1.5e3}\n") // 100.0 1500.0
 	return 0
 end 'main'
 ```
@@ -548,15 +560,15 @@ mask, an address — can legitimately set bit 63, so it has its own spelling:
 
 ```maxon
 typealias Word = bits(64)
+
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let a = 0xF0 as Word
 	let b = 0x0F as Word
-	print("{a or b} {a and b} {a shl 4}\n")     // 255 0 3840
-
+	print("{a or b} {a and b} {a shl 4}\n") // 255 0 3840
 	let all = u64.max as Word
-	print("{all} {all as Integer}\n")           // 18446744073709551615 -1
+	print("{all} {all as Integer}\n") // 18446744073709551615 -1
 	return 0
 end 'main'
 ```
@@ -579,17 +591,15 @@ Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a 
 function main() returns ExitCode
 	let c = 'é'
 	let s = "héllo"
-	print("{c} is {c.bytes().count()} bytes\n")                              // é is 2 bytes
+	print("{c} is {c.bytes().count()} bytes\n") // é is 2 bytes
 	print("{s} has {s.count()} characters and {s.bytes().count()} bytes\n") // 5 characters, 6 bytes
-
 	for ch in s 'each'
 		print("[{ch}]")
 	end 'each'
 	print("\n")
-
 	var joined = "{c}"
-	joined.append(s)
-	print("{joined}\n")                                                      // éhéllo
+	joined = "{joined}{s}"
+	print("{joined}\n") // éhéllo
 	return 0
 end 'main'
 ```
@@ -644,14 +654,16 @@ is an `Integer`, and it reaches a place declared with another alias over the sam
 
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function main() returns ExitCode
 	let b = 200 as Byte
-	let wide = b as Integer      // widening: no run-time check
-	let r = wide as Real         // integer to float
-	let back = wide as Byte      // narrowing: checked at run time
+	let wide = b as Integer // widening: no run-time check
+	let r = wide as Real // integer to float
+	let back = wide as Byte // narrowing: checked at run time
 	print("{b} {wide} {r} {back}\n") // 200 200 200.0 200
 	return 0
 end 'main'
@@ -659,21 +671,17 @@ end 'main'
 
 | Cast | Result |
 |------|--------|
-| integer alias → integer alias | legal; widening emits no check, narrowing panics if the value is out of range |
+| integer alias → integer alias | legal; widening needs no check, narrowing can fail and needs a `try` unless the range analysis proves it fits |
 | integer alias or literal → float alias | legal; a value of an unsigned alias converts as the unsigned value, and the converted value is checked against the target's range (a constant out of range is **E3005**) |
 | float alias → float alias | legal; the value is checked against the target's range |
 | integer alias ↔ `bits(n)` | legal (see [Bit Patterns](#bit-patterns--bitsn)) |
 | literal → alias | checked at compile time: `256 as Byte` is **E3005** (`Value 256 is outside the range of 'Byte'`) |
 | float → integer | **E3009** `Cannot cast from float to int` — use a rounding function |
 | `bool` ↔ number, `String` → number, struct ↔ anything | **E3009** |
-| a value to the type it already has (`b as Byte` when `b` is a `Byte`; a struct, enum, union, `bool` or `String` to itself) | **E3010** `unneeded cast` |
-| a literal to the alias its destination declares (`open(8080 as Port)` for a `Port` parameter) | **E3010** `unneeded cast: the literal 8080 already fits in 'Port'` — see [Construction](#construction) |
-| a literal in an unannotated `let` every use of which takes the plain constant (`let p = 8080 as Port`, read only as a `Port` argument) | **E3010** `unneeded cast: the literal 8080 already fits every use of 'p'` |
 | one container instance to a different one | **E3131**, unless the elements are same-named declarations of one layout, which re-brands the container |
 | a cast of a cast (`x as A as B`, `(x as A) as B`) | **E2079** `a cast cannot take another cast as its operand — cast directly to 'B'` |
 | tuple → tuple of the same number of elements | converts element by element, each element as its own cast would (see [Tuple Casts](#tuple-casts)) |
 | tuple → tuple of a different number of elements | **E3009** `a tuple converts only to a tuple with the same number of elements` |
-| tuple → tuple that gives an element another capability | **E3226** |
 
 A cast takes one step. Where two steps each do work — a range check, then a reinterpretation as a
 `bits(n)` pattern — bind the first result and cast that: `let a = x as A`, then `a as B`.
@@ -709,10 +717,14 @@ Maxon converts implicitly in only these places:
 - **A character literal beside an integer** is that character's codepoint, a `Codepoint`:
 
   ```maxon
-  let cp = 45
-  if cp == '-' 'dash'           // '-' is 45
-  	print("{cp - '0'}\n")     // '0' is 48
-  end 'dash'
+  function main() returns ExitCode
+  	let cp = 45
+  	// '-' is 45 and '0' is 48
+  	if cp == '-' 'dash'
+  		print("{cp - '0'}\n")
+  	end 'dash'
+  	return 0
+  end 'main'
   ```
 
 - **A payload-free enum case where a number is expected** is its raw value — see
@@ -734,9 +746,12 @@ checks it.
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Percentage = float(0.0 to 100.0)
+
 typealias Temperature = int(-273 to 1000)
-typealias Score = int(0 upto 100)        // 0 to 99
+
+typealias Score = int(0 upto 100) // 0 to 99
 ```
 
 `to` makes the upper bound inclusive and `upto` makes it exclusive.
@@ -746,7 +761,9 @@ have `.min` and `.max`:
 
 ```maxon
 typealias FileHandle = int(0 to u32.max)
+
 typealias SmallSigned = int(i8.min to i8.max)
+
 typealias Offset = int(0 to i64.max)
 ```
 
@@ -758,8 +775,6 @@ typealias Offset = int(0 to i64.max)
   range whose lower bound is non-negative and whose upper bound is negative (`int(0 to -1)`).
 - An upper bound above `i64.max` makes the range unsigned (see [Integers](#integers)).
 - `typealias X = i64` is **E2003**; the sized names exist only as bounds.
-- An unmarked typealias nothing in its directory subtree uses is **E3062**; any other unmarked top-level
-  declaration nothing uses is **E3219** (see [Visibility](#visibility)).
 
 `.min` and `.max` are also integer expressions anywhere a literal is valid: `let limit = u16.max`.
 
@@ -768,7 +783,8 @@ typealias Offset = int(0 to i64.max)
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias TallyArray = Array with Tally      // not Array with int
+
+typealias TallyArray = Array with Tally // not Array with int
 ```
 
 ### Aliases Are Distinct Types
@@ -780,6 +796,7 @@ arm, a struct field, a union payload, a generic argument, an array element (`pus
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function takesYear(y Year) returns Year
@@ -787,19 +804,18 @@ function takesYear(y Year) returns Year
 end 'takesYear'
 
 function yearOfAge(a Age) returns Year
-	// return takesYear(a)            // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
-	return takesYear(a as Year)       // the cast converts
+	// return takesYear(a) // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
+	return takesYear(a as Year) // the cast converts
 end 'yearOfAge'
 
 function main() returns ExitCode
-	print("{yearOfAge(30)}\n")        // 30
+	print("{yearOfAge(30)}\n") // 30
 	return 0
 end 'main'
 ```
 
 - `as` converts in both directions. A widening cast (the source range fits the target) emits no check;
-  a narrowing cast keeps a run-time check.
-- Casting a value to its own alias is **E3010** (`unneeded cast: 'Age' already fits in 'Age'`).
+  a narrowing cast can fail, so it is covered by a `try` (`try x as Age otherwise ...`) or proven by the range analysis.
 - A value with **no** alias fits any alias of its kind whose range admits it, checked at compile time at
   each use: a literal, a plain `let` constant, a loop counter between two literal bounds, and a value
   computed from them (see [Variables](#variables)). A named value also fits an unnamed slot. Two
@@ -840,9 +856,13 @@ alias the parent implements:
 
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias LoopHead = int(0 to u64.max) implements BlockId
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function takesBlock(b BlockId) returns BlockId
@@ -850,14 +870,14 @@ function takesBlock(b BlockId) returns BlockId
 end 'takesBlock'
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(4)
 	rows.push(9)
 	let head = 1 as LoopHead
-	let r = try rows.get(head) otherwise 0    // a LoopHead is an ElementIndex
+	let r = rows.get(head) // a LoopHead is an ElementIndex
 	let other = 3 as VarId
-	print("{r} {takesBlock(head)} {other}\n")  // 9 1 3
-	// takesBlock(other)  // E3005: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
+	print("{r} {takesBlock(head)} {other}\n") // 9 1 3
+	// takesBlock(other) // E3005: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
 	return 0
 end 'main'
 ```
@@ -889,24 +909,12 @@ end 'open'
 
 function main() returns ExitCode
 	print("{open(8080)}\n")
-	// open(70000)          // E3005: Value 70000 is outside the range of 'Port' (int(0 to 65535))
+	// open(70000) // E3005: Value 70000 is outside the range of 'Port' (int(0 to 65535))
 	return 0
 end 'main'
 ```
 
-A cast of that literal to the alias the destination declares converts nothing and is **E3010**
-(`unneeded cast: the literal 8080 already fits in 'Port'`). The destinations are a call argument (direct or
-through an interface), a `return` (a parameter default included), a struct-literal field and a store to a
-declared field — `open(8080 as Port)`, `return 0 as ExitCode` from `main`, `Config{port: 8080 as Port}`.
-A cast to a different alias of the same name converts and is legal: this directory's `Item = int(0 to 200)` at a
-parameter declared with another directory's `Item = int(0 to 255)`, or an alias nested in a type or extension
-body at a place declared with a file-scope one.
-
-A literal cast in an unannotated `let` (`let p = 8080 as Port`) is **E3010** when every use of the `let`
-takes the plain constant the same way (`unneeded cast: the literal 8080 already fits every use of 'p'`):
-`let p = 8080` already fits each use. A top-level `let` keeps its cast, and so does one a closure captures.
-
-A literal cast is how a type is fixed where nothing declares one, and there it is legal: an unannotated
+A literal cast is how a type is fixed where nothing declares one (a cast to the type the destination already declares is accepted, and does nothing): an unannotated
 `var` (`var p = 8080 as Port`), a `let` some use of which needs the alias, a field default whose type the
 cast gives (`var port = 8080 as Port`), an array-literal element, an argument or field of a generic type parameter, an operator operand, and a value
 joined by `if`/`else`, `gives` or `otherwise`.
@@ -929,71 +937,58 @@ Unary `-`, `not`, `or` and `xor` keep the operand's alias only where its range i
 
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias Meters = int(0 to 1000)
 
 function main() returns ExitCode
 	let a = 30 as Score
 	let b = 12 as Score
 	let m = 5 as Meters
-	let sum = a + b              // Score
-	let bumped = a + 1           // Score: the literal adopts the alias
+	let sum = a + b // Score
+	let bumped = a + 1 // Score: the literal adopts the alias
 	let mixed = a + (m as Score) // cast one side
-	// let bad = a + m           // E3005: 'Score' and 'Meters' are different typealiases
+	// let bad = a + m // E3005: 'Score' and 'Meters' are different typealiases
 	print("{sum} {bumped} {mixed} {m}\n")
 	return 0
 end 'main'
 ```
 
-The alias is a name, not a proof: `a + b` over `Score` is a `Score` that may hold 130. Range checks apply
-where the value lands (next section). All integer arithmetic is 64-bit and wraps on overflow, except `+`,
-`-` and `*` over a full-width unsigned alias, which panic when the result leaves the range.
+The alias is a name, not a proof: `a + b` over two `Score`s is not a `Score`. Where the context expects an
+integer type (an assignment, an argument, a `return`, a field), the result is that type and the operation is
+checked against its range; anywhere else (a `let`'s initializer, an operand, a comparison, an interpolation) the
+result is an anonymous range, the exact interval of the operation over its operands' ranges, so `let t = a + b`
+holds the whole sum.
 
 ### Range Checks
 
-A value is checked where it reaches a place **declared** with the alias: a call argument, a `return`, a
-`var`'s initializer and every assignment to a ranged `var` (local, top-level, `static` or field), a
-struct-literal field, a field store, a field's declared default, an array element, a union case's payload,
-or an explicit `as`. A `var` therefore always holds a value of its alias: `var t = a + b` over two `Score`s
-checks the sum where `t` is born.
-The rules below hold for every ranged alias, integer or float, including one declared inside a type or
-extension body. A field is checked against the alias its declaring file names, and a literal passed through
-an interface is checked at compile time against the interface's own parameter type.
+An operation that can leave its range is checked at compile time, by a range analysis over each function. One it
+proves cannot fail needs nothing and compiles to no check. One it cannot prove is **E3057**, which names how it
+can fail and a condition that would rule it out, and is covered by a `try` (see [Checked Arithmetic](#arithmetic)):
+there is no run-time range panic for an operation a program wrote.
 
 - A value the compiler can compute — a literal, a constant expression — that is out of range is a
   compile error, **E3005** (`Value 101 is outside the range of 'Percent' (int(0 to 100))`).
-- Any other value gets a run-time check where needed. A check is omitted when the value's own range
-  provably fits.
-- A full-unsigned quantity (`int(0 to u64.max)`) is checked at its door only for a negative from a
-  signed source. A value from an unsigned alias, `u64.max`, a literal above `i64.max`, or `and or xor shl
-  shr` and unsigned `/` `mod` over unsigned operands passes its door unchecked; `shl` drops the bits
-  shifted past bit 63 over every alias, and bit work is written over a `bits(64)` alias.
-- `+`, `-` and `*` over a full-unsigned alias are checked where they are computed, because every 64-bit
-  pattern is a value of the alias and a wrapped result looks like a real one at any later door. A sum that
-  carries past `u64.max`, a difference that borrows (the left operand is smaller than the right) and a
-  product past `u64.max` each panic at the operation, in a `let`, a loop bound or an argument alike. The
-  check is omitted where the compiler proves the result fits: an identity operand (`x + 0`, `x - 0`,
-  `x * 0`, `x * 1`), constants that do not wrap, a counted loop's interval, or a dominating comparison (a
-  difference `a - b` where `b <= a` holds on every path to it, a sum of a value and a constant where the
-  comparison bounds the value below the point of wrapping). A constant expression that
-  wraps is a compile error, **E3005** (`The result of 2 - 3 is outside the range of 'Count'
-  (int(0 to 18446744073709551615))`). Arithmetic over a narrower alias is checked where its result
-  reaches a door.
-- A full-unsigned parameter is checked at the call: a direct call, a call through a function value, an
-  interface method call, an `async` call and a service send each check the argument they pass, so a
-  negative is refused there and a value above `i64.max` passes. Its function checks it on entry as well
-  when some call that reaches it carries no such check.
-- A failed run-time check is a **panic**, not a recoverable error: the program prints
-  `panic at <file>:<line>: Range check failed: value outside typealias '<Name>'` and a stack trace, and exits
-  with code 1. No `try` is involved.
+- Arithmetic whose result goes to a place declared with an alias (a call argument, a `return`, an assignment to a
+  ranged `var`, a field) is checked there: `s = s + 200` of a `Score` can leave `0 to 100`, so it needs a `try`
+  or an `if` that rules the failure out. The operands need not fit the alias; only the result must.
+- An anonymous range goes into an alias only if the alias holds all of it; otherwise it is **E3005** and asks for
+  a cast, `try value as Score`, which can fail like any operation. A `return` converts an integer to the declared
+  type with no cast where the range analysis proves that it fits, and the value that may not fit is **E3057**.
+- `+`, `-` and `*` over a full-unsigned alias (`int(0 to u64.max)`) fail where the result carries past `u64.max`
+  or borrows below 0. The analysis omits the failure where it proves the result fits: an identity operand
+  (`x + 0`, `x * 1`), constants that do not wrap, a counted loop's interval, or a dominating comparison
+  (`if b <= a` before `a - b`).
+- `/` and `mod` by a value that may be 0 can fail with `divisionByZero`, and `shl` and `shr` by a negative count with
+  `negativeShift`.
 
-**Reassigning a ranged `var` is a checked place**, so the panic names the assignment that left the range:
+**Reassigning a ranged `var` is a checked place**, so the check names the assignment that can leave the range:
 
 ```maxon
 typealias Score = int(0 to 100)
 
-function bump(start Score) returns Score
+function bump(start Score) returns Score throws ArithmeticError
 	var s = start
-	s = s + 200       // bump(10) panics here: Range check failed: value outside typealias 'Score'
+	s = try s + 200 // can leave 0 to 100: covered by try, so a failure goes to the caller
 	return s
 end 'bump'
 ```
@@ -1008,19 +1003,15 @@ Integers are plain values: `var pos = start` copies, and advancing `pos` never c
 alias makes a safe loop cursor:
 
 ```maxon
-typealias Pos = int(0 to i64.max)
-
-function skipSpaces(src ByteArray, startPos Pos) returns Pos
+function skipSpaces(src ByteArray, startPos Count) returns Count
 	var pos = startPos
 	while pos < src.count() 'scan'
-		let b = try src.get(pos) otherwise panic("in range")
+		let b = src.get(pos)
 		if b != 32 'notSpace'
 			break
 		end 'notSpace'
-
 		pos = pos + 1
 	end 'scan'
-
 	return pos
 end 'skipSpaces'
 ```
@@ -1089,7 +1080,7 @@ no cost, and `return` re-brands implicitly.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or
-  the root, is ambiguous: **E3063**, resolved by qualifying with the directory namespace.
+  the root, is ambiguous: an error, resolved by qualifying with the directory namespace.
 - A diagnostic names each type as source would qualify it: the standard library's as `stdlib.Name`,
   another directory's as `dir.Name`, the root's bare. Where the two sides would still print alike, it adds
   a parenthesised note — the shape where two function shapes differ, otherwise `(declared in <file>)`. A
@@ -1105,8 +1096,10 @@ no cost, and `return` re-brands implicitly.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Handler = function(n Integer) returns Integer
-typealias Callback = function(n Integer) returns Integer
+
+typealias Handler = function(Integer) returns Integer
+
+typealias Callback = function(Integer) returns Integer
 
 function runHandler(f Handler) returns Integer
 	return f(10)
@@ -1117,40 +1110,24 @@ function runCallback(f Callback) returns Integer
 end 'runCallback'
 
 function main() returns ExitCode
-	let addThree = function(n Integer) gives n + 3
-	print("{runHandler(addThree)} {runCallback(addThree)}\n")   // 13 23
+	let addThree = function(n Integer) gives try n + 3 otherwise 0
+	print("{runHandler(addThree)} {runCallback(addThree)}\n") // 13 23
 	return 0
 end 'main'
 ```
 
-### Per-Instance Typealiases
+### Typealiases in Generic Types
 
-A ranged alias declared inside a generic type is a distinct type for each instantiation — even for two
-aliases of the same instance:
+A ranged alias declared inside the body of a generic type, or of an extension of one, is **E2015**: each
+instantiation would have a type of its own, which this compiler does not implement. Declare the alias outside
+the type, where every instance shares it:
 
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
+```maxon error
 type Pool uses T
-	export typealias Idx = int(0 to u64.max)
+	export typealias Idx = int(0 to u64.max) // error E2015: declare it outside the type
 	var items as T
-
-	static function create(item T) returns Self
-		return Self{items: item}
-	end 'create'
-
-	export function checked(at Idx) returns Idx
-		return at
-	end 'checked'
 end 'Pool'
-
-typealias PoolA = Pool with Integer
-typealias PoolB = Pool with Integer
 ```
-
-`PoolA.Idx` and `PoolB.Idx` are different types; passing one where the other is expected is **E3005**
-(`expected 'PoolB.Idx', got 'PoolA.Idx'`). Convert with `a as PoolB.Idx`. Literals that fit the range are
-accepted by both.
 
 A ranged alias declared in a type or extension body is a nominal type by the same rule as a file-scope
 one: a value of any other alias, over the same range or not, crosses into it with a cast.
@@ -1158,14 +1135,14 @@ one: a value of any other alias, over the same range or not, crosses into it wit
 A type has one member of each name. When two `extension` bodies of the program declare the same nested
 typealias for one type, in one file or two, over one instance or two, and for each conformer of an
 [interface extension](#interface-extensions) that both reach, the later declaration is
-[E3061](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3061), naming the file of the one kept: the
+**E3061**, naming the file of the one kept: the
 declaration in the file whose absolute path, with `/` separators, sorts first byte by byte, and within a file
 the one written first. A conditional extension declares the member only for the conformers its `where`
 clause admits, and only the program's own extensions are compared.
 
 A `type` or `interface` body declares each nested typealias once: a second declaration of the name in the
 same body, whatever its form (generic instance, ranged, function or tuple), is
-[E3061](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3061) at its name.
+**E3061** at its name.
 
 Inside the `type` or `extension` body that declares it, a nested typealias is spelled by its bare name in a
 type position, a static call (`Items.create()`) and a construction (`Items from [ ... ]`) alike. Inside the
@@ -1173,7 +1150,7 @@ declaring type it shadows a file-scope typealias of the same name at each of the
 
 A nested typealias follows the rule a method does (see [Static Methods](#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is
-[E3061](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3061) at the extension's declaration, in any file and
+**E3061** at the extension's declaration, in any file and
 for a standard-library type too. An [interface extension](#interface-extensions)'s nested typealias is a
 default: a conforming type whose body declares the same member keeps its own, and the extension's methods,
 compiled for that type, read it.
@@ -1186,7 +1163,7 @@ declares, and callers of a method see the member that method's layer reads; the 
 keep the library's member. Two layers' members that are different types stay different types: a value of one
 where the other is expected is **E3005**. A member without
 a visibility modifier is spelled from its declaring directory's subtree only: an extension body in another
-directory naming it is [E3008](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3008).
+directory naming it is **E3008**.
 
 A per-instance **function** alias is unbranded: it spells the shared body's signature over the type's own
 parameters. `Array.sortBy` takes an `Array.SortComparator`, so a field declared with your own `typealias RowComparator =
@@ -1257,8 +1234,7 @@ Every field must have a value when a record is constructed. A field is initializ
    A number has no type of its own, so `var count = 0` is **E2004**, as is any other default, such as a
    bare global (`var span = NoSpan`) or `1 + 2 as Tally` (whose outermost node is the `+`). A field declares
    its type after `as` only when it has no default: `var count as Tally = 0` is **E2010**. A cast that gives
-   the field its type is legal even on a value that already has it (`NoSpan as SpanId`); a cast on a default
-   whose shape already gives the type (`var g = Gauge.make() as Gauge`) is **E3010**.
+   the field its type is legal even on a value that already has it (`NoSpan as SpanId`).
 2. **The literal supplies it**: `Counter{value: 5}`. A supplied value always wins over the default.
 3. **A static factory assigns it** with `self.field = expr` on every path before `return Self{}` (or the
    type's own literal).
@@ -1273,8 +1249,8 @@ type Counter
 	export var version = 0 as Tally
 
 	static function create(initial Tally) returns Self
-		self.value = initial     // rule 3
-		return Self{}            // version comes from its default
+		self.value = initial // rule 3
+		return Self{} // version comes from its default
 	end 'create'
 end 'Counter'
 ```
@@ -1298,22 +1274,22 @@ type Point
 		return Point{x: x, y: y}
 	end 'create'
 
-	function add(other Point) returns Point
-		return Point.create(x + other.x, y: y + other.y)
+	function add(other Point) returns Point throws ArithmeticError
+		return try Point.create(x + other.x, y: y + other.y)
 	end 'add'
 
-	function manhattan() returns Coord
-		return magnitudeOf(x) + magnitudeOf(y)    // sibling call: self.magnitudeOf(x)
+	function manhattan() returns Coord throws ArithmeticError
+		return try magnitudeOf(x) + magnitudeOf(y) // sibling call: self.magnitudeOf(x)
 	end 'manhattan'
 
-	function magnitudeOf(v Coord) returns Coord
-		return v if v >= 0 else -v
+	function magnitudeOf(v Coord) returns Coord throws ArithmeticError
+		return v if v >= 0 else try -v
 	end 'magnitudeOf'
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(3, y: -4).add(Point.create(1, y: 1))
-	print("{p.manhattan()}\n")     // 7
+	let p = try Point.create(3, y: -4).add(Point.create(1, y: 1)) otherwise panic("overflow")
+	print("{try p.manhattan() otherwise 0}\n") // 7
 	return 0
 end 'main'
 ```
@@ -1335,13 +1311,13 @@ A `static function` belongs to the type rather than an instance. It has no `self
 | Receiver | `self` (implicit) | none |
 | Call | `value.name()` | `Type.name()` |
 
-An instance method called with no receiver is [E3193](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3193):
+An instance method called with no receiver is **E3193**:
 a bare call to it from a static method or a file-scope initializer, or
 `Type.name()` with no arguments. `Type.name(value, …)` calls it on `value`.
 
 A type declares each field and method name once. Two fields of one name, a static and an instance method of
 one name, a method in the type's body and one an `extension` of it adds, and a field and a method are each two
-declarations of one name, and the second is [E3006](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3006), in
+declarations of one name, and the second is **E3006**, in
 any file and for a standard-library type too (`Duplicate field 'count' in type 'Counter'`, `Duplicate method
 'add' in type 'Counter'`, `'total' names both a field and a method of type 'Counter'`). Give the second its own
 name. An [interface extension](#interface-extensions)'s
@@ -1361,13 +1337,13 @@ type Limits
 end 'Limits'
 
 function main() returns ExitCode
-	print("{Limits.MAX_COUNT} {Limits.SEPARATOR}\n")   // 1000 61
+	print("{Limits.MAX_COUNT} {Limits.SEPARATOR}\n") // 1000 61
 	return 0
 end 'main'
 ```
 
 A `static` member is a function or a `let`: `var` after `static` is a syntax error. State a function updates
-belongs in a local `var` passed to a `mutable` parameter, in a field of a value the caller holds, or in a
+belongs in a local `var` passed to a `mutates` parameter, in a field of a value the caller holds, or in a
 [service](#services--spawn).
 
 - A static field needs an initializer. Assigning to a `static let` is **E2013**; naming a static the type
@@ -1380,13 +1356,13 @@ belongs in a local `var` passed to a `mutable` parameter, in a field of a value 
 - **A `static let` is image data, laid down before `main`.** Nothing runs to build it, whether or not the field is
   ever read, and an initializer that reads another static follows it in dependency order, whatever the
   declaration order. Initializers that depend on each other in a cycle, or one that reads its own field, are **E2012**. Its
-  bytes sit in read-only memory as one copy that every function and thread reads, and it is `immutable` (see
-  [Constant Data](#constant-data)); `.clone()` gives a mutable copy.
+  bytes sit in read-only memory as one copy that every function and thread reads, and it is constant data (see
+  [Constant Data](#constant-data)); `.clone()` gives a copy that can be changed.
 - A static declared in `stdlib/` is kept only when reachable code reads it; one nothing reads is not emitted,
   and neither is its initializer.
 - A static field is a top-level binding whose name carries the type as a qualifier, so what its initializer
   may reach follows the [Top-Level Bindings](#top-level-bindings) rules: a `spawn` in a global initializer is
-  **E3220** like any call — a [`default` declaration](#program-wide-defaults--default) starts a
+  **E3220** like any call — a [`default` declaration](#shared-state-without-locks) starts a
   program-wide service before `main`.
 - A `let` without `static` in a type body is an ordinary field with a default.
 
@@ -1401,7 +1377,7 @@ belongs in a local `var` passed to a `mutable` parameter, in a field of a value 
 - `a is b` asks whether two names refer to the **same record**
   (see [Reference Identity](#reference-identity-operators)).
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
-  (see [Memory Model](#explicit-cloning)).
+  (see [Memory Model](#copies-clone)).
 
 ### Inline Packed Records
 
@@ -1439,7 +1415,7 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 9)
-	print("{p.lo} {p.hi} {sizeof(Pair)}\n")    // 7 9 8
+	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 8
 	return 0
 end 'main'
 ```
@@ -1453,7 +1429,7 @@ Because the value is a word and not a box:
   holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
   while one it cannot fold runs its factory before `main` and stores the word into that slot.
 - `clone()` is the **identity** — the copy is the same word.
-- `is` and `is not` are refused with **E3068**, the diagnostic every value gets: there is no record for
+- `is` and `is not` are refused with an error, the diagnostic every value gets: there is no record for
   two names to share (see [Reference Identity](#reference-identity-operators)).
 - `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
   and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
@@ -1481,7 +1457,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Tally
-		return side * side
+		return try side * side otherwise 0
 	end 'area'
 end 'Square'
 
@@ -1490,7 +1466,7 @@ function describe(item Shape) returns String
 end 'describe'
 
 function main() returns ExitCode
-	print("{describe(Square.create(3))}\n")    // area 9
+	print("{describe(Square.create(3))}\n") // area 9
 	return 0
 end 'main'
 ```
@@ -1507,11 +1483,8 @@ end 'main'
 - A requirement may be `static function`; the conforming type provides it as a static method.
 - `interface Derived extends Base` inherits `Base`'s requirements; a type implementing `Derived` provides
   both, and satisfies parameters typed `Base`.
-- A requirement is read-only and never waits or yields unless it declares otherwise: `mutable self` where a
-  conformer writes the receiver, `mutable` or `immutable` on a parameter, `returns isolated` or
-  `returns immutable` on its result (see
-  [Capabilities at Function Types and Requirements](#capabilities-at-function-types-and-requirements)). A
-  conformer that does more is **E3210**.
+- A requirement reads its receiver unless it says `mutates self` (or `consumes self`), and takes its parameters
+  with the conventions it writes. A conformer must declare the same conventions (**E3016**).
 
 **Interface-typed parameters, returns and fields.** An interface can be used as a type, as `describe`
 does above: a parameter typed `Shape` accepts any conforming type, `enum` and `union` conformers
@@ -1523,7 +1496,7 @@ to a `Shape` parameter would; assigning a different conformer releases the one t
 does not conform is **E3005**, and a conformer whose associated-type binding contradicts the field's
 `with` clause is **E3127**. Where the compiler can see the concrete type, calls dispatch statically;
 otherwise they dispatch through a witness table at run time. A record holding such a field is cloneable
-on the terms [Explicit Cloning](#explicit-cloning) states.
+on the terms [Explicit Cloning](#copies-clone) states.
 
 **The standard interfaces** (declared in the standard library):
 
@@ -1559,7 +1532,7 @@ type Cell implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		let hasher = Hasher.create()
+		var hasher = Hasher.create()
 		hasher.combine(row.hash() as HashDigest)
 		hasher.combine(col.hash() as HashDigest)
 		return hasher.finalize()
@@ -1573,10 +1546,10 @@ end 'Cell'
 typealias CellNames = Map with (Cell, String)
 
 function main() returns ExitCode
-	let names = CellNames.create()
+	var names = CellNames.create()
 	names.upsert(Cell.create(1, col: 2), value: "b1")
 	let found = try names.get(Cell.create(1, col: 2)) otherwise "missing"
-	print("{found}\n")     // b1
+	print("{found}\n") // b1
 	return 0
 end 'main'
 ```
@@ -1594,15 +1567,13 @@ the same in every process is a SHA-256 digest (`sha256`).
 ```maxon
 function main() returns ExitCode
 	let seed = HashSeed.random()
-	let a = KeyedHasher.create(seed)
+	var a = KeyedHasher.create(seed)
 	a.combineBytes("ab".toByteArray())
 	a.combineBytes("c".toByteArray())
-
-	let b = KeyedHasher.create(seed)
+	var b = KeyedHasher.create(seed)
 	b.combineBytes("abc".toByteArray())
-
 	let again = KeyedHasher.combinedBytes(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "ab".toByteArray()), bytes: "c".toByteArray())
-	print("{a.finalize() == b.finalize()} {a.finalize() == again}\n")     // false true
+	print("{a.finalize() == b.finalize()} {a.finalize() == again}\n") // false true
 	return 0
 end 'main'
 ```
@@ -1620,7 +1591,7 @@ functions.
 function main() returns ExitCode
 	let n = try int.fromString("42") otherwise 0
 	let f = try float.fromString("2.5") otherwise 0.0
-	print("{n} {f}\n")     // 42 2.5
+	print("{n} {f}\n") // 42 2.5
 	return 0
 end 'main'
 ```
@@ -1630,25 +1601,20 @@ A type conforms with a static `fromString` that throws an error type:
 ```maxon
 typealias Cents = int(0 to i64.max)
 
-enum MoneyError implements Error
-	negative
-end 'MoneyError'
-
 type Money implements Parsable
 	export let cents as Cents
 
-	static function fromString(input String) returns Self throws MoneyError
-		let value = try int.fromString(input) otherwise throw MoneyError.negative
+	static function fromString(input String) returns Self throws ParseError
+		let value = try int.fromString(input)
 		if value < 0 'negative'
-			throw MoneyError.negative
+			throw ParseError.invalidFormat
 		end 'negative'
-
 		return Self{cents: value as Cents}
 	end 'fromString'
 end 'Money'
 ```
 
-A `fromString` that does not throw, or throws a type that is not an error, is **E3016**.
+A `fromString` that does not throw `ParseError` is **E3016**.
 
 ### Initializing From Literals
 
@@ -1664,7 +1630,7 @@ A type can be written from a string or character literal with `Type from "…"`,
 type Wrapper implements InitableFromStringLiteral
 	export let value as String
 
-	static function init(value String) returns Wrapper
+	static function init(consumes value String) returns Wrapper
 		return Wrapper{value: value}
 	end 'init'
 end 'Wrapper'
@@ -1694,7 +1660,9 @@ Element` takes `Type from [ ... ]`, which is `Type.init(value ElementArray)` ove
 
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias DigitArray = Array with Digit
+
 typealias Number = int(0 to i64.max)
 
 type Digits implements InitableFromArrayLiteral with Digit
@@ -1702,11 +1670,9 @@ type Digits implements InitableFromArrayLiteral with Digit
 
 	static function init(digits DigitArray) returns Self
 		var total = 0 as Number
-
 		for d in digits 'each'
-			total = total * 10 + d as Number
+			total = try total * 10 + d as Number otherwise panic("overflow")
 		end 'each'
-
 		return Self{value: total}
 	end 'init'
 end 'Digits'
@@ -1728,11 +1694,11 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
-	function get() returns T
+	function get() returns borrowed T
 		return item
 	end 'get'
 end 'Box'
@@ -1741,8 +1707,8 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.create(42)
-	let inferred = Box.create("hi")        // Box with String, from the argument
-	print("{b.get()} {inferred.get()}\n")  // 42 hi
+	let inferred = Box.create("hi") // Box with String, from the argument
+	print("{b.get()} {inferred.get()}\n") // 42 hi
 	return 0
 end 'main'
 ```
@@ -1787,7 +1753,7 @@ end 'main'
   nests it as an argument. The qualifier names that directory's type whatever the bare name means in the
   reading file, so two directories that each declare a `Pair` are told apart by it, and each alias takes the
   type parameters of the one it names. A type the directory does not export is
-  [E3008](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3008) at the base.
+  **E3008** at the base.
 - A bare base is the declaration the bare name resolves to in the reading file (see
   [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Where that declaration is a `typealias` — the file's
   own, a sibling file's in its directory, or the project root's — the base is an alias, which has no type
@@ -1816,10 +1782,10 @@ interface Digest
 	function digest() returns Code
 end 'Digest'
 
-type Tagged uses T where T is Digest
+type Tagged uses T where T implements Digest
 	export var item as T
 
-	export static function create(item T) returns Self
+	export static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -1852,16 +1818,15 @@ constrains them with `where` at the end of the declaration line:
 ```maxon
 typealias Score = int(0 to 100)
 
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
-	print("{larger(30 as Score, b: 70)} {larger("pear", b: "apple")}\n")   // 70 pear
+	print("{larger(30 as Score, b: 70)} {larger("pear", b: "apple")}\n") // 70 pear
 	return 0
 end 'main'
 ```
@@ -1872,7 +1837,7 @@ A call infers `T` from the arguments whose parameters are declared `T`:
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
   [`implements`](#subtypes-with-implements), and two with none are **E3180**.
 - A type parameter binds a number, `String`, `bool`, `Character`, a typealias, a record or an enum; any
-  other argument is **E3181**. A type parameter no parameter is declared with is **E3179**.
+  other argument is an error. A type parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.
 
 Each distinct inferred type compiles its own copy of the function in the declaring file, and the body is
@@ -1895,11 +1860,11 @@ A generic function and a non-generic one of the same name in one directory are t
 (**E3006**); name each its own.
 
 A generic body is checked against the bound of `T` only, so it never reassigns a parameter declared `T`,
-marked `mutable` or not (**E2013**, `'item' is a generic parameter and cannot be reassigned; return the new
+marked `mutates` or not (**E2013**, `'item' is a generic parameter and cannot be reassigned; return the new
 value`); see [Parameter Passing](#parameter-passing).
 
 A `var` of type `T` in a generic body owns its value and moves like any owned value of a concrete type
-(see [Moves and Sharing](#moves-and-sharing)): `var b = a`, `let b = a` and `b = a` out of an owned `var a` move
+(see [Moves and Sharing](#moves)): `var b = a`, `let b = a` and `b = a` out of an owned `var a` move
 it, and reading `a` afterwards is **E3102** at every instantiation. Read the new name,
 bind from the original value again, or `clone()` where both names must stay live.
 
@@ -1909,6 +1874,7 @@ An interface can declare associated types with `uses`; a conforming type binds t
 
 ```maxon
 typealias Slot = int(0 to u64.max)
+
 typealias Score = int(i64.min to i64.max)
 
 interface Container uses Element
@@ -1923,7 +1889,7 @@ type Scores implements Container with Score
 	end 'create'
 
 	function at(index Slot) returns Score
-		return base + (index as Score)
+		return try base + (index as Score) otherwise panic("overflow")
 	end 'at'
 end 'Scores'
 ```
@@ -1941,7 +1907,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -1956,34 +1922,33 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-
 		self.pos = self.pos + 1
 	end 'advance'
 end 'Upto'
 
 typealias IntegerSeq = Seq with Integer
 
-function total(source IntegerSeq) returns Integer
+function total(mutates source IntegerSeq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("overflow")
 	end 'walk'
-
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	print("{total(Upto.create(4))}\n")     // 10
+	var seq = Upto.create(4) as IntegerSeq
+	print("{total(seq)}\n") // 10
 	return 0
 end 'main'
 ```
 
 The `with` arguments are a claim checked against every conformer that reaches the existential; a conformer
-binding the associated type differently is **E3125**.
+binding the associated type differently is an error.
 
 ### The `Self` Type
 
@@ -2001,7 +1966,7 @@ expected, and an element read out of it is a `Self`.
 
 `extension Name` names a declared `type`, `enum`, `union` or `interface`, or a primitive. A name that
 declares none of these is refused: an unknown name is
-[E3011](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3011), and a `typealias` is **E2015**, to be replaced
+**E3011**, and a `typealias` is **E2015**, to be replaced
 by the declaration it names. An extension of an `enum` or a `union` adds methods and may declare
 `implements`; see [Enum Methods](#enum-methods).
 
@@ -2019,7 +1984,7 @@ end 'Shape'
 
 extension Shape
 	function doubledArea() returns Tally
-		return self.area() * 2
+		return try self.area() * 2 otherwise 0
 	end 'doubledArea'
 end 'Shape'
 ```
@@ -2111,13 +2076,13 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 21
-	print("{n.doubled()}\n")     // 42
+	print("{n.doubled()}\n") // 42
 	return 0
 end 'main'
 ```
 
 A `hash`, `equals`, `compare`, `toString`, `clone` or `fromString` the primitive already has is
-[E3006](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3006) at its name in such an extension; a member it
+**E3006** at its name in such an extension; a member it
 lacks, `hash` for `bool` say, is yours to declare. An extension body cannot declare stored `var`/`let` members
 (**E2015**).
 
@@ -2132,7 +2097,7 @@ parentheses, both as values and as types.
 typealias Amount = int(i64.min to i64.max)
 
 function sum(t (Amount, Amount)) returns Amount
-	return t.0 + t.1
+	return try t.0 + t.1 otherwise 0
 end 'sum'
 
 function makePair(a Amount, b Amount) returns (Amount, Amount)
@@ -2143,13 +2108,11 @@ function main() returns ExitCode
 	var t = makePair(0, b: 0)
 	t.0 = 20
 	t.1 = 22
-	print("{sum(t)}\n")                      // 42
-
+	print("{sum(t)}\n") // 42
 	let mixed = (42, "hello")
-	print("{mixed.0} {mixed.1}\n")           // 42 hello
-
+	print("{mixed.0} {mixed.1}\n") // 42 hello
 	let (x, y) = makePair(10, b: 32)
-	print("{x} {y}\n")                       // 10 32
+	print("{x} {y}\n") // 10 32
 	return 0
 end 'main'
 ```
@@ -2171,7 +2134,7 @@ end 'main'
 
 `let (a, b) = expr` and `var (a, b) = expr` bind each element to a new name. `_` discards an element:
 
-```maxon
+```maxon fragment
 let (first, _) = makePair(1, b: 2)
 ```
 
@@ -2179,28 +2142,30 @@ let (first, _) = makePair(1, b: 2)
 
 A tuple pattern on the left of `=` assigns to existing `var`s, and may declare new names in the same pattern:
 
-```maxon
+```maxon fragment
 var p = 0 as Amount
 var q = 0 as Amount
-(p, q) = makePair(1, b: 2)       // both existing
-(p, let r) = makePair(3, b: 4)   // p existing, r newly declared
-(q, _) = makePair(5, b: 6)       // discard the second element
+(p, q) = makePair(1, b: 2) // both existing
+(p, let r) = makePair(3, b: 4) // p existing, r newly declared
+(q, _) = makePair(5, b: 6) // discard the second element
 ```
 
 - A name without `var`/`let` must already be a `var`; a `let` target is **E2013**.
 - The number of names must match the element count (**E3005**).
-- Discarding every element of a pure function's result is **E3064**, a [lint rule](#function-purity-and-discarded-results).
 
 ### Destructuring in For Loops
 
 A `for` loop over tuples can destructure each one — a `Map` yields `(key, value)` pairs:
 
 ```maxon
-let ages = ["ada": 36, "alan": 41]
-var total = 0 as Count
-for (_, age) in ages 'loop'
-	total = total + age
-end 'loop'
+function main() returns ExitCode
+	let ages = ["ada": 36, "alan": 41]
+	var total = 0 as Count
+	for (_, age) in ages 'loop'
+		total = try total + age otherwise panic("overflow")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 ### Tuple Casts
@@ -2208,29 +2173,30 @@ end 'loop'
 `t as T` between two tuple types converts element by element: each element whose type differs goes through
 the cast its own value would take, with that cast's refusals and range checks, and a nested tuple element
 converts the same way. So `(1, 2, big) as MyTriple` is **E3005** when the constant `big` is outside an
-element's range, a value computed at run time is checked there and panics when it is outside, and
-`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is. An unneeded cast (**E3010**) is
-judged once, for the cast as written.
+element's range, a value computed at run time can fail there (so it needs a `try`), and
+`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is.
 
 The result is a new tuple whenever any element type differs, even between aliases of one range, and the
 source stays as it was, so a write through either name reaches only that name's tuple:
 
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Big = int(0 to 100000)
+
 typealias SmallPair = (Small, Small)
+
 typealias BigPair = (Big, Big)
 
 function main() returns ExitCode
 	var wide = (1 as Big, 2 as Big)
-	let narrow = wide as SmallPair
+	let narrow = try wide as SmallPair otherwise panic("out of range")
 	wide.0 = 5000
-	print("{narrow.0}\n")        // 1
-
+	print("{narrow.0}\n") // 1
 	let small = (1 as Small, 2 as Small)
 	var widened = small as BigPair
 	widened.1 = 70000
-	print("{small.1}\n")         // 2
+	print("{small.1}\n") // 2
 	return 0
 end 'main'
 ```
@@ -2241,10 +2207,6 @@ end 'main'
   the literal when no element converts.
 - The two tuples have the same number of elements: `(a, b) as (A, B, C)` is **E3009** (`a tuple converts
   only to a tuple with the same number of elements`).
-- Each element keeps its capability: `(Box, Wide) as (immutable Box, Wide)` and the reverse are **E3226**.
-  Build the tuple from a frozen element (`freeze x.clone()`), or from a `clone()` for an unmarked element.
-  `immutable` on an element of a value type means the type itself, so `(immutable P, W)` is the type
-  `(P, W)` for a value-like record `P`.
 
 ### Memory Semantics
 
@@ -2278,9 +2240,8 @@ end 'Direction'
 function main() returns ExitCode
 	let dir = Direction.north
 	if dir == Direction.north 'up'
-		print("{dir.name}\n")      // north
+		print("{dir.name}\n") // north
 	end 'up'
-
 	return 0
 end 'main'
 ```
@@ -2308,7 +2269,7 @@ enum Direction
 end 'Direction'
 
 function main() returns ExitCode
-	print("{Direction.north.opposite().name}\n")    // south
+	print("{Direction.north.opposite().name}\n") // south
 	return 0
 end 'main'
 ```
@@ -2376,10 +2337,9 @@ end 'lookup'
 
 function main() returns ExitCode
 	for color in Color.allCases 'each'
-		print("{color.name}={color.ordinal} ")      // red=0 green=1 blue=2
+		print("{color.name}={color.ordinal} ") // red=0 green=1 blue=2
 	end 'each'
-
-	print("\n{lookup("blue").name} {lookup("purple").name}\n")   // blue red
+	print("\n{lookup("blue").name} {lookup("purple").name}\n") // blue red
 	return 0
 end 'main'
 ```
@@ -2408,7 +2368,7 @@ end 'Instruction'
 
 function main() returns ExitCode
 	let op = Instruction.load
-	print("{op.rawValue.latency} {op.rawValue.isMemory}\n")    // 4 true
+	print("{op.rawValue.latency} {op.rawValue.isMemory}\n") // 4 true
 	return 0
 end 'main'
 ```
@@ -2472,7 +2432,7 @@ function callGreet(g Greeter) returns Integer
 end 'callGreet'
 
 function main() returns ExitCode
-	return callGreet(Step.one)    // 41
+	return callGreet(Step.one) // 41
 end 'main'
 ```
 
@@ -2512,10 +2472,10 @@ are allowed:
 
 ```maxon
 enum Priority
-	low          // 0
-	medium       // 1
+	low // 0
+	medium // 1
 	high = 10
-	critical     // 11
+	critical // 11
 end 'Priority'
 
 enum Temperature
@@ -2559,11 +2519,11 @@ the function value:
 typealias Operand = int(i64.min to i64.max)
 
 function doubleFn(x Operand) returns Operand
-	return x * 2
+	return try x * 2 otherwise 0
 end 'doubleFn'
 
 function tripleFn(x Operand) returns Operand
-	return x * 3
+	return try x * 3 otherwise 0
 end 'tripleFn'
 
 enum Op
@@ -2573,7 +2533,7 @@ end 'Op'
 
 function main() returns ExitCode
 	let f = Op.tripleOp.rawValue
-	print("{f(14)}\n")     // 42
+	print("{f(14)}\n") // 42
 	return 0
 end 'main'
 ```
@@ -2597,12 +2557,12 @@ function isJson(c ContentType) returns bool
 end 'isJson'
 ```
 
-Comparing `.rawValue` itself with `==` is **E3097** — compare the case (`value == Type.case`) instead.
+Comparing `.rawValue` itself with `==` is an error — compare the case (`value == Type.case`) instead.
 
 ### Match
 
 A match on an enum names every case, bare (**E2026** lists any that are missing). `Type.case` in an arm is
-**E3075**, a plain `default` arm is **E2046**, and covering a case twice is **E2027**. An arm covering
+**E3075**, a plain `default` arm is **E2046**, and covering a case twice is an error. An arm covering
 several cases lists them with `or`, one per line:
 
 ```maxon
@@ -2636,11 +2596,11 @@ enum JsonByte
 end 'JsonByte'
 
 function main() returns ExitCode
-	let out = ByteArray.create(0)
-	out.push(JsonByte.lBracket)                     // pushes 0x5B
+	var out = ByteArray.create(0)
+	out.push(JsonByte.lBracket) // pushes 0x5B
 	out.push(JsonByte.space)
-	let first = try out.get(0) otherwise 0
-	print("{first == JsonByte.lBracket}\n")         // true
+	let first = out.get(0)
+	print("{first == JsonByte.lBracket}\n") // true
 	return 0
 end 'main'
 ```
@@ -2669,7 +2629,7 @@ end 'TokenKind'
 | E3031 | duplicate raw value |
 | E3032 | raw values of different backing types in one enum |
 | E3034 | an unknown case (`Color.purple`), or a literal `fromName`/`fromRawValue` argument that matches no case |
-| E3097 | comparing `.rawValue` with `==` |
+| *(refused)* | comparing `.rawValue` with `==` |
 
 ---
 
@@ -2720,30 +2680,20 @@ through it, so a field store or a `push` on the record or array it holds is lega
 payload, assign the union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
 a value type.
 
-A payload takes the capability words a field does, written before its type: `named(text immutable
-ByteArray)`. An `immutable` payload holds frozen data. What is stored into it must be `immutable` (a `b"…"`
-literal, a constant `let`, a `freeze`d value, or data read from another `immutable` slot); a plain
-`ByteArray` is **E3196**. A payload that is not declared `immutable` cannot hold immutable data: storing a
-constant name into `named(text ByteArray)` is **E3196** (``cannot store an immutable 'ByteArray' into
-'Label.named.text', which holds a mutable 'ByteArray'; declare the payload `immutable ByteArray` ``). A
-`match` binding of an `immutable` payload is `immutable`, so a write through it is **E3207**.
-
 ```maxon
 typealias Weight = int(0 to 100)
 
 union Op
-	call(callee immutable ByteArray, weight Weight)
+	call(callee ByteArray, weight Weight)
 	nop
 end 'Op'
 
 function main() returns ExitCode
 	let op = Op.call(b"emit", weight: 3)
-
 	match op 'show'
-		call(callee, weight) then print("{callee.count()} {weight}\n")    // 4 3
+		call(callee, weight) then print("{callee.count()} {weight}\n") // 4 3
 		nop then print("nop\n")
 	end 'show'
-
 	return 0
 end 'main'
 ```
@@ -2755,7 +2705,7 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 - The number of bindings matches the case's payload fields.
 - Discard one binding with `_`: `failure(_, message)`.
 - To ignore the whole payload, omit the parentheses: `success then …`. Writing `success(_)` with every
-  binding discarded is **E3081**.
+  binding discarded is an error.
 - An `or`-chain can list payload cases bare; their payloads are not accessible in that arm.
 - An arm that binds a payload covers exactly one case: every case in the arm's `or`-chain must bind the
   slots the arm reads, so a binding beside a payload-less or bare case (`stay or walk(dir)`) is **E3129**.
@@ -2767,9 +2717,8 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 A match binding names the payload the matched union holds, and it is a `let`. Writing a field of a payload
 record in place (`value.count = value.count + 1`) or handing the record to a function that writes it is legal
-whatever the scrutinee is. An `isolated` payload of a union that is not linear and not held in an `isolated`
-variable is lent to the arm: see [Match Arms That Lend an `isolated`
-Payload](#match-arms-that-lend-an-isolated-payload).
+whatever the scrutinee is. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
+[Ownership and Borrowing](#ownership-and-borrowing)).
 
 ### Comparing Union Values
 
@@ -2815,15 +2764,15 @@ union Shape
 
 	function area() returns Amount
 		return match self 'calc'
-			circle(r) gives 3 * r * r
-			square(s) gives s * s
+			circle(r) gives try 3 * r * r otherwise 0
+			square(s) gives try s * s otherwise 0
 			point gives 0
 		end 'calc'
 	end 'area'
 end 'Shape'
 
 function main() returns ExitCode
-	print("{Shape.square(4).area()}\n")    // 16
+	print("{Shape.square(4).area()}\n") // 16
 	return 0
 end 'main'
 ```
@@ -2867,6 +2816,7 @@ independent: `match` reads the payload and `.rawValue` reads the record.
 
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Slot = int(0 to 255)
 
 type OpMeta
@@ -2882,7 +2832,7 @@ end 'MachineOp'
 
 function main() returns ExitCode
 	let op = MachineOp.load(1, addr: 2)
-	print("{op.rawValue.latency} {op.rawValue.isMemory}\n")    // 4 true
+	print("{op.rawValue.latency} {op.rawValue.isMemory}\n") // 4 true
 	return 0
 end 'main'
 ```
@@ -2919,7 +2869,7 @@ end 'kindOf'
 
 function main() returns ExitCode
 	let s = Shape.square(3)
-	print("{kindOf(s.rawValue as Amount)}\n")    // square
+	print("{kindOf(try s.rawValue as Amount otherwise 0)}\n") // square
 	return 0
 end 'main'
 ```
@@ -2931,19 +2881,23 @@ tags; treat a persisted union as append-only.
 
 ## Variables
 
-A `let` is a name that is never reassigned; a `var` is a name that may be. The keyword says nothing about the
-data behind the name: a field store, a `push` and a callee that writes its parameter reach through a `let`
-to the record it names. A number, `bool`, enum or `String` has no record behind its name, so changing one is
-reassigning it, and it needs a `var`.
+A `let` is a read-only place: its name is never reassigned and nothing reached through it is changed (a store into a
+field of it, a `mutates` method, a `mutates` argument are **E2013**). A `var` is a place that may be assigned and
+changed. A number, `bool`, enum or `String` has no record behind its name, so changing one is reassigning it, and it
+needs a `var`. A record, union or `String` has one owner: binding it to another name moves it (see
+[Moves and Sharing](#moves)).
 
 ### Mutable Variables (`var`)
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-var x = 42 as Tally     // a Tally: the cast names the type
-x = x + 5               // reassignment allowed, range-checked against Tally
-// var y = 42           // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+function main() returns ExitCode
+	var x = 42 as Tally // a Tally: the cast names the type
+	x = x + 5 // reassignment is range-checked against Tally
+	// var y = 42 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+	return x as ExitCode
+end 'main'
 ```
 
 A `var` holding a number names its alias where it is born, locally, at file scope and as a `static`. A bare
@@ -2955,8 +2909,10 @@ A `var` initialized from a value of some alias is that alias.
 
 ```maxon
 let pi = 3.14159
+
 let name = "Maxon"
-// pi = 3.14            // E2013: 'pi' is a let and cannot be reassigned
+
+// pi = 3.14 // E2013: 'pi' is a let and cannot be reassigned
 ```
 
 A `let` bound to a bare number, to arithmetic over bare numbers or to a literal container of them is a
@@ -2965,8 +2921,7 @@ at each use. A `let` computed from such constants or from a loop counter between
 the range its value can have, and each use is checked against it the same way, for integers and floats
 alike. A `let` of a number whose range the compiler cannot know (`let w = 1 shl k`) is **E2004**; write
 `let w = (1 shl k) as Width`. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
-alias; when every use of it would take the plain constant the same way, the cast is **E3010** (see
-[Construction](#construction)).
+alias (see [Construction](#construction)).
 
 ```maxon
 typealias Port = int(0 to 65535)
@@ -2977,19 +2932,19 @@ end 'open'
 
 function main() returns ExitCode
 	let base = 8000
-	let port = base + 80        // a constant: 8080
-	print("{open(port)}\n")     // 8080
-	// open(base * 10)          // E3005: Value 80000 is outside the range of 'Port' (int(0 to 65535))
+	let port = base + 80 // a constant: 8080
+	print("{open(port)}\n") // 8080
+	// open(base * 10) // E3005: Value 80000 is outside the range of 'Port' (int(0 to 65535))
 	return 0
 end 'main'
 ```
 
-A `let` fixes which record the name holds, not what is in the record. A field store, a method that writes its
-receiver (`push`, `append`, `set`, `remove`, `clear`, …) and a callee that writes its parameter all reach
-through a `let`:
+A `let` is a read-only place. A field store, a method that writes its receiver (`push`, `set`, `remove`, `clear`,
+...) and a callee that writes its parameter need a `var` (or a `mutates` parameter, or a `mutates self` receiver):
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Box
@@ -3001,28 +2956,29 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let p = Box.create(1)
-	p.n = 2                          // a field store through a let
-	let xs = Counts.create(0)
-	xs.push(p.n)                     // so is a method that writes its receiver
-	// p = Box.create(3)             // E2013: 'p' is a let and cannot be reassigned
-	print("{p.n} {xs.count()}\n")    // 2 1
+	var p = Box.create(1)
+	p.n = 2 // a field store through a var
+	var xs = Counts.create(0)
+	xs.push(p.n) // so is a method that writes its receiver
+	// let q = Box.create(3)
+	// q.n = 4 // E2013: 'q' is a let and cannot be reassigned
+	print("{p.n} {xs.count()}\n") // 2 1
 	return 0
 end 'main'
 ```
 
-What a `let` refuses is reassignment:
+What a `let` refuses is any change:
 
 - Assigning to it is **E2013** (`'p' is a let and cannot be reassigned`). The same wording covers a `for`
   variable, a `match` or `if let` binding and a tuple element bound by `let`. A `let` field is `'version' is a
-  let field and cannot be reassigned`.
-- Passing it to a `mutable` parameter is **E2013** too, because that parameter reassigns the caller's variable:
-  ``'n' is a let and cannot be passed to the `mutable` parameter 'x'; bind it to a `var` ``.
+  let field and cannot be reassigned`. A store into a field of a `let`, or a call of a `mutates self` method on it, is
+  **E2013** too.
+- Passing it to a `mutates` parameter is **E2013** too, because that parameter changes the caller's variable:
+  bind it to a `var`.
 - A number, `bool`, enum or `String` held by a `let` cannot change at all, since changing one is reassigning
   it. Declare it `var` when it must.
 
-A name bound from a `let` names the same record, so a write through either name is seen through the other. A
-`let` bound from state that something else writes sees the writes:
+A name bound from a record moves it, so only one name reaches a record at a time:
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -3035,28 +2991,19 @@ type Box
 	end 'create'
 end 'Box'
 
-type Holder
-	export var box as Box
-
-	static function create() returns Self
-		return Self{box: Box.create(1)}
-	end 'create'
-end 'Holder'
-
 function main() returns ExitCode
-	let r = Box.create(5)
-	let c = r
-	c.n = 7                   // r names the same record
-	let h = Holder.create()
-	let b = h.box
-	h.box.n = 8               // b sees it
-	print("{r.n} {b.n}\n")    // 7 8
+	var r = Box.create(5)
+	var c = r // r moves into c; reading r now is E3102
+	c.n = 7
+	var d = c.clone() // an independent copy
+	d.n = 8
+	print("{c.n} {d.n}\n") // 7 8
 	return 0
 end 'main'
 ```
 
-Data that nothing may write is a separate notion from the keyword: constant data, frozen data, a stored `Map`
-key and a `SharedValue` read stay read-only wherever they are bound (see [Read-Only Values](#read-only-values)
+Data that nothing may write is a separate notion from the keyword: constant data, frozen data and a stored `Map`
+key stay read-only wherever they are bound (see [Fixed Variables](#fixed-variables-let)
 and [Constant Data](#constant-data)).
 
 ### Rules
@@ -3071,26 +3018,19 @@ and [Constant Data](#constant-data)).
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
   holds 'Xs'`). The first store in source order decides. See [Generic-Instance and Function-Type Aliases Are Brands](#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped.
-- **A `var` that is never reassigned is E3077** (`variable 'x' is never reassigned; use 'let' instead of
-  'var'`), whatever else is done with it. Reassigning the name is what keeps a `var`: an assignment, passing
-  it to a `mutable` parameter, or calling a method declared `mutable self` on a value of a value type
-  (`text.append("!")` over a `String`). A field store, a `push`, a call whose callee writes the parameter and
-  moving it into another binding leave the name unreassigned, so each is written with `let`. A `var` bound to
-  an array, map or tuple literal that is written through is written `let items = [..].clone()`: a plain `let`
-  of a literal is constant data, and writing through it is **E3207**.
-- **Every variable must be used (E3012).** This covers `let`/`var`, parameters, loop variables, pattern
-  bindings and closure parameters. Every unused variable of a function is reported, in source order.
+- Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope, or one that
+  shadows a binding of an enclosing block, is refused.
+- **A `var` is for a name that is reassigned or changed**: an assignment, a field store, a `mutates` argument, or a
+  method that takes `mutates self` each need one. A `let` is a read-only place, so each of those through a `let` is
+  **E2013**. The compiler does not report a `var` that is never changed, or a variable that is never used.
   The name `_` discards: it creates no binding and may appear several times in one pattern (`for (_, _) in pairs`). A parameter named `_` takes its argument unnamed, so
   reading `_` in the body is **E2004**, and one signature may declare several. In a destructuring, `_`
   discards its element: `let (a, _) = t` declares `a` alone, and `(let _, let b) = t` declares `b`
-  alone. Names such as `_x` are ordinary variables. A method that
-  implements an interface requirement is exempt for its parameters, since the interface dictates them.
-- **Records are shared, not copied.** `let b = a` for a record-typed `a` hands `b` the same record; use
-  `a.clone()` for an independent copy (see
-  [Reference-by-Default Assignment](#reference-by-default-assignment)).
-  Numbers, `bool` and other scalar values are always independent copies.
-- **`let b = a` moves `a` when `a` is a `var`.** When `a` is a `let`, `b` names the same record
-  and `a` stays usable. `a.clone()` is the independent copy (see [Moves and Sharing](#moves-and-sharing)):
+  alone. Names such as `_x` are ordinary variables.
+- **A record, union or `String` has one owner.** `let b = a` and `var b = a` move `a` into `b`, and reading `a`
+  afterwards is **E3102** until it is assigned again. `a.clone()` is the independent copy (see
+  [Moves and Sharing](#moves)). Numbers, `bool` and other scalar values are always independent copies
+  and never move:
 
   ```maxon
   typealias Coord = int(i64.min to i64.max)
@@ -3105,17 +3045,13 @@ and [Constant Data](#constant-data)).
 
   function main() returns ExitCode
   	var a = Point.create(1)
-  	let b = a                 // a MOVES into b; reading a afterwards is E3102
+  	var b = a // a MOVES into b; reading a afterwards is E3102
   	b.x = 10
-  	a = Point.create(2)       // assigning a makes it usable again
-
-  	let c = Point.create(3)
-  	let d = c                 // d names c's record
-  	let e = c                 // so does e, and c stays usable
-  	e.x = 30
-  	let f = c.clone()         // an independent record
+  	a = Point.create(2) // assigning a makes it usable again
+  	var c = Point.create(3)
+  	var f = c.clone() // an independent record
   	f.x = 40
-  	print("{a.x} {b.x} {c.x} {d.x} {f.x}\n")   // 2 10 30 30 40
+  	print("{a.x} {b.x} {c.x} {f.x}\n") // 2 10 3 40
   	return 0
   end 'main'
   ```
@@ -3128,19 +3064,22 @@ A `let` can be declared at file scope, outside any function:
 typealias Tally = int(0 to u64.max)
 
 let START = 10 as Tally
+
 let MAX_SIZE = 1024
+
 let names = ["ada", "alan"]
+
 let dataFile = FilePath from "data.txt"
 
 function main() returns ExitCode
-	print("{START} {MAX_SIZE} {names.count()} {dataFile.filename()}\n")   // 10 1024 2 data.txt
+	print("{START} {MAX_SIZE} {names.count()} {dataFile.filename()}\n") // 10 1024 2 data.txt
 	return 0
 end 'main'
 ```
 
 - `let` declares a constant any function in its directory's subtree can read. A file-scope `var`, with or
-  without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutable`
-  parameter, a field of a record, a [`SharedValue`](#sharedvalue--a-live-value-made-at-run-time), or the
+  without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutates`
+  parameter, a field of a record, or the
   fields of a [service](#services--spawn).
 - A binding shares its directory's one namespace with every other top-level name (see
   [Bare Names and Ambiguity](#bare-names-and-ambiguity)), and another directory's binding is read through
@@ -3162,12 +3101,12 @@ end 'main'
   body: with `let a = 5 as Small`, `let s = a + a` is a `Small`.
 - A name in an initializer resolves as it does in a function body: a name nothing declares is
   **E3004**, one the file cannot see is **E3008**, and one several directories
-  declare is **E3095**. That one diagnostic covers every read and assignment of the binding. A tuple
+  declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
   cycle are **E2012**, and their order in the source does not matter. A `let`'s value is image data, laid down
-  in read-only memory as one copy that every function and thread reads, and it is `immutable` (see
-  [Constant Data](#constant-data)); `.clone()` gives a mutable copy where one is needed. A static field
+  in read-only memory as one copy that every function and thread reads, and it is constant data (see
+  [Constant Data](#constant-data)); `.clone()` gives a copy that can be changed. A static field
   follows the same rules (see [Static Fields](#static-fields)).
 - A struct literal at file scope is **E3076**; declare a `static let` holding the literal inside the type
   (`static let origin = Self{x: 0, y: 0}`), or build the record where it is used.
@@ -3181,11 +3120,10 @@ end 'main'
   (`static let origin = Holder{step: (7, 9)}`), a factory parameter, a union payload, or an element of another
   tuple — gives each element that slot's type. A tuple literal inside extra parentheses is the same tuple, and a
   `var` born from a tuple of bare numbers is refused as it is in a body.
-- A module-level `let` is `immutable` image data (see [Constant Data](#constant-data)): a write through it is
-  **E3207**, and storing it where something may write it is **E3196**.
+- A module-level `let` is constant data (see [Constant Data](#constant-data)): a write through it is **E2013**, and
+  `.clone()` gives a copy that can be changed.
 - A `spawn` in a global initializer is **E3220**, like any call; start services in `main`, or declare a
-  program-wide one with [`default`](#program-wide-defaults--default). A `Key.current()` or `Key.register()`
-  in a global initializer is [E3173](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3173): the
+  a service owned by one function. The
   defaults are built after every global initializer has run.
 - An unmarked top-level declaration is visible to its directory's subtree; `export` and `public` widen it
   to every file (see [Visibility](#visibility)).
@@ -3206,7 +3144,7 @@ end 'name'
 typealias Amount = int(i64.min to i64.max)
 
 function add(a Amount, b Amount) returns Amount
-	return a + b
+	return try a + b otherwise panic("overflow")
 end 'add'
 
 function greet(name String)
@@ -3244,8 +3182,8 @@ function connect(host String, port Amount, secure bool = false) returns String
 end 'connect'
 
 function main() returns ExitCode
-	print("{connect("localhost", port: 8080)}\n")                    // localhost:8080 secure=false
-	print("{connect("example.com", secure: true, port: 443)}\n")     // example.com:443 secure=true
+	print("{connect("localhost", port: 8080)}\n") // localhost:8080 secure=false
+	print("{connect("example.com", secure: true, port: 443)}\n") // example.com:443 secure=true
 	return 0
 end 'main'
 ```
@@ -3273,10 +3211,10 @@ function schedule(job String, retries Retries = 3, level Priority = Priority.med
 end 'schedule'
 
 function main() returns ExitCode
-	greet("Smith")                          // Hello, Mr. Smith
-	greet("Smith", title: "Dr.")            // Hello, Dr. Smith
-	schedule("backup")                      // backup/3/medium
-	schedule("sync", level: Priority.high)  // sync/3/high
+	greet("Smith") // Hello, Mr. Smith
+	greet("Smith", title: "Dr.") // Hello, Dr. Smith
+	schedule("backup") // backup/3/medium
+	schedule("sync", level: Priority.high) // sync/3/high
 	return 0
 end 'main'
 ```
@@ -3286,6 +3224,7 @@ default, a call may omit it and name a later argument first:
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Retries = int(0 to 10)
 
 function connect(port Port = 80, retries Retries = 3)
@@ -3293,10 +3232,10 @@ function connect(port Port = 80, retries Retries = 3)
 end 'connect'
 
 function main() returns ExitCode
-	connect()                    // port 80, 3 retries
-	connect(8080)                // port 8080, 3 retries
-	connect(port: 8080)          // port 8080, 3 retries
-	connect(retries: 5)          // port 80, 5 retries
+	connect() // port 80, 3 retries
+	connect(8080) // port 8080, 3 retries
+	connect(port: 8080) // port 8080, 3 retries
+	connect(retries: 5) // port 80, 5 retries
 	return 0
 end 'main'
 ```
@@ -3323,8 +3262,8 @@ end 'check'
 
 function main() returns ExitCode
 	check(1 + 1 == 2, message: "arithmetic")
-	check(2 + 2 == 5, message: "expected 5")                          // main.maxon:9: expected 5
-	check(false, message: "forwarded", from: "other.maxon", at: 42)   // other.maxon:42: forwarded
+	check(2 + 2 == 5, message: "expected 5") // main.maxon:9: expected 5
+	check(false, message: "forwarded", from: "other.maxon", at: 42) // other.maxon:42: forwarded
 	return 0
 end 'main'
 ```
@@ -3339,7 +3278,7 @@ end 'main'
 
 Maxon has no overloading. A function name is declared once per directory, a method name once per type, and
 an interface requirement name once per interface. A second declaration is
-[E3006](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3006), reported at its name:
+**E3006**, reported at its name:
 
 ```text
 error E3006: main.maxon:5:10: duplicate definition of 'measure' — already declared as `function measure`
@@ -3351,7 +3290,7 @@ Give each function its own name, or make the differing argument optional with a 
 typealias Tally = int(0 to u64.max)
 
 function measureNumber(value Tally) returns Tally
-	return value * 2
+	return try value * 2 otherwise panic("overflow")
 end 'measureNumber'
 
 function measureText(value String) returns Tally
@@ -3359,7 +3298,7 @@ function measureText(value String) returns Tally
 end 'measureText'
 
 function main() returns ExitCode
-	print("{measureNumber(21)} {measureText("hello")}\n")    // 42 5
+	print("{measureNumber(21)} {measureText("hello")}\n") // 42 5
 	return 0
 end 'main'
 ```
@@ -3373,68 +3312,42 @@ end 'main'
 
 ### Parameter Passing
 
-A parameter is a `let` binding passed by value: reassigning it is **E2013** (`'n' is a parameter and cannot be
-reassigned; mark it mutable or copy it into a local var`). A parameter of a value type — a number, `bool`, an
-enum or `String` — that the function reassigns is marked `mutable` before its type. A `mutable` parameter is
-passed by reference, so the write reaches the caller's variable:
+A parameter is a `let` borrow by default: it reads the caller's value, and reassigning or changing it is **E2013**
+(`'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or
+copy it into a var`). The convention is written before the parameter's name (see
+[Ownership and Borrowing](#ownership-and-borrowing) for the full rules):
+
+- `mutates n T` borrows the caller's variable to change it; the caller writes no marker, and the write reaches its
+  variable:
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function increment(n mutable Tally)
-	n = n + 1
+function increment(mutates n Tally)
+	n = try n + 1 otherwise panic("overflow")
 end 'increment'
 
 function main() returns ExitCode
 	var x = 10 as Tally
 	increment(x)
-	print("{x}\n")     // 11
+	print("{x}\n") // 11
 	return 0
 end 'main'
 ```
 
-- A record-type parameter is never rebound, marked or not: reassigning one is **E2013** (`'r' is a record
-  parameter and cannot be reassigned; copy it into a local var`). Writing through it — a field store
-  (`p.x = 99`) or a mutating call on a field (`p.items.push(x)`) — is not a reassignment and reaches the
-  caller's record. A generic body is checked against the bound of its type parameter only, so a parameter
-  whose type is a type parameter is never reassigned either: the function returns the new value.
-- A message parameter and a factory parameter take no marker: a message hands its arguments to another
-  green thread and a `spawn` hands the factory's arguments to the service, which owns them, so `mutable`
-  there is a parse error (**E2010**, `Expected 'a type' but got 'mutable'`).
-- Passing a `var` lets the callee's writes propagate. Any storage you could assign to at that point may be
-  passed and is written in place: a local `var`, a field of a binding (`p.x`), a field
-  of the receiver (`count` or `self.count`), and a chain of them (`p.a.b`). The rule is exactly the
-  assignment rule — an argument the callee writes is accepted here if and only if writing the same thing at
-  the call site would be accepted.
-- Passing a `let` to a `mutable` parameter is **E2013** (``'y' is a let and cannot be passed to the `mutable`
-  parameter 'n'; bind it to a `var` ``): the callee reassigns the caller's variable, and a `let` has none to
-  give. A `let` field is refused for the same reason the equivalent assignment is, and so are a module-level
-  `let`, a stored `Map` key and a name a closure captured. A literal or
-  another expression is no storage for the write to reach, so it is **E2013** too (``cannot pass a literal to
-  a function that writes parameter 'n'; pass a `var` ``). A callee that writes a field of its record parameter
-  or receiver reaches through a `let` argument: `let acc = Accumulator.create()` followed by `acc.add(10)`,
-  where `add` writes a field of `acc`, is legal.
-- A function type spells the marker: `typealias Step = function(mutable Tally)`. A function, closure or
-  interface conformer fits a function type or requirement only when every parameter's marker is the same as
-  the type's, so a function that reassigns its parameter does not convert to `function(Tally)` (**E3005**),
-  and one that declares `mutable` but only reads does not either (**E3005**). A function that writes a
-  record parameter its function type leaves unmarked is **E3210** (see
-  [Capabilities at Function Types and Requirements](#capabilities-at-function-types-and-requirements)). A
-  call through a function value or an
-  interface passes the argument's storage at each `mutable` position, and a `let` handed to such
-  a position is **E2013**, as at a direct call; so is a literal or another expression. Through
-  a function value or an interface requirement the message names the position (`to a function that writes
-  argument 1`).
-- A variable passed by reference is a flow in both directions: the callee reads the variable and may write
-  any value of the parameter's type back. The variable's declared type must therefore be the parameter's
-  type, alias identity included. A `Narrow` variable at a `mutable Wide` parameter is **E3005**
-  (``expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a
-  'Narrow' variable cannot hold``), and so is a `Wide` variable at a `mutable Narrow` parameter. Declare the
-  variable at the parameter's type. The rule holds for direct calls, method calls, calls through function
-  values and interfaces, generic functions and coroutines alike (`specs/regions-byref-types.md`).
-- Passing storage to a `mutable` parameter the callee writes, while another operand of the same statement
-  reads that storage before the call writes it, is **E3186** (see
-  [Aliasing Between Arguments](#aliasing-between-arguments)).
+- `consumes n T` takes ownership: the caller's value moves in, and the callee may move it on (store it, return it).
+- `sets n T` is initialised by the callee.
+- A message parameter and a factory parameter take no marker: a message hands its arguments to another green thread
+  and a `spawn` hands the factory's arguments to the service, which owns them.
+- Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
+  local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
+  A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first.
+- A function type spells the convention: `typealias Step = function(mutates Tally)`. A function fits a function type
+  only when every parameter's convention is the same as the type's (**E3005**).
+- The variable passed to a `mutates` parameter must have the parameter's type, alias identity included: a `Narrow`
+  variable at a `mutates Wide` parameter is **E3005**, because the callee may write any `Wide` there.
+- Two arguments of one call never reach one place, and a place a call changes is not read by another operand of the
+  same statement (**E3186**).
 
 ### Function Types and Function Values
 
@@ -3444,10 +3357,11 @@ alias is what appears in parameters, returns, fields and generic arguments.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Score) returns Score
 
 function double(x Score) returns Score
-	return x * 2
+	return try x * 2 otherwise panic("overflow")
 end 'double'
 
 function apply(f UnaryOp, x Score) returns Score
@@ -3460,14 +3374,14 @@ end 'pickDouble'
 
 function main() returns ExitCode
 	let f = pickDouble()
-	print("{f(21)} {apply(double, x: 4)}\n")    // 42 8
+	print("{f(21)} {apply(double, x: 4)}\n") // 42 8
 	return 0
 end 'main'
 ```
 
 A function value fits a function type only by variance. A read-only parameter
-may be wider than the type's (the function accepts every value the type's callers pass), a `mutable`
-parameter must be the same type and carry the same marker, and the result may be narrower (everything the function
+may be wider than the type's (the function accepts every value the type's callers pass), a `mutates`
+parameter must be the same type and carry the same convention, and the result may be narrower (everything the function
 returns is something the type promises). A bare `int` in the type's declaration is an unranged integer, so
 a function over a narrower alias does not fit it. That is checked wherever the value meets the type: a
 variable, a global, a field, a tuple or container element, a union payload, an argument and a `return`
@@ -3479,9 +3393,9 @@ throwing function cannot be used as a value (**E3101**) — wrap it in a functio
 `Type.method` written without its call — a static method, an instance method read through its type, or a
 static the compiler provides such as `int.fromString` — is **E2078**, and assigning to one (`Ops.twice = f`)
 is **E2013**; pass a closure that calls it, `apply(function(n) gives Ops.twice(n), x: 4)`. A call through a
-function value hands a promise argument over to the callee. A function type is read-only and neither waits
-nor yields unless it declares otherwise (`function(mutable Row)`, `… mutates captures`): see
-[Capabilities at Function Types and Requirements](#capabilities-at-function-types-and-requirements).
+function value hands a promise argument over to the callee. A function type spells
+the conventions of its parameters (`function(mutates Row)`) and ends in `mutates captures` when its values may change
+what they captured.
 Function-type aliases are [brands](#generic-instance-and-function-type-aliases-are-brands).
 
 ### Closures
@@ -3490,6 +3404,7 @@ A closure is an anonymous function written `function(parameters) gives expressio
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Score) returns Score
 
 function apply(f UnaryOp, x Score) returns Score
@@ -3498,9 +3413,9 @@ end 'apply'
 
 function main() returns ExitCode
 	var offset = 10 as Score
-	let addOffset = function(n Score) gives n + offset
+	let addOffset = function(n Score) gives try n + offset otherwise panic("overflow")
 	offset = 20
-	print("{apply(addOffset, x: 5)} {offset}\n")     // 15 20: the closure keeps the offset it captured
+	print("{apply(addOffset, x: 5)} {offset}\n") // 15 20: the closure keeps the offset it captured
 	return 0
 end 'main'
 ```
@@ -3520,16 +3435,9 @@ before the call it is an argument of runs, so that call may not also consume the
 reference or write it as its receiver (**E3102**); a call that only reads it may. Inside a closure, a captured name is the closure's own
 copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone()`.
 
-A closure that stays local — it is only called, where it is made or by a parameter that only calls it — writes
-what it writes of a parameter it captures, so handing that function frozen data is **E3207**. A closure that
-returns constant or module-level `let` data returns `immutable` data: writing through its result is **E3207**,
-and it converts only to a function type that declares `returns immutable` (**E3210**); take a `.clone()` or
-declare the result.
-
-A call through a closure held in a local `let` is judged against that one closure: `reader(box)` takes a
-frozen `box` when `reader` only reads its parameter, though a closure of the same shape beside it writes
-its own. A local that was reassigned, or that a branch or a loop merged, may name any closure of its shape,
-so a call through it is judged against all of them.
+A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
+`mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
+[Ownership and Borrowing](#ownership-and-borrowing)).
 
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
@@ -3539,7 +3447,7 @@ A module-level `let` may hold a function value: a function name or a closure tha
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
 record, and neither would ever be released, so storing a closure — directly, or inside a value holding it —
-into a record it captures or a record that record reaches is **E3183**. The store is followed through fields,
+into a record it captures or a record that record reaches is an error. The store is followed through fields,
 elements, payloads, tuples, literals, clones, returned values and the functions a
 closure is handed to, in the order the stores run, and each cycle is reported once, at the store that closes
 it. Two names for one record that only exist at run time are beyond what the compiler can follow.
@@ -3549,57 +3457,18 @@ it. Two names for one record that only exist at run time are beyond what the com
   `scores.sortBy(function(a, b) gives b.compare(a))`. A parameter past that function type's arity is **E2003**,
   and an omitted type anywhere else is **E2015**. A member called on an undefined
   function's result accepts an untyped closure argument, and the call's
-  [E3004](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3004) is the error reported.
-- Closure parameters must be used (**E3012**); write `_` for an unused one.
+  **E3004** is the error reported.
+- Write `_` for a closure parameter you do not use.
 - Inside an instance method a closure may use `self`; elsewhere `self` is **E2001**.
 - Assigning to a captured `let` is an error, as it is outside the closure.
 - A captured value answers the same fields, methods and enum or union accessors it answers outside the
   closure.
 
-### Function Purity and Discarded Results
+### Discarded Results
 
-A function's result must be used. The compiler infers whether a function is **pure** (no output, no writes
-to globals or parameters, only pure callees) or **impure**, and the rules for ignoring a result differ.
-They are [lint rules](CLI_REFERENCE.md#maxon-lint): `maxon lint`, `maxon spec-test`, the MCP `check` tool
-and the language server report E3064 and E3065, and `maxon build`, `maxon execute`, `maxon run` and
-`maxon test` compile and run a program that drops a result.
-
-| Callee | Bare call statement | `_ = call()` |
-|--------|---------------------|--------------|
-| pure function | **E3064** — the call does nothing | **E3064** |
-| impure function | **E3065** — result not used | allowed |
-| chainable method (returns its own receiver type) | allowed | allowed |
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-function incrementAndGet(counter mutable Tally) returns Tally
-	counter = counter + 1
-	return counter
-end 'incrementAndGet'
-
-function main() returns ExitCode
-	var counter = 0 as Tally
-	_ = incrementAndGet(counter)       // explicitly discarded
-	let now = incrementAndGet(counter) // used
-	// incrementAndGet(counter)        // E3065: result of 'incrementAndGet' is not used
-	print("{now}\n")                   // 2
-	return 0
-end 'main'
-```
-
-Writes to a value the function created itself — an array it fills, a string it lowers, a record it builds and
-returns — leave it pure; only writes to parameters, globals and records it was handed make it impure. A call through a
-closure is judged by the closure's own body when the closure is known where the call is made: a closure
-literal, or a named function, handed to a helper that only calls it. A closure the call cannot identify (one
-read out of a field, say) makes the caller impure. Releasing a value that can own a green thread, a mailbox or an
-operating-system handle (a promise, a file, a socket, a type parameter's value) is an effect of the function that
-releases it.
-
-A function that returns nothing has no result to discard. Destructuring a pure function's tuple result must
-keep at least one element (`(_, _) = pure()` is **E3064**). A throwing call is judged the same way: a pure
-one discarded as a bare statement inside a [`try` block](#try-blocks) or a
-[`test` body](#uncaught-errors-in-tests), where it needs no `try`, is **E3064**.
+A call on its own line is a statement and its result is dropped. `_ = expr` discards a value that something made
+(a call's result); a bare name or other expression that is not a call cannot stand alone as a statement (**E2001**).
+The purity and unused-result rules of maxon's `lint` return in a later release.
 
 ---
 
@@ -3652,7 +3521,7 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
 - **The divisor is provably non-zero** — a non-zero literal (`x / 4`), a value whose ranged type excludes 0,
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
   (`i` in `for i in 1 upto 10`), or a sum, difference or product of values with known ranges (constants,
-  ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3055**.
+  ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3944**.
 - **The divisor might be zero** — the divide throws, and must be written `try (a / b) otherwise …` (or
   propagated from a function that `throws`), unless a [`try` block](#try-blocks) or a
   [`test` body](#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**
@@ -3662,25 +3531,26 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to 1000)
 
 function ratio(a Amount, b Amount) returns Amount
-	return try (a / b) otherwise 0          // b may be zero: supply a fallback
+	return try (a / b) otherwise 0 // b may be zero: supply a fallback
 end 'ratio'
 
 function share(total NonZero, parts NonZero) returns NonZero
-	return total / parts                    // parts excludes 0: no try
+	return try total / parts otherwise panic("overflow") // parts excludes 0: no try
 end 'share'
 
 function main() returns ExitCode
-	print("{ratio(10, b: 0)} {ratio(10, b: 3)} {share(100, parts: 4)}\n")   // 0 3 25
+	print("{ratio(10, b: 0)} {ratio(10, b: 3)} {share(100, parts: 4)}\n") // 0 3 25
 	return 0
 end 'main'
 ```
 
 The error value is the case `divisionByZero`, which a handler can match:
 
-```maxon
+```maxon fragment
 try (total / count) otherwise (e) 'handle'
 	match e 'kind'
 		divisionByZero then print("nothing to divide by\n")
@@ -3717,9 +3587,9 @@ function it calls (**E3187**, reported at the method). Operands are only read, s
 
 `a is b` is `true` when two names refer to the **same** record; `a is not b` is its negation. They apply only
 to heap records — on numbers, on `bool`, and on an
-[inline packed record](#inline-packed-records) (whose value is a word, not a record) they are **E3068**.
+[inline packed record](#inline-packed-records) (whose value is a word, not a record) they are an error.
 
-```maxon
+```maxon fragment
 function sameRecord(a Point, b Point) returns bool
 	return a is b
 end 'sameRecord'
@@ -3739,7 +3609,7 @@ The word operators are logical on `bool` operands and bitwise on integer operand
 On `bool` operands `and` and `or` **short-circuit**: the right side runs only if the left side does not
 already decide the result, so a guard on the left can protect the right:
 
-```maxon
+```maxon fragment
 let ok = i < items.count() and (try items.get(i) otherwise 0) > 0
 ```
 
@@ -3783,7 +3653,7 @@ On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct
 The condition is `bool` and both branches have the same type. The conditional binds more loosely than every
 operator, and chains to the right:
 
-```maxon
+```maxon fragment
 let magnitude = x if x >= 0 else -x
 let tier = "gold" if score > 90 else "silver" if score > 70 else "bronze"
 print("Status: {"on" if enabled else "off"}\n")
@@ -3825,6 +3695,7 @@ Both take a **type** and produce a compile-time `Count`.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 type Pair
@@ -3833,7 +3704,7 @@ type Pair
 end 'Pair'
 
 function main() returns ExitCode
-	print("{countof(Vec3)} {sizeof(Pair)} {sizeof(bool)}\n")    // 3 16 1
+	print("{countof(Vec3)} {sizeof(Pair)} {sizeof(bool)}\n") // 3 16 1
 	return 0
 end 'main'
 ```
@@ -3841,29 +3712,31 @@ end 'main'
 ### Collection Access
 
 Maxon has no subscript operator: `items[0]` is a syntax error. Elements are read and written through
-methods, and **every access is bounds-checked** — at run time, or at compile time for a
-[`FixedArray` index proven inside its size](#fixed-arrays-and-proven-indices):
+methods, and **every access is bounds-checked** — at compile time where the range analysis proves the index inside
+the collection (a [`FixedArray` index proven inside its size](#fixed-arrays-and-proven-indices), a counted loop's
+variable over `count()`), and otherwise by a `try`:
 
-- `get(index)` returns the element, or **throws** `ArrayError.indexOutOfBounds` when the index is at or past
-  `count()`. Like any throwing call it needs `try`.
-- `set(index, value:)` replaces an element and throws the same error for an index past the end.
-- `first()`, `last()`, `pop()` and `remove(index)` throw when there is no such element.
-- An index is a non-negative integer: a negative literal is **E3005**, and a computed negative index panics
-  with a range check.
+- `get(index)` returns the element (a lend, not a copy: see [Moves and Sharing](#moves)), or **throws**
+  `ArrayError.indexOutOfBounds` when the index may be at or past `count()`. Where the analysis proves the index
+  inside, it needs no `try`, and a `try` there is **E3944**; where it cannot, the access is **E3057** without one.
+- `set(index, value:)` replaces an element and throws the same error for an index that may be past the end.
+- `first()`, `last()`, `pop()` and `remove(index)` throw when there may be no such element.
+- An index is a non-negative integer: a negative literal is **E3005**, and a computed index that may be negative
+  is **E3057**.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let values = TallyArray.create(0)
+	var values = TallyArray.create(0)
 	values.push(10)
 	values.push(20)
-
-	let second = try values.get(1) otherwise 0           // 20
-	let missing = try values.get(5) otherwise 0          // 0: index 5 is out of range
-	try values.set(0, value: 99) otherwise panic("index out of range")
-	print("{second} {missing} {try values.first() otherwise 0}\n")   // 20 0 99
+	let second = values.get(1) // 20: proven inside, no try
+	let missing = try values.get(5) otherwise 0 // 0: index 5 is out of range
+	values.set(0, value: 99)
+	print("{second} {missing} {values.first()}\n") // 20 0 99
 	return 0
 end 'main'
 ```
@@ -3885,11 +3758,11 @@ range excludes 0 (`int(1 to 100)`), or of an enum or union whose raw values (tag
 typealias Names = Array with String
 
 function main() returns ExitCode
-	let names = Names.create(0)
-	names.growFilled(3, value: "")    // three empty strings
+	var names = Names.create(0)
+	names.growFilled(3, value: "") // three empty strings
 	names.push("ada")
 	names.truncate(2)
-	print("{names.count()}\n")        // 2
+	print("{names.count()}\n") // 2
 	return 0
 end 'main'
 ```
@@ -3906,7 +3779,7 @@ and `FixedArray with 4 Int` are different types. The compiler therefore answers 
 whether the index lies inside `0 to N-1`:
 
 - **A proven index makes the access total.** The call cannot throw, is written without `try`, and a `try`
-  on it is **E3055**. An index is proven when it is a constant inside the size, a value whose ranged type
+  on it is **E3944**. An index is proven when it is a constant inside the size, a value whose ranged type
   lies inside (`typealias Slot = int(0 to 3) implements ElementIndex` for a `FixedArray with 4`), the
   counter of a counted `for` loop whose bounds are known at compile time and lie inside (literals,
   `countof(T)`, folded constants), or a sum, difference or product of values with known ranges whose
@@ -3924,21 +3797,21 @@ The same known ranges prove a divisor non-zero (see [Division by Zero](#division
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
+
 typealias Slot = int(0 to 3) implements ElementIndex
 
 function read(v Vec4, at Slot) returns Int
-	return v.get(at)                              // proven by the parameter's type
+	return v.get(at) // proven by the parameter's type
 end 'read'
 
 function main() returns ExitCode
-	let v = Vec4.create()
-
+	var v = Vec4.create()
 	for i in 0 upto countof(Vec4) 'fill'
-		v.set(i, value: (i * 10) as Int)          // proven by the loop bounds
+		v.set(i, value: (i * 10) as Int) // proven by the loop bounds
 	end 'fill'
-
-	print("{read(v, at: 2)} {v.get(3)}\n")        // 20 30
+	print("{read(v, at: 2)} {v.get(3)}\n") // 20 30
 	return 0
 end 'main'
 ```
@@ -3977,27 +3850,25 @@ runtime-sized array, so both need `try` (a bare call is **E3057**).
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Buf = FixedArray with Int
 
 function total(values Buf) returns Int
 	var sum = 0 as Int
-
 	for i in 0 upto values.count() 'each'
-		sum = sum + (try values.get(i) otherwise 0)
+		sum = try sum + values.get(i) otherwise panic("overflow")
 	end 'each'
-
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(1, value: 7)
-
 	let literal = Buf from [10, 20, 30]
 	let zeros = Buf.create(literal.count())
-
-	print("{total(v)} {literal.get(2)} {total(zeros)}\n")    // 7 30 0
+	print("{total(v)} {literal.get(2)} {total(zeros)}\n") // 7 30 0
 	return 0
 end 'main'
 ```
@@ -4010,36 +3881,39 @@ The collection types and their full method lists are in the [standard library re
 
 Maxon statements are newline-delimited: one statement per line, no semicolons. Every block — `if`,
 `else`, `while`, `for`, `match`, `try` — opens with a quoted **block label** and closes with `end` and the
-same label. A missing label is **E2042**, and a match whose `end` names a different label is **E2043**.
+same label. A missing label is **E2010** (`Expected a label`), and an `end` that names a different label is **E2008**.
 
 ### Line Breaks Inside Brackets
 
-Inside an open `(`, `[` or `{` a line break ends nothing, and neither does a `///` line: a call, a
-parameter list, a tuple, a parenthesized expression, a case payload or a literal continues to its closer.
+The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
+character that breaks the rule (`maxon fmt` writes it). A line break is only where the grammar has one, and never
+inside parentheses, brackets or braces: a call, a parameter list, a tuple, a literal and a parenthesized
+expression are written on one line (**E2001**, `a line breaks inside parentheses; keep what they hold on one line`).
+The other rules:
 
-```maxon
+- A line is indented with tabs, one per level; a blank line holds nothing.
+- Tokens on a line are separated by exactly one space, or by none (after `(`, before `)` and `,`, before the `(` of a
+  call). A comment after code is separated from it by one space.
+- One blank line separates two top-level declarations and comes before each function of a type, an enum or a union;
+  there are no other blank lines, none inside a function body.
+
+```maxon error
 let total = add(
 	1,
 	b: 2
-)
-let names = [
-	"alpha",
-	"beta"
-]
-let scaled = (total +
-	1) * 2
+) // error E2001: a line breaks inside parentheses; keep what they hold on one line
 ```
 
-A `match` or a labelled `otherwise` handler written inside a bracket keeps its own lines up to its `end`:
-one arm or statement per line, as anywhere else. The condition of a `#if` is written on one line.
+A `match` or a labelled `otherwise` handler keeps its own lines up to its `end`: one arm or statement per line.
+The condition of a `#if` is written on one line.
 
 ### Expression Statements
 
 A call on its own line is a statement, a method call on a parenthesized receiver (`(b).bump()`) included.
 Its result must be used or explicitly discarded (see
-[Function Purity and Discarded Results](#function-purity-and-discarded-results)):
+[Discarded Results](#discarded-results)):
 
-```maxon
+```maxon fragment
 print("hello\n")
 _ = incrementAndGet()
 ```
@@ -4059,9 +3933,12 @@ uses a bare `return`, or none.
 ### Variable Declaration and Assignment
 
 ```maxon
-var count = 10 as Count
-let limit = 20
-count = count + limit
+function main() returns ExitCode
+	var count = 10 as Count
+	let limit = 20
+	count = count + limit
+	return 0
+end 'main'
 ```
 
 Assigning to a `let` is **E2013**. Assigning a variable to itself (`x = x`, `p.x = p.x`) has no effect
@@ -4072,17 +3949,16 @@ and is **E3067**. See [Variables](#variables) for the full rules.
 Assign the elements of a tuple to existing `var`s, declare new names in the same pattern, or discard
 elements with `_`:
 
-```maxon
+```maxon fragment
 var x = 0 as Amount
 var y = 0 as Amount
-(x, y) = makePair(10, b: 32)      // x = 10, y = 32
-(x, let z) = makePair(3, b: 4)    // x existing, z newly declared
-(y, _) = makePair(5, b: 6)        // discard the second element
+(x, y) = makePair(10, b: 32) // x = 10, y = 32
+(x, let z) = makePair(3, b: 4) // x existing, z newly declared
+(y, _) = makePair(5, b: 6) // discard the second element
 ```
 
 - Every name without `var`/`let` must already be a `var`; a `let` target is **E2013**.
 - The number of names must match the tuple's element count (**E3005**).
-- Discarding every element of a pure function's result is **E3064**, a [lint rule](#function-purity-and-discarded-results).
 
 ### If Statement
 
@@ -4095,7 +3971,7 @@ end 'label'
 `else` follows the closing `end` on the same line and opens its own labelled block. An else-if chain
 nests another `if` in that position:
 
-```maxon
+```maxon fragment
 if size == 0 'zero'
 	print("empty\n")
 end 'zero' else if size < 10 'small'
@@ -4112,11 +3988,14 @@ end 'large'
 ### While Loop
 
 ```maxon
-var i = 0 as Count
-while i < 10 'loop'
-	print("{i}\n")
-	i = i + 1
-end 'loop'
+function main() returns ExitCode
+	var i = 0 as Count
+	while i < 10 'loop'
+		print("{i}\n")
+		i = i + 1
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 ### For Loop
@@ -4125,10 +4004,13 @@ end 'loop'
 your own types.
 
 ```maxon
-let numbers = [1, 2, 3, 4, 5]
-for num in numbers 'loop'
-	print("{num}\n")
-end 'loop'
+function main() returns ExitCode
+	let numbers = [1, 2, 3, 4, 5]
+	for num in numbers 'loop'
+		print("{num}\n")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 The element of a `let` array, map, tuple or `FixedArray` literal keeps the range its literal elements span, so
@@ -4138,17 +4020,18 @@ it fits any alias that admits all of them.
 supported:
 
 ```maxon
-for i in 1 to 5 'inclusive'      // 1, 2, 3, 4, 5
-	print("{i}")
-end 'inclusive'
-
-for i in 1 upto 5 'exclusive'    // 1, 2, 3, 4
-	print("{i}")
-end 'exclusive'
-
-for c in 'a' to 'z' 'letters'
-	print("{c}")
-end 'letters'
+function main() returns ExitCode
+	for i in 1 to 5 'inclusive' // 1, 2, 3, 4, 5
+		print("{i}")
+	end 'inclusive'
+	for i in 1 upto 5 'exclusive' // 1, 2, 3, 4
+		print("{i}")
+	end 'exclusive'
+	for c in 'a' to 'z' 'letters'
+		print("{c}")
+	end 'letters'
+	return 0
+end 'main'
 ```
 
 A character range visits scalar values, so one whose bounds straddle U+D800 to U+DFFF skips that block.
@@ -4165,44 +4048,45 @@ a value: `a to b` is a `Range` and `a upto b` an `OpenRange`, both `Iterable`, s
 passed and iterated later:
 
 ```maxon
-let r = 1 upto 4
-for x in r 'loop'
-	print("{x}")                 // 1, 2, 3
-end 'loop'
+function main() returns ExitCode
+	let r = 1 upto 4
+	for x in r 'loop'
+		print("{x}") // 1, 2, 3
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 **Destructuring.** When the elements are tuples — a map yields `(key, value)` — the loop variable can be
 a tuple pattern:
 
 ```maxon
-let ages = ["ada": 36, "alan": 41]
-for (name, age) in ages 'loop'
-	print("{name}: {age}\n")
-end 'loop'
+function main() returns ExitCode
+	let ages = ["ada": 36, "alan": 41]
+	for (name, age) in ages 'loop'
+		print("{name}: {age}\n")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
-**Positions.** `.withIterator()` pairs each element with the iterator that produced it, which exposes
-`index()` and navigation methods such as `advance()`, `retreat()`, `seek(index)` and `peek(ahead)`:
+**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`:
 
-```maxon
+```maxon fragment
 let names = ["Alice", "Bob", "Charlie"]
-for (iter, name) in names.withIterator() 'loop'
-	print("{iter.index()}: {name}\n")
+for (i, name) in names.enumerated() 'loop'
+	print("{i}: {name}\n")
 end 'loop'
 ```
 
 **Notes:**
-- The loop variable is a `let`: reassigning it is **E2013** (`'item' is a let and cannot be reassigned`), and so
-  is handing it to a `mutable` parameter the callee reassigns. It follows its source for writes through it:
-  writable over a writable source, read-only over [read-only](#read-only-values) data such as a stored `Map`
-  key or an `immutable` array.
-- The loop holds a counted reference to its source, so the body may write the collection. A loop over an
-  `Array` or a `String` re-reads the live count each step: a `push` in the body extends the loop, and a
-  `clear` ends it.
+- The loop variable is a `let` that lends each element read-only: reassigning it, calling a `mutates` method on it
+  or storing into a field of it is **E2013**. `for mutates x in xs` lends each element to change in place, and needs
+  a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
+- The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
 - Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
   loops over one collection are safe.
-- Loop variables must be used (**E3012**). Write `_` for one you do not need: `for _ in items 'loop'`,
-  `for (key, _) in pairs 'loop'`.
+- Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ### Break and Continue
 
@@ -4213,7 +4097,7 @@ continue           // next iteration of the innermost loop
 continue 'label'   // next iteration of the labelled enclosing loop
 ```
 
-```maxon
+```maxon fragment
 var total = 0 as Count
 for i in 0 upto 3 'rows'
 	for j in 0 upto 3 'cols'
@@ -4227,7 +4111,7 @@ end 'rows'
 ```
 
 A label that names the construct a bare `break` or `continue` already leaves is redundant and is
-**E2048**: the innermost loop, or for `break` the `match` it sits in. Use a label only to reach an outer
+an error: the innermost loop, or for `break` the `match` it sits in. Use a label only to reach an outer
 loop, including from inside a `match` arm (where a bare `break` leaves the `match`).
 
 ### Match Statement
@@ -4237,6 +4121,7 @@ single statement.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias Category = int(0 to 3)
 
 function classify(n Score) returns Category
@@ -4263,13 +4148,13 @@ end 'classify'
 | `default` | anything not matched above; must be the last arm |
 
 Range patterns work on integers, floats and any `Comparable` type such as `Character`. Each bound is a
-literal, or `min`/`max` for an open end. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is **E2027** — write the
-value. Covering a value or case twice is also **E2027**.
+literal, or `min`/`max` for an open end. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is an error — write the
+value. Covering a value or case twice is also an error.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
-last alternative carries `then` and the body. Two alternatives on one line are **E3147**.
+last alternative carries `then` and the body. Two alternatives on one line are an error.
 
-```maxon
+```maxon fragment
 match score 'grade'
 	90 to 100 or
 	85 to 89 then print("A\n")
@@ -4302,13 +4187,13 @@ function report(level Level)
 end 'report'
 ```
 
-There is no range over enum or union cases (`trace to warning` is **E3146**): a case declared inside the
+There is no range over enum or union cases (`trace to warning` is an error): a case declared inside the
 span later would be absorbed without anyone deciding about it.
 
 **Break and fallthrough.** `break` in an arm leaves the `match`; `break 'label'` leaves an enclosing loop.
 `<statement> and fallthrough` runs the arm and then the next arm's body without testing its pattern:
 
-```maxon
+```maxon fragment
 var result = 0 as Count
 match x 'cascade'
 	1 then result = result + 10 and fallthrough
@@ -4342,15 +4227,15 @@ end 'show'
 - An arm body is one statement. Block-opening statements (`if`, `while`, `for`, a nested `match`, a
   multi-line `try`) are **E2049** — call a function instead. Every single-line `try` form is allowed.
 - Arms use bare case names; `Level.trace` in an arm is **E3075**.
-- Bindings must be used (**E3012**); discard one with `_`: `pair(_, second)`. To ignore all of a case's
-  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is **E3081**.
+- Discard a binding with `_`: `pair(_, second)`. To ignore all of a case's
+  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is an error.
 - `and fallthrough` cannot follow `return`.
 
 ### Match Expression
 
 A match that produces a value uses `gives` instead of `then`:
 
-```maxon
+```maxon fragment
 let points = match letterGrade 'convert'
 	"A" gives 4
 	"B" gives 3
@@ -4366,7 +4251,7 @@ expression, since every arm must yield a value or leave.
 `throws ErrorType.case`. The result type comes from the `gives` arms; a diverging arm still counts toward
 exhaustiveness. `throws` requires the enclosing function to declare that error type.
 
-```maxon
+```maxon fragment
 function weight(c Color) returns Amount
 	return match c 'weigh'
 		red panic("red has no weight")
@@ -4401,15 +4286,15 @@ end 'ShapeError'
 
 function area(shape Shape) returns Amount throws ShapeError
 	return match shape 'calc'
-		circle(r) gives 3 * r * r
-		square(s) gives s * s
+		circle(r) gives try 3 * r * r otherwise panic("overflow")
+		square(s) gives try s * s otherwise panic("overflow")
 		default throws ShapeError.unsupported("triangle")
 	end 'calc'
 end 'area'
 
 function main() returns ExitCode
 	let a = try area(Shape.square(4)) otherwise 0
-	print("{a}\n")                                    // 16
+	print("{a}\n") // 16
 	return 0
 end 'main'
 ```
@@ -4464,7 +4349,6 @@ function parseDigit(s String) returns Amount throws ParseError
 	if s.isEmpty() 'empty'
 		throw ParseError.empty
 	end 'empty'
-
 	return match s 'digit'
 		"0" gives 0
 		"1" gives 1
@@ -4484,7 +4368,7 @@ end 'requireName'
 
 A function that declares `throws` must be able to throw: its body needs a `throw`, a `default throws`, an
 `otherwise` that throws, or a bare `try` that passes an error on (see [Error Propagation](#error-propagation)).
-A clause with none of these is [E3168](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3168), since every
+A clause with none of these is an error, since every
 caller would handle an error that cannot arrive. A handled `try … otherwise`, an `if try`, and a `throw`
 caught by a [`try` block](#try-blocks) keep the error inside the function. A method implementing an interface
 requirement keeps the clause the requirement fixes (**E3016**).
@@ -4501,8 +4385,7 @@ function processValue(x Amount) returns Amount
 	if x < 0 'negative'
 		panic("processValue: negative input, got {x}")
 	end 'negative'
-
-	return x * 2
+	return try x * 2 otherwise panic("overflow")
 end 'processValue'
 
 function main() returns ExitCode
@@ -4519,11 +4402,9 @@ Stack trace:
   in mrt_start
 ```
 
-The trace lists the call chain innermost first, up to 100 frames. The runtime raises the same kind of panic
-for a failed [range check](#range-checks), a negative shift count and `i64.min / -1`
-(`panic: integer overflow`). A recursion that outgrows its thread's stack stops with
-`panic: stack overflow` and the same trace on every native target; on `wasm32-wasi` it is the engine's own
-trap.
+The trace lists the call chain innermost first, up to 100 frames. A recursion that outgrows its thread's stack stops with
+`panic: stack overflow` and the same trace on every native target. A range failure, a negative shift count and
+`i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
 
 Use `panic` for invariant violations and unreachable paths; use `throw` for conditions a caller should
 handle.
@@ -4543,7 +4424,7 @@ throwing promise — is marked with `try`, except inside a [`try` block](#try-bl
 
 #### Default Value
 
-```maxon
+```maxon fragment
 let digit = try parseDigit(text) otherwise 0
 ```
 
@@ -4551,7 +4432,7 @@ If the call throws, the expression takes the fallback value, which must have the
 
 #### Ignore
 
-```maxon
+```maxon fragment
 try requireName(name) otherwise ignore
 ```
 
@@ -4559,7 +4440,7 @@ Discards the error. Reserve it for best-effort work such as cleanup.
 
 #### Panic
 
-```maxon
+```maxon fragment
 let slot = try slots.get(index) otherwise panic("unreachable: index was validated")
 ```
 
@@ -4569,8 +4450,9 @@ Turns an error that cannot happen into a panic, instead of hiding it behind a ma
 
 `return`, `break`, `continue` or `throw` on the error path:
 
-```maxon
+```maxon fragment
 typealias Amount = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 enum AppError implements Error
@@ -4585,15 +4467,14 @@ end 'firstDigitOrMinusOne'
 function sumDigits(parts StringArray) returns Amount
 	var total = 0 as Amount
 	for part in parts 'each'
-		let d = try parseDigit(part) otherwise continue      // skip bad parts
+		let d = try parseDigit(part) otherwise continue // skip bad parts
 		total = total + d
 	end 'each'
-
 	return total
 end 'sumDigits'
 
 function strictDigit(text String) returns Amount throws AppError
-	return try parseDigit(text) otherwise throw AppError.badInput   // convert the error
+	return try parseDigit(text) otherwise throw AppError.badInput // convert the error
 end 'strictDigit'
 ```
 
@@ -4603,7 +4484,7 @@ initializer).
 
 #### Block Handler
 
-```maxon
+```maxon fragment
 try parseDigit(text) otherwise 'failed'
 	print("could not parse {text}\n")
 	return 1
@@ -4614,7 +4495,7 @@ end 'failed'
 
 `otherwise (e)` binds the error value for a `match`:
 
-```maxon
+```maxon fragment
 try parseDigit(text) otherwise (e) 'failed'
 	match e 'kind'
 		empty then print("no input\n")
@@ -4623,16 +4504,16 @@ try parseDigit(text) otherwise (e) 'failed'
 end 'failed'
 ```
 
-The binding must be used (**E3012**); if the kind of error does not matter, use the plain block form.
+If the kind of error does not matter, use the plain block form.
 
 ### Error Propagation
 
 A bare `try` passes the error on to the caller. It is legal only in a function that declares `throws` with
 the **same** error type:
 
-```maxon
+```maxon fragment
 function doubleDigit(text String) returns Amount throws ParseError
-	let d = try parseDigit(text)       // a ParseError propagates to our caller
+	let d = try parseDigit(text) // a ParseError propagates to our caller
 	return d * 2
 end 'doubleDigit'
 ```
@@ -4655,26 +4536,21 @@ typealias Amount = int(i64.min to i64.max)
 
 enum FileError implements Error
 	notFound
-end 'FileError'
-
-enum ConfigError implements Error
 	badPort
-end 'ConfigError'
+end 'FileError'
 
 function readConfig(name String) returns String throws FileError
 	if name == "missing" 'absent'
 		throw FileError.notFound
 	end 'absent'
-
 	return "port=80"
 end 'readConfig'
 
-function parsePort(text String) returns Amount throws ConfigError
+function parsePort(text String) returns Amount throws FileError
 	if text == "port=80" 'ok'
 		return 80
 	end 'ok'
-
-	throw ConfigError.badPort
+	throw FileError.badPort
 end 'parsePort'
 
 function load(name String)
@@ -4682,23 +4558,22 @@ function load(name String)
 		let raw = readConfig(name)
 		let port = parsePort(raw)
 		print("port {port}\n")
-	end 'reading'
-	otherwise (e) 'handler'
+	end 'reading' otherwise (e) 'handler'
 		match e 'kind'
-			FileError.notFound then print("missing\n")
-			ConfigError.badPort then print("bad config\n")
+			notFound then print("missing\n")
+			badPort then print("bad config\n")
 		end 'kind'
 	end 'handler'
 end 'load'
 
 function main() returns ExitCode
-	load("app")        // port 80
-	load("missing")    // missing
+	load("app") // port 80
+	load("missing") // missing
 	return 0
 end 'main'
 ```
 
-- The block must contain at least one operation that throws (**E3083**).
+- The block must contain at least one operation that can fail (**E3944** otherwise).
 - The `otherwise` clause is one of:
   - a **handler block** `otherwise (e) 'label' … end 'label'`, which must `match` on the binding (**E3084**);
   - **`otherwise [(e)] panic("message")`**, which panics if the block throws;
@@ -4706,11 +4581,11 @@ end 'main'
     can be wrapped as a payload: `otherwise (e) throws AppError.wrap(e)`.
 - When the block's calls throw one error type, `e` has that type and arms use bare case names. When they
   throw several, `e` is a combined error: arms name `ErrorType.case`, and a bare case name is accepted only
-  when it is unique across the types (**E3085** otherwise). The match is exhaustive over every pair unless
+  when it is unique across the types (an error otherwise). The match is exhaustive over every pair unless
   it has a `default` arm. An arm may join cases with `or`, including cases of different types; an arm that
   names more than one type binds no payloads (**E3129**).
 - When one of those types is a union with payloads, every path through the handler must match `e` exactly
-  once (**E3161**): not twice, not inside a loop the handler opens (its `while` condition included), and not
+  once (an error): not twice, not inside a loop the handler opens (its `while` condition included), and not
   on only some paths — a `return`, `throw`, `break`, `continue` or propagated error before the match is
   refused, as is a match on one branch of an `if`, on the right of `and`/`or`, or in an arm another arm falls
   through into, where the other path continues without one.
@@ -4725,7 +4600,7 @@ end 'main'
 
 `if let` runs a block only when a throwing call succeeds, binding its result:
 
-```maxon
+```maxon fragment
 if let value = try parseDigit(text) 'parsed'
 	print("got {value}\n")
 end 'parsed' else (e) 'failed'
@@ -4815,6 +4690,7 @@ unnoticed.
 
 ```maxon
 export typealias Celsius = int(-273 to 10000)
+
 export typealias Fahrenheit = int(-460 to 18032)
 
 /// Converts a Celsius reading to Fahrenheit, rounding toward zero.
@@ -4826,14 +4702,13 @@ export function describe(c Celsius) returns String
 	if c <= 0 'freezing'
 		return "freezing"
 	end 'freezing'
-
 	return "above freezing"
 end 'describe'
 ```
 
 `temperature.maxtest`:
 
-```maxon
+```maxon fragment
 test 'boiling point converts'
 	Expect.equal(toFahrenheit(100), expected: 212)
 end 'boiling point converts'
@@ -4894,9 +4769,9 @@ a throwing promise need no `try`: the test handles every error its body raises, 
 only `TestFailure`. Any other error fails that test and reports the error and the line of the operation that
 threw it:
 
-```maxon
+```maxon fragment
 test 'a missing user throws'
-	let name = lookup(0)          // lookup throws LookupError
+	let name = lookup(0) // lookup throws LookupError
 	Expect.equal(name, expected: "user")
 end 'a missing user throws'
 ```
@@ -4935,7 +4810,7 @@ its `.maxproj` target lists, as `maxon build` compiles them — runs them and ex
 `1` when any fails (or there are none), and `2` when the tests do not compile. `--list` prints the tests
 without running them. A test binary's heap is checked for leaks like any program's, and a leaking test is
 reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the library tiers
-alone. See the [CLI reference](CLI_REFERENCE.md#maxon-test) for its flags.
+alone. See the [CLI reference](CLI_REFERENCE.md#commands) for its flags.
 
 ---
 
@@ -4943,8 +4818,7 @@ alone. See the [CLI reference](CLI_REFERENCE.md#maxon-test) for its flags.
 
 A Maxon program is every `.maxon` file in a project directory, compiled together. There are no import
 statements: a file sees its own declarations, the declarations other files make visible, and the standard
-library. A program that is one file also sees the scriptlib packages
-([The scriptlib directory](CLI_REFERENCE.md#the-scriptlib-directory)).
+library. Maxon's scriptlib packages return in a later release.
 
 ### Automatic Derivation
 
@@ -4970,15 +4844,14 @@ program. A top-level name is declared once per directory, whatever its visibilit
 one directory is **E3006** (see [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Two modifiers widen
 visibility:
 
-| Modifier | Visible to | Checked for unused declarations |
-|----------|------------|---------------------------------|
-| *(none)* | files in the declaring directory and its subdirectories | yes (**E3219**, **E3062**) |
-| `export` | every file | yes (**E3092**) |
-| `public` | every file | no |
+| Modifier | Visible to |
+|----------|------------|
+| *(none)* | files in the declaring directory and its subdirectories |
+| `export` | every file |
+| `public` | every file |
 
-E3219 and E3092 are [lint rules](CLI_REFERENCE.md#maxon-lint), reported by `maxon lint`, `maxon spec-test`
-and the MCP `check` tool; `maxon build` compiles a program that holds an unused declaration. E3062 is
-reported by every compile.
+The checks for unused declarations (maxon's E3219 and E3092) are lint rules, and `lint` returns in a later release;
+every compile accepts a program that holds an unused declaration.
 
 ```text
 project/
@@ -5032,17 +4905,9 @@ the same rule: an instance field at the narrower of its own modifier and its typ
 nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
 `with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
 and a [struct-backed](#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.
-Naming a narrower type is [E3167](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3167) (`exported field
+Naming a narrower type is **E3167** (`exported field
 'feature.Shelf.box' names unexported type 'Box' in its type`); the fix is to raise the type to the surface's
 tier, or to narrow the surface.
-
-An unmarked top-level `function`, `let`, `type`, `enum`, `union` or `interface` that nothing live in its
-directory subtree names is **E3219** (`unused function: 'helper' is not exported and nothing live in its
-directory names it; delete it`). A declaration is live when code that is not itself an unmarked top-level
-declaration names it (an `export` or `public` declaration, `main`, a test, a method), or a live unmarked
-declaration does, so declarations that only name each other, or a function that only calls itself, are all
-reported. A name spelled in a branch of `#if` the target excludes counts as a use. An unmarked typealias
-nothing in its subtree names is **E3062**. `maxon lint` reports E3219 once the program has no other error.
 
 ### `export`
 
@@ -5050,28 +4915,22 @@ nothing in its subtree names is **E3062**. `maxon lint` reports E3219 once the p
 export typealias Score = int(i64.min to i64.max)
 
 export function publicAdd(a Score, b Score) returns Score
-	return a + b
+	return try a + b otherwise panic("overflow")
 end 'publicAdd'
 
-function privateHelper(x Score) returns Score     // visible to this directory's subtree
-	return x * 2
+function privateHelper(x Score) returns Score // visible to this directory's subtree
+	return try x * 2 otherwise panic("overflow")
 end 'privateHelper'
 ```
 
 Calling `privateHelper` from a file outside the declaring directory's subtree is **E3008** (`function
 'privateHelper' is not exported`).
 
-`export` also states an expectation: **this program uses the declaration from outside its directory.** When
-nothing outside the declaring directory's subtree refers to it, [`maxon lint`](CLI_REFERENCE.md#maxon-lint)
-reports **E3092** (`exported function 'geometry.perimeter' is never referenced outside its declaring
-directory`): an unmarked declaration already serves every reader it has. The rule includes the root
-directory, so in a program whose files all sit in one directory every `export` is reported. `maxon lint`
-runs these checks on every program that otherwise compiles, a one-file program included. The entry point, every target a `.maxproj` file declares and every task a
+`export` states that **this program uses the declaration from outside its directory.** The entry point, every target a `.maxproj` file declares and every task a
 `.maxtasks` file declares are exempt, because the driver calls them by name. A type an exported surface names —
 a signature, a binding, a field, a payload, a typealias's target or a clause — is exempt while that declaration
 is itself referenced from outside its directory, or while the type owning the surface is itself exempt at that
-tier: the surface requires the wider tier, so dropping the modifier would only trade E3092 for
-[E3167](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3167). Every typealias form — ranged, function,
+tier: the surface requires the wider tier Every typealias form — ranged, function,
 generic-instance and tuple — is audited, and a use credits exactly the declaration it means, a use reached only
 through a called function's signature included.
 
@@ -5085,7 +4944,7 @@ surface `public`; the standard library does so throughout.
 public typealias Length = int(0 to 1000)
 
 public function area(width Length, height Length) returns Length
-	return width * height
+	return try width * height otherwise panic("overflow")
 end 'area'
 ```
 
@@ -5100,13 +4959,13 @@ name. With `geometry/area.maxon`:
 public typealias Length = int(0 to 1000)
 
 public function area(width Length, height Length) returns Length
-	return width * height
+	return try width * height otherwise panic("overflow")
 end 'area'
 ```
 
 `main.maxon`:
 
-```maxon
+```maxon fragment
 function main() returns ExitCode
 	let a = geometry.area(3, height: 4)
 	let side = 7 as geometry.Length
@@ -5133,7 +4992,7 @@ type declares the member written after it, a static or a static function. A dire
 with a type or a primitive: beside a `type Point`, `Point.helper()` calls the directory `Point`'s `helper`
 and `Point.create()` the type's static, and `byte.helper()` calls `byte/`'s `helper`. Reading an
 undeclared member of a directory is **E2073**. A call whose qualifier names
-no binding, directory or type is [E3004](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3004), and the
+no binding, directory or type is **E3004**, and the
 message names the qualifier: for `foo.bar.baz()`, nothing declares a binding, directory or type `foo.bar`.
 
 Three qualifiers are reserved. `export.X` names a declaration at the project root, `stdlib.X` one in the
@@ -5147,7 +5006,7 @@ keyword.
 A directory declares each top-level name once, in one namespace for every kind — a `type`, `enum`, `union`,
 `interface`, `typealias`, top-level `let` or `var`, and `function` — whether the declaration is unmarked,
 `export` or `public`. A second declaration of the name in the same directory is
-[E3006](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3006), in one file or across the files of the
+**E3006**, in one file or across the files of the
 directory (`duplicate definition of 'Point' — already declared as `type Point``), and a typealias against a
 typealias is **E3061**. The declaration kept is the earlier one in a file, and across files the one in the
 file whose absolute path, with `/` separators, sorts first byte by byte; each other one is reported at its
@@ -5160,7 +5019,7 @@ decides:
 1. the referring file's own directory's declaration;
 2. else the project root's;
 3. else the one declaration the file may name;
-4. else it is ambiguous: **E3063** for a type name and **E3095** for a binding or a function, each listing the
+4. else it is ambiguous: an error naming each candidate, for a type name, a binding or a function, each listing the
    spellings that resolve it (`export.Name` for a declaration at the project root).
 
 Only a declaration the referring file may name is a candidate: an unmarked declaration counts only inside its
@@ -5173,11 +5032,11 @@ the case; a case that resolves to no single declaration is reported in that file
 so a file reads its own directory's declaration bare and reaches another directory's through the directory:
 
 ```text
-error E3063: app/main.maxon:7:11: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, lib.Score
+error: app/main.maxon:7:11: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, lib.Score
 ```
 
 **A function name or a top-level binding** resolves by the same order, and a bare call, function value or
-read that reaches several declarations none nearer is **E3095** in every form it takes — plain, under `try`,
+read that reaches several declarations none nearer is an error in every form it takes — plain, under `try`,
 or spawned with `async` (`Ambiguous bare-name call to 'describe': more than one visible declaration matches it.
 Qualify it as one of: alpha.describe, beta.describe`) — worded for a function value, an enum case's backing or
 a read where the name is one. A call (`api.format(...)`), a function value (`let f = api.format`), a
@@ -5196,10 +5055,10 @@ names in project files, while the library's generics, such as `sort` and `contai
 constraints. `int`, `float`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
 protocols. A `b"…"` literal's element is the type the file's bare `Byte` names when that is an integer alias —
 the file's own, else the one project alias it sees, else the library's; a `type Byte` leaves the literal on the
-library's, and an ambiguous bare `Byte` refuses the literal with **E3063**.
+library's, and an ambiguous bare `Byte` refuses the literal with an error.
 
 Source comes in three layers, lowest first: the standard library with the
-runtime tier, the [scriptlib](CLI_REFERENCE.md#the-scriptlib-directory) packages, and the program. A file
+runtime tier, the scriptlib packages (a later release), and the program. A file
 sees the members its own layer and the layers below it declare. A method, a static method or a nested
 typealias that a program's `extension` adds to a library type is therefore the program's alone: a library
 file that spells the same name, as a bare call to one of its own functions or as a member, keeps the
@@ -5256,19 +5115,18 @@ again. The build remains the authority.
 
 ## Concurrency
 
-Maxon has two concurrency tools:
+Maxon has three concurrency tools:
 
-- **`async` / `await`** start a **coroutine** of the current green thread. Coroutines overlap *waiting* — for a
-  timer, a socket, a child process — without creating threads.
-- **`spawn`** starts a **service**: state of its own that handles one message at a time, on whichever green
-  thread takes its next message, in parallel with other services on other processors. You talk to it through
-  messages.
+- **`async` / `await`** start a **coroutine** on the current green thread. Coroutines overlap *waiting*, for a timer, a
+  socket or a child process, without creating threads.
+- **`parallel`** is a loop whose iterations run at once on the processors, for work that only computes.
+- **`service`** declares state that handles one message at a time, on a green thread of its own, in parallel with
+  other services. `spawn` starts one, and other code talks to it through messages.
 
-Both run on the runtime's scheduler, which maps green threads onto a pool of OS threads. There are no
-locks or atomics in user code: a value is only ever reachable from one green thread at a time, except
-where it is shared read-only — held by a module-level `let`, or published through a
-[`default`](#program-wide-defaults--default) or a [`SharedValue`](#sharedvalue--a-live-value-made-at-run-time)
-(below).
+All three run on the runtime's scheduler, which maps green threads onto a pool of OS threads. There are no locks,
+atomics or shared mutable cells in user code. A value belongs to one thread at a time; it reaches another only as the
+argument or reply of a message, which moves it, as what a parallel loop's iterations read, which lends it until the
+loop ends, or as a [frozen value](#frozen-values--freeze-share-and-thaw), which any number of threads read at once.
 
 ### Starting a Coroutine
 
@@ -5280,7 +5138,7 @@ typealias Score = int(0 to 1000)
 function slowDouble(n Score, delay Milliseconds) returns Score
 	sleep(delay)
 	print("finished {n} after {delay} ms\n")
-	return n * 2
+	return try n * 2 otherwise 0
 end 'slowDouble'
 
 function main() returns ExitCode
@@ -5293,73 +5151,65 @@ function main() returns ExitCode
 end 'main'
 ```
 
-```text
-finished 20 after 20 ms
-finished 10 after 60 ms
-sum=60
-```
-
-Both coroutines start before either is awaited, so their sleeps overlap and the program takes about 60 ms,
-not 80.
+It prints `finished 20 after 20 ms`, `finished 10 after 60 ms`, then `sum=60`. Both coroutines start before either is awaited, so their sleeps overlap and the program takes about 60 ms, not 80.
+The caller goes on after `async`; a coroutine runs once its caller waits, and the coroutines of one green thread never
+run at once.
 
 - `sleep(milliseconds)` parks the current green thread; it takes a `Milliseconds` value.
-- `async` applies to a direct call of a function or a static method. It cannot start a closure, an
-  indirect call, an instance method, or a static that reads its generic type's layout (**E2015**): a
-  coroutine is handed its written arguments only. A generic function is started at the instance its
-  arguments infer, as a call would be. A [qualified](#qualified-names) callee reads as the direct call
-  reads it, at any length: `async sub.Calc.seven()` and `async outer.inner.six()` start what those calls
-  name.
-- An `async` call takes any number of arguments of any type, except a value held at an opaque type
-  parameter, which is **E2015**: start a function of a concrete type, or call it directly.
-- A callee may keep an argument it is handed (move it into a record it returns, for one); a coroutine
-  dropped before it runs releases what it was handed instead.
-- **The arguments are shared, exactly as an ordinary call shares them.** The caller and its coroutines are
-  one strand of one green thread, so the coroutine takes a plain count of its own on each managed argument
-  and the caller's binding stays usable: a `var` handed to `async` is read and written after the call, a
-  `let` is shared read-only, and one binding other than a promise may be handed twice in one call. A scalar
-  is copied. Passing a handle is how a socket or a server is shared with a coroutine. A call that hands
-  the coroutine the caller's mutable data makes its promise a [tied promise](#tied-and-must-use-promises).
-- **A promise argument moves.** A coroutine can still be running after the frame that started it has ended,
-  so an `async` call hands a promise, or a value whose type holds one, only to a parameter the callee takes
-  — one it awaits, cancels, stores or returns. The coroutine then owns the thread, and the caller's binding is spent. A parameter that only reads it is **E3141**: pass the
-  promise to one that takes it, or await it and pass the result. One promise at two arguments of one call is
-  **E3102**.
-- **A variable handed to a `mutable` parameter is lent to the coroutine.** The coroutine receives the
-  caller's own cell, and its write is visible once the promise is awaited or cancelled. Until then the
-  variable is lent like a move that ends at the drain: reading it, writing it or passing it is **E3102**
-  (`use of moved value 'n': it is lent to the coroutine of the `async` call at 13:22 until that promise is
-  awaited or cancelled`), a sibling field of a lent local too, and naming it in the statement that starts the
-  coroutine is **E3186**. A `var`, or a field of a local, may be lent; any other storage at a
-  by-reference position is **E2015** (`an `async` call takes only a local variable by reference`), a literal
-  is **E2013**, and the variable's declared type must be the parameter's type (**E3005**, see
-  [Parameter Passing](#parameter-passing)). A coroutine that writes a parameter is refused a
-  [read-only](#read-only-values) argument (**E3207**), as an ordinary call is. `specs/regions-async-lend.md`
-  pins each case; `the-coroutine-writes-the-callers-variable-and-the-await-shows-it` runs one.
-- **A [unique](#unique-types) value is lent to the coroutine the same way.** A local or a parameter handed to
-  an `async` call, a socket or an `HttpServer` included, is the coroutine's until the promise is awaited or
-  cancelled: a read, `close()`, pass or move of it before then is **E3102**, and after the await or the cancel
-  it is the caller's again. A server that runs in a coroutine is stopped with `.cancel()` on its promise, then
-  `close()`d; `close()` while the promise is pending is **E3102**. The cases are in
-  `specs/regions-async-lend.md`.
-- A call passes an `isolated` value to `async` only in an `isolated` parameter, which moves it (**E3207**).
-- A closure that captured a binding owns it, so handing that binding to `async` afterwards is **E3102**.
-- The callee must be able to wait — call `sleep`, `await`, `Scheduler.yield()`, send a service message with a
-  `sendTimeout:`, or perform file, socket or process I/O, directly or through its callees. A function that never yields is **E3073** (`function never
-  yields; 'async' is for I/O-concurrent work only`): there is nothing to overlap.
+- `async` applies to a direct call of a function or a static function. A method of a value, a closure, a function
+  value, a built-in of the raw surface (`__Builtins.*`), a function that returns a float, and a function that takes more
+  than eight arguments are **E2015**. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
+  started like any function.
+- `async` may start any function, one that never waits too: a coroutine that only computes simply runs when its caller
+  waits. To spread computation over the processors, use a [parallel loop](#the-parallel-loop--parallel) or services.
+
+**What the coroutine takes of its caller.** An async call lends, instead of copying:
+
+- a scalar is copied, and a value passed to a `consumes` parameter moves into the coroutine;
+- a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited. The caller may
+  read it meanwhile, but changing it, moving it or passing it `mutates` is **E3943**. A temporary there is **E2015**,
+  since the statement would drop it while the coroutine reads it (a string literal is fine);
+- a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to the coroutine to
+  change until the await: any use of it before then is **E3102**. Anything else passed by reference (an element, a
+  field of `self`, a capture) is **E2015**;
+- a promise is taken only by a `consumes` parameter (**E3141** at a `let` one).
+
+```maxon
+typealias Count = int(0 to 1000)
+
+typealias Counts = Array with Count
+
+function fill(mutates xs Counts)
+	sleep(1)
+	xs.push(4)
+end 'fill'
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	let filling = async fill(xs)
+	await filling
+	print("{xs.count()}\n")
+	return 0
+end 'main'
+```
+
+A read of `xs` between the `async` and the `await` would be **E3102** (``use of moved value 'xs': it is lent to the
+coroutine of the `async` call at 12:16 until that promise is awaited or cancelled``).
 
 ### Awaiting Results
 
-`await promise` returns the coroutine's result. If it has finished, `await` returns at once; otherwise the
-awaiting green thread **parks** and the scheduler runs other work until the result is ready. A coroutine
-that returns nothing is awaited as a statement: `await p`.
+`await promise` returns the coroutine's result. If it has finished, `await` returns at once; otherwise the awaiting
+green thread **parks** and the scheduler runs other work until the result is ready. A coroutine that returns nothing
+is awaited as a statement: `await p`. `await` of what is not a promise is **E3005**.
 
-A promise is consumed exactly once. Awaiting it twice, or using it after `.cancel()`, is **E3142**; awaiting
-inside a loop a promise that was started outside the loop is **E3100**.
+A promise is consumed exactly once. Awaiting it again, or using it after `.cancel()`, is **E3142**; awaiting inside a
+loop a promise that was started outside the loop is **E3100**. `p.isComplete()` asks whether the coroutine has
+finished, without waiting and without consuming the promise.
 
 ### Throwing Async Functions
 
-A promise from a throwing function is awaited with `try await`, which accepts every `otherwise` form a
-synchronous `try` does:
+A promise from a throwing function is awaited with `try await`, which accepts every `otherwise` form a synchronous
+`try` does:
 
 ```maxon
 enum FetchError implements Error
@@ -5368,10 +5218,7 @@ end 'FetchError'
 
 function lookup(key String) returns String throws FetchError
 	sleep(5)
-	if key == "missing" 'absent'
-		throw FetchError.notFound
-	end 'absent'
-
+	if key == "missing" then throw FetchError.notFound
 	return "value-of-{key}"
 end 'lookup'
 
@@ -5385,44 +5232,52 @@ function main() returns ExitCode
 		end 'why'
 		return 0
 	end 'failed'
-
 	print("{g} {m}\n")
 	return 1
 end 'main'
 ```
 
-Plain `await` on a throwing promise is **E3057**, unless a [`try` block](#try-blocks) or a
-[`test` body](#uncaught-errors-in-tests) handles it; `try await` on a promise that cannot throw is **E3055**.
-The awaited form may be parenthesized: `try (await p) otherwise …` is `try await p otherwise …`.
+A plain `await` on a throwing promise is **E3057**, unless a [`try` block](#try-blocks) or a
+[`test` body](#uncaught-errors-in-tests) handles it. The promise of a function that returns `T` is a `Promise with T`;
+of one that also throws `E`, a `Promise with (T, E)`.
+
+### Tied and Must-Use Promises
+
+**A promise in a local is linear.** It is never copied and never dropped there: on every path out of its scope it is
+awaited, cancelled with `.cancel()`, returned, or passed to a `consumes` parameter. Dropping it at the end of its
+scope, overwriting it, or leaving on a path that does none of these is **E3213**:
+
+```text
+error E3213: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
+```
+
+A closure that captures a promise is **E3141**: the coroutine belongs to the green thread that started it.
+
+**A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
+is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
+included. Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
+unawaited is **E3212**:
+
+```text
+error E3212: this exit leaves 'p' neither awaited nor cancelled, and the coroutine of the `async` call at 12:10 still holds the data it was given: `await p` or call `p.cancel()` before this exit
+```
+
+So every coroutine ends before the frames that lent it anything do. A call that lends nothing, one given only scalars
+and values it consumes, gives an untied promise, which may be returned and stored.
 
 ### Promises in Collections and Fields
 
-A promise can be stored in a container, a field, a tuple, a union payload or an array literal, captured by a
-closure, or held by a generic type, when its type is named: `Promise with T` for a function returning `T`,
-and `Promise with (T, E)` for one that also throws `E`. A store takes any promise the storing function owns:
-
-- an `async` spawn, or a service reply received in that function;
-- a promise parameter;
-- a promise a call returned;
-- a promise moved out of storage by `pop`, `remove` or a `match` arm, or yielded by `try … otherwise`.
-
-The store moves the promise: the container or field now owns the thread, and the function's own name for it
-is spent (**E3102**). The one condition is that the types agree, and **E3098** names what differs when they
-do not: a result type other than the slot's, or an error type the slot drops, changes or adds. A promise
-handed to a parameter, or to a container's method such as `Map.upsert`, is held to the same rule. A call
-through a function value hands the promise over to the callee.
-
-A `mutable` promise parameter the callee reassigns (`q = async work()`) writes into the caller's own variable: the
-callee drops the thread the variable held, the variable takes the new one, and the caller awaits it as any
-other promise name. The same holds through a function that only hands the parameter on, and at a position a
-function type passes by reference. The argument is a `var` the caller owns: a `let` or a `let` field is
-**E2013**, and so is a name a closure captured or a promise an array still holds. Inside a loop, `await x` after such a call
-spends `x`, so the call on the next iteration is **E3102**.
+A promise can be held by an array, a map, a record, a tuple or a union's payload when its type is named (`Promise with
+T`, `Promise with (T, E)`). Its holder owns the coroutine: dropping the holder cancels every promise it holds, and a
+store into a promise field drops what the field held. A promise leaves an array only by a call that removes it: `pop`,
+`remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)`, `first()` or the variable of a `for` lends the
+element, so awaiting it is **E3901**, whose message names those calls. `Slots with T`, a library collection, keeps
+promises at stable indices and gives one back with `take(at)`.
 
 ```maxon
 typealias Tag = int(0 to 100)
-typealias TagPromise = Promise with Tag
-typealias TagPromiseArray = Array with TagPromise
+
+typealias TagPromises = Array with Promise with Tag
 
 function nap(delay Milliseconds, tag Tag) returns Tag
 	sleep(delay)
@@ -5430,199 +5285,118 @@ function nap(delay Milliseconds, tag Tag) returns Tag
 end 'nap'
 
 function main() returns ExitCode
-	let naps = TagPromiseArray.create(0)
+	var naps = TagPromises.create(0)
 	naps.push(async nap(200, tag: 1))
 	naps.push(async nap(20, tag: 2))
 	naps.push(async nap(100, tag: 3))
-
 	let first = naps.awaitAny()
-	print("first finished: index {first}\n")     // index 1
-
+	print("first finished: index {first}\n")
 	var sum = 0 as Tag
-	for p in naps 'drain'
-		sum = sum + await p
-	end 'drain'
-
-	print("sum of tags={sum}\n")                  // 6
+	for p in naps.drain() 'each'
+		sum = try sum + await p otherwise sum
+	end 'each'
+	print("sum of tags={sum}\n")
 	return 0
 end 'main'
 ```
 
-**Waiting for the first of several.** `promises.awaitAny()`, on an `Array with Promise with …`, parks until
-any promise in the array has finished and returns its index. It consumes nothing: every promise, the winner
-included, is still awaited (or dropped) afterwards. An already-finished promise is returned without parking.
-`p.isComplete()` asks one promise whether it has finished, without parking or consuming it.
-
-`awaitAny` is a wait and a yield: the compiler cannot see which coroutine or service produced an array element,
-so a function that calls it waits on a party it cannot see. A message or a `spawn` factory that reaches it is
-[E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221); a `modify` block, an `acquire` block or a one-call
-open that reaches it, directly or through a callee, is
-[E3205](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3205). `main` and a plain coroutine may select.
-
-**Reading a promise out of storage.** A promise has one owner, so reading one out of the array or the struct
-field that holds it starts a MOVE out of that slot: consuming the read empties the slot, and a read never
-consumed stays the container's and is dropped with it. `get(i)`, `first()`, `for p in array`, an array
-iterator's `current()` and `peek(n)`, a destructured `for (iter, p) in array.withIterator()`, and a read of a
-promise-typed field all name their slot. A read that cannot name one is **E3141**: `last()`, a list's elements,
-a `Map`'s values, and a `withIterator()` pair bound whole. `pop` and `remove` move the promise out, and the
-caller owns it outright. A member of a type you declare, a `pop` of your own included, is judged by its
-body: it moves its element out when every `return` hands back what a library `pop`/`remove` took out of a
-field of `self` (directly, through a `var` local bound to one, or through another such member of a field's
-type), or a parameter the declaration the call binds takes; one that returns a borrow (`self.items.last()`) is
-**E3141**. A static of a generic type that hands back a promise an argument holds — an instance passed in,
-or an array, map, tuple or struct reaching one — reads it out of that argument as a method reads its
-receiver, so it is **E3141** too, unless the declaration the call binds takes that argument. Reading a promise out of a temporary — `try make().get(0)` — keeps that temporary
-alive to the end of the enclosing scope, so the promise outlives the expression it came from.
-
-**Consuming a promise.** `await`, `.cancel()`, a `push` or `set` into another container, a store into a field
-or a union case, and passing it to a parameter the callee takes all consume it: each empties the slot the
-promise was read out of, and hands the thread either back to the runtime or to its new owner. A callee takes
-a promise parameter it awaits, cancels, stores or returns, or hands on to a callee that takes it; a promise
-passed to a parameter the callee only reads stays with the caller. A call of `push`, `set`, `insert`,
-`upsert`, `append` or `prepend` stores its bare arguments whatever the receiver is, so a function that
-hands its promise parameter to such a method takes the promise even where the receiver's own method only
-reads it. An `async` call is stricter (see [Starting a Coroutine](#starting-a-coroutine)): the
-callee must take the promise. A store into a promise field also releases the thread that field was
-holding, exactly once. Three refusals follow:
-
-- **E3141** — the slot a read came out of has already been spent, at any of those doors. Two reads of one slot
-  hold one promise, so only one of them may be consumed; where the compiler cannot see that both name one slot,
-  the program aborts at run time with exit code **118** instead, and so does `p.isComplete()` on such a read.
-  An `async` call that hands a promise to a parameter the callee only reads is **E3141** too, and so is a
-  store of a conditional expression (`h.p = a if c else b`): store on each branch instead. So is a closure
-  giving away a promise it captured, since its body may run any number of times — in a generic body, a
-  captured `T` stored or returned where the program instantiates `T` with a promise. Await it in the function
-  that spawned it, or hand the closure what it needs as a parameter.
-- **E3102** — a promise already moved into storage is used again afterwards, or one promise is passed at two
-  arguments of one call where a parameter takes it. A generic factory's `T` parameter stored twice, or in a
-  loop, is this too where the program instantiates `T` with a promise.
-- **E2015** — a promise read outside a loop is given away inside it, or inside a `while` condition. Read it
-  inside the loop instead.
-
-**Returning a promise.** A function may return a promise it owns — a spawn, a bound spawn, one taken with
-`pop`/`remove`, or a promise parameter — and the caller then owns it, to await, cancel, drop or
-[store](#promises-in-collections-and-fields). A `return` of
-a promise no frame owns is **E3141**: one read out of a container that still holds it, a merge of two
-promises (`p if c else q`), or a second name for a parameter.
-
-### Tied and Must-Use Promises
-
-**Every promise held in a local is must-use.** On every path out of its scope it is awaited, cancelled with
-`.cancel()`, stored, returned, or passed to a parameter that takes it. Dropping it at the end of its scope,
-overwriting it, discarding it with `_ =`, or leaving the function on a path that does none of these is
-**E3213**:
-
-```text
-error E3213: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
-error E3213: this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
-```
-
-`_ = async slow()` is E3213, as is a `var` re-armed before its promise is consumed, a promise awaited on one
-path only, an early `return` before the `await`, and a service reply bound to a local and never consumed
-(`let reply = try h.say("a")`). A service message's reply discarded with `_ =` is an explicit
-fire-and-forget, and the message is still delivered: `_ = try h.say("a") otherwise …`. A promise inside a
-container or a field is cancelled with its holder. `specs/promise-must-use.md` pins each case.
-
-**An `async` call given the caller's mutable data produces a tied promise.** The coroutine holds that data
-until it ends, so the promise is awaited or cancelled and nothing else. It lives in a local and is awaited by
-a consuming `await` that every path reaches before the function returns:
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Row
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Row'
-
-function bump(row Row) returns Tally
-	sleep(1)
-	row.n = row.n + 1
-	return row.n
-end 'bump'
-
-function main() returns ExitCode
-	let row = Row.create(1)
-	let later = async bump(row)
-	let n = await later
-	print("{n}\n")
-	return 0
-end 'main'
-```
-
-Every way out of the function, an early `return`, a `throw` and a propagating `try` included, first awaits or
-cancels each tied promise still live there. A path that does neither is **E3212**:
-
-```text
-error E3212: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 19:20 still holds the data it was given: `await later` or call `later.cancel()` before this exit
-```
-
-An `await` inside one `if` branch, one `match` arm or one ternary arm does not drain the promise. A tied
-promise cannot be returned, held in a field or container, or passed to a parameter, because the callee would
-keep it: each is **E3212** (``the promise of this `async` call is tied to the mutable data it was given: it
-is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the
-coroutine still holds the caller's data``), and a closure that captures one is **E3141**. `.cancel()` on a
-tied promise stops the coroutine from beginning another wait on a far end and then waits for it to finish, so
-the data is written, or left untouched, before the function goes on. That wait is why a `modify` block cannot
-call a function that cancels one ([Waiting and Yielding](#waiting-and-yielding)).
-
-An `async` call is untied when none of its arguments carries the caller's mutable data, as with plain values
-and a second holder of a `SharedValue` (`wakes.push(async drain(cell.clone()))`). Such a promise may be
-stored, and the must-use rule alone governs it. To untie a call, pass a `.clone()` of the argument. `specs/regions-tied.md` pins the cases; `an-early-return-cancels-the-tied-coroutine-and-waits-for-it`
-and `a-throw-exit-cancels-the-tied-coroutine-and-waits-for-it` run the cancel paths.
+Output: `first finished: index 1`, then `sum of tags=6`. `promises.awaitAny()` parks until any promise of the array has
+finished and returns its index; it consumes none of them. A value that holds a promise is not put in an interface
+value (**E3919**) and never crosses to another thread.
 
 ### Cancellation and Dropped Promises
 
-`promise.cancel()` consumes a promise. On a [tied promise](#tied-and-must-use-promises) it waits for the
-coroutine to finish; on any other it returns at once. A promise held in an array or a field is dropped with
-its container, and a promise held in a local is [must-use](#tied-and-must-use-promises). A cancelled or
-dropped promise has the effects below.
+`promise.cancel()` consumes a promise as `await` does, and waits for the coroutine if it has started. Dropping a
+promise held in a container or a field cancels it the same way; a container cancels all of its promises before it
+waits for any, so none that has not started starts.
 
-- A coroutine that has **not started** never runs.
-- A coroutine that has **already started** is not interrupted where it stands: it resumes and runs on, and
-  its result is discarded. What it may no longer do is **begin** an operation that waits on a far end. Its
-  next `TcpClient.connect`, `TcpListener.accept`, `send`, `sendFrom`, or `TcpListener.bind` to a host
-  **name** throws that operation's own [`NetworkError`](STDLIB_REFERENCE.md#tcpclient) variant at once, and
-  its next `readSome` throws [`StreamError.failed`](STDLIB_REFERENCE.md#stream), instead of parking for a
-  wake-up nothing will send. `close()` still completes, and so does a `bind` to a
-  numeric address. A service send it makes to a full mailbox fails `mailboxFull` at once, with or without a
-  `sendTimeout:`, and a send already waiting for room fails `mailboxFull` when the promise is dropped (see
-  [Mailboxes and failed sends](#mailboxes-and-failed-sends)).
-- Cancellation is cooperative: it marks the coroutine and never tears it down mid-frame, so the coroutine
-  runs to the end of its own code. A `sleep` it is parked in ends early, and each `sleep` it makes afterwards
-  yields once, so its siblings run, and then returns at once. A [linear value](#linear-types-and-finalizers) it
-  holds is consumed by its own code on the path the early return of the wait leads it down, so a finalizer
-  runs and nothing leaks.
+- A coroutine that has **not started** never runs, and what it was given to own is dropped.
+- A coroutine that has **already started** is not torn down where it stands. It is marked, and its waits end early: a
+  `sleep` it is in or makes ends at once after a yield, and so does a wait on the event queue, such as a socket or pipe
+  read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A call that
+  blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
+  cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
+  ended by that code.
+- The cancel then drops what the coroutine returned, a value or an error.
 
 ### Yielding
 
-`Scheduler.yield()` gives other runnable work a turn and then continues. It never blocks and uses no timer
-(unlike `sleep(0)`); when nothing else is runnable it returns promptly. Use it in a loop that polls for a
-condition; use `await` or `sleep` to actually wait.
+`Scheduler.yield()` gives other runnable work a turn and then continues: first the coroutines of its own green thread
+that are waiting to run, else other runnable green threads. It never blocks and uses no timer (unlike `sleep(0)`).
+Use it in a loop that polls; use `await` or `sleep` to actually wait.
+
+### The Parallel Loop — `parallel`
+
+`parallel` is a `for` whose iterations run at once on the processors. It has three spellings:
+
+- `parallel i in a upto b` (or `to`) runs the body for each integer of the range;
+- `parallel x in xs` over an `Array` lends each iteration its own element to change; where the function may change
+  `xs`, assigning `x` stores into the array;
+- `parallel (i, x) in xs.enumerated()` adds the index of each element.
+
+There is no loop that collects values, so results are written into the elements of a preallocated array:
+
+```maxon
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+function main() returns ExitCode
+	let base = 3 as Num
+	var squares = Nums.filled(6, value: 0)
+	parallel (i, sq) in squares.enumerated() 'squares'
+		sq = try (i as Num) * (i as Num) + base otherwise 0
+	end 'squares'
+	parallel x in squares 'halve'
+		x = x / 2
+	end 'halve'
+	var total = 0 as Num
+	for x in squares 'sum'
+		total = try total + x otherwise total
+	end 'sum'
+	print("{total}\n")
+	return 0
+end 'main'
+```
+
+Output: `35`. The checker proves the body safe from the borrow rules, with no run-time check:
+
+- It reads what is around it, and changes or moves only its own element and what it declares (**E3962**, which says
+  to write each iteration's result into its element and combine them after the loop). It does not name the array
+  whose elements it lends.
+- What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
+  is an array of them walked by the loop.
+- `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
+  the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed, and no iteration
+  past it starts.
+- It walks a range of integers or an `Array`; anything else (a String's characters, `drain()`, a type with the
+  iteration protocol) is **E3960**.
+- It may await, sleep, send to a service and nest another parallel loop.
+
+`@workers n`, on the line above the loop, caps how many of its chunks run at once, the caller's among them. `n` is a
+`WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so `@workers Scheduler.processorCount()`
+needs no conversion. A loop of 0 or 1 indices, or one run with one processor, runs on the caller and allocates
+nothing. The first spelling, `parallel for`, is gone: `for` after `parallel` is a syntax error.
 
 ### Services — `spawn`
 
-A **service** is an ordinary `type` started with `spawn`. `spawn Type.factory(args)` returns a **handle**
-and runs a static factory of the type as the service's first message, on a green thread other than the spawner's;
-the service keeps the state the factory builds. The handle's methods
-are exactly the type's `export` and `public` instance methods; each call on the handle is a **message** the
-service handles one at a time, in order.
+A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
+Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
+factory builds the state, and each message runs on the service's own green thread, one at a time, in the order the
+sends were made.
 
 ```maxon
 typealias Count = int(0 to 1000000)
 
-type Calc
+service Calc
 	var count as Count
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function bump(by Count)
-		self.count = self.count + by
+	export function bump(mutates self, by Count)
+		self.count = try self.count + by otherwise self.count
 	end 'bump'
 
 	export function total() returns Count
@@ -5631,300 +5405,150 @@ type Calc
 end 'Calc'
 
 function main() returns ExitCode
-	let h = spawn Calc.create()
-	try h.bump(3) otherwise ignore                  // a message with no reply
-	try h.bump(4) otherwise ignore
-	let n = try await h.total() otherwise 0         // a message with a reply
-	print("total={n}\n")                            // total=7
-
-	h.shutdown()
-	let after = try await h.total() otherwise (e) 'stopped'
-		match e 'why'
-			mailboxFull then print("mailbox full\n")
-			serviceStopped then print("service stopped\n")
-		end 'why'
-		return 0
-	end 'stopped'
-
-	print("unexpected {after}\n")
-	return 1
-end 'main'
-```
-
-- **The same type is still a plain value.** `Calc.create()` without `spawn` is an ordinary record with
-  ordinary calls, so a service's logic is unit-testable without threads.
-- **The factory runs before any message.** It runs on a green thread other than the spawner's, so its output
-  follows the spawner's until the spawner waits for the service, and a coroutine it starts belongs to the strand
-  that runs it.
-- **An idle service owns no green thread.** A message that reaches an idle service starts a runner that handles
-  the queued messages in order, at most 64 per turn, and yields between turns so every other runnable service
-  runs. A handler that sleeps or does I/O keeps its service held for as long as the sleep or the peer takes,
-  and messages queue behind it up to the mailbox's capacity. A handler never waits on another party
-  ([Holders Never Wait](#holders-never-wait)).
-- **A factory that throws makes the `spawn` a throwing call.** The spawner waits until the factory has run,
-  then receives either the handle or the factory's error, of the factory's own type. Write
-  `try spawn Type.factory(…)` with an `otherwise`, propagate it from a throwing function, or place it in a
-  block-form `try`; a `spawn` of a throwing factory that nothing catches is **E3057**, and `try` on a factory
-  that cannot throw is **E3055**. A factory that throws starts no service, and the factory's output
-  comes before anything the spawner prints after the `spawn`. A factory that cannot throw returns the handle at
-  once.
-- **Messages.** Every send is a throwing call, because it can fail at the send (see
-  [Mailboxes and failed sends](#mailboxes-and-failed-sends)): write `try h.method(…)` with an `otherwise`,
-  or propagate it. A send with no `try` is **E3057**, except inside a block-form `try` or a `test` body,
-  which take its error.
-- **Replies.** A method that returns a value, or throws, delivers a reply. `try await h.method(…)` sends it
-  and awaits the reply, and its one `try` covers both: the error it binds has the send's cases
-  `mailboxFull` and `serviceStopped` beside the method's own. `let p = try h.method(…)` sends it and keeps
-  the reply as a promise, whose error type is the method's own alone: `Promise with (T, E)` for a method
-  that throws `E`, `Promise with T` for one that throws nothing, which a plain `await p` resolves. A
-  bare `try await` that propagates is refused (**E3059**) when the method throws too, because the two
-  errors have no single type to propagate: handle it with `otherwise (e)` and `match e`, or split it into
-  `let p = try h.method(…)` and `try await p`.
-- **A reply is kept, or discarded on purpose.** A method that returns or throws, sent as a statement, is
-  **E3190**. Await the reply, keep it, or discard it on purpose with `_ = try h.method(…)`.
-- **Private methods are not messages.** Calling a non-exported method or a static through a handle is
-  **E3136**: a handle reaches exactly the type's `export` instance methods.
-- **A message is as visible as its service, and no more.** Its `export` makes it a message rather than
-  widening it past the type, so the types its signature names need only the service type's visibility
-  ([E3167](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3167)): an unexported service's messages may name
-  unexported types.
-- **Shutdown.** `h.shutdown()` closes the mailbox: the messages already queued still run, and then the
-  service stops. Every later send fails with `serviceStopped`. It always succeeds, on a full mailbox too.
-  Dropping the last handle does the same. A
-  queued message always runs, so a reply always resolves.
-- **The target** of `spawn` must be a static factory that returns its own type; anything else — including a
-  bare `spawn f()`, a qualified chain that names no type, or a chain whose head is a binding in scope — is
-  **E3134**, in a `default` as anywhere else. The type may be [qualified](#qualified-names), at any length:
-  `spawn sub.Calc.create()` starts a type declared in `sub/`, `spawn outer.inner.Calc.create()` one two
-  directories down, and `spawn stdlib.Range.create(1, finish: 4)` the library's `Range` in a program that
-  declares its own. A factory the spawning file cannot see is **E3008**.
-- **Generic services.** A generic type can be spawned; its handle type is spelled through an alias,
-  `typealias StringBoxHandle = Box.handle with String`. A `spawn` on the bare generic name reads its type
-  arguments off the factory's arguments; a factory that fixes no type is **E2015**. A factory argument held
-  at an opaque type parameter — a `T` value inside a generic function — is **E2015**; spawn from a function
-  of a concrete type.
-- A refusal of a `spawn`'s target or factory (**E3134**, **E3008**, **E2015**) points at the `spawn`
-  keyword.
-- A message or a factory that waits on another party is **E3221**, so services never wait on each other in a
-  cycle ([Holders Never Wait](#holders-never-wait)).
-- `spawn` is a contextual keyword; it remains usable as a name.
-
-**What crosses a message.** A value sent to a service must not stay reachable from the sender in a way
-either side could write, because the two green threads may run at the same time on different processors:
-
-- **A parameter or reply that holds data of its region names how it crosses.** A message parameter, a
-  message reply or a factory parameter whose type is a record, a union with a payload, an array or other
-  container, or an interface value is written `isolated T` or `immutable T`; with neither, the `spawn` that makes
-  the type a service is [E3217](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3217), naming the parameter or
-  message. `isolated` hands the value over: the sender passes a fresh region or an `isolated` local
-  ([Separate Regions](#separate-regions-isolated)) and cannot read it afterwards. `immutable` shares frozen
-  data that both threads only read: the sender passes `freeze x.clone()` or an `immutable` value
-  ([Frozen Data](#frozen-data-freeze-and-immutable)). Only the factory the `spawn` names is judged, and a
-  reply is judged at its declaration, so a generic message that `returns T` is not refused here. A word is
-  needed on none of these: numbers, `bool`, `ExitCode`, `String`, `Character`, enums, unions whose cases carry
-  nothing, service and interface handles, `SharedValue` cells, a tuple none of whose elements owns heap, and a
-  `unique` type, which moves and crosses as the whole of its region (the OS handles `TcpClient`, `TcpListener`, `TlsStream`, `TlsListener` and the
-  types that hold them are `unique`).
-- **Four kinds of value cannot cross at all, and are E3217 too:** a promise or any type that can hold one (a
-  record with a promise in a field, a union with a case carrying one, an array or list of promises, empty or
-  not), because a coroutine belongs to the strand that started it and a promise that crossed would be dropped,
-  awaited or cancelled by a strand that does not own it; a function value, a closure record that owns what it
-  captures; an opaque type parameter, whose layout is not known at the send; and an OS handle bound to a
-  thread, such as a `MachinePin`, also when it is held at an interface type. `await` the promise and send or
-  return the result, or send the scalar the value is derived from. A reply the cell cannot carry is
-  **E3140**, and a state field that can hold a promise is **E3216**; those are reported before E3217.
-- A local `let` or `var`, a temporary or a literal argument the sender owns is **moved** into the service;
-  reading the sender's variable afterwards is **E3102**. Replies are moved too, and so is every argument a
-  `spawn` hands its factory, whether or not the factory keeps it. The handler owns what it was moved, so it may
-  keep it or write it.
-- An `isolated` argument must be a value no other name reaches: a fresh call result, an `isolated` local or a
-  local initialised from a fresh value that this send reads first. A
-  value read out of a field or an element of a `var`, the source of an enclosing `for` loop, or an element a
-  member hands back out of a field's container (`return self.queue.pop()`) is still held by its container, so
-  it is not `isolated` (**E3200**); send a `.clone()`. An `isolated` local that an enclosing `for` iterates
-  (`for x in items` or `for (it, x) in items.withIterator()`) is held by the loop until it ends, so a message
-  or factory argument of it inside the loop is **E3200** as well; send it after the loop.
-- **A variable an enclosing `match` holds does not cross inside it, in any arm.** While a `match` lends its
-  subject, it holds each variable the subject comes from: the matched name, every record on a field path
-  (`self` in `match self.f`; after `let inner = a.b`, both `inner` and `a` in `match inner.u`), the container
-  of an element read (`a` in `match try a.get(0) otherwise …`) and each argument of a call subject whose type is
-  not a value type (`v` in `match next(v)`). A held variable is not a send argument, a `spawn` factory argument,
-  a reply or an argument at an `isolated` parameter, and a binding it is moved into inside the arm takes the
-  hold with it until the `match` ends (**E3214**). The hold follows the value: what the arms make from a held
-  variable is held as well, and at those positions it is **E3200**. That covers a call result a held argument
-  can reach, the result of a closure that captured one (called directly or through a function value), a value
-  `pop`ped or `swap`ped out of one, a copy, a merge that may be one, and a record a held value is stored into,
-  through a field alias made before the `match` as well (after `let box = crate.b`, storing `xs.pop()` in
-  `box.item` inside `match try xs.get(0) otherwise …` holds `box` and `crate`). A value of a value type is
-  free. Send it before or after the `match`, or compute the route in the `match` and send after it. A
-  field-path subject bound with `let` before the `match` holds the same records; a call result bound with `let`
-  first (`let r = next(v)`, then `match r`) holds `r` alone.
-- **A value crosses a thread only as the whole of its region.** The rule holds for a send argument, a `spawn`
-  factory argument, a reply and the arguments a failed send hands back. The value is a fresh expression, a variable
-  declared `isolated`, or an owned `unique` or linear value of a closed type: one whose closure holds no plain part
-  (see [Linear Types and Finalizers](#linear-types-and-finalizers)). A `unique` value whose type holds a plain
-  record, array, union, function value or interface value, and that is not fresh or declared `isolated`, is
-  **E3200**: the message names the plain part, which the sender or another holder may still reach. Declare the part
-  `isolated`, pass a fresh value, or consume the value where it is. A call's result crosses only when the call's
-  inputs are clean ([Separate Regions](#separate-regions-isolated)); a call given an input that is not clean is
-  **E3200** at the crossing.
-- An `immutable` argument must be frozen data: `freeze x.clone()`, a constant, a module-level `let`, or a
-  `SharedValue` or registry read. It is **shared**: its graph is marked shared, so every count on it steps
-  atomically, and neither side may write it. A mutable argument at an `immutable` parameter is **E3207**.
-  A `String` is a value; its buffer count becomes atomic when it is sent.
-- A tuple none of whose elements owns heap — `(Amount, Amount)`, say — is a value. When the sender is not its
-  one owner, it is copied wherever it crosses: a send, a factory argument,
-  `SharedValue.publish` or `Key.register`. The service gets the copy and the sender keeps its own.
-- A value held at an interface type crosses as a message argument, in a service's state and as a reply,
-  moved like any other value; a conformer whose graph cannot cross is refused at the send, as it is at its own type.
-- **An OS handle crosses by move.** A `TcpClient`, a `TcpListener` or a `TlsStream` is `unique`: bound with
-  `let`, pushed into a container or handed to a `spawn`, it moves, and reading the sender's name afterwards is
-  **E3102**; the receiving green thread reads and writes it, and the network poller wakes it wherever it runs.
-  `clone()` of one is [E3214](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3214). A `SharedValue` or a
-  registry value that reaches one is **E3171**.
-- Freezing or publishing a graph walks it to mark every record shared. A value held at an interface type is
-  walked through the conformer it holds, so every conformer the program converts to that interface is judged
-  at the `freeze`, the publish or the registration: one no walk can be built for is **E3171**, naming the
-  interface, the conformer and the field, with a note where the conformer is converted.
-
-**A service's state holds no promise.** A field of a service type that is a `Promise`, an array of promises, or a
-record or union that holds one is [E3216](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3216), reported at the
-`spawn`. Each message may run on a different green thread, and a coroutine belongs to the strand that started it,
-so a promise kept in the state could be awaited or dropped by a strand that does not own it. A message or the
-factory `await`s or `.cancel()`s the coroutines it starts before it returns, and keeps their result in the field.
-
-**A service's state reaches no handle to its own type.** A service is freed when its last handle is dropped, so
-state that holds a handle to the service itself keeps it alive for ever. That is
-[E4014](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e4014), with the cycle in the message: a field `var me as
-Echo.handle`; two services whose states hold each other's handles (`Ping` holds a `Pong.handle` and `Pong` holds a
-`Ping.handle`); an interface handle whose conformers include the service; a function-valued field, union
-payload or container element while some closure in the program captures a handle that reaches the service,
-because a function type does not say what its closure captured; and an interface-typed field, union payload or
-container element while some generic instance that implements the interface is built at a type parameter (a
-`Wrap with T` that hands out a `Gen with T` as a `Sink`), because the instance a caller's `T` makes is written
-nowhere and may hold any handle. Pass the handle with each message
-(`start(oracle Oracle.handle, me Asker.handle)`), which keeps it only for the message, or give the services
-distinct types. A chain of distinct services, each holding the next one's handle, is not a cycle.
-
-**Module-level state.** A service keeps its state in its own fields and hands results back through replies. A
-module-level `let` is `immutable` image data, so a handler or factory reads the one copy every thread shares,
-and it can hold no OS handle, function value or promise. A `spawn` in a global initializer is **E3220**, like any
-call (a [`default`](#program-wide-defaults--default) starts a program-wide service before `main`; see
-[Top-Level Bindings](#top-level-bindings)).
-
-**Output order.** Text printed by `main` and by a service handler or factory may interleave in any order; sequence it
-through awaited replies when order matters.
-
-#### Mailboxes and failed sends
-
-A mailbox holds at most its **capacity** of queued messages: `DefaultMailboxCapacity` (1024), or the
-`MailboxCapacity` (`int(1 to 2^31)`) that `spawn(capacity: n) Type.factory(args)` names. The capacity is a
-ceiling: the mailbox's memory grows with its backlog, up to the capacity. A message counts from the moment its
-send is accepted until the service starts handling it, so a service that has not started yet takes exactly
-its capacity of messages and the next send finds the mailbox full; the message being handled does not count.
-
-A send queues the message, or fails with an error the compiler declares for each message,
-`<Service>.<message>.sendError`, whose two cases carry the arguments the send was given:
-
-- `mailboxFull(<arguments>)` — the mailbox holds its capacity;
-- `serviceStopped(<arguments>)` — the service has been shut down.
-
-**`sendTimeout:`.** Every message call takes a reserved last argument, `sendTimeout: Milliseconds`, which
-says how long a send waits for room in a full mailbox. It defaults to 0: a send to a full mailbox fails
-`mailboxFull` at once. It may be the call's only argument, `h.ping(sendTimeout: 5000)`. It stays with the
-send: the handler receives the message's own arguments alone.
-
-- A send given a positive timeout waits in line behind the senders already waiting on that mailbox. Each
-  message the service takes frees a slot, and the first waiting sender's message goes into it, so the
-  waiting sends are delivered in the order they began to wait.
-- The service shutting down fails every waiting send with `serviceStopped`.
-- The timeout passing fails the send with `mailboxFull`.
-- `sendTimeout: ForeverMs` waits as long as it takes, untimed: the blocking send of a Go channel.
-  When the mailbox stays full and every green thread is waiting, the program stops with exit code
-  **92** (see [Exit Codes](#exit-codes)).
-- A send in a coroutine whose promise has been dropped (see
-  [Cancellation and Dropped Promises](#cancellation-and-dropped-promises)) fails `mailboxFull` at once, and so
-  does a waiting one when the promise is dropped. This is the one way a send given `ForeverMs` fails
-  `mailboxFull`.
-- A message that declares a parameter named `sendTimeout`, and an argument after `sendTimeout:`, are
-  **[E3192](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3192)**.
-
-The arguments come back owned by the caller, so they can be sent again, to this service or another. An
-`immutable` value the send shared (see above) comes back as a copy. One whose type has no deep copy comes back
-as the shared value itself, which the caller may read and keeps for itself. A message with no parameters
-has payload-free cases. Through an
-[interface handle](#interface-handles) the error is `<Interface>.<message>.sendError`.
-
-```maxon
-typealias Count = int(0 to 1000000)
-
-type Store
-	var kept as Count
-	var last as String
-
-	static function create() returns Self
-		return Self{kept: 0, last: ""}
-	end 'create'
-
-	export function keep(line String)
-		self.kept = self.kept + 1
-		self.last = line
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn(capacity: 64) Store.create()
-
-	for i in 0 upto 1000 'eachLine'
-		try h.keep("line {i}", sendTimeout: 50) otherwise (e) 'refused'
-			match e 'why'
-				mailboxFull(back) then print("dropped {back}\n")
-				serviceStopped then return 1
-			end 'why'
-		end 'refused'
-	end 'eachLine'
-
+	let calc = spawn Calc.create()
+	try calc.bump(3) otherwise ignore
+	try calc.bump(4) otherwise ignore
+	let n = try await calc.total() otherwise 0
+	print("total={n}\n")
+	calc.handle.shutdown()
+	calc.wait()
 	return 0
 end 'main'
 ```
 
-- **A full mailbox is the sender's to handle.** Wait for room with `sendTimeout:`, as above, send elsewhere,
-  or drop the message. A send with a positive timeout waits, so a message or a `spawn` factory that makes one
-  is [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221): a message sends with `sendTimeout: 0`, which
-  fails `mailboxFull` instead of waiting. `main`, a test body and a coroutine hold no service and may wait.
-- ⚠ **Retrying coroutines can livelock.** A yield runs the green thread's other runnable coroutines first.
-  When every coroutine of one green thread retries a send without a timeout to the same full service, at one
-  processor with preemption off (`MAXON_MAX_PROCS=1`, `MAXON_PREEMPT=off`) the coroutines hand the processor
-  to each other and the service waits for it forever. Give the send a `sendTimeout:`, which parks the
-  coroutine until there is room.
-- **A send error is propagated** by a bare `try` in a function that `throws <Service>.<message>.sendError`,
-  or rethrown with `throw e` from the binding that caught it.
-- `otherwise ignore` drops a failed send and releases its arguments.
+Output: `total=7`.
+
+- **`spawn` starts a `service` alone.** A spawn of a type declared with `type` is **E3134**, whose fix declares it
+  `service`; so is a spawn whose target is not a static factory returning the type. A factory is called by a spawn
+  alone (**E3972** elsewhere). A factory that cannot throw runs as the service's first message, and the spawn returns
+  at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
+  a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
+- **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
+- **A generic service** (`service Box uses T`) is one service per instance; its handle is spelled through a
+  typealias, `typealias SmallBox = Box.handle with Small`.
+- **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
+  messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
+  these (**E3222**).
+
+#### Owners and Handles
+
+`spawn` gives the service's **owner**, a `T.owner`, and the owner ends the service. It is linear, like an open file:
+
+- It is never copied: `clone()` of it is **E3918**, whose fix writes `o.handle`.
+- It is never dropped. The scope that holds it ends it on every path out with `o.shutdown()` (the queued messages run,
+  then the service ends), `o.stopNow()`, or `o.wait()` (waits until the service has ended however it ends), or moves it
+  on, else **E3919**. A bare `spawn W.f()` statement leaves its owner unended and is **E3919** too.
+- `_ = spawn W.f()` is a **one-shot**: the service is shut down once it has run what it was sent.
+- It does not cross to another thread, and a closure does not capture it. It may be held by a local, a field, an
+  element, a union's payload and a service's state, and returned. A state that holds owners implements `Ends` and
+  ends them in its `finish` (below).
+
+`o.handle` gives a **handle**, `T.handle`: one word that holds nothing and keeps nothing alive. Handles are copied
+freely, cross in messages and may be kept anywhere, a service's state included, even its own handle. Where a
+`T.handle` is expected, an owner lends one and stays where it is (`report(counter)` below). A send through a handle
+of a service that has ended fails with `serviceStopped`. `h.stopped()` gives a promise that completes when the service
+has ended, and `h.notifyStopped(message)` posts a message to another service then.
+
+**The process exits when `main` returns**, as a Go program does. A service still running, a queued message, a timer or
+a green thread is cut off where it is, and its `finish` does not run. So `main` ends its services and waits for them,
+`x.handle.shutdown()` then `x.wait()`, and awaits its promises before it returns. A service's own end waits for the
+services it ended as their owner.
+
+#### Messages and Replies
+
+- **Every send is a throwing call**, written `try h.message(...)` with an `otherwise`, propagated, or inside a
+  block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, only as
+  `serviceStopped`. A mailbox has no capacity: a send never waits for room and never fails because the service is
+  busy.
+- **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
+  try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
+  throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
+  it, keep it, or drop it on purpose with `_ = try h.total() ...`.
+- **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
+  is **E3136**. A message is as visible as its service and no more (**E3167**).
+- **A service may not declare `wait`, `shutdown` or `stopNow`**, the names of its owner's ends (**E3973**).
+- **Backpressure is the runtime's.** A service that falls more than a turn (64 messages) behind slows its senders: a
+  task (`main`, a coroutine) parks at the send, and a sending service is held after its handler until the receiver
+  catches up. No program chooses a number.
+- **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
+  the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
+  `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
+  library's `services` module, or a program's own type that implements `OverloadPolicy`.
+
+```maxon fragment
+	@policy Latest
+	export function set(mutates self, value Level)
+		self.level = value
+	end 'set'
+```
+
+#### Stopping a Service
+
+- `o.shutdown()`, `h.shutdown()` or `self.stop()` in a message closes the mailbox and lets the queued messages run, so
+  a reply always comes. Later sends fail with `serviceStopped`.
+- `o.stopNow()`, `h.stopNow()` or `self.stopNow()` ends the service at once, only for a service that implements the
+  library's `StopsNow` (**E3952** otherwise). The queued messages are not handled, and the awaits of their replies fail
+  with `serviceStopped`.
+- **A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is
+  given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
+  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field.
+- Nothing else ends a service: no drop of a handle ends one.
+
+#### What Crosses a Message
+
+A message's parameters, its reply, its errors and the factory's parameters must be able to cross between threads:
+scalars, floats, `String`, enums, values that own their parts and hold only what crosses, frozen values, handles and
+interface values. A parameter is `let` or `consumes`; either way the argument **moves** into the service, and reading
+the sender's variable afterwards is **E3102**. These are **E3217** (**E3140** for an error that cannot cross back):
+
+- a `mutates` or `sets` parameter: nothing is lent to a service, which runs after the sender's frame may be gone;
+- a promise, or anything that holds one: a coroutine belongs to the green thread that started it;
+- a function value, which a message could call only by waiting on what the check cannot see;
+- the contents of a frozen value, which are lent;
+- a value bound to its thread, such as a `MachinePin`.
+
+```maxon error
+typealias Count = int(0 to 1000)
+
+typealias Counts = Array with Count
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(mutates xs Counts) // error E3217
+		xs.push(1)
+	end 'take'
+end 'Sink'
+```
+
+A service's state holds no promise (**E3216**): a message or the factory awaits or cancels the coroutines it starts
+before it returns. Text printed by `main` and by a service may interleave in any order; sequence it through awaited
+replies when order matters.
 
 ### Interface Handles
 
-A service type may `implements` an interface, and `I.handle` is a handle to any running service whose type
-implements `I`. Each requirement of `I` is a message: a call through an `I.handle` is sent to whichever
-service the handle holds, by the same rules as the service's own handle. Its send error is
-`I.<requirement>.sendError`, with the same `mailboxFull` and `serviceStopped` cases.
+A service may implement an interface, and `I.handle` is a handle to any service whose type implements `I`. A call of
+a requirement of `I` through it is a send of the service's message of that name.
 
 ```maxon
 typealias Count = int(0 to 1000000)
 
 interface Tally
-	function add(mutable self, by Count)
+	function add(mutates self, by Count)
 	function total() returns Count
 end 'Tally'
 
-type Counter implements Tally
+service Counter implements Tally
 	var n as Count
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function add(by Count)
-		self.n = self.n + by
+	export function add(mutates self, by Count)
+		self.n = try self.n + by otherwise self.n
 	end 'add'
 
 	export function total() returns Count
@@ -5938,198 +5562,74 @@ function report(t Tally.handle) returns Count
 end 'report'
 
 function main() returns ExitCode
-	let total = report(spawn Counter.create())
-	print("total={total}\n")                       // total=5
+	let counter = spawn Counter.create()
+	print("total={report(counter)}\n")
+	counter.handle.shutdown()
+	counter.wait()
 	return 0
 end 'main'
 ```
 
-- A `T.handle` converts to `I.handle` wherever an `I.handle` is expected: a binding, an argument, a return, a field, an array element, a message argument, a
-  `Key.register` and a call through a function value or a closure. `as I.handle` converts explicitly.
-- Every requirement must be sendable: its parameters must cross a message (**E3217**) and its reply must be
-  carriable (**E3140**). One send serves every implementer, so the services a program sends to through
-  `I.handle` declare each requirement with the same parameter, return and `throws` types
-  ([E3177](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3177)); send through each service's own handle
-  otherwise.
-- A requirement sent through `I.handle` is a message of every service implementing `I`, so each declares it
-  as an `export` instance method. Sending one that an implementer declares another way (an unmarked method,
-  say), or that no implementer declares, is [E3136](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3136).
-- A handler that awaits a reply through an `I.handle` waits, so it is
-  [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221) like any other waiting message.
+Output: `total=5`.
 
-### Atomic Updates — `acquire`
-
-`acquire a, b 'label' … end 'label' otherwise 'stopped' … end 'stopped'` takes the services behind two or
-more handles at once and runs its block with their states. The block's name `move` below is its label:
-
-```maxon
-typealias Money = int(i64.min to i64.max)
-typealias EntryArray = Array with Money
-
-type Account
-	var balance as Money
-	var history as EntryArray
-
-	static function create(opening Money) returns Self
-		return Self{balance: opening, history: EntryArray.create(0)}
-	end 'create'
-
-	function canPay(amount Money) returns bool
-		return self.balance >= amount
-	end 'canPay'
-
-	function change(by Money)
-		self.balance = self.balance + by
-		self.history.push(by)
-	end 'change'
-
-	function historyCopy() returns isolated EntryArray
-		return self.history.clone()
-	end 'historyCopy'
-
-	function replaceHistory(entries isolated EntryArray)
-		self.history = merge entries
-	end 'replaceHistory'
-
-	export function balanceNow() returns Money
-		return self.balance
-	end 'balanceNow'
-end 'Account'
-
-function transfer(source Account.handle, target Account.handle, amount Money) returns bool
-	acquire source, target 'move'
-		if not source.canPay(amount) 'short'
-			return false
-		end 'short'
-
-		source.change(-amount)
-		target.change(amount)
-	end 'move' otherwise 'stopped'
-		return false
-	end 'stopped'
-
-	return true
-end 'transfer'
-
-function copyHistory(first Account.handle, second Account.handle) returns bool
-	acquire first, second 'copy'
-		let copy = second.historyCopy()
-		first.replaceHistory(copy)
-	end 'copy' otherwise 'stopped'
-		return false
-	end 'stopped'
-
-	return true
-end 'copyHistory'
-
-function main() returns ExitCode
-	let a = spawn Account.create(100)
-	let b = spawn Account.create(0)
-	let moved = transfer(a, target: b, amount: 30)
-	let left = try await a.balanceNow() otherwise 0
-	print("{moved} {left}\n")
-	let copied = copyHistory(b, second: a)
-	print("{copied}\n")
-	return 0
-end 'main'
-```
-
-Output: `true 70` and `true`. No message to either account runs between the debit and the credit, so no message
-sees the money in flight.
-
-- **Each name is the service's state.** Inside `transfer`, `source` and `target` are `Account` values; the
-  names are written where the handles are in scope, and each handle is of a spawned service type. A handle
-  reached through an expression is bound with `let` first (`let source = self.left`).
-- **The block takes every service it names at once.** It runs on the caller's green thread; the calling
-  coroutine parks until all the services are free, and the thread's other coroutines keep running meanwhile.
-  `return`, `break`, `continue` and `throw` leave it as they leave any block, and every service is released on
-  the way out. `acquire s, s` names one service and takes it once.
-- **`otherwise` is the block that runs when a service has stopped.** It holds no service. It follows
-  the block's `end` on the same line, as `else` does, and takes a label of its own; `otherwise (e) 'stopped'`
-  binds the position in the name list of a service that stopped. An `acquire` takes no mailbox capacity, so
-  a stopped service is its only failure.
-- **One state is open at a time.** Reading a field of a state or calling a method on it opens it for that one
-  statement. What the statement hands back leaves it only as a value, `immutable` data or a fresh `isolated`
-  value ([E3202](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3202)): `let held = source.cell` is refused;
-  `let n = source.cell.n` and `let copy = source.cell.clone()` are not. A call that opens a state and hands
-  back mutable data of it is judged where its result leaves the statement, so a number read out of the result
-  is accepted and binding, returning or storing the result is refused.
-- **A statement reaches one acquired state.** Two names of one block may be one service, so a statement that
-  reaches `first` and `second` is [E3201](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3201):
-  `first.replaceHistory(second.historyCopy())` is refused, and `copyHistory` binds the value read from
-  `second` in a statement of its own first. Several statements on one state use `modify source 'debit' … end
-  'debit'`; inside it every other state is read-only.
-- **A state stays in the block.** Binding the name, returning it, storing it, moving it into an `isolated`
-  parameter or a `spawn`, or sending it through `async` is refused (E3202,
-  [E3205](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3205)): the service keeps its state.
-- **The block runs to its end holding every service.** `async`, a coroutine `await`, an `acquire` and a call
-  that may wait or yield are E3205 inside it, as in a [`modify` block](#modify-blocks). An `acquire` in code
-  that holds a service is [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221)
-  ([Holders Never Wait](#holders-never-wait)).
+- A `T.handle` becomes an `I.handle` wherever one is expected, or by `h as I.handle`; an owner lends one. An
+  interface handle becomes no other handle (**E3005**).
+- Each requirement must be declared by the service as an `export` message (**E3136**), whose parameters, reply and
+  errors are the requirement's (**E3177**). A message whose policy may refuse it, or a service that implements
+  `StopsNow`, is sent through the type's own handle.
+- `shutdown()`, `stopped()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` is
+  **E3952**.
+- A message that takes a value that cannot be dropped is not sent through an interface handle (**E3177**); that
+  returns in a later release.
 
 ### Holders Never Wait
 
-Code that holds a service never waits on another party. A message runs to its end holding its own service, a
-`spawn` factory holds the service it starts, and an `acquire` block holds the services it names. Were one of them
-to wait for a reply, two services could each wait for the other for ever. A message or a factory that may wait is
-[E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221), and the diagnostic names the chain to the wait:
+A message or a factory holds its service until it returns, so it never waits on another party: were it to wait for a
+reply, two services could each wait for the other for ever. A message or a factory that may wait is **E3221**:
 
 ```text
-error E3221: the message 'ask' may wait (it awaits a reply from 'Worker' at line 10) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may
 ```
 
-These wait on another party:
+These wait on another party: an `await` of a message's reply, `awaitAny`, `o.wait()`, the spawn of a factory that
+throws, a call through a function value or an interface whose target the check cannot see, and a call of a function
+that does any of these. An `await` of a coroutine the message started itself is allowed when the coroutine waits on
+no other party. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
+code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
+methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
+service for as long as they take. `main`, a test body and a coroutine hold no service and may wait.
 
-- an `await` of a message reply or of a promise whose coroutine the compiler cannot see, such as one read
-  out of an array;
-- `awaitAny`, which parks until one promise of an array has completed;
-- a send with a positive `sendTimeout:`, which waits for mailbox space;
-- an `acquire`;
-- the spawn of a factory that throws, whose spawner waits for the factory's result;
-- `Scheduler.quiesce()` and `CownTorture.violations`, which park until other green threads are idle or have
-  finished;
-- a call to a function that does any of these, and the start of a coroutine that does.
-
-`main`, a test body and a coroutine hold no service and may wait. `HttpServer.serve` and
-`TraceCapture.stopCapture` wait, so they are called from `main`, a test body or a coroutine. Sleeping, and file,
-socket and process I/O, hold the service for as long as the sleep or the peer takes, and messages queue behind
-it up to the mailbox's capacity. An `await` of a coroutine the same function started is a yield.
-
-**The continuation pattern.** A message that needs another service's answer sends the request with the
-data the answer needs, and returns. The answer comes back as a message of its own, handled by the same
-service: the request carries the asker's handle, or a [`Reply`](#deferred-replies--reply) the answer
-completes. A handle a message carries lives only until the message returns, so a request may carry the asker's
-own handle ([E4014](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e4014) concerns handles kept in a field).
+**The continuation pattern.** A message that needs another service's answer sends the request with what the answer
+needs, its own handle (`self.handle`) or a `Reply`, and returns; the answer arrives as a message of its own.
 
 ### Deferred Replies — `Reply`
 
-A message that returns a value answers when its handler returns. `reply.later()` lets a message answer from
-somewhere else: written as the whole initializer of a `let` at the top level of the message's body, it takes the
-message's reply and hands back a `Reply with T`, where `T` is the message's reply type. The caller's `await`
-stays pending until some service calls `answer(value)` on that `Reply`, which consumes it and completes the
-reply:
+`let pending = reply.later()`, the whole initializer of a `let` at the top level of a message's body, takes the
+message's reply as a `Reply with T`. The message returns with no value, and the sender's `await` stays pending until
+some message calls `pending.answer(value)`, which consumes the `Reply` and never waits:
 
 ```maxon
-typealias Tally = int(0 to u64.max)
+typealias Tally = int(0 to 1000000)
+
 typealias TallyReply = Reply with Tally
 
-type Clerk
+service Clerk
 	var served as Tally
 
 	static function create() returns Self
 		return Self{served: 0}
 	end 'create'
 
-	export function look(waiting TallyReply)
-		self.served = self.served + 1
-		waiting.answer(self.served * 21)
+	export function look(mutates self, consumes waiting TallyReply)
+		self.served = try self.served + 1 otherwise self.served
+		waiting.answer(try self.served * 21 otherwise 0)
 	end 'look'
 end 'Clerk'
 
-type Desk
+service Desk
 	let clerk as Clerk.handle
 
-	static function create(clerk Clerk.handle) returns Self
+	static function create(consumes clerk Clerk.handle) returns Self
 		return Self{clerk: clerk}
 	end 'create'
 
@@ -6142,9 +5642,13 @@ end 'Desk'
 
 function main() returns ExitCode
 	let clerk = spawn Clerk.create()
-	let desk = spawn Desk.create(clerk.clone())
-	let total = try await desk.ask() otherwise panic("the clerk answered")
+	let desk = spawn Desk.create(clerk.handle)
+	let total = try await desk.ask() otherwise 0
 	print("{total}\n")
+	desk.handle.shutdown()
+	desk.wait()
+	clerk.handle.shutdown()
+	clerk.wait()
 	return 0
 end 'main'
 ```
@@ -6152,199 +5656,109 @@ end 'main'
 Output: `21`. Neither message waits: `Desk.ask` returns as soon as it has sent, and the answer reaches `main` from the
 `Clerk`.
 
-- **A `Reply` is unique.** It lives in a service's state, in a container or in a message argument, and moves like
-  any [unique value](#unique-types), so it is answered at most once. A `Reply` is answered through the local or
-  parameter that holds it: take it out of a field first (`let pending = try self.waiting.pop() otherwise return`),
-  then `pending.answer(value)`. `answer` is a send that returns at once, so any message may call it.
-- **A message that defers declares `throws ReplyStopped`.** A `Reply` dropped unanswered, a holder freed with it
-  still inside included, fails the caller's `await` with `ReplyStopped.serviceStopped`.
-- **After `reply.later()` the message's own `return` carries no value.** The answer travels through the `Reply`.
-  A message that defers is called only by a send through the service's handle.
-- **`reply.later()` is a statement of the message's own body.** It is refused in an `if`, a loop, a `match` or a
-  `try` inside the body, in a closure or a default value, a second time in one message, in a message with no
-  `returns` clause or one that returns an interface value, and in a generic service
-  ([E3222](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3222)).
-- **A `Reply` stays in the code of the service that holds it.** No function declares a result whose type can
-  hold one (a message's reply, a promise's payload and a helper's result included), no `async` call takes a
-  parameter that can hold one, no closure captures one, and no such value is widened to an interface type, because
-  a function value and an interface value carry what they hold to whatever code receives them (E3222). A `Reply`
-  taken out of an acquired state cannot outlive the statement that opens the state (E3202).
-- **A `Reply` is answered, and a promise is awaited.** A service's state and its message arguments hold a `Reply`
-  freely, where [E3216](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3216) and
-  [E3217](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3217) refuse a promise.
+- A `Reply` is never copied and moves like any owned value, so it is answered at most once. It may be kept in a
+  service's state, a container or a message argument.
+- A message that defers declares `throws ReplyStopped`. A `Reply` dropped unanswered, alone or with what holds it,
+  fails the sender's `await` with `ReplyStopped.serviceStopped`.
+- `reply.later()` anywhere else (inside an `if`, a loop or a closure, twice in one message, in a message that does not
+  reply, in a `type`) is **E3222**.
 
-### Program-Wide Defaults — `default`
+### Frozen Values — `freeze`, `share` and `thaw`
 
-A top-level `default Key = expression` declares the program-wide default for `Key`. Any thread reads it with
-`Key.current()` and replaces it with `Key.register(x)`; every later `current()` sees the replacement.
+A frozen value is an immutable value that any number of threads hold at once:
 
-- **A service key** is an interface. The expression spawns a type that implements it
-  ([E3170](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3170) otherwise), and `Key.current()` returns an
-  owned `Key.handle`.
-- **A value key** is a type whose graph a share walk can mark: one that reaches no OS handle, function value
-  or promise, also through a conformer the program converts to an interface the graph holds
-  ([E3171](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3171) otherwise). Its fields may be `var`,
-  and may hold containers. The expression builds one, and may spawn services for its fields.
-  `Key.current()` returns the published record, [read-only](#read-only-values) all the way down: a write
-  through it is **E3197** (**E3207** where it is handed to a parameter the callee writes), and `clone()` makes
-  a mutable copy.
+| Written | Means |
+|---|---|
+| `freeze(x)` | consumes `x` and gives a `frozen with T` |
+| `share(f)` | another owner of the frozen value `f` |
+| `thaw(f)` | an owned, mutable deep copy of what `f` holds |
 
 ```maxon
-typealias Count = int(i64.min to i64.max)
+typealias Count = int(0 to i64.max)
 
-interface Greeter
-	function greet(mutable self) returns Count
-end 'Greeter'
+typealias Counts = Array with Count
 
-type Polite implements Greeter
-	var calls as Count
-
+service Reader
 	static function create() returns Self
-		return Self{calls: 0}
+		return Self{}
 	end 'create'
 
-	export function greet() returns Count
-		self.calls = self.calls + 1
-		return 7
-	end 'greet'
-end 'Polite'
-
-type Config
-	export let retries as Count
-
-	static function create(retries Count) returns Self
-		return Self{retries: retries}
-	end 'create'
-end 'Config'
-
-default Greeter = spawn Polite.create()
-default Config = Config.create(3)
-
-function main() returns ExitCode
-	let answer = try await Greeter.current().greet() otherwise 0
-	Config.register(Config.create(5))
-	print("{answer} {Config.current().retries}\n")     // 7 5
-	return 0
-end 'main'
-```
-
-- **When it is built.** Defaults are built in dependency order after the last global initializer has
-  returned and the module's `let`s are marked shared, and before `main`. Only a default some code reaches —
-  through its key's `current()` or `register()` — is built, so a default's service runs only in a program
-  that uses its key. Defaults whose expressions reach each other are
-  [E3172](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3172), and a `current()` or `register()` reachable
-  from a global initializer is [E3173](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3173).
-- **Precedence.** A program's own `default` for a key replaces the standard library's. Two for one key on
-  the same side are [E3169](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3169).
-- **A service lookup is a snapshot.** A handle taken before a `register` keeps reaching the service it was
-  taken from; that service runs until its last holder drops it, then drains its queue and exits.
-- **A value lookup is lock-free**: an acquire load and a retain, bracketed by two counter updates on the cell.
-  A replaced value is freed as soon as no lookup is between loading it and retaining it, so a cell holds
-  its current value and a bounded few replaced ones while it lives. A registered value must be solely
-  owned by the caller ([E3174](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3174); publish a `.clone()`)
-  or a tuple of heap-free elements, which is copied ([Moves and Sharing](#moves-and-sharing)),
-  and it is marked shared before any other thread can read it. A value a reader already holds stays valid
-  after it is replaced.
-- **`Key.register(new, replacing: old)`** publishes `new` only while `old` is still the current value, and
-  returns `true` when it did. On `false`, `new` is consumed and dropped. Build the value again from a fresh
-  `current()` and retry, so two threads updating one key keep both updates.
-- `register` may be called from any thread, a service handler included.
-- `current` and `register` belong to the registry, so a key type that declares a static member of either name
-  is [E3175](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3175).
-- **At exit**, the drain that runs the services' queued messages keeps the defaults live, so a handler may
-  still look one up; they are released once every service is idle, and a default's service then drains and
-  exits. Module and `static` `let`s are released inside the drain after the services settle, so a handler
-  may read them there too.
-
-### `SharedValue` — a Live Value Made at Run Time
-
-`SharedValue with T` is a value key's slot created at run time: one live value that every holder of the cell
-reads. `T` follows the value-key rule, or is a `String`, a service handle or a scalar
-([E3171](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3171) otherwise). `T` is a concrete type: a
-`SharedValue` over a type parameter of the enclosing type or interface, also as a nested argument
-(`Array with SharedValue with T`), is E3171 at that `SharedValue`.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Config
-	export let n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Config'
-
-typealias ConfigCell = SharedValue with Config
-
-type Reader
-	let cell as ConfigCell
-
-	static function create(cell ConfigCell) returns Self
-		return Self{cell: cell}
-	end 'create'
-
-	export function read() returns Count
-		return self.cell.current().n
-	end 'read'
+	export function size(rows frozen with Counts) returns Count
+		return rows.count()
+	end 'size'
 end 'Reader'
 
 function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create(1))
-	let reader = spawn Reader.create(cell.clone())
-	let before = try await reader.read() otherwise 0
-	cell.publish(Config.create(6))
-	let after = try await reader.read() otherwise 0
-	print("{before} {after}\n")                       // 1 6
+	var primes = Counts.create(0)
+	primes.push(2)
+	primes.push(3)
+	let shared = freeze(primes)
+	let reader = spawn Reader.create()
+	let n = try await reader.size(share(shared)) otherwise 0
+	var mine = thaw(shared)
+	mine.push(5)
+	print("{n} shared, {mine.count()} in my copy\n")
+	reader.handle.shutdown()
+	reader.wait()
 	return 0
 end 'main'
 ```
 
-- `ConfigCell.create(v)` makes a cell; `current()` reads its value lock-free; `publish(v)` replaces it
-  for every holder; `publish(v, replacing: old)` is the conditional form, answering as
-  `Key.register(new, replacing: old)` does.
-- Readers take a read-only snapshot and a writer publishes a whole new value, so a value a reader holds
-  stays valid across later publishes. A value `current()` returns is read-only all the way down, as a value
-  key's is. A published value must be solely owned
-  ([E3174](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3174)) or a tuple of heap-free elements, which is
-  copied ([Moves and Sharing](#moves-and-sharing)).
-- The cell is shared by reference: `clone()` hands out another reference to the same value, and a cell
-  crosses a message like a service handle.
+Output: `2 shared, 3 in my copy`.
+
+- Reading a field, calling a method that reads its receiver, matching, interpolating and passing the frozen value to a
+  `let` parameter of the type it holds all see the contents. A write through it, a `mutates` argument, or a method
+  that takes `mutates self` or `consumes self` is **E3197**, whose fix calls it on `thaw(...)`; taking a part out of it
+  is **E3901**.
+- `frozen with T` and `T` are different types: one where the other is wanted is **E3005**, whose fix writes
+  `freeze(...)` or `thaw(...)`.
+- `freeze` of a plain value, which is copied freely, is **E3910**. What a frozen value holds must cross between
+  threads (**E3171**). `clone()` of a frozen value is a `share`, never a new value.
+- A frozen value has one count, however many objects it holds, and nothing can be added to it, so frozen values never
+  form a cycle. A string literal and a constant are immortal and uncounted.
+
+### Shared State Without Locks
+
+Maxon has no lock, no `acquire` block, no program-wide registry (`default`, `Key.current()`) and no `SharedValue` cell.
+State that threads share lives in a service, and changing it is a message:
+
+- States that share an invariant are one service, whose message changes them together: a `Bank` that owns its
+  accounts, with `transfer` a message.
+- A program creates its services and passes their handles, explicitly, to whatever needs them.
+- A setting that changes lives in one service. A reader that needs it on a hot path keeps its own copy, refreshed by a
+  message (the `Latest` policy fits).
+- Data that many threads only read is a frozen value.
 
 ### I/O and Waiting
 
-Operations that wait **park** their green thread instead of blocking an OS thread: `sleep`, `await`, socket
-operations (`TcpClient.connect`, `send`, `readSome`, `TcpListener.accept`) and waiting on a child process. A
-parked green thread holds no processor, so a server waiting in `accept()` costs nothing while idle.
+Operations that wait **park** their green thread instead of blocking an OS thread: `sleep`, `await`, socket operations
+(`TcpClient.connect`, `send`, `readSome`, `TcpListener.accept`) and waiting on a child process. A parked green thread
+holds no processor, so a server waiting in `accept()` costs nothing while idle. File and directory operations run as
+blocking calls, during which the runtime hands the processor to another OS thread; they are started with `async` like
+any other function (`try await` for the throwing ones such as `File.readText`). A service is told of a timer, a
+socket's readiness or a process's end by a posted message (`Timer.notifyAfter`, `self.handle.post(...)`), so an idle
+service holds no green thread. The [standard library reference](STDLIB_REFERENCE.md) documents the file, network and
+process APIs.
 
-File and directory operations yield to other work before each call into the operating system and are
-started with `async` like any other waiting function (`try await` for the throwing ones such as
-`File.readText`). The [standard library reference](STDLIB_REFERENCE.md) documents the file, network and process
-APIs.
-
-A failed operation reports the reason its own call into the operating system gave, such as the case of a file
-error or the `os error N` of a `SubprocessError`, even when its green thread ran on another OS thread between
-that call and the report.
+A failed operation reports the reason its own call into the operating system gave, even when its green thread ran on
+another OS thread between that call and the report.
 
 ### The Scheduler
 
-- **Green threads.** Every green thread starts on a small stack that grows on demand, so thousands are
-  cheap. A stack stops growing at 1 GiB; a recursion past it stops the program with `panic: stack overflow`.
-- **Parallelism.** By default the scheduler creates one processor per logical CPU. The environment
-  variable `MAXON_MAX_PROCS=N` sets the count exactly, for any decimal `N` from 1 to 2147483647, including a
-  count above the CPU count; any other value leaves the default. `Scheduler.processorCount()` answers the resolved count. Services use
-  the processors in parallel; an `async`-only program's coroutines stay on the green thread that started
-  them.
-- **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable
-  work, so a CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of
-  user and standard-library code, outside the short compiler-generated sequences that must run whole, such
-  as an inline allocation; the runtime's own code (the scheduler, the allocator, the context switch) always
-  runs uninterrupted. It is also stopped at its next function entry, `spawn`, `async` call, service send,
-  `await` or `awaitAny`, or when a service takes its next message.
-  `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the default, and any other value makes the
-  program exit at start-up with code 116.
-- **Coroutines switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a service
-  send given a `sendTimeout:`, while its mailbox is full.
+- **Green threads.** Every green thread has a fixed stack with a guard page; a stack never moves. A recursion past it
+  stops the program with `panic: stack overflow`.
+- **Services.** An idle service holds its state and a few words, and no green thread or stack: each message takes a
+  green thread from its processor's pool only while it runs.
+- **Parallelism.** By default the scheduler runs one processor for each processor available to the process (its
+  affinity mask, and on Linux its control group's CPU quota). `MAXON_MAX_PROCS=N` sets the count exactly.
+  `Scheduler.processorCount()` answers the resolved count, a `WorkerCount`. Services and parallel loops use the
+  processors at once; a program's coroutines stay on the green thread that started them.
+- **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable work, so a
+  CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of user and library code;
+  the runtime's own code always runs uninterrupted. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
+  default, and any other value makes the program exit at start-up with code 116.
+- **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
+  send slowed by backpressure.
 
 The [CLI reference](CLI_REFERENCE.md) lists the environment variables a compiled program reads.
 
@@ -6354,32 +5768,19 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 
 | Exit code | Cause |
 |-----------|-------|
-| 75 | a green thread was neither awaited nor dropped when the program ended |
-| 90 | a service's message loop received a message its type does not declare — reachable only if a send the compiler built names no message of the service |
-| 92 | deadlock: `main` is unfinished and every green thread waits for good (for example `awaitAny` on an empty array, or a `sendTimeout: ForeverMs` send to a mailbox that stays full) |
-| 96 | a share walk (`freeze`, `SharedValue.publish`, `Key.register`) reached a value held at an interface type whose conformer no walk can be built for — reachable only if a share door the front end should have refused (E3171) was compiled |
-| 98 | a service send waiting for room broke the protocol between the sender and the party that wakes it — reachable only through a send the compiler built wrongly |
+| 92 | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
 | 116 | `MAXON_PREEMPT` holds a value other than `on` or `off` |
-| 120 | a deep copy reached an interface-typed field whose conformer cannot be duplicated — reachable only if a `.clone()` the front end should have refused was compiled |
+| 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
-Exit code 70 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the compiler or
-its runtime, worth reporting with the program that produced it. One reason marks a limit of the host:
-on x64-windows, `fatal error: exception dispatched below green thread stack bottom` ends a program whose
-green thread faulted with too little stack left for the operating system's exception dispatch, whose size
-grows with the processor's vector state. On a host whose processor state includes AMX the dispatch exceeds
-12 KB, so a fault on a green thread whose stack has not grown past the 8 KiB it starts with ends with this
-fatal. A stack overflow on the runtime's per-machine system stack has room for the dispatch on every host,
-AMX included, and ends with `panic: stack overflow`.
-
-Exit code 2 with `fatal error: cannot open standard fds` is the start-up check described under
-[Entry Point](#entry-point).
+A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
+as it does for a leak. Exit code 70 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
+compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
+`fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point).
 
 ### Targets
 
-Green threads, `async`, `sleep`, `awaitAny` and services run on every native target. `wasm32-wasi` has one
-thread: `sleep` waits the whole program there, and `async`, `awaitAny` and services are **E3104**,
-including a service handle's `clone()` and `shutdown()` and an interface handle's `shutdown()`. Each is
-reported at the call when the language checks find no other error in the program.
+Green threads, `async`, `sleep`, `awaitAny`, parallel loops and services run on every target. The `wasm32-wasi`
+target is not in this release; it returns in a later one.
 
 ---
 
@@ -6437,7 +5838,7 @@ end 'build'
 
 A build that states no output is written to `.maxon/<name>`, `<name>` being the project file's own name —
 `.maxon/hello` here. A stated output omits the extension: the compiler adds the target's (`.exe` on
-Windows, `.wasm` for `wasm32-wasi`, none on Linux and macOS). Relative paths resolve against the project
+Windows, none on Linux and macOS). Relative paths resolve against the project
 file's directory.
 
 `maxon build` with no path builds the project's only target. **A project with several targets** names
@@ -6457,8 +5858,7 @@ end 'gen_tool'
 ```
 
 `maxon build` with no argument then lists `app` and `gen-tool` and compiles nothing; `maxon build app`
-and `maxon build gen-tool` build one each. Every target is an entry point of the project file, so an
-exported target is exempt from **E3092**.
+and `maxon build gen-tool` build one each. Every target is an entry point of the project file.
 
 **One project per tree.** A `.maxproj` file inside another project's directory tree is **E2074**, reported
 from either project; a directory holds one `.maxproj` file at most.
@@ -6489,10 +5889,9 @@ describes **one** build; describing a second in the same run is an error.
 
 ```maxon
 export function build() returns ExitCode
-	let sources = StringArray.create(0)
+	var sources = StringArray.create(0)
 	sources.push("src")
 	sources.push("vendor/thirdparty")
-
 	Build.buildWithConfig(BuildConfig.create(sources, output: "out/myprogram"))
 	return 0
 end 'build'
@@ -6532,891 +5931,34 @@ end 'check_format'
 **A `.maxtasks` file marks nothing**, so it can sit in any directory: what says where a project begins is
 a `.maxproj` file. A task may describe a build, as `build` does above, and the compiler performs it once
 the task exits 0; with no stated output it is written to `.maxon/<name>`, `<name>` being the task file's
-own. Every task is an entry point, exempt from **E3092** like a target.
+own. Every task is an entry point, like a target.
 
 ---
 
-## Regions and Capabilities
+## Ownership and Borrowing
 
-A **region** is a group of objects reached through one entry, with nothing outside the group pointing in.
-Code running in one function and its callees works in the **current region**: every ordinary record it makes
-belongs to it, and records alias freely inside it (see [Reference-by-Default Assignment](#reference-by-default-assignment)).
-Two further kinds of data sit outside the current region:
+Every value of a record, a union with a payload, a `String`, a collection or a type parameter has exactly **one owner**:
+a local, a parameter that took it, a field or element of another value, or a service's state. Any other access is a
+**borrow**, which cannot outlive the call, the match or the loop that made it. The compiler checks this once per
+function, at compile time; a correct program pays nothing at run time, and ordinary values carry no reference count.
 
-```text
- current region                     separate region                  frozen data
- ┌────────────────────────┐         ┌──────────────────┐            ┌──────────────────┐
- │ a ─▶ Table ─▶ rows     │         │ index ─▶ counts  │            │ pinned ─▶ Table  │
- │ b ───────┘             │  entry  │   (isolated)     │            │  (immutable)     │
- │ holder ─ index ────────┼────────▶│                  │            │ read by anyone   │
- └────────────────────────┘         └──────────────────┘            └──────────────────┘
-   writable here                      one entry, writable only        read-only for good
-                                      inside a `modify` block
-```
+Scalars (integers, floats, `bool`, payload-free enums) own nothing: they are copied wherever they go and never move.
 
-- **`isolated`** data is a region of its own. One name enters it, and nothing inside points out to the
-  current region or to another region. It is written only through a [`modify` block](#modify-blocks) or a
-  [one-call open](#one-call-and-one-statement-opens), and it moves between owners as a unit.
-- **`immutable`** data is frozen: shared by any number of holders and threads, and read-only for the rest of
-  its life. A `freeze` walk marks every object in the region it freezes as shared, so the result is read with
-  atomic counts from any thread.
+### Moves
 
-A capability is a prefix word on a type, read like an adjective. The words are contextual:
-`mutable`, `isolated` and `immutable` are qualifiers exactly where the grammar expects a type, and a name or an
-operand everywhere else. A local named `mutates` or `captures` keeps its meaning, and `swap(1, right: 2)`, with the
-parenthesis against the name, calls a function named `swap`, where `freeze (Box.create(7))` with a space is the
-operator over a parenthesized operand (`specs/regions-syntax.md`).
+Binding a place to another name (`let b = a`), assigning it, returning it, storing it in a field, an element or a
+union payload, passing it to a `consumes` parameter and putting it in an interface value **move** it. Using the old
+name afterwards is **E3102**; assigning the variable again gives it a value again. A fresh value (a call, a literal)
+needs no move.
 
-| Written | Reads as |
-|---------|----------|
-| `function pick(pair (immutable Box, Box))` | `immutable` qualifies the first tuple element |
-| `function bump(immutable self)` | `immutable` is the receiver's capability |
-| `type Cell uses T where T is isolated` | `isolated` is the bound |
-| `typealias Visit = function(mutable Box)` | `mutable` qualifies the parameter of type `Box` |
-| `swap slot with mutable(seed)` | `mutable(seed)` is a call to a function named `mutable` |
-| `typealias A = immutable int` | `immutable` qualifies a type that belongs to no region: **E2010** |
-| `typealias B = immutable (X, Y)` | `immutable` qualifies a tuple, which is not a record type: refused |
+Two names never reach one record, so a write through one is never seen through another. In the sample below, a
+read of `a.x` after `var b = a` is **E3102** (`use of moved value 'a'`).
 
-| Spelling | Meaning |
-|----------|---------|
-| `isolated T` | a region of its own; a field, parameter, result or `as` target |
-| `immutable T` | frozen data; the same positions, and a type argument (`Array with immutable Box`) |
-| `mutable T` | on a parameter or function-type parameter, write access to what the caller passed (see [Parameter Passing](#parameter-passing)) |
-| `function f(immutable self)`, `function f(mutable self)` | the receiver's capability, written as the first parameter |
-| `let x = e as isolated T` | a local that is a region of its own; `as isolated T` is the whole initializer. From a local `r`, the value moves to `x` and reading `r` afterwards is **E3102** |
-| `type T is unique` | values that move and are never copied or aliased (see [Unique Types](#unique-types)) |
-| `where T is isolated`, `where T is sendable` | bounds on a generic type's parameter (see [Region Bounds](#region-bounds)) |
-| `modify x 'label' … end 'label'` | opens an `isolated` value for several statements |
-| `freeze x`, `swap path with value`, `merge x` | turn a region into frozen data, take a region out of a slot, bring a region into the current one |
+### Copies: `clone()`
 
-A capability word written directly on a number, `bool`, an enum, a payload-free union or a `String` is not a
-type there: those values belong to no region. A union with a payload does, and takes `isolated` and
-`immutable` like a record, on the union and on each payload (see [Payload Declarations](#payload-declarations)). `mutable` on a parameter or function-type parameter of a value type is the one
-place it is accepted, and it makes the parameter by reference. The same words in other positions fail as any
-stray word does: the cases are in `specs/regions-syntax.md`.
-
-A method may declare its receiver as its first parameter, `function reported(immutable self)`, where
-inference cannot express what the method needs. `self` is not written at the call. A receiver capability on a
-`static` or free function, or `self` after another parameter, is a parse error (`specs/regions-syntax.md`).
-
-The capability checks run on every body of every program, whether or not it spells a region word. In a program
-that spells none, what they report is the conversion rule: a function value or a conformer converts to a function type or an interface
-requirement only if it declares what it does. One that writes, keeps or returns a parameter, or may wait or
-yield, against a type or requirement that does not declare it is **E3210** (`specs/regions-everywhere.md`).
-
-### Frozen Data: `freeze` and `immutable`
-
-`freeze x` turns a region into frozen data. The result is `immutable` and is shared freely. `freeze`
-consumes a local, so reading the local afterwards is **E3102**. An expression whose inputs are all
-values, `immutable` data or moved `isolated` data cannot point back into the current region, so
-`freeze Point.create(2, y: 3)` needs no `isolated` declaration. A local written as ordinary mutable data is
-part of its region and cannot be frozen: `freeze cursor.clone()` freezes a copy, and freezing the local
-itself is **E3200**, whose message names the fix (``'cursor' is used as mutable at line 15; freeze a copy: `freeze cursor.clone()` ``).
-`specs/regions-freeze.md` pins these.
-
-`immutable T` is a type, usable on a typealias, a field, a parameter, a result and a type argument:
-
-```maxon
-typealias SettledIndex = immutable IndexBuilder
-```
-
-A write through frozen data is **E3197** (`cannot write 'numeric' through 'pinned', which is immutable`), and
-storing a mutable value where frozen data is held, or the reverse, is **E3196** (`cannot store a mutable
-'Row' into 'pinned', which holds an immutable 'Row'; freeze it, or store a copy`). Storing immutable data
-into a plain holder is **E3196** too, and the message names the declaration to change (``cannot store an
-immutable 'ByteArray' into 'Tok.value', which holds a mutable 'ByteArray'; declare the field `immutable
-ByteArray` ``). A method that writes its receiver, called on immutable data, is **E3207** (`'push' needs a
-writable receiver; 'frozen' is immutable`). A value that joins frozen
-and mutable data, through a ternary, a `match` arm, a `try … otherwise` or a `var` assigned both, is
-read-only (**E3197**: `which is read-only, as it joins immutable and mutable data`). The cases are in
-`specs/regions-modify.md` and `specs/regions-inferred.md`.
-
-A generic type argument carries a capability. `List with Box` holds mutable `Box` values of the current
-region and `List with immutable Box` holds frozen ones; a value that flows into either position is compared
-against it as a store into a slot, so a frozen value into the mutable position and a mutable one into the
-`immutable` position are both refused (**E3196** at a store, **E3207** at a call argument that the callee
-stores). `Array with immutable Box` and `Array with Box` are
-different types (`specs/regions-generic-flows.md`). An element read out of an `immutable` slot is read-only, so a
-`for` loop variable over `Array with immutable Box`, and what an `extension` member returns out of such an
-instance, is written through only as **E3197**; a `clone()` is the mutable copy.
-
-### Constant Data
-
-A `let` whose initializer is a compile-time constant names **image data**: a literal, a `b"…"` byte string, a
-constant record, array or tuple literal, or another constant `let`. The `let` may be a module-level binding, a
-`static let`, a `let` field or a local, and the data is `immutable`; every module-level `let` and `static let` is
-image data, because its initializer calls nothing (**E3220**). So is every inline `b"…"` literal, bound
-or not. Image data allocates nothing at run time and is read with plain counts from any thread.
-
-Immutable data goes where it is only read, or where it is held as `immutable`:
-
-- A parameter that only reads it, an `immutable` parameter, and a parameter the callee stores into an
-  `immutable` place all take it.
-- A field, array element or union payload declared `immutable T` holds it. Declared as plain `T`, the holder is
-  one something may write, so storing it there is **E3196** (``cannot store an immutable 'ByteArray' into
-  'Tok.value', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray` ``); the message
-  names the holder to declare.
-- A result that returns it is declared `immutable`; an unmarked result is **E3209** (``a return does not fit the
-  declared result: 'Name' is immutable, the result is not `immutable`; declare the result `immutable` ``).
-- Writing through it, binding it to a `var` and writing, or passing it to a parameter the callee writes is
-  **E3207** (``'push' needs a writable receiver; 'Name' is immutable``; ``'grow' writes 'name' (line 5:
-  `name.push(100)`); 'Name' is immutable``). A mutable copy comes from `.clone()`, or from building the value
-  (`ByteArray.create` and `push`, or `"text".toByteArray()`).
-- A field default that names it (`var names = sharedNames`) stores it into a mutable field, so it is **E3196**;
-  build the value in the default, or declare the field `immutable`. A closure that returns it returns `immutable`
-  data (see [Closures](#closures)).
-
-```maxon
-let Name = b"abc"
-
-type Tok
-	export let value as immutable ByteArray
-
-	static function create(value ByteArray) returns Self
-		return Self{value: value}
-	end 'create'
-end 'Tok'
-
-function main() returns ExitCode
-	let t = Tok.create(Name)         // create only stores its parameter into an `immutable` field
-	// Name.push(1)                  // E3207: 'push' needs a writable receiver; 'Name' is immutable
-	print("{t.value.count()}\n")     // 3
-	return 0
-end 'main'
-```
-
-Reading an `immutable` field, payload or element slot yields `immutable` data, whatever holds the slot, and the
-read leaves the holder as it was: `t.value` goes straight into another `immutable` holder, and a `for` over
-an `Array with immutable ByteArray` binds `immutable` names.
-
-Data built at run time is `immutable` once it is frozen, so `freeze` it where it enters an `immutable` holder
-(`Tok.create(freeze ByteArray.create(4))`). A `Map` key and a `Set` element are `immutable` slots: a number, a
-`String` or another value type needs nothing, a constant is inserted as it is, and a record or array built at
-run time needs `freeze` (``'upsert' takes `immutable` 'key'; a fresh value is mutable. Freeze it first``,
-**E3207**). A key read back out of a map is `immutable`, so it goes into an `immutable` holder with no copy.
-
-A record whose fields are all `let` is immutable only structurally: every field is `let` and every field's type
-is a value type or an immutable aggregate. A record with a `let items as Counts` array field is an ordinary
-mutable record, and sending it as `immutable` needs `freeze`.
-
-A record that is an immutable aggregate counts as a value, like a `String`: `immutable` over it means the type
-itself, it enters an `immutable` slot or a service message with no `freeze`, and `freeze` of one is **E3200**.
-This holds in a tuple element too: `(immutable P, W)` is the type `(P, W)`.
-
-### Parameter Capabilities Are Inferred
-
-An unmarked parameter, and an omitted receiver, takes one of three classes from how the body uses it:
-
-| Class | The body | Accepts |
-|-------|----------|---------|
-| any capability | only reads it | a mutable, read-only or frozen argument |
-| mutable only | writes through it, stores it, captures it, or passes it where a callee needs it mutable | a mutable argument |
-| immutable only | sends it, or passes it to an `immutable` parameter or an `immutable self` call | a frozen argument |
-
-A body that needs both is **E3206** (`parameter 't' is used as mutable (it calls 'add', which writes its
-receiver) and as immutable at line 27; a parameter cannot be both`). An argument the class refuses is
-**E3207**, and the message names the use that decided it:
-
-```maxon
-typealias Tally = int(0 to u64.max)
-typealias TallyArray = Array with Tally
-
-type Table
-	var rows as TallyArray
-
-	static function create() returns Self
-		return Self{rows: TallyArray.create(0)}
-	end 'create'
-
-	function count() returns Count
-		return self.rows.count()
-	end 'count'
-
-	function add(n Tally)
-		self.rows.push(n)
-	end 'add'
-end 'Table'
-
-function describe(table Table) returns String
-	return "{table.count()} rows"
-end 'describe'
-
-function stamp(table Table)
-	table.add(9)
-end 'stamp'
-
-function main() returns ExitCode
-	let live = Table.create()
-	let frozen = freeze Table.create()
-	print("{describe(live)} {describe(frozen)}\n")    // describe takes either
-	stamp(live)                                        // stamp takes the mutable one
-	return 0
-end 'main'
-```
-
-`stamp(frozen)` is **E3207**: `'stamp' writes 'table' (it calls 'add', which writes its receiver); 'frozen' is
-immutable`. `specs/regions-inferred.md` (`read-only-param-takes-mutable-and-frozen`,
-`transitive-writer-refused`) pins the example and the refusal. A parameter declared `immutable T` takes a
-frozen argument only (**E3207**: ``'create' takes `immutable` 'settings'; 's' is mutable. Freeze it first``),
-and a method declared `immutable self` runs on a frozen receiver only.
-
-The classes are computed together over the call graph, so they do not depend on declaration order. A union
-parameter is judged like a record parameter, and a parameter passed on, even through an alias or as an
-interface-typed argument, to a callee that stores or writes it is mutable only, so a read-only argument is
-**E3207**.
-
-**A result's capability comes from the arguments at the parameters some return path comes from**, and from
-no other argument. Every such argument mutable gives a mutable result. Every such argument frozen gives a
-frozen result when each return path returns a parameter, and a read-only one when some path returns a fresh
-or local value. Any read-only source gives a read-only result. An argument at a parameter no path returns
-plays no part (`specs/regions-results.md`). A call whose return paths return parameters of different
-capabilities is **E3208** (`'pick' returns 'a' or 'b'; they must both be mutable or both immutable here`).
-A function that declares `returns immutable T` and returns a mutable value, or declares a plain result and
-returns an `isolated` one, is **E3209** (`a return does not fit the declared result: 'fresh' is mutable, the
-result is immutable; freeze it`). So is a plain result that returns immutable data, a constant or an
-`immutable` field read (``'Name' is immutable, the result is not `immutable`; declare the result `immutable` ``).
-
-A value joined from a parameter's data and fresh or local mutable data is judged by the same rule against
-the parameter's final class, and a write through it makes the parameter mutable only. A join with frozen data
-is read-only (`specs/regions-soundness.md`).
-
-A function whose return paths mix frozen data (its own, such as an `immutable` field, a module `let` or a
-`static let`) with writable or fresh data hands back a read-only result to every caller, whatever the receiver
-or the arguments are: writing through it is **E3197**, passing it to a `mutable` parameter is **E3207**, and
-moving it into an `isolated` position is **E3200**, and calling a `mutates captures` function value it hands
-back is **E3211**. One `return` whose `if … else`, ternary or `match` joins
-both counts too, and a function that returns a mixed result unchanged is mixed. Declare the function
-`returns immutable` when every path is frozen, or return a `.clone()` of the frozen path
-(`specs/settled-results-through-merges.md`).
-
-A record built from a parameter's data and returned (`return Self{field: parameter}`) holds that data and only
-reads it, so the parameter stays any-capability: a frozen argument gives a read-only record, a mutable one a
-writable record. A write through the record that reaches the parameter's data, or handing the record to a callee
-that writes that data, stores the record or returns it, makes the parameter mutable only. A parameter a record is built from takes no argument that
-is merely read-only, such as data an open `modify` block pauses. A function value, an interface requirement and
-a generic method are judged as if they build a record from each unmarked argument they cannot see into
-(`specs/returned-and-local-holders.md`).
-
-### Separate Regions: `isolated`
-
-A field, parameter, result or local is declared `isolated`. A local takes the word after its whole initializer
-(written inside a call argument, `as isolated T` is a syntax error):
-
-```maxon
-let builder = IndexBuilder.create() as isolated IndexBuilder
-```
-
-An expression whose inputs are all values, `immutable` data or moved `isolated` data is a fresh region where
-an `isolated` position asks for one, so `Self{index: WordIndex.create()}` fills an `isolated` field. A
-variable of ordinary mutable data does not become `isolated` by being stored: it is **E3200** (``'spare' is
-not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted;
-declare it `as isolated Bag`, or store a copy``).
-
-A local initialised from a fresh value (`let spare = Bag.create()`) goes into an `isolated` position the first
-time the program reads it: an `isolated` parameter or slot, the initializer of an `isolated` declaration
-(`let keep = Slot.holding(spare) as isolated Slot` reads it inside the union literal), `freeze` and `merge`.
-That read moves the local, so a later read is **E3102**. A local the program read earlier and one with a second
-name are ordinary mutable data and **E3200** (`specs/regions-recover.md`). Writing a value into one of its fields
-(`spare.n = 4`) takes no reference out of it and is not such a read.
-
-A local assigned a fresh value (`spare = Bag.create()`) is fresh in the same way, from that assignment on. Where
-an `if`, a `match` or a statement `try` joins fresh values, the joined local is fresh until some path has read
-it. A loop header joins the value before the loop with the value each back edge brings, the back edges of every
-enclosing loop included: a local that a loop relies on as fresh needs all of them to be fresh values nothing has
-read, so a lap that assigns it a fresh value on every path to its end, `continue` included, refills it, and any
-other lap is **E3200**.
-
-A `unique` argument is a clean input of a call only when its type is closed: every field and payload in its
-closure is a value, `immutable`, `isolated`, a service handle, or a `unique` or linear type that is itself closed.
-A call given a `unique` argument whose type holds a plain record, array, union, function value or interface value
-is not a clean call, and its result goes to no position that wants an `isolated` value (**E3200**). Reading a
-plain part out of a `unique` parameter the callee only lends is not a keep, so the caller's value stays usable
-after the call.
-
-`isolated` values are linear. Every use of an `isolated` local or parameter moves it except opening it, so
-`let b = a` moves `a` and a later read of `a` is **E3102**. An `isolated` parameter owns the region it is
-handed; `mutable isolated` is by reference, and the callee may open, swap or replace it, or lend it on to
-another `mutable isolated` parameter (a method's own recursion included), but never move it out, alias it,
-store it or pass it to an `isolated` parameter (**E3202**). Reading an `isolated` value without opening it, such as
-`self.part` outside a block, is **E3198** (``'self.part' is isolated and cannot be read outside a block; open
-it with `modify`, or take it out with `swap` ``).
-
-#### `modify` Blocks
-
-`modify x 'label' … end 'label'` opens an `isolated` local, parameter or field for several statements. Inside,
-`x` keeps its name and is writable; everything outside is read-only except block locals, objects made inside
-the block and outer `var`s that hold a number, `bool`, enum, payload-free union, `String` or `Character`:
-
-```maxon
-function buildIndex(declarations DeclarationArray) returns SettledIndex
-	let builder = IndexBuilder.create() as isolated IndexBuilder
-
-	modify builder 'fill'
-		for declaration in declarations 'eachDeclaration'
-			builder.add(declaration.clone())
-		end 'eachDeclaration'
-	end 'fill'
-
-	return freeze builder
-end 'buildIndex'
-```
-
-The index is filled in a region of its own and frozen on return; `specs/regions-modify.md`
-(`build-then-freeze-runs`) runs the whole program. `modify` on a name that is not `isolated` is **E3198**
-(``'counter' is not isolated; 'modify' opens an isolated value. Declare it `as isolated Counter` ``). Opening,
-swapping, sending or freezing a region needs a writable holder, so one reached through read-only data is
-**E3199**, and so is `modify` of a temporary such as a call result: bind it to a local first.
-
-Inside a block:
-
-- Only the region's contents are writable. The slot holding `x` cannot be reassigned or passed by reference
-  in its own block, and it cannot be moved or consumed there (**E3203**). An outer `var` that holds anything but a number, `bool`, enum, payload-free
-  union, `String` or `Character` cannot be reassigned (**E3204**); the message names what it holds (``'keep' holds
-  a linear value from outside 'fill' and cannot be reassigned while 'fill' is open``).
-- A mutable value cannot leave the block by `return`, by `throw` or by an outer variable (**E3202**): what
-  leaves is a value, `immutable` data or a fresh `isolated` region.
-- A nested `modify` leaves the root of every enclosing block read-only.
-- An `isolated` local or parameter declared outside the block is read-only inside it and cannot be opened: a
-  call that passes it in an unmarked position (as argument or receiver), a read or write through it, and a
-  nested `modify` of it are **E3199** (``'outer' cannot be opened: the value that holds it is read-only while
-  'fill' is open``). It still goes where an `isolated` value goes: an `isolated` parameter or slot, a send,
-  `merge`. An `isolated` local the block creates is opened like any block local. The state of an acquired
-  service is held by its `acquire` and is not such a local: inside a `modify` of one state another state is read
-  one statement at a time, and a write to it is **E3197** or **E3207**.
-- Waiting on another party and running a coroutine are refused: `await`, `awaitAny`, `acquire`, a runtime park
-  such as `Scheduler.quiesce()`, and a call that may wait or may yield are **E3205**
-  ([Waiting and Yielding](#waiting-and-yielding)). A statement that needs a writable
-  argument or receiver of outer data is **E3207** (`'noteFile' needs a writable receiver; 'self' is
-  read-only while 'fill' is open`).
-- An `isolated` value of a [linear type](#linear-types-and-finalizers) from outside the block cannot be moved
-  into a parameter the callee keeps and that is not `isolated`, because it would become part of the open region
-  (**E3201**): move it into an `isolated` parameter or slot, send it, or `merge` it. The receiver of a
-  `consuming self` method is such a parameter when the method stores, returns or passes `self` on; a finalizer that
-  only reads `self` and ends in `destruct self` is accepted. An `isolated` value older than the innermost open
-  block stays outside it through every rename inside it: a local it is moved into, the `isolated` result of a call
-  it is moved into, the payload a `match` of it binds, the value a failed send hands back in `mailboxFull` or
-  `serviceStopped`, and a `mutable isolated` parameter, which is the caller's variable. A union or a recovered
-  record built inside the block from such a value holds it with the same standing. Such a value is not opened
-  inside the block (**E3199**) and still goes where an `isolated` value goes. A `mutable isolated` parameter open
-  in its own block is read inside a block nested in it.
-- A linear value from outside the block is read-only inside it, so consuming it there is **E3207**: a finalizer
-  call, a `match` over a linear union or a move into a parameter that takes it. A linear parameter whose type
-  holds a plain part is such a value too. Consume it before or after the block.
-- Outside every open block, a method of an `isolated` receiver takes an un-opened `isolated` local of a linear type
-  into a parameter it owns: `bx.eat(v)` moves `v`, and its region joins the receiver's. A non-linear `isolated`
-  local, or a plain linear local, beside the opened receiver is **E3201**, and the call inside a `modify` block is
-  **E3199**, since the receiver is then an outer value.
-- `merge x` moves an `isolated` region into the region the block writes, so `built.reader = merge reader` is
-  accepted inside `modify built`, and in a one-statement open as well.
-- A `for` over an array the loop drains makes the array read-only in the body (**E3197**).
-
-#### One-Call and One-Statement Opens
-
-A call that passes an `isolated` value in an unmarked position, as receiver or argument, opens it for that
-call. A statement that reads or writes through an un-opened `isolated` value (`lines.count()`,
-`job.number = 4`, `holder.page.lines.push("a")`) opens it for that statement. A number read straight out of an
-`isolated` parameter (`self.total = self.total + point.x`) opens nothing, so the statement may write other
-data; a read through a record field of one (`point.inner.n`) opens the parameter and leaves the statement's
-other data read-only (**E3197**). The same rules apply as in a
-block: one `isolated` root per statement, every other operand a value, `immutable` data or a moved `isolated`
-value, and only values, `immutable` data and fresh `isolated` data leave. Two roots in one statement are
-**E3201** (``one statement reaches through two isolated values, 'left' and 'right'; a statement opens one
-isolated value, so open one with `modify` or split the statement``), as is mutable outer data beside the opened
-region (`'spare' is mutable outside 'index'; a call into an isolated region takes values, immutable or
-isolated`). For an `if` or `while` the open covers the condition alone; a `for` or `match` over the value
-opens it for the whole statement.
-
-#### Match Arms That Lend an `isolated` Payload
-
-An arm of a `match` that binds an `isolated` payload is a window, as a `modify` block is: data that existed
-before the arm is read-only in it. A write to a field of an outer record, of a parameter, of `self`, of the root
-of an enclosing `modify` or of an acquired state is **E3197** (`cannot write 'n' through 'b', which is read-only
-while 'x1' is open`), and a call that needs that data writable is **E3207**. Data the arm creates, the payload
-through its binding and a variable that holds a number are writable. An arm that binds no `isolated` payload
-opens no window, even over a case that holds one: `have then o.n = 5` writes outer data, and an arm of
-`match h.u` that binds nothing writes `h`. In every arm that binds a payload, whatever the union holds, each
-variable the `match` reads stays put, the container of an element read (`xs` in `match try xs.get(i) otherwise
-…`) and an argument of a call subject whose type is not a value type (`v` in `match next(v)`) included:
-reassigning it, rebinding it in a tuple assignment or passing it to a `mutable` parameter is **E3203**; its
-fields stay writable unless the arm binds a `unique` or `isolated` payload. A call result bound with `let`
-before the `match` (`let r = next(v)`, then `match r`) leaves the call's arguments free. A `match` whose
-subject is read through an `isolated` value that is not open (`match job.state`) still opens that value for the whole statement, every arm included. A union with
-a linear payload is consumed by the `match`, so its arms own their payloads and open no window, a frozen union
-lends nothing, and a union held in an `isolated` local hands its payload out as a region of its own.
-`specs/regions-modify.md` pins the forms (`a-match-arm-lending-an-isolated-payload-refuses-a-write-to-outer-data`),
-and `specs/regions-match-lend.md` the arm that binds nothing.
-
-Every other union is ordinary region data, held by a plain `let`, a `var`, a parameter, a field or an element, and
-it aliases freely: a second name, a call that keeps it and a call that returns it reach the same payload. The
-payload an arm binds is therefore lent to the arm and is a [part read](#part-reads-and-handed-back-results): the
-arm opens it, as it opens any `isolated` value it does not own, and an owned `isolated` position (an `isolated`
-parameter or slot, a send, `freeze`, a binding) refuses it with **E3198**. A payload bound from a union held in an
-`isolated` local is an owned value, and passing it twice to `isolated` parameters is **E3102**.
-`specs/regions-match-lend.md` pins both.
-
-An arm that lends a `unique` payload, and a `for` body that lends `unique` elements, are no window when the payload
-or element is not `isolated`: outer data stays writable (`have(t) then o.n = 5`), and the holder is protected
-instead. The matched variable is not reassigned, rebound, swapped, moved, copied, kept or passed by reference in
-its arm. In a lend from a field path (`match h.u`, `for t in h.xs`) the whole root `h` is the holder, read-only
-for the lend: a write through it is **E3197** (`cannot write 'n' through 'h', which is read-only while 'arm' lends
-a unique value out of it`), and a call that needs it writable is **E3207**. The matched variable itself goes to a
-callee that writes through it only in a statement that names no binding of the arm: the receiver, a function
-value or an interface method that writes through it beside a binding is **E3102**, because the callee cannot know
-that two of its parameters reach one unique value. The binding is a lent `unique` value that is never kept,
-stored, moved or sent, and its plain parts are ordinary data of the current region.
-
-#### Part Reads and Handed-Back Results
-
-A read of an `isolated` field, element or payload outside a block is a **part read**: data its region still
-holds. A part read becomes no other holder's data, whatever road it takes. Binding it, storing it in a field
-or a variable, returning it, putting it in a tuple, a union or a constructor, capturing it in a closure,
-freezing it, casting it `as isolated`, and handing it to an `async` call, a service message, an `isolated`
-parameter or a parameter that keeps it are **E3198**. The read carries its mark through a join (`if … else`,
-a ternary, a `match` arm, `otherwise`), through a field of it, through the result of a call given it, through
-each element a `for` loop hands out over an `isolated` collection field, and through a closure that captures
-it. `.clone()` and a function that `returns isolated` make a fresh value of a part read, and a value read out
-of one — a number, a count, a comparison — leaves freely.
-
-A method of an opened region that hands back mutable data of that region (`holder.blob.inner()`) gives a
-**handed-back result**, which the same statement consumes: a comparison, a `for` loop over it, or a call
-whose other inputs and whose result are values (`holder.blob.inner().count()`). One still unconsumed at the
-end of the statement is **E3201** (``'inner' hands back mutable data of the isolated region it opens; use it
-inside a `modify` block``). The message quotes the whole argument or receiver that carries the read.
-`specs/regions-soundness.md` pins these.
-
-#### `swap` and `merge`
-
-`swap path with value` takes the region out of an `isolated` field or element and leaves `value` in the slot:
-
-```maxon
-function takeIndex() returns isolated WordIndex
-	return swap self.index with WordIndex.create()
-end 'takeIndex'
-```
-
-`merge x` moves an `isolated` region into the current one, and the result is ordinary mutable data:
-`return merge box` returns an `isolated` parameter as a plain result. The moved region is a clean input of a
-call, so `freeze Settings.create(merge config)` freezes the call's result. `swap` on a path that is not an
-`isolated` field is **E3198**; `merge` of a value that is not `isolated`, and `freeze` of a value type, are
-**E3200**. The cases are in `specs/regions-modify.md` and `specs/regions-freeze.md`.
-
-An `isolated` field filled in `modify`, written by a one-call open and taken out whole with `swap` is run in
-`specs/regions-modify.md` (`isolated-field-modify-one-call-swap-runs`).
-
-### Unique Types
-
-`type Ticket is unique` declares values that are never cloned and never aliased. `let b = a` moves `a`,
-whether `a` is a `let` or a `var` (**E3102** on a later read of `a`); storing a unique value moves it; an argument is lent for the call, and a
-callee that keeps or returns its parameter takes the caller's variable. A parameter moves as a local does: after the
-function binds it to a second name, stores it, or answers it (`Reply`), a later read of it on a path that
-follows, or the same move on the next lap of a loop, is **E3102**. `clone()` is **E3214** (`'Ticket' is unique and
-cannot be cloned`):
-
-```maxon
-type Ticket is unique
-	export var serial as Serial
-
-	static function create(serial Serial) returns Self
-		return Self{serial: serial}
-	end 'create'
-end 'Ticket'
-```
-
-A type with a unique field is unique too, with no declaration and no generated `clone()` (**E3214**:
-``'Wallet' is unique (its field 'ticket' holds a unique 'Ticket') and cannot be cloned``); so is a type that
-holds an array of unique values, and so is a union with a unique payload (`slot.clone()` is **E3214**). A unique
-value cannot be frozen, and reading one out of a field or an element
-to bind, return or store it is **E3214**, and so is a `for` loop variable or a tuple destructure of one handed
-to a parameter that keeps it: move it out with `pop`, `remove`, `removeFirst` or `Slot.take`, or `swap` it out
-of an `isolated` field. Handing a unique value to a parameter the callee only reads leaves it
-readable, and an element a container call hands back is lent for the call in the same way:
-`show(items.get(0))` reads it, and `let ticket = items.get(0)` is **E3214**. A `match` over a unique union lends
-it to its arms: each variable the subject comes from (the matched name, the record whose field is matched, and
-the operands of a `cond`, a `match` expression or a `try … otherwise` subject, at any depth) is not moved,
-copied, stored, captured or passed to a parameter that keeps it inside an arm (**E3214**), while a call that only
-reads it is accepted; move or copy it before or after the `match`. The roots of a `cond` subject stay put in
-every arm, the arms that bind nothing included: reassigning one, rebinding it in a tuple assignment or passing it
-by reference is **E3203**, and when the union has a unique or `isolated` payload the roots are also read-only
-there (**E3197**). A variable the `match` holds is not a message or `spawn` factory argument, a reply or an
-argument at an `isolated` parameter inside any of its arms (**E3214**), and a value the arms make from it is
-held too and is **E3200** where it crosses ([What crosses a message](#services--spawn)); send it before or after
-the `match`. A message argument or `spawn` factory argument is handed to another green thread, so the sender must
-own a unique value there: one read from a field or an element, lent by a loop, a tuple or a `match`, or
-borrowed through a `mutable` parameter is **E3214**, and an owned one crosses only as the whole of its region
-([What crosses a message](#services--spawn)).
-
-A `cond` (`a if c else b`), a `match` expression and a `try … otherwise <value>` merge are transparent to unique
-values: the merged value may be any unique variable it names. Bound, stored, returned, sent or passed to a
-parameter that keeps it, the merge moves every unique variable it may be, whichever arm ran, and a later read of
-any of them is **E3102**. Passed straight to a call, used as a `match` subject or used as a `for` source, it lends
-them, so each stays usable afterwards and is guarded as the bare name is (a `match` arm cannot hand the matched
-union to a callee that keeps it, and a `for` body cannot clear the array). A merge arm that is a unique value
-read out of a field or an element, or one lent by a loop, a tuple or a `match`, is **E3214** at the merge (`cannot
-join a unique value read out of a field or an element with another value`): the field or element goes on owning
-it. Apply the use inside each arm instead, as `f(t) if c else f(fresh)` does.
-
-One unique value named at two operands of one call, tuple, struct literal or case payload is **E3102**
-(``'q' is passed at two arguments of this call, and a unique value has one name; pass it once``; a tuple, a
-literal and a case say elements, fields and payloads): the operands would hold two names for one value. Two
-places of one root where one path leads to the other (`h` and `h.t`) name one value as well, in either order,
-while a plain part of the root (`h.data`) beside it does not. A merge that may be the value names it (a `gives`
-arm of a `match` expression included), and so does an operand that moves it after an earlier operand lent it, such as a
-nested call or tuple that keeps it or a closure that captures it. Name the value once.
-
-The standard library's `Promise` is
-unique, so is `Reply`, and so are the OS handle types (`TcpClient`,
-`TcpListener`, `TlsStream`, `TlsListener`, `HttpServer`, `StreamingSubprocess`, `SharedSegment`) and every type
-that holds one: binding a handle with `let`, pushing it into a container or handing it to a `spawn` moves it, a
-later read of the name is **E3102**, and a handle is never cloned. One owner holds a handle and lends it to calls.
-The cases are in `specs/regions-unique.md`.
-
-### Linear Types and Finalizers
-
-A `destruct self` statement ends the life of the value a method is called on. A method that contains one is a
-**finalizer**, and it takes `consuming self`: a call to it moves the receiver, and reading the receiver
-afterwards is **E3102**, and so is a read or write of `self` after `destruct self`. A `destruct self`, or any
-other move of the receiver, inside a loop is **E3102** too: the next lap reads a receiver the previous lap
-moved. A type with at least one finalizer is **linear**, and a linear type is `unique`: never
-cloned, frozen or aliased (**E3214**).
-
-```maxon
-typealias Code = int(0 to 999)
-
-type Resp
-	var code as Code
-
-	static function create(code Code) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function peek() returns Code
-		return self.code
-	end 'peek'
-
-	function fin(consuming self)
-		print("fin {self.code}\n")
-		destruct self
-	end 'fin'
-end 'Resp'
-
-function use(r Resp)
-	print("use {r.peek()}\n")
-	r.fin()
-end 'use'
-
-function main() returns ExitCode
-	let first = Resp.create(1)
-	print("peek {first.peek()}\n")
-	first.fin()
-
-	let second = Resp.create(2)
-	use(second)
-	return 0
-end 'main'
-```
-
-Output: `peek 1`, `fin 1`, `use 2` and `fin 2`. A finalizer belongs to a `type` that holds fields, and a method
-that takes `consuming self` contains `destruct self`; either one alone is **E3224**.
-
-- **A linear value is consumed exactly once on every path out of its scope**, throws, early returns and
-  propagating `try`s included. A finalizer call consumes it, and so does moving it on: to a function that takes
-  it (an argument at a linear position always moves, so a function that takes one consumes it), into a `return`,
-  a `throw` or a message. Dropping it, overwriting it, rebinding it while live, discarding it with `let _ = r`,
-  or leaving it in a temporary nobody consumes is
-  [E3223](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3223):
-
-  ```text
-  error E3223: this drops 'dropped', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-  ```
-
-- **A linear value lives only in locals, parameters, message arguments and the arguments of a `spawn`.** A field,
-  a container or other type argument, a tuple item, a closure capture, a promise payload, a message reply, a union
-  stored in a field, the argument or result of an `async` call and an argument of an interface or function value
-  call are [E3224](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3224): each would keep the value past the code
-  that must consume it. A `spawn` of a factory that cannot throw takes a linear argument, which the factory
-  consumes; a factory that may throw takes none (E3224), because a factory that fails starts no service and drops
-  the value. A linear type argument is reported where the instantiation is written, as E3017 is. A value lent to code that does not own it, such as a parameter of a function that does not
-  take it or `self` of a method that does not take `consuming self`, is consumed only by its owner: passing,
-  returning or building it into a union there is E3224.
-- **No linear value is live across a wait.** An `await`, a send with a `sendTimeout:` and a call that waits
-  may never end, so a linear value is consumed before one (E3223).
-- **A union with a linear payload is linear.** A `match` over one consumes it: every arm for a case with a
-  linear payload binds it to a name and consumes it, and a `default` arm cannot cover such a case (E3224). An
-  arm may assign the variable it matched once the payload is consumed, so `some(r) then m = recycle(r)` refills
-  `m`; a read of `m` after the `match` needs every arm to have refilled it, and a loop that matches `m` needs
-  every path to the end of the lap, `continue` included, to have refilled it. A failed send hands a linear
-  argument back in `mailboxFull` or `serviceStopped`, and the handler of the failure consumes it.
-- **A `match` consumes the union on its own path.** Each branch of an `if`, and the body and the handler of an
-  `acquire`, may match the same union, and a read after the join is **E3102** when any path matched it. The same
-  holds for a union with a managed payload that is not linear.
-- **A `match` consumes or lends its subject, decided once at its head.** A linear union, a union that holds a
-  `Reply`, an `isolated` subject that is not open (a variable or a temporary) and a message parameter without a
-  marker are consumed there, in every arm alike: a read of the subject in any arm, or after the `match` on a path
-  no arm refilled, is **E3102**, and an arm that binds nothing consumes it too. Any other `match` lends its
-  subject and consumes nothing; its holds are described under [Unique Types](#unique-types) and
-  [Match Arms That Lend an `isolated` Payload](#match-arms-that-lend-an-isolated-payload).
-- **A union held in an `isolated` local, an `isolated` parameter or a behaviour's message parameter is matched where
-  it stands.** The `match` hands its payloads over as fresh owned values: the lone plain payload of its case goes
-  where an `isolated` value goes (an `isolated` parameter or slot, `freeze`, `merge`), and inside an open `modify`
-  window it belongs to the window's region, so the arm may write it, keep it in a call, or store it into the
-  window's data. A union that is not linear, held in an `isolated` `let` the `match` consumes, hands its payloads
-  out the same way, except a payload that holds a `unique` value. The linear argument a failed send hands back is
-  `isolated` too (`specs/regions-recover.md`).
-- **An owned linear value goes where an `isolated` value goes only when its type is closed.** An owned linear
-  parameter or `consuming self` receiver goes to an `isolated` parameter, slot, declaration or result, a send or
-  `merge` only when every field and payload in its type's closure is a value, `immutable`, `isolated`, a service
-  handle, or a `unique` or linear type that is itself closed. A plain record, array or union, a function value
-  and an interface value are plain parts, which other code may still name: such a value is ordinary data of its
-  region, matched, finalized or moved on to another plain linear position, and an `isolated` position refuses it
-  with **E3200**, naming the plain part. Declare the part `isolated`, or consume the value where it is.
-  The payload a `match` of a union in an `isolated` local binds keeps the standing of that local.
-- **A case that carries no linear value owes nothing.** A variable of a linear union that holds such a case
-  (`Maybe.nothing`) on every path to a point is not a linear value there: assigning it, leaving its scope or
-  leaving it live across a wait is not a drop. A branch, a loop lap or a `try` handler that can leave the linear
-  case in it keeps the obligation, and so does a value that came from a call. Such a variable takes an `isolated`
-  value without `merge`; once it may hold the linear case on some path, storing that value is **E3196**.
-- **Cancellation consumes.** A coroutine that holds a linear value is cancelled
-  [cooperatively](#cancellation-and-dropped-promises), so its own code consumes the value on the path the
-  early return of its wait leads it down.
-
-The standard library's [`HttpResponder`](STDLIB_REFERENCE.md#httpresponder) is linear: `respond`,
-`respondWith` and `abandon` are its finalizers.
-
-### Region Bounds
-
-A generic type may bound a type parameter in its own `where` clause:
-
-```maxon
-type Pool uses T where T is sendable
-	export var item as T
-	...
-end 'Pool'
-```
-
-`T is sendable` takes an argument that stands as sendable and whose graph can be shared. A value stands as
-sendable — a scalar, `String`, `Character`, a C string, or a type that is not `unique` and owns no counted box
-(a union with no payload, a record packed in a word) — and so do a service handle, a `SharedValue` handle and a
-type written `immutable` that is not `unique`. A function type, an interface type and a promise are refused,
-written `immutable` or not. A plain record, a container instance, a tuple and a boxed union, which the caller
-keeps sharing, are refused bare and taken as `immutable Job`; a `unique` type, whose values move, is refused
-whatever its size. The graph must pass the share walk `freeze` and `SharedValue.publish` use, so an `immutable`
-record holding a function value or a promise is refused. The bound judges the type's own graph: what an
-interface-typed field holds is judged at the `freeze` that shares it, in a program that spawns a service.
-`T is isolated` takes the same values and handles, or a `unique` type.
-
-Each written instantiation is checked against the bound once, where it is written: at a `typealias`'s name, at
-the base name of an instance written inside its arguments (`typealias StepPools = Array with (Pool with Step)`
-reports at `Pool`), at a literal, or at a bare generic name that the enclosing generic type binds (`Pool` inside
-`type Outer uses T` means `Pool with T`). An alias used as an argument is judged only at its own declaration. An
-argument written inside a generic type `Outer` that is or mentions a parameter of `Outer` is judged there, from
-`Outer`'s own `where` clause alone, once per declaring type at its first site, however many instantiations
-`Outer` has (none included):
-a bare `T` meets `sendable` only when `Outer` declares `where T is sendable`, and meets `isolated` only when it
-declares `where T is isolated`; neither proves the other, so a type that fills both kinds of position declares
-both (`where T is sendable and isolated`). An `immutable` argument that mentions a parameter (through an alias,
-a tuple, an instance argument, a phantom one included, or a function type) meets `sendable` when every
-parameter it mentions is bounded `sendable` in `Outer`; the refusal names the first unbounded one by owner and
-position. A bare aggregate over a parameter is refused, and so is a function type, an interface type and a
-promise, whatever the parameter is. Under `isolated`, an aggregate over a parameter is met only when it is
-`unique` whatever the parameter is. `Outer with X` is judged against `Outer`'s own bounds, and an
-instantiation of a bounded `Outer` leaves an inner type's bound to where `Outer` writes it. An interface's
-associated type carries no bound; in an `extension` it is the conformer's binding, judged for each conformer.
-A generic function called with the caller's type parameter as its argument is refused at the call (**E3181**).
-A `spawn` that infers a generic service's argument is reported at the factory the `spawn` calls. A generic
-service's factory parameter or reply declared as the bare `sendable`-bounded parameter is judged by the bound
-alone; a type built over it (`Array with T`) crosses as any other type does (**E3217**). A refusal is **E3215** (``'Job' is not sendable, so it cannot be 'T' of 'Pool',
-which declares `where T is sendable`: a plain record is shared with the caller; use `immutable Job`, or a value
-or a service handle``; ``'T' of 'Outer' is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares
-`where T is sendable`: declare `where T is sendable` on 'Outer'``). A function's or an extension's `where` clause cannot spell either bound (**E3215**).
-A generic type accepts an `isolated` type argument only when it declares `where T is isolated`
-(`Wrapper with isolated Box` over an unbounded `Wrapper` is a parse error). `specs/regions-bounds.md` pins
-these.
-
-### Capabilities at Function Types and Requirements
-
-A function type and an interface requirement have no body for the checker to read, so they declare what the
-callee does. Unmarked, they are read-only and neither wait nor yield:
-
-| Spelling | Meaning |
-|----------|---------|
-| `function(mutable T)`, `function f(mutable self)` | the callee writes that parameter, or the receiver |
-| `function(immutable T)`, `returns immutable T` | the callee reads frozen data, or hands frozen data back |
-| `returns isolated T` | the result is a region of its own |
-| `function(…) returns R mutates captures` | the closure may write what it captured |
-
-```maxon
-interface Grows
-	function grow(mutable self, by Tally)
-end 'Grows'
-
-typealias Step = function(mutable Counter) returns Tally
-```
-
-A closure, function value or conformer converts to one only if each unmarked parameter, its receiver and
-each capture is read and not written, and it neither waits nor yields. Anything else is **E3210**:
-
-```text
-error E3210: 'Bag.grow' writes its receiver, but 'Grows.grow' does not declare `mutable self`
-error E3210: function value for 'Look' writes its parameter 'counter', but 'Look' does not declare it `mutable`
-error E3210: function value for 'Array.SortComparator' writes data it captured, but 'Array.SortComparator' does not declare `mutates captures`
-error E3210: function value for 'Step' may yield (it awaits a coroutine at line 12), but a function type never waits or yields
-error E3210: 'Relay.echo' may wait (it awaits a reply from 'Bouncer' at line 28), but a requirement never waits or yields
-error E3210: function value for 'KeyOf' returns data reached from its read-only parameter 'key', which 'KeyOf' does not allow
-```
-
-A function value that returns its read-only parameter, or throws it in an error payload, converts once it
-returns a `.clone()` of it (`specs/regions-everywhere.md`).
-
-A closure that writes what it captured, or builds a record from it, mutates its captures; the compiler infers
-it, so nothing is written on the closure. It converts only to a function type that declares `mutates captures`,
-and a plain function type refuses it (**E3210**). A closure that writes through a captured iterator writes the
-collection the iterator runs over, which therefore has to be mutable data
-(`specs/closure-captured-iterators.md`). A conformer whose result holds data from its receiver needs
-`mutable self` on the interface requirement (**E3210**).
-
-A conformer or function value whose declaration marks a position the boundary leaves unmarked, or the
-reverse, is refused too. A value of a `mutates captures` type called through frozen or read-only
-data is **E3211** (``'Tallier' mutates captures and cannot be called through immutable data``): on frozen data
-anywhere, and inside an open `modify` block when the value was returned from, read out of or stored in the data
-the block holds.
-
-A caller trusts the declaration: an argument at a `mutable` position is writable, and one at an `immutable`
-position is frozen (**E3207**). A result read through an interface or function value is read-only, so a
-requirement that wants to hand back data to store declares `returns isolated T` or `returns immutable T`.
-`specs/capability-qualifiers.md` and `specs/regions-convert.md` pin these.
-
-### Waiting and Yielding
-
-Two facts are inferred for every function, with no marker. A function **may wait** when it waits on another
-party: a service reply, `awaitAny`, a send with a timeout, an `acquire`, a spawn of a factory that throws, a runtime park (`Scheduler.quiesce()`, `CownTorture.violations`), or a call to a function
-that may. A function **may yield** when it awaits a coroutine, or calls one that may yield or may wait. File,
-socket and process I/O and `sleep` are neither: they park the green thread, and while a `modify` block is open the
-runtime does not switch to a sibling coroutine of the same green thread, so the thread waits for the block
-(`specs/regions-runtime.md`, `break-leaves-window-lets-sibling-run`).
-
-A message or a `spawn` factory that may wait is
-[E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221): [Holders Never Wait](#holders-never-wait).
-
-Inside a `modify` block, an `acquire` block or a one-call open (a call that passes an `isolated` value in an
-unmarked position, as receiver or argument), a coroutine `await`, `awaitAny`, a call that may wait or yield, the
-start of a coroutine that may wait and a `spawn` of a factory that may wait or yield are **E3205**, and the
-message names why. A callee that only reads, writes or sleeps is accepted:
-
-```text
-error E3205: cannot call 'settle' inside 'fill'; it may yield (it awaits a coroutine at line 12). Call it before or after the block
-error E3205: cannot call 'ask' inside 'fill'; it may wait (it awaits a reply from 'Oracle' at line 16). Call it before or after the block
-```
-
-A call through a function value that can be anything feeds the caller's may-yield bit, and a call whose body
-cannot be read counts as may-wait. Await before the block and pass the result in.
-
-### Coroutines and Regions
-
-An `async` call that takes the caller's mutable data produces a **tied promise**, and every promise held in a
-local is **must-use**. [Tied and Must-Use Promises](#tied-and-must-use-promises) states both rules. A variable
-handed to a `mutable` parameter of an `async` callee is lent to the coroutine until the promise is awaited or
-cancelled ([Starting a Coroutine](#starting-a-coroutine)).
-
-### Pending Operands
-
-A value already read for one operand survives the operands after it. A field read used as a constructor,
-union-literal, send, `spawn` or `async` argument is held across every later operand that may run user code,
-and a `match` subject is held across the arms that write back (`specs/regions-holds.md`). A by-reference
-write is the exception a hold cannot cover, and E3186 refuses it at compile time
-([Aliasing Between Arguments](#aliasing-between-arguments)).
-
-### Capability Errors
-
-| Code | Refuses |
-|------|---------|
-| [E3196](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3196) | storing a value of one capability where another is held |
-| [E3197](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3197) | a write through frozen or read-only data |
-| [E3198](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3198) | an `isolated` value read outside a block, `modify` or `swap` of a value that is not `isolated` |
-| [E3199](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3199) | opening, swapping, sending or freezing a region held by read-only data, and `modify` of a temporary |
-| [E3200](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3200) | ordinary mutable data where an `isolated` value is wanted, and `freeze` or `merge` of what they do not apply to |
-| [E3201](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3201) | one statement reaching two isolated regions or two acquired states, mutable outer data beside one, or an outer `isolated` linear value moved into an open region |
-| [E3202](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3202) | a mutable value leaving a `modify` or `acquire` block, an acquired state leaving its block, a `mutable isolated` parameter moved out |
-| [E3203](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3203) | the root of an open `modify` block, or of what a `match` or `for` lends, reassigned, rebound, passed by reference or moved while it is open |
-| [E3204](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3204) | an outer `var` holding anything but a number, `bool`, enum, payload-free union, `String` or `Character` reassigned in a block |
-| [E3205](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3205) | waiting or yielding inside a `modify` or `acquire` block or a one-call open |
-| [E3206](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3206) | a parameter the body needs both mutable and immutable |
-| [E3207](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3207) | an argument whose capability the parameter refuses, and a linear value from outside an open block consumed in it |
-| [E3208](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3208) | a result whose source arguments disagree |
-| [E3209](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3209) | a return that does not fit the declared result |
-| [E3210](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3210) | a function value or conformer that does more than its function type or requirement declares |
-| [E3211](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3211) | a `mutates captures` value called through frozen or read-only data |
-| [E3212](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3212) | a tied promise returned, stored, captured, sent, passed on, or left unconsumed on an exit |
-| [E3213](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3213) | a promise dropped, overwritten or discarded |
-| [E3214](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3214) | a unique value cloned, aliased, frozen, moved out of a slot it was only read from, or sent from an arm of the `match` that lends it |
-| [E3215](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3215) | a type argument that breaks a `where T is sendable` or `where T is isolated` bound |
-| [E3216](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3216) | a service type whose state can hold a promise |
-| [E3217](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3217) | a service message or factory parameter, or a message reply, that holds data of its region and names neither `isolated` nor `immutable`, or whose type cannot cross at all (a promise holder, a function value, an opaque type parameter, a thread-bound handle) |
-| [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221) | a message or `spawn` factory that may wait on another party while it holds its own service |
-| [E3222](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3222) | `reply.later()` or a `Reply` used where the holder could not answer it exactly once, or a `Reply` leaving its service's code |
-| [E3223](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3223) | a linear value dropped, overwritten, discarded, or live across a wait |
-| [E3224](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3224) | a linear value in a field, container, tuple, capture, promise, reply or other place that cannot consume it exactly once, and a finalizer or `consuming self` written outside its rules |
-| [E3226](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3226) | a tuple cast that gives an element a different capability |
-
-## Memory Model
-
-**`let` means the name is never reassigned; `var` means it may be.** Neither keyword says whether the data
-behind the name can be written: a record held by a `let` can be written through it, and a number, `bool`,
-enum or `String` held by a `let` cannot change, because changing one is reassigning it. Data that nothing may
-write is declared with `immutable`, or is a constant (see [Regions and Capabilities](#regions-and-capabilities)).
-
-Maxon manages memory with **reference counting**. There is no garbage collector and no manual `free`: a
-record is released when its last reference goes away. Programs cannot:
-
-- use freed memory, or free memory twice;
-- access out of bounds;
-- read null or uninitialized memory;
-- invalidate an iterator;
-- race on data.
-
-Three mechanisms carry this:
-
-- **Reference counting is the safety mechanism.** Every read that could outlive its owner is counted, so a
-  record is freed only when nothing can reach it.
-- **Mutable state belongs to one thread; read-only values may be shared.** `immutable` data and constants can
-  be written by nobody, so any number of holders and threads share them without copying.
-- **Raw memory is reachable only from the library tier** (`stdlib/` and `runtime/`). Programs reach it through
-  safe, bounds-checked standard-library APIs.
-
-### Safety Guarantees
-
-| Hazard | What Maxon does |
-|--------|-----------------|
-| Use after free, double free | Reference counting; a read that could outlive its owner takes its own reference, including across the rest of its statement |
-| Iterator invalidation | A `for` loop or cursor holds a counted reference to its source |
-| Out-of-range collection index | `get`/`set` throw `ArrayError.indexOutOfBounds`, or the compiler proves a `FixedArray` index inside the size |
-| Raw memory | Reachable only from the library tier (**E3185**) |
-| Forged values | No integer-to-enum or integer-to-union cast, and no interface-to-interface cast (**E3009**) |
-| Null | There is no null: every variable, field and element holds a value |
-| Uninitialized fields | Every field must be definitely assigned before its struct literal (**E3086**) |
-| Writing through read-only data | Compile error (**E3197**, **E3207**) |
-| Use after move | Compile error (**E3102**) |
-| Data races | Mutable state is owned by one thread, and only read-only values are shared |
-| Stack overflow | Checked function prologues; **E5004** for the unchecked runtime chains; guard pages on OS stacks |
-| Value outside a typealias's range | Compile error for a known value, **panic** at run time otherwise |
-| Division by zero | Compile error for a constant zero; otherwise the division throws `DivisionByZero` |
-| Negative shift count | Compile error for a known count, **panic** at run time otherwise |
-| Integer overflow | Wraps (two's complement); a range check catches it where the value reaches a checked place |
-| Leaks | Exit code **101** when `main` returns with memory still allocated (see [The Leak Checker](#the-leak-checker)) |
-
-### Values and Records
-
-- **Scalars** — integers, floats, `bool`, payload-free enum values, and an
-  [inline packed record](#inline-packed-records) — are plain values. Assigning one copies it.
-- **Records** — values of a `type`, tuples, unions with payloads, strings, arrays and other collections —
-  live on the heap. A variable holds a **reference** to its record. A two-element tuple of register-wide
-  elements returned from a function is the one exception: it comes back in the two return registers, and
-  a call site builds a record only when it needs one (see [Memory Semantics](#memory-semantics) under
-  Tuples).
-
-### Reference-by-Default Assignment
-
-Storing a record somewhere else shares it rather than copying it, so a field write through one holder is
-visible through every other:
+`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record and union inside `x` and a new
+buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
+`clone`. A value whose type is not `Copyable` has no `clone()` (**E3918**).
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -7430,94 +5972,127 @@ type Point
 	end 'create'
 end 'Point'
 
-typealias PointArray = Array with Point
-
 function main() returns ExitCode
-	var a = Point.create(1, y: 2)
-	let points = PointArray.create(0)
-	points.push(a)                                        // the array shares a's record
-	var b = try points.get(0) otherwise panic("pushed")
+	let a = Point.create(1, y: 2)
+	var b = a // a moves into b
 	b.x = 99
-	print("{a.x}\n")                                      // 99: a and b are one record
-
-	b = Point.create(5, y: 6)                             // rebinding b leaves a alone
-	a = Point.create(7, y: 8)
-	points.push(a)
-	print("{points.count()}\n")                           // 2
+	var c = b.clone() // an independent copy
+	c.x = 5
+	print("{b.x} {c.x}\n") // 99 5
 	return 0
 end 'main'
 ```
 
-Reassigning a variable rebinds it to another record without touching the old one. Use
-[`clone()`](#explicit-cloning) when you need an independent copy.
+A call that stores its argument takes it: `Array.append(other)` moves `other`'s elements in, and `Map.insert`,
+`Map.upsert` and `Set.insert` consume the key and the value. A caller that still needs the argument passes
+`x.clone()`.
 
-### Ownership and Lifetime
+### Parameter Conventions
 
-Every record carries a reference count and is freed when the count reaches zero. The compiler decides where
-counts are needed. A mistake in that analysis can only add a count, so it costs speed, never safety.
+A parameter states how it takes its argument; the marker comes before the name. The caller writes no marker.
 
-- **Counted reads.** A value read out of a collection (`get`, `first`, a cursor) or out of a field takes its own
-  reference whenever something before its last use could release the record it came from. That includes
-  whatever its own statement evaluates after it: a later operand, argument or literal element, the right-hand
-  side of its own write (`x.a.b = x.dropA()`), a default argument filled after the last written one, and the
-  arguments of a method called on it (`x.items.push(x.reset())`). Mutating a collection while an element read
-  from it is still in use is therefore safe.
-- **Loops hold their source.** A `for` loop or cursor holds a counted reference to the collection it walks, so a
-  write to that collection inside the loop cannot free the elements being visited.
-- **Moves.** A move hands the reference over without changing the count, and consumes the source binding.
-  Reading the source afterwards is **E3102**. Assigning the binding a new value makes it usable again.
-- **Three kinds of count.** A record in the current region has a plain count, stepped without synchronization
-  by the one thread that owns the region. `immutable` data that threads share, such as a `freeze` result, has an
-  atomic count. Constant data, which includes every module-level `let`, is immortal: it sits in read-only memory
-  and no count is stepped. A `String` buffer and the box of an OS handle start with a plain count and turn atomic
-  at the first alias, at a `freeze`, or at a send (see [Threads and Shared Data](#threads-and-shared-data)).
+| Convention | The callee | The argument |
+|------------|------------|--------------|
+| none (`let`) | borrows it read-only | any value or place; it stays the caller's |
+| `mutates` | borrows it to change it; the caller sees the change | a mutable place: a `var`, a `mutates` or `sets` parameter, or a field of `mutates self` through `var` fields |
+| `consumes` | owns it, read-only like a `let` local (move it into a `var` to change it) | moves in |
+| `sets` | must give it a value on every path that returns (**E3903**) | a variable declared with no value (**E3904** if it has one) |
 
-### Read-Only Values
+A method's receiver is `self` (read-only), `mutates self`, `consumes self` or `destructs self` (see
+[Destructors](#destructors)), written as the first parameter. `var x as T` declares a variable with no value; reading it
+before every path has assigned it is **E3902**.
 
-Read-only is a property of the data, whatever keyword names it. Data that can never be written is shared by any
-number of holders and threads without copying, which is what makes sharing by reference safe.
+```maxon
+typealias Total = int(0 to 1000000)
 
-| Read-only data | Read-only through |
-|----------------|-------------------|
-| [constant data](#constant-data): a constant `let`, every module-level `let` and `static let`, a `b"…"` literal | itself, for the program's whole life |
-| [`immutable` data](#frozen-data-freeze-and-immutable): a `freeze` result, a read of an `immutable` slot | everything it reaches |
-| a value read from a `SharedValue` or a registry | everything it reaches |
-| a stored Map key or Set element | itself, while stored |
-| an element of an `immutable` element slot (`Array with immutable T`) | itself, while stored |
-| a `for` variable, `if let` binding or `match` binding | the same as its source: read-only from a read-only source, writable from a writable one |
+typealias TotalArray = Array with Total
 
-The rules:
+function sum(values TotalArray) returns Total
+	var total = 0 as Total
+	for v in values 'v'
+		total = try total + v otherwise total
+	end 'v'
+	return total
+end 'sum'
 
-- **No write through read-only data.** A field store or a method that writes its receiver is **E3197** (**E3207**
-  for constant and `immutable` data, whose message names the use that needs it writable); handing it to a
-  parameter the callee writes is **E3207**. The diagnostic names the read-only root. A `for` over a read-only
-  `List` (frozen, or a module `let`), or over a collection with `immutable` elements, hands out read-only
-  elements, so writing one is **E3197**; iterate a `.clone()`. The element an iterator hands out of a frozen
-  collection parameter is read-only too, and handing it to a callee that writes it is **E3207**.
-- **No mutable place takes read-only data.** Storing it into a plain field, a mutable container element or a
-  union payload is **E3196**, and passing it to a parameter the callee stores into a plain place is **E3207**.
-  Binding it to a `var` or a `let` is allowed: the name sees the same data and is refused the writes.
-  [`clone()`](#explicit-cloning) makes an independent mutable copy.
-- **A tuple carries the mark of what it holds.** A tuple literal may hold read-only data, and the tuple is
-  read-only wherever it goes, one a call returns included; the rules above apply to its elements.
-- **A `let` names writable data.** A `let` binding, a `let` field and a union payload hold records that stay
-  writable through every name, so a write through a `let` field reaches the record it holds. An `immutable`
-  field takes `immutable` data only.
-- **`let b = a`, where `a` is a `var`, moves `a`.** `b` is then the record's only holder. Where `a` is a `let`,
-  `b` names the same record and `a` stays usable.
-- **Keys are read-only.** A stored Map key or Set element cannot be written through its container, and a key
-  read back out is read-only. Both are `immutable` slots: a key is immutable data or is frozen where it is
-  inserted. Map values and Array elements follow their container.
-- **Immutable element types.** `Array with immutable T` and `Map with K, immutable V` hold frozen values
-  without copying:
-  - a frozen value can be stored directly, and a mutable one is **E3196** until it is frozen;
-  - an element read out is read-only;
-  - the container itself stays mutable: elements can still be pushed, replaced and removed.
-- **Value types are exempt.** Scalars, `String`, `Character` and records that are immutable aggregates cannot
-  give a stored value a second writer, so none of these rules apply to them. A record is an immutable aggregate
-  when every field is a `let` and every field's type is a value type or an immutable aggregate; a record with
-  a `let` array field is not. A `String` or `Character` a name does not own is copied when it is bound to a
-  `var` or stored.
+function addOne(mutates values TotalArray)
+	values.push(1)
+end 'addOne'
+
+function keep(consumes values TotalArray) returns TotalArray
+	return values
+end 'keep'
+
+function start(sets values TotalArray)
+	values = TotalArray.create(0)
+end 'start'
+
+function main() returns ExitCode
+	var xs as TotalArray
+	start(xs)
+	addOne(xs)
+	addOne(xs)
+	print("{sum(xs)}\n") // 2
+	let kept = keep(xs) // xs moves into keep
+	print("{kept.count()}\n") // 2
+	return 0
+end 'main'
+```
+
+A parameter's convention is part of a function type: `function(mutates T)` and `function(T)` are different types.
+
+### `let` Is a Read-Only Place
+
+A `let` local, a `let` field, a `let` parameter and a match binding are never changed through: a store into a field of
+one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the local `var` to
+change it. A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
+temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be.
+
+### Borrows Are Second-Class
+
+A borrow is a parameter, a match binding, a call argument, a borrowed result and a `let` bound to one. It is never
+stored or returned as an owner: moving a borrow into a binding, a field, a `consumes` argument or the result is
+**E3900**. A part of a collection's element, of a frozen value or of a temporary is not moved out either (**E3901**).
+`clone()` is the fix for both: `let owned = first`, where `first` is a `let` bound to `try points.get(0) otherwise
+panic("empty")`, is **E3900** (`'first' is borrowed, not owned … use 'first.clone()'`). There are no projection bindings such as `mutates r = a.f`.
+
+**A read of an element lends it.** `get`, `first` and `last` of an array, a `Map`'s `get` and a cursor's `peek` lend
+the element where it is; the collection still owns it, so the read neither copies nor moves it. A value that owns
+nothing (a number, a `bool`, a payload-free enum) is read as a value. The lend has the caller's access to the
+collection: through a `var` or a `mutates` collection the element may be changed in place, through a `let` it is only
+read. An element leaves a collection only through a door that removes it: `pop`, `remove(at)`, `swapRemove(at)` or
+`drain()`.
+
+### A Lend Ends at Its Last Use
+
+A `let` or `var` bound to a borrowed result (an element read, a `trim()` view, a method that `returns borrowed`) holds
+what it was lent from until its last use on every path. The lender may change after that. A change before a later read
+is **E3186** at the change, naming the line of the read:
+
+```maxon
+typealias Counts = Array with Count
+
+function report(mutates counts Counts)
+	let first = try counts.get(0) otherwise panic("empty")
+	print("{first}\n")
+	counts.push(2) // first is no longer used, so counts may change
+	print("{counts.count()}\n")
+end 'report'
+```
+
+Moving the `push` above the `print` of `first` is **E3186** (`'counts' is lent to 'first', which is still used at
+line …`); copy what `first` is bound to with `.clone()`, or change `counts` after the last use. A `for` over a
+collection, a match binding, a closure and a value that holds a borrow hold what they borrow for their whole scope.
+A lend made from a temporary, such as `name().trim()`, cannot outlive its statement (**E3927**); a string literal is
+no temporary.
+
+### Returning a Borrowed Place
+
+`returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
+Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
+depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
+**E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
+receiver; a `mutates self` method lends a place to be changed.
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -7530,95 +6105,245 @@ type Point
 	end 'create'
 end 'Point'
 
-typealias PointArray = Array with Point
+type Line
+	export var start as Point
+	export var finish as Point
+
+	static function create(consumes start Point, consumes finish Point) returns Line
+		return Line{start: start, finish: finish}
+	end 'create'
+
+	function first(mutates self) returns borrowed Point
+		return self.start
+	end 'first'
+
+	function last() returns borrowed Point
+		return self.finish
+	end 'last'
+end 'Line'
 
 function main() returns ExitCode
-	let frozen = freeze Point.create(2)  // frozen data
-	// frozen.x = 3                      // E3197: a write through frozen data
-	let b = frozen.clone()               // an independent, mutable record
-	b.x = 5
-
-	let points = PointArray.create(0)
-	points.push(b)                       // the array shares b's record
-	let first = try points.get(0) otherwise panic("pushed")
-	first.x = 9                          // an element follows its container
-	print("{frozen.x} {b.x} {first.x}\n")   // 2 9 9
+	var line = Line.create(Point.create(1), finish: Point.create(2))
+	line.first().x = 10 // assigned through the lent place
+	let e = line.last() // a borrow: no copy
+	print("{line.start.x} {e.x}\n") // 10 2
 	return 0
 end 'main'
 ```
 
-### Moves and Sharing
+A function value cannot have a borrowed result, so such a function is not passed as one: pass a closure that clones
+the place.
 
-| Where a value goes | What happens |
-|--------------------|--------------|
-| `let b = a` or `var b = a`, `a` a `var` | `a` moves into `b` |
-| `let b = a` or `var b = a`, `a` a `let` | `b` names the same record, and `a` stays usable |
-| `let b = e`, `e` state something may still write | `b` names it, and the writes are seen through `b` |
-| `let b = a`, `a` read-only data (a stored key, a `SharedValue` read, constant or `immutable` data) | `b` names the same data and is refused writes: a write through it is **E3197** or **E3207**; `a.clone()` is the mutable copy |
-| a `unique` value (a promise, an OS handle) bound with `let`, pushed into a container or handed to a `spawn` | moves; reading the name afterwards is **E3102**, and `clone()` is **E3214** |
-| an ordinary call argument | shared with the callee for the call, counted where needed; a `mutable` parameter is the caller's own storage, so the callee's writes reach it |
-| an argument the callee keeps where something may write it | the holder shares the record; constant or `immutable` data is refused (**E3196** into a plain field, element or payload, **E3207** at a parameter the callee stores into a plain place) |
-| an argument the callee keeps in an `immutable` field | must be `immutable` data (**E3207** otherwise) |
-| an argument to an [`isolated`](#separate-regions-isolated) parameter | moves: a fresh region, or an `isolated` local; reading it afterwards is **E3102** |
-| an [`async`](#starting-a-coroutine) call argument | shared like an ordinary call argument: the coroutine runs on the caller's green thread, and its promise is [tied](#tied-and-must-use-promises) when the argument is the caller's mutable data; a variable at a `mutable` parameter is lent to the coroutine until its promise is awaited or cancelled; a promise moves to the coroutine |
-| a [closure](#closures) capture | the captured local moves into the closure; reading it afterwards is **E3102** |
-| a [service](#services--spawn) message | an `isolated` value moves to the service; an `immutable` value is shared; a tuple of heap-free elements the sender does not solely own is copied |
-| a `spawn` factory argument | moves into the service, on a message argument's terms: `isolated` or `immutable` (**E3217** without a word), and a value still held elsewhere is not `isolated` (**E3200**) |
-| `SharedValue.publish`, `Key.register` | the value must be solely owned (**E3174**) or a tuple of heap-free elements, which is copied; every reader sees it read-only |
+### Changing Elements in a Loop: `for mutates`
 
-### Aliasing Between Arguments
-
-Reads are counted, so two arguments that reach the same storage are safe in most calls: `s.append(s)` is
-legal. The refused shape is a **by-reference cell**: a local handed to a `mutable` parameter the callee writes
-is overwritten right after the call's own operands run, so a value an earlier operand already read from that
-local would be stale, and a hold cannot protect a value its own cell overwrites. **E3186** refuses a read of
-that local by an operand evaluated **before** the write, anywhere in the same statement:
-
-- an earlier operand, an argument of the call itself, or the receiver;
-- a ternary condition that wraps the call, at any group depth, because the condition runs first, and the
-  arms of a ternary in the order they run;
-- a closure literal that captures the local.
+`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it is **E2013**, whose
+message names the fix. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
+a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
+array itself is **E3186**.
 
 ```maxon
-var label = "original"
-let k = two(label, k: put(label))      // E3186: `label` is read by `two`'s first operand, before `put` writes it
-let j = two2(put(label), text: label)  // accepted: the read runs after the write and sees "replaced"
+typealias Total = int(0 to 1000)
+
+typealias Totals = Array with Total
+
+function main() returns ExitCode
+	var totals = Totals.create(0)
+	totals.push(1)
+	totals.push(2)
+	for mutates t in totals 't'
+		t = try t * 10 otherwise 0
+	end 't'
+	for t in totals 'u'
+		print("{t}\n") // 10, then 20
+	end 'u'
+	return 0
+end 'main'
 ```
 
-`specs/regions-byref-order.md` pins the two orders (`call-argument-before`, `call-argument-after`) and the
-operand kinds: constructor, union-literal, tuple-literal, call, method, `async`, `match` subject and ternary
-operands, `return` and `if` conditions. An operand that does not read the local is accepted beside the cell
-(`bump(h.n, h: Holder.create(7))`), and `bump(h.n, h: h.copy())` is refused because `h.copy()` reads `h`.
+### Exclusivity: No Two Names Reach One Place
 
-The message names the other operand and the cure for the kind of cell:
+A place is a local or parameter followed by fields and elements; two places overlap when one is a prefix of the other
+(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). An argument passed
+`mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
+A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
+statement is evaluated (**E3186**).
 
-```text
-error E3186: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```maxon error
+typealias Counts = Array with Count
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	xs.append(xs) // E3186: 'xs' and 'xs' overlap, and 'xs' is passed mutates
+	return 0
+end 'main'
 ```
 
-Where the by-reference cell itself is the operand to move, the cure copies the local into a `var` in an earlier
-statement, passes the copy at that position and stores it back after the call (a `let` there is **E2013**).
+The fix is `xs.append(xs.clone())`. Operands are evaluated left to right, and an operand that only reads the place is
+a value of its own before a later operand changes it, so `sum(s.byteLength(), b: put(s))` is accepted. A scalar read for
+a `let` or `consumes` parameter is copied into the call first: `a.push(try a.get(0) otherwise 0)` is accepted for an
+array of integers.
 
-The refusal is judged per **root binding**. It counts reads of the cell's own root variable and of that
-variable's field paths, and all the fields of `self` share one root. Another name for the same record, such as a `var` that took the record by move or a `let`
-alias of a parameter, is a pending operand of its own, and the runtime hold a read of it takes keeps the value
-alive across the write.
+### Moving Fields Out and `match consumes`
 
-**Only a parameter the callee writes lends its cell.** A callee writes a `mutable` parameter when its body
-does, or when it forwards the parameter to a `mutable` parameter that is written (one fact per parameter,
-computed over the call graph). `look(s, b: s)` is accepted when `look`'s `a mutable String` is never written.
-A call through an interface requirement or a function value counts every `mutable` position as written, and a
-generic function writes a parameter if any instance does. Another call's cell counts only while it is lent,
-from its argument to its call: two sibling calls that rewrite one local do not overlap, and a nested call does
-while the call around it holds the cell. A `mutable` parameter of a value type that the callee never writes
-takes a sibling read of the same local.
+A field of an owned value (a local, a `consumes` parameter, `consumes self`) can be moved out, at any depth. The local
+is then partly moved: using it whole, or a field that overlaps the moved one, is **E3102**, while its other fields stay
+usable. Assigning the field again makes the local whole again: after `let s = line.start`, `line.finish` is still
+read, and `line.start = Point.create(3)` makes `line` whole. A part of a borrowed value is not moved out (**E3900**).
 
-A promise, or a value of an opaque type parameter, passed at two arguments whose parameters take it moves at
-the first, so the second is **E3102**.
+A plain `match` borrows its subject, so its payload bindings are borrows. An arm that moves a payload out (into a
+`consumes` parameter or a destructor) needs `match consumes`, which takes the subject apart:
 
-### Explicit Cloning
+```maxon
+typealias Size = int(0 to i64.max)
 
-`clone()` returns an independent deep copy:
+union Slot
+	empty
+	held(name String)
+end 'Slot'
+
+function keep(consumes name String) returns Size
+	return name.byteLength()
+end 'keep'
+
+function take(consumes s Slot) returns Size
+	match consumes s 's'
+		empty then return 0
+		held(name) then return keep(name)
+	end 's'
+end 'take'
+```
+
+With a plain `match s`, `keep(name)` is **E3900** (`'name' is borrowed, not owned`). While an arm runs, its subject is not
+assigned, moved or passed `mutates` (**E3186**).
+
+### Closures and Coroutines
+
+A closure moves a local it captures that owns its value (using the local afterwards is **E3102**) and borrows a
+parameter, `self`, a match binding or a loop variable; a scalar is copied. A closure that borrows does not escape:
+storing, returning or capturing it where it could outlive what it borrows is **E3925**. See [Closures](#closures).
+An `async` call lends its coroutine what it passes until the promise is awaited, rather than sharing it (see
+[Concurrency](#concurrency)).
+
+### Destructors
+
+A type that declares a destructor, a method whose receiver is `destructs self`, cannot be dropped: each value of it is
+ended by calling one of its destructors, which moves the receiver in and ends it when the body returns, or is moved on.
+Ending a scope, overwriting it or discarding it without either is **E3919**. A type with destructors is taken apart
+(a field moved out) only inside its own destructors (**E3922**), and is not put in an interface value, which would drop
+it (**E3919**). A destructor is how a type makes sure that something is done, such as a commit or a close.
+
+```maxon
+typealias Code = int(0 to 999)
+
+type Txn
+	var code as Code
+
+	static function begin(code Code) returns Txn
+		return Txn{code: code}
+	end 'begin'
+
+	function peek() returns Code
+		return code
+	end 'peek'
+
+	function commit(destructs self)
+		print("commit {code}\n")
+	end 'commit'
+
+	function rollback(destructs self)
+		print("rollback {code}\n")
+	end 'rollback'
+end 'Txn'
+
+function finish(consumes t Txn, ok bool)
+	if ok 'ok'
+		t.commit()
+	end 'ok' else 'failed'
+		t.rollback()
+	end 'failed'
+end 'finish'
+
+function main() returns ExitCode
+	let first = Txn.begin(1)
+	print("peek {first.peek()}\n")
+	first.commit()
+	finish(Txn.begin(2), ok: false)
+	return 0
+end 'main'
+```
+
+Output: `peek 1`, `commit 1`, `rollback 2`. Leaving out `first.commit()` is **E3919** (`'first' still holds its
+value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
+exchanges are such types: a file is ended by its `close()`, which throws.
+
+### `Copyable` and `Droppable`
+
+`Copyable` and `Droppable` are built-in interfaces with no methods. They are structural: a type has them unless
+something takes them away, and no declaration implements them.
+
+- A type loses `Copyable` by `is noncopyable` after its name (`type Ticket is noncopyable`), or by a field or payload
+  that lacks it. A promise is not `Copyable`.
+- A type loses `Droppable` by declaring a destructor, or by a field or payload that lacks it.
+
+A generic body is checked once, so it copies a value of its type parameter only under `where T implements Copyable`
+(**E3918** otherwise) and lets one die only under `where T implements Droppable` (**E3919** otherwise). A method may
+add the bound for itself, so one container serves both kinds of element:
+
+```maxon
+type Holder uses T
+	var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	function copyItem() returns T where T implements Copyable
+		return item.clone()
+	end 'copyItem'
+end 'Holder'
+
+function pick(consumes a T, consumes b T, first bool) uses T returns T where T implements Droppable
+	return a if first else b
+end 'pick'
+
+function main() returns ExitCode
+	let h = Holder.create("kept")
+	let copy = h.copyItem()
+	let q = pick("one", b: "two", first: false)
+	print("{copy} {q}\n") // kept two
+	return 0
+end 'main'
+```
+
+`pick` drops the argument it does not return, so without its bound both arms are **E3919**.
+
+### Values That Hold a Borrow
+
+A cursor, an iterator, a view of an array (`ArrayView with T`, an array's `slice`) and a view of a `String` (a slice,
+`trim()`) borrow what they were made from and own nothing. So does every record, union, tuple or collection that holds
+one. Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
+returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
+closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
+index; nothing is counted.
+
+### Frozen Values
+
+A frozen value is immutable and may have any number of owners on any number of threads. Its type is `frozen with T`,
+a different type from `T`:
+
+| Written | Means |
+|---------|-------|
+| `freeze(x)` | consumes `x` and gives a `frozen with T`; `T` must be `Droppable`, and must not be a plain value (**E3910**) |
+| `share(f)` | another owner of the frozen value `f`; its count goes up by one |
+| `thaw(f)` | an owned, mutable deep copy of the contents (`T` must be `Copyable`) |
+
+The contents are lent, never given: reading a field, calling a method with a read-only receiver, reading an element,
+matching, interpolating and passing the value to a `let` parameter of type `T` all see the contents. Assigning
+through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `consumes self` method is **E3197**,
+whose message says to change a copy made by `thaw`. A `T` where a `frozen with T` is wanted, or the reverse, is
+**E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
+a new value.
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -7631,112 +6356,140 @@ type Point
 	end 'create'
 end 'Point'
 
+type Shelf
+	export let origin as frozen with Point
+
+	static function create(consumes origin frozen with Point) returns Shelf
+		return Shelf{origin: origin}
+	end 'create'
+end 'Shelf'
+
+function show(p Point)
+	print("{p.x}\n")
+end 'show'
+
 function main() returns ExitCode
-	let a = Point.create(1)
-	let b = a.clone()
-	b.x = 99
-	print("{a.x} {b.x} {a is b}\n")    // 1 99 false
+	let origin = freeze(Point.create(2))
+	show(origin) // a let parameter reads the contents
+	let shelf = Shelf.create(share(origin))
+	var copy = thaw(origin)
+	copy.x = 5
+	print("{origin.x} {shelf.origin.x} {copy.x}\n") // 2 2 5
 	return 0
 end 'main'
 ```
 
-`clone()` comes from the `Cloneable` interface (`function clone() returns Self`). The compiler generates it
-for any type whose fields are all cloneable; primitives, `String`, and collections of cloneable elements are
-cloneable. A collection's `clone()` clones each element it holds, so no record of the copy is a record of the
-original, and the copy is solely owned. A generic type's instance clones per instance — a `Map`, a `Set`, a declared `Box with String` —
-copying what its type arguments hold. Declare `clone()` yourself for custom behaviour, or for a type holding
-an uncloneable field.
+A frozen value has one atomic count however many objects it holds, and nothing can be added to it after the `freeze`,
+so no cycle of frozen values can be made. What it holds must be able to cross between threads (**E3171**). It keeps the
+conformances of `T` for requirements that only read their receiver, so a `Map` takes frozen keys.
 
-A copy of anything that is or holds a promise is **E3141**: a `clone()`, or an array's `slice` or `append`,
-reaching a promise through a field, a union payload, a generic instance or an array element. A generic type
-whose body copies an `Array with T` field is refused where the program instantiates it with a promise. A
-promise owns a green thread exactly one owner may reclaim; `await` it and copy a value holding its result.
+### Constant Data
 
-A field declared at an [interface](#interfaces) type is cloneable when **every** conformer of that interface
-in the program is — the copy runs the conformer the value actually holds, which is not known until the
-program runs, so the whole program's conformers are what the compiler checks. A conformer that owns an OS
-handle, or a generic type, makes the field uncloneable and the `.clone()` is refused with **E2015**, naming
-the field, the interface and the conformer. A container ELEMENT held at an interface type is a separate
-matter and is never cloneable: an element slot is one machine word and a value at an interface type is two.
+A top-level `let` and a `static let` are constants: their initializer calls nothing but a literal factory (a static
+`create`-style function whose body is one `return Self{...}`, `create` of an `Array` or a `FixedArray`, or a union
+case), and anything else is **E3220**. A constant that is a box known before the program runs lies in the executable's
+read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`
+takes a copy. String literals with nothing interpolated are likewise bytes of the executable and borrow nothing.
 
-A type that both conforms to an interface and holds a value at that interface type cannot be declared at
-all — it is a reference cycle, reported as **E4014** (see the ownership rules in `specs/ownership.md`), so no
-decorator of that shape reaches the clone check.
+```maxon
+let Greeting = "hello"
 
-### Threads and Shared Data
+let Magic = b"MXN1"
 
-- **A green thread and its coroutines run one at a time.** The coroutines a green thread starts with `async` never
-  run in parallel with it or with each other. They switch only at `await`, `sleep`, `Scheduler.yield()`, I/O
-  and a service send given a `sendTimeout:` to a full mailbox, so their reference counts are plain and sharing between them needs no synchronization.
-- **Services own their state.** State that more than one thread uses lives in a [service](#services--spawn) and is
-  reached by message. Messages and replies move their mutable arguments.
-- **There is no module-level mutable state.** `var` is a local, a field of a `type`, or a parameter's target; a
-  file-scope or `static` `var` is a syntax error. State more than one thread uses is a service's fields or a
-  [`SharedValue`](#sharedvalue--a-live-value-made-at-run-time).
-- **Read-only values are shared.** A module `let` is image data that every thread reads. A `freeze` result, a
-  value published through `SharedValue` or a registry `default`, and an `immutable` argument sent in a message
-  are marked shared before a second thread can see them. A shared value uses atomic counts, and nothing can
-  write it, because it is read-only.
-- **A shared graph must be walkable.** A `SharedValue` or registry value type whose graph holds an OS handle, a
-  function value or a promise is **E3171**. A `freeze`, a publish and a registration are judged the same way,
-  through every conformer the program converts to an interface the graph holds: for every cause in a program
-  that spawns a service, and for a promise in any program. A module `let` can hold none of them.
-- **A moved value has one owner.** A mutable value that crosses to another thread is `isolated`, so the sender
-  holds no other name for it (**E3200**, **E3102**); the compiler decides this, and a send checks nothing at run
-  time.
+function main() returns ExitCode
+	let m = Magic
+	var own = Magic.clone()
+	own.push(0)
+	print("{Greeting} {m.count()} {own.count()}\n") // hello 4 5
+	return 0
+end 'main'
+```
 
-### Raw Memory and the Library Tier
+An array or map literal bound by a local `let` is a fresh value like any other, not a shared image.
 
-Raw memory is reached only through `__Builtins` and `.managed` / `__ManagedMemory`, and both are available only
-to the library tier: source files under `stdlib/` and `runtime/`. In any other code these are **E3185**:
+### Shared Mutable State Lives in a Service
 
-- the whole `__Builtins` namespace;
-- `.managed`, `__ManagedMemory` and `__ManagedMemoryCursor`, and the methods of a value of either type;
-- `cstr()` and `cstring`;
-- `Promise.inner`;
-- the raw handle types `__ManagedFile`, `__ManagedDirectory`, `__ManagedSocket`, `__ManagedPages`,
-  `__ManagedHandle` and `__ManagedPin`.
+There is no module-level mutable state: a top-level `var` is a syntax error. State that more than one thread changes
+is the state of a [service](#services--spawn), which owns it and changes it one message at a time; states that share
+an invariant belong to one service, whose message changes them together. A message's argument moves to the service
+and its reply moves back; a frozen value is shared. A reader that needs a setting on a hot path keeps its own copy and
+takes changes by message. A `parallel` loop's iterations each change their own element (see
+[Concurrency](#concurrency)).
 
-The diagnostic names the safe API that replaces the member, where there is one (`Process.id()` for
-`__Builtins.currentProcessId`, `HeapStats.slab()` for the slab counters).
+Maxon's old shared-state forms are not in this compiler and will not return: there is no `acquire` and no cown, no
+`SharedValue`, no program-wide `default` registry, and no `isolated`, `immutable`, `modify`, `swap`/`merge` or
+`unique` (a type opts out of copying with `is noncopyable` and out of dropping with a destructor).
 
-`__Raw`, the runtime's machine-level floor, is reachable only from `runtime/` (**E3152**).
+### Ownership Errors
 
-Programs use the safe standard-library APIs built on top of these, and each is handle-based and bounds-checked:
-`File`, `Directory`, the sockets, `Process`, `Scheduler`, `Clock`, `Console`, `Math`, `HeapStats`, `Debuggee` and
-`Sampler`.
+| Code | Meaning |
+|------|---------|
+| **E2013** | a change through a `let`, a read-only borrow, a temporary or a plain `for` variable |
+| **E3005** | a frozen value where its contents are wanted, or the reverse |
+| **E3102** | use of a moved value |
+| **E3171** | a frozen value holds what cannot cross between threads |
+| **E3186** | two arguments reach one place, or a place is changed while it is lent |
+| **E3197** | a change or a consuming call through a frozen value |
+| **E3900** | a borrowed value moved to where it would be owned |
+| **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |
+| **E3902** | a variable read before it has a value |
+| **E3903**, **E3904** | a `sets` parameter not given a value on every path, or an argument for one that already has a value |
+| **E3910** | `freeze` of a plain value |
+| **E3918** | a copy of a value that is not `Copyable` |
+| **E3919** | a value that is not `Droppable` dropped instead of ended or moved on |
+| **E3922** | a value with destructors taken apart outside them |
+| **E3925** | a closure that holds a borrow escapes it |
+| **E3926** | a `returns borrowed` function returns something that is not a place it was lent |
+| **E3927** | a value that holds a borrow outlives what it borrows |
+| **E3990** | `for mutates` over something it cannot lend to be changed |
 
-The rules that rule out forged and missing values:
+## Memory Model
 
-- **Casts.** An integer cannot be cast to an enum or a union, and an interface cannot be cast to another
-  interface; each is **E3009**. A plain enum value comes from `Enum.fromRawValue(raw)`, which throws
-  `noSuchRawValue` for a value no case carries, and a union value from its case constructor.
-- **Null.** There is none. A value that may be absent is reached with `try … otherwise`, and an operation that can
-  fail `throws`.
-- **Initialization.** A struct literal must give every field, and a field a factory assigns must be definitely
-  assigned on every path to the literal (**E3086**).
+Maxon has no garbage collector and no manual `free`. A value is freed when its owner ends: a local at the end of its
+scope, a field with its record, an element with its collection. Because each value has one owner, ordinary values need
+no reference count. The values with a count of owners are frozen values, a service's record and function values, each
+stepped by one atomic add.
 
-### Stacks
+`let` means the name is never rebound **and** the value is never changed through it; `var` allows both (see
+[`let` Is a Read-Only Place](#let-is-a-read-only-place)).
 
-- **Green-thread stacks** are pooled. Each starts small and grows on demand up to 1 GiB; past that the program stops
-  with `panic: stack overflow`. Every ordinary function checks its stack in its prologue.
-- **Unchecked runtime functions.** A few runtime functions have no prologue check. The build proves that every
-  chain of them fits the 928-byte margin below the stack limit, and refuses recursion among them (**E5004**).
-- **OS stacks** — each machine's system stack, OS threads, the main stack and the signal stack — have guard pages.
-- **On arm64**, a frame large enough to skip past a guard is probed page by page.
+### Safety Guarantees
 
-### Stack Promotion
+| Hazard | What Maxon does |
+|--------|-----------------|
+| Use after free, double free | One owner per value; a borrow cannot outlive what it borrows (**E3900**, **E3927**) |
+| Use after move | Compile error (**E3102**) |
+| Iterator invalidation | A loop or a lend holds its source; changing it meanwhile is **E3186** |
+| Aliased writes, data races | No two names reach one place (**E3186**); mutable state shared by threads lives in a service |
+| Out-of-range access | A compile error unless the range analysis proves the index inside, or a `try` handles the failure |
+| Integer overflow, division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); signed arithmetic never wraps |
+| Raw memory | Reachable only from the library tier (**E3185**) |
+| Forged values | No integer-to-enum or integer-to-union cast (**E3009**) |
+| Null | There is none: every variable, field and element holds a value |
+| Uninitialized memory | A field must be given in its struct literal (**E3086**), and a variable assigned before it is read (**E3902**) |
+| Writing through read-only data | Compile error (**E2013**, **E3197**) |
+| Forgotten cleanup | A value with a destructor must be ended or moved on (**E3919**) |
+| Stack overflow | A guard page on every stack; the program stops with `panic: stack overflow` |
 
-A record that never escapes its function — never returned, stored in a field or container, captured by a
-closure, or passed to a callee that keeps it — and whose fields are all scalars is allocated on the stack
-instead of the heap, with no reference counting. This is automatic and does not change behaviour.
-`@heap let p = Point.create(1)` forces heap allocation for one declaration.
+### Values and Records
+
+- **Scalars** (integers, floats, `bool`, payload-free enums) are plain values, copied wherever they go.
+- **A `String`** is two words: its bytes' address and its length with a few flag bits; a string of up to 15 bytes
+  holds its bytes in the two words. A literal's bytes lie in the executable, an owned string's in a heap buffer of its
+  own, and a view's in another string's.
+- **A record of words**, whose every field is a scalar or such a record and which has no destructor, is held in place:
+  as a local, a parameter, a result, a field or an array element it allocates nothing.
+- **Other records, unions with payloads and collections** live in a heap box that their one owner frees.
+- **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
+  the function's frame and allocates nothing.
+
+Where a value lies is the compiler's choice; there is no attribute that forces it (maxon's `@heap` is not taken).
 
 ### Scope Cleanup
 
-When a reference goes out of scope the record's count drops, and a record whose count reaches zero is freed
-along with everything it holds — a container releases each element, a record each field. A returned record
-is handed to the caller rather than freed.
+When an owner ends, the value it owns is dropped with everything it owns: a collection drops each element, a record
+each field. A value moved on (returned, stored, consumed) is not dropped by the place it left, and a field moved out
+of a local is skipped by the local's drop.
 
 ```maxon
 typealias TokenId = int(0 to 1000)
@@ -7749,111 +6502,77 @@ type Token
 	end 'create'
 end 'Token'
 
-typealias TokenList = List with Token
+typealias TokenArray = Array with Token
 
-function countTokens() returns TokenId
-	let list = TokenList.create()
-	list.append(Token.create(1))
-	list.append(Token.create(2))
-	return list.count()             // list, then both tokens, are freed on return
+function countTokens() returns Count
+	var tokens = TokenArray.create(0)
+	tokens.push(Token.create(1))
+	tokens.push(Token.create(2))
+	return tokens.count() // tokens, then both tokens it holds, are dropped here
 end 'countTokens'
 ```
 
-A type cannot contain itself (**E4014**), so reference cycles between records cannot be built and reference
-counting reclaims everything.
+A type cannot contain itself directly (**E4014**); it may hold itself through a container or an interface value. A
+value has one owner, so no cycle of owners can be built and every value is freed.
+
+### Raw Memory and the Library Tier
+
+Raw memory is reached only through `__Builtins` and the raw buffer types (`__ManagedMemory`, its cursor, and the raw
+handle types such as `__ManagedFile`), which only source files under `stdlib/` and `runtime/` may name. Anywhere else
+they are **E3185**, and the message names the safe API that replaces the member, where there is one (`Process.id()` for
+`__Builtins.currentProcessId`). `__Raw`, the runtime's machine-level floor, is reachable only from `runtime/`
+(**E3152**).
+
+Programs use the safe library types built on them: `Array`, `File`, `Directory`, the sockets, `Process`,
+`Scheduler`, `Clock`, `Console`, `Math` and `HeapStats`.
+
+A plain enum value comes from `Enum.fromRawValue(raw)`, which throws `noSuchRawValue` for a value no case carries,
+and a union value from its case constructor; a cast from an integer is **E3009**. A value that may be absent is a
+union with an absent case, such as the library's `Option`.
+
+### Stacks
+
+Each green thread takes a stack from a pool when it first runs: a 256 MB reserve that the system commits a page at a
+time, with a guard page below it. Stacks never move, since a borrow may be an address in a frame. The main thread's
+stack has the same size. Running past a stack's end stops the program with `panic: stack overflow`.
 
 ### Returning Memory to the Operating System
 
-Freeing a record returns its slot to the allocator, not to the operating system. The allocator hands the
-slot back to the size class it came from, so the next record of that size reuses it — but a program's
-resident set otherwise stays at its high-water mark for the life of the process.
-
-`HeapStats.scavenge()` is the one call that changes that. It returns the number of bytes whose physical backing
-was handed back, and it does two things no other road does:
-
-- **Chunks go back to the page layer, where any size class can take them.** A size class the program has
-  finished with is holding memory nothing else can use until this call releases it.
-- **Whole 64 KiB granules that nothing is using are decommitted.**
+Freeing a value returns its slot to the allocator, not to the operating system, so the next allocation of that size
+reuses it. `HeapStats.scavenge()` hands free chunks back to the page heap and decommits the 64 KiB granules that were
+already wholly free at the previous call, and returns the bytes decommitted. The first call after a burst of frees
+therefore returns little; a caller that wants memory back after a burst calls it twice.
 
 ```maxon
-// after a burst has been allocated and released
-_ = HeapStats.scavenge()            // chunks return to the page layer; nothing is decommitted yet
-let released = HeapStats.scavenge() // granules still free are decommitted; `released` is the bytes
+function main() returns ExitCode
+	// after a burst has been allocated and released
+	_ = HeapStats.scavenge() // free chunks go back to the page heap
+	let released = HeapStats.scavenge() // granules still free are decommitted
+	print("{released}\n")
+	return 0
+end 'main'
 ```
 
-⚠ **The first call after a population is dropped returns 0.** A granule is released only if it was
-already entirely free when the previous call looked at it, so a program that reuses its memory between two
-calls never pays a decommit and a re-commit for having been busy. **A caller that wants memory back after a
-burst therefore calls it twice.**
+Only the physical backing goes back; the address space stays reserved.
 
-The address space is not returned and the reservation is not shrunk — only the physical backing goes. What
-the operating system then reports as the process's resident set is its own answer, which is why the figure
-here is bytes the allocator asked it to drop rather than bytes observed to leave.
+### Heap Statistics
 
-`HeapStats.slab()` reports what the heap holds at any moment as a `SlabUsage`: live, free, cached-free,
-parked and committed bytes, and the count of frees made from another thread. Its free and cached-free
-figures include the backlog `scavenge()` would return.
+`HeapStats` (module `heap`) reads what the heap counts: the allocations made, freed and live and their bytes, for the
+running thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees()`, `threadBytes()`) and for the process
+(`HeapStats.process()` and the like). A reading of the thread or the process is a `HeapActivity` with `allocations`,
+`frees` and `bytes`. The runtime's own records are not counted, and neither are the records and arrays the compiler
+keeps in place, so allocation counts are not something a program may rely on across compilers.
 
-### Attributing the Live Heap
+maxon's slab, census and per-tag figures (`slab()`, `census(mode)`) have no counterpart; `allocationsTagged` and
+`bytesTagged` answer 0. The build options `--census-by-tag` and `--allocations-by-tag` return in a later release.
 
-`HeapStats.slab()` says how much is out; `HeapStats.census(mode)` says what it is. It walks every live slot once
-and returns a `SlabCensus` of 2048 buckets, read back one at a time with `bucketCount(i)` and `bucketBytes(i)`.
+### Leaks
 
-| `mode` | Bucket `i` holds |
-|--------|------------------|
-| `HeapCensusMode.byTag` | the slots whose allocation tag is `i` — available only in a program built with `--debugstream`, which is what puts a tag on a box |
-| `HeapCensusMode.bySizeClass` | the slots of size class `i` |
-
-The census's `tallyBytes` is the live bytes the walk itself counted, which is an independent cross-check: the
-buckets' sum travels through the table and the tally travels through nothing, so the two figures beside
-`slab().live` tell a table fault from a walk fault. Bucket 2046 is the slots whose first word is not a tag — a
-string's bytes, an element buffer, a green thread's stack — and bucket 2047 is a tag past the end of the table.
-A heap the walk finds inconsistent ends the program with exit code **119** rather than answering.
-
-The compiler's own build uses this through [`--census-by-tag`](CLI_REFERENCE.md#logging).
-
-### Attributing Allocation Churn
-
-A census says what is still held; it cannot see an allocation that was freed before it looked.
-`HeapStats.allocationsTagged(i)` and `HeapStats.bytesTagged(i)` answer the other question — how many
-allocations tag `i` has made since the process started, and how many bytes they asked for. Nothing subtracts a
-free, so both figures only rise and a difference of two readings is the churn between them.
-
-The table is 2048 buckets, like the census's. Bucket 0 is the allocations the compiler had no declared type to
-tag, and bucket 2047 collects every tag past the end of the table.
-
-Both are maintained only in a program built with `--debugstream`, which is what puts a tag on a box; in any other
-build they answer 0. Summed over every bucket they equal `HeapStats.allocationsMade()`, which is the cross-check
-to reach for. The compiler's own build uses them through
-[`--allocations-by-tag`](CLI_REFERENCE.md#logging).
-
-### The Leak Checker
-
-Every program that uses the heap checks, when `main` returns, that every allocation was released. If any
-was not, the program's exit code becomes **101** (nothing else is printed). Reference counting is managed by
-the compiler, so a leak is not something ordinary code is expected to cause; `maxon test` reports a leaking
-test as leaked. A green thread that was never
-awaited or dropped exits with **75** instead (see [Concurrency](#exit-codes)).
-
-### Memory Diagnostics
-
-| Code | Meaning |
-|------|---------|
-| [E3009](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3009) | a cast that could forge a value: integer to an enum or a union, or interface to interface |
-| [E3086](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3086) | a field not definitely assigned before its struct literal |
-| [E3102](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3102) | use of a moved value |
-| [E3152](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3152) | `__Raw` used outside `runtime/` |
-| [E3171](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3171) | a shared value whose graph holds an OS handle, a function value or a promise, directly or through a conformer converted to an interface it holds; a `SharedValue` over a type parameter |
-| [E3174](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3174) | a published value that is not solely owned |
-| [E3185](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3185) | raw memory or a raw handle used outside the library tier |
-| [E3186](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3186) | a local read by an operand evaluated before a call writes it through a `mutable` parameter |
-| [E3196](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3196)–[E3217](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3217) and [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221)–[E3224](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3224) | the capability, window, tied-promise, unique, service-state, holder-wait, reply and linear checks (see [Capability Errors](#capability-errors)) |
-| [E5004](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e5004) | a chain of unchecked runtime functions that can exceed the stack margin |
-| [E3220](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3220) | a call in the initializer of a module-level `let` or a `static let` |
-| exit 96 | a share walk reached a value held at an interface type whose conformer no walk can be built for — a compiler bug, since E3171 refuses such a share door |
-| exit 101 | memory still allocated when `main` returns |
-
----
+A value has one owner and is dropped with it, so ordinary code does not leak. A program built with
+`--count-allocations` (for development; `maxon test` and the corpus use it) checks when `main` returns that no heap box
+is still live; if one is, it writes `leaked allocations: N` to standard error and exits with **99** in place of `main`'s
+exit code. Such a program also exits with 99 when `main` returns leaving a green thread or a service's work live. A
+panic or a trap exits at once and skips the check.
 
 ## Code Generation
 
@@ -7908,11 +6627,9 @@ function main() returns ExitCode
 		if i >= 3 'done'
 			break
 		end 'done'
-
 		print("{i}\n")
 		i = i + 1
 	end 'forever'
-
 	return 0
 end 'main'
 ```
@@ -7922,10 +6639,9 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let names = ["ada", "alan", "grace"]
-	for (iter, name) in names.withIterator() 'each'
-		print("{iter.index()}: {name}\n")
+	for (i, name) in names.enumerated() 'each'
+		print("{i}: {name}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -7939,28 +6655,26 @@ function factorial(n Operand) returns Operand
 	if n <= 1 'base'
 		return 1
 	end 'base'
-
-	return n * factorial(n - 1)
+	return try n * factorial(n - 1) otherwise panic("overflow")
 end 'factorial'
 
 function main() returns ExitCode
-	print("{factorial(5)}\n")     // 120
+	print("{factorial(5)}\n") // 120
 	return 0
 end 'main'
 ```
 
 ### Building a String
 
-`String` has no `+`; interpolate, or `append` in place:
+`String` has no `+` and no `append`; interpolate, and assign the result back to build in place:
 
 ```maxon
 function main() returns ExitCode
 	var csv = ""
 	for n in 1 to 3 'each'
-		csv.append("{n},")
+		csv = "{csv}{n},"
 	end 'each'
-
-	print("{csv}\n")     // 1,2,3,
+	print("{csv}\n") // 1,2,3,
 	return 0
 end 'main'
 ```
@@ -7969,14 +6683,15 @@ end 'main'
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Ages = Map with (String, Age)
 
 function main() returns ExitCode
-	let ages = Ages.create()
+	var ages = Ages.create()
 	ages.upsert("ada", value: 36)
 	let known = try ages.get("ada") otherwise 0
 	let unknown = try ages.get("bob") otherwise 0
-	print("{known} {unknown}\n")     // 36 0
+	print("{known} {unknown}\n") // 36 0
 	return 0
 end 'main'
 ```
@@ -8002,14 +6717,13 @@ type Progress
 		if value < 0 or value > 100 'range'
 			throw PercentError.outOfRange
 		end 'range'
-
 		return Self{done: value as Percent}
 	end 'parse'
 end 'Progress'
 
 function main() returns ExitCode
 	let p = try Progress.parse("42") otherwise Progress.create(0)
-	print("{p.done}%\n")     // 42%
+	print("{p.done}%\n") // 42%
 	return 0
 end 'main'
 ```
@@ -8031,9 +6745,7 @@ a generic type's methods are parsed with the type. An
 abandoned body is unknown: what it waits for, writes and returns fits every check made of its callers and
 its results. A type name that denotes nothing is reported where it is written, and a value of that type
 is unresolved, so each use of it is covered by that report. An error inside one method's body covers that
-method, and the rest of its type is checked. Unneeded casts (**E3010**), unused bindings (**E3012**,
-**E3077**), unused exports (**E3092**) and unused unexported declarations (**E3219**) where
-[`maxon lint`](CLI_REFERENCE.md#maxon-lint) checks them, dropped promises (**E3212**, **E3213**), target
+method, and the rest of its type is checked. Dropped promises (**E3212**, **E3213**), target
 refusals and the checks made while generating code are reported once the program has no other error, so
 fixing every reported error can surface more.
 
@@ -8041,192 +6753,121 @@ Each example below is refused with the diagnostic shown.
 
 **Type mismatch**
 
-```maxon
-let x = 5 + "string"          // E2004: Cannot operate on int and String
+```maxon error
+let x = 5 + "string" // E2004: Cannot operate on int and String
 ```
 
 **Missing return**
 
-```maxon
+```maxon error
 function compute() returns Tally
-	print("working\n")
-end 'compute'                 // E3013: missing return statement: 'compute'
+	print("working
+")
+end 'compute' // E3013: missing return statement: 'compute'
 ```
 
-**Assigning to a `let`**
+**Assigning to a `let`, or changing what it holds**
 
-```maxon
+```maxon error
 let x = 5
-x = 10                        // E2013: 'x' is a let and cannot be reassigned
+x = 10 // E2013: 'x' is a let and cannot be reassigned
 ```
 
 **A `var` started from a bare number**
 
-```maxon
-var total = 0                 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+```maxon error
+var total = 0 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
 ```
 
-**Self-assignment**
+**A value that stands alone as a statement**
 
-```maxon
-x = x                         // E3067: self-assignment has no effect: 'x = x'
-```
-
-**A `var` that never changes**
-
-```maxon
-var x = 10 as Count
-return x                      // E3077: variable 'x' is never reassigned; use 'let' instead of 'var'
-```
-
-**An unused variable**
-
-```maxon
-let unused = 3                // E3012: unused variable: 'unused'
-```
-
-**Discarding a result**, refused by [`maxon lint`](CLI_REFERENCE.md#maxon-lint) (E3064, E3065) and by
-every compile (E3067)
-
-```maxon
-double(5)                     // E3064: result of pure function 'double' must be used
-incrementAndGet()             // E3065: result of 'incrementAndGet' is not used (use '_ = expr' to discard)
-_ = 42                        // E3067: expected a function call
+```maxon error
+let z = 3
+z // E2001: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```
 
 **A missing `try`**
 
-```maxon
-parseDigit("7")               // E3057: throwing function requires try: 'parseDigit'
+```maxon error
+let d = parseDigit("7") // E3057: throwing function requires try: 'parseDigit'
 ```
 
-**Writing constant data**
+**An arithmetic operation that can fail, with no `try`**
 
-```maxon
-let name = b"abc"
-name.push(1)                  // E3207: 'push' needs a writable receiver; 'name' is immutable
+```maxon error
+function bump(s Score) returns Score
+	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+end 'bump'
 ```
 
-**Moving out of a `var`**
+**Using a moved value**
 
-```maxon
+```maxon error
 var a = Point.create(1)
-let b = a
-b.x = 2
-print("{a.x}\n")              // E3102: use of moved value 'a'
-```
-
-**Storing constant data where something may write it**
-
-```maxon
-let name = b"abc"
-let tok = Tok{value: name}    // E3196 when Tok.value is a plain ByteArray: cannot store an immutable 'ByteArray' into 'Tok.value', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray`
-```
-
-**Reading a local in the statement that hands it to a `mutable` parameter the callee writes**
-
-```maxon
-bump(h.n, h: h)   // E3186: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+var b = a
+print("{a.x}
+") // E3102: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 **Reaching raw memory from a program**
 
-```maxon
-let pid = __Builtins.currentProcessId()   // E3185: call to '__Builtins.currentProcessId' from outside the library tiers: … — use 'Process.id()'
-```
-
-**Reading a local a closure captured**
-
-```maxon
-let word = "a word padded long enough to heap allocate {1}"
-let f = function() gives word.byteLength() as Tally
-print("{word}\n")             // E3102: use of moved value 'word': its ownership moved to the closure that captures it
-```
-
-**Storing a closure into what it captures**
-
-```maxon
-export function arm()
-	self.read = function() gives self.n   // E3183: this closure captures 'self' and is stored into a record 'self' holds, …
-end 'arm'
+```maxon error
+let pid = __Builtins.currentProcessId() // E3185: call to '__Builtins.currentProcessId' from outside the library tiers: ... use 'Process.id()'
 ```
 
 **A bare primitive type**
 
-```maxon
-function half(n int) returns int     // E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints
+```maxon error
+function half(n int) returns int // E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
 ```
 
 **Mixing typealiases**
 
-```maxon
-let bad = score + meters      // E3005: operator '+' requires both operands to be the same type: 'Score' and 'Meters' are different typealiases — cast one side with 'as'
+```maxon error
+let bad = score + meters // E3005: operator '+' requires both operands to be the same type: 'Score' and 'Meters' are different typealiases — cast one side with 'as'
 ```
 
 **A mismatched block label**
 
-```maxon
+```maxon error
 match x 'check'
-	1 then print("one\n")
-	default then print("other\n")
-end 'wrong'                   // E2043: block identifier mismatch: expected 'check', got 'wrong'
+	1 then print("one
+")
+	default then print("other
+")
+end 'wrong' // E2008: Mismatched end label: expected 'check', got 'wrong'
 ```
 
 **An empty block**
 
-```maxon
+```maxon error
 if x > 0 'check'
-end 'check'                   // E3082: empty block: 'check'
+end 'check' // E3082: empty block: 'check'
 ```
 
 A block holding only a comment is empty too.
 
 **A non-exhaustive match**
 
-```maxon
+```maxon error
 match level 'filter'
-	error then print("error!\n")
-end 'filter'                  // E2026: match on enum 'Level' is not exhaustive, missing: trace, info
-```
-
-**A redundant loop or match label**
-
-```maxon
-while i < 3 'loop'
-	break 'loop'              // E2048: 'break' with label 'loop' targets its own loop
-end 'loop'
-```
-
-```maxon
-match n 'pick'
-	0 then break 'pick'       // E2048: 'break' with label 'pick' targets its own match
-	default then fallback()
-end 'pick'
+	error then print("error!
+")
+end 'filter' // E2026: match on enum 'Level' is not exhaustive, missing: trace, info
 ```
 
 ### Run-Time Behavior
 
-Nothing in Maxon is undefined behaviour. At run time:
+Nothing in Maxon is undefined behaviour. An operation that can fail is covered by a `try` or proven safe at compile time (see [Range Checks](#range-checks)), so the events below are what is left at run time:
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")`, a failed range check, a negative shift count | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
-| a `for` loop or an array cursor's `current()` reading a slot that was never filled | a panic: `empty slot: element <i> of the array was never filled` |
-| an array cursor's `current()` past the last element | a panic, as an index out of range |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
-| an index past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try` |
-| division or `mod` by zero | throws `DivisionByZero`, handled with `try` |
-| integer overflow | wraps around (two's complement), with no error; `+`, `-` and `*` over a full-width unsigned alias panic as a failed range check |
-| an allocation never released | exit code **101** |
-| a green thread neither awaited nor dropped | exit code **75** |
-| a promise consumed through a second read of one container slot or struct field | exit code **118** |
-| `HeapStats.census(mode)` walking a heap it cannot describe | exit code **119** |
-| a deep copy of an interface-typed field whose conformer cannot be duplicated — reachable only if a `.clone()` the front end should have refused was compiled | exit code **120** |
-| on x64-windows, the green-thread scheduler starting up with a thread-local slot Windows placed past the 64 slots of the thread's own block | exit code **121** |
+| an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
+| division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | exit code **123** |
-| the operating system refusing a green-thread program's OS thread the event it sleeps on while it waits for a runtime lock | exit code **126** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **70** |
-| on x64-windows, a fault on a green thread with too little stack left for the operating system's exception dispatch — on a host with AMX, any fault before the thread's stack grows past the 8 KiB it starts with | the program prints `fatal error: exception dispatched below green thread stack bottom` to stderr and exits with code **70** |
 | deadlock | exit code **92** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](CLI_REFERENCE.md).
@@ -8245,6 +6886,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 
    ```maxon
    typealias Tally = int(0 to u64.max)
+
    typealias TallyArray = Array with Tally
    ```
 
@@ -8262,7 +6904,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 
 7. **Access collections through methods, with `try`.** There is no `items[i]`:
 
-   ```maxon
+   ```maxon fragment
    let value = try items.get(index) otherwise 0
    ```
 

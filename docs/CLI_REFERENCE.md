@@ -118,151 +118,26 @@ products of the stages it waited on, as the executor of services gives it); the 
 `expect-error` whose code was reported at another place, and count the test as passed.
 
 
-### Logging
-
-Every command but `cache`, `dap-server`, `fmt`, `help`, `mcp-server` and `upgrade` accepts a logging
-option. With [`maxon execute`](#maxon-execute), a `--log=` after the path belongs to the program; written
-before the command word (`maxon --log=compiler:debug execute app.maxon`) it is the driver's, and it also
-brings back the build output `execute` otherwise keeps quiet.
-
-| Option | Description |
-|--------|-------------|
-| `--log=LEVEL` | Set every category to `LEVEL` |
-| `--log=CATEGORY:LEVEL` | Set one category to `LEVEL` |
-
-**Levels:** `none`, `error`, `info` (the default), `debug`, `trace`
-
-**Categories:** `compiler`, `lexer`, `parser`, `semantic`, `ir`, `codegen`, `binary`, `testing`
-
-Log lines go to stderr, prefixed with the category and level (`[CMP] INFO: …`). An unrecognized spec
-stops the command before it runs, with `error: invalid option value: <arg>` and exit 1 (2 for
-`maxon test`). `maxon test` lowers the level to `error` unless you pass
-`--log=`, so its stdout is only the report, and `maxon lsp-server` lowers it the same way for its whole
-session.
-
-```bash
-maxon build app.maxon --log=codegen:trace
-maxon build app.maxon --log=compiler:debug   # per-phase time and memory as a table
-maxon build app.maxon --log=error            # only errors
-```
-
-**The type-name table.** `--log=compiler:debug` also prints one line for each source file a fold merges —
-`typeNames <path>: <N> names, <B> bytes, reserved <RN> names / <RB> bytes, rehashes <H>, regrowths <G>` —
-the names that file interned and the arena bytes they occupy, what its table reserved ahead of them, and
-how many times the table rehashed or had to grow. A compile's first fold merges every file; a later fold
-merges only the files from the first one whose parse changed, so a file can report more than once.
-
-**The merge.** The front end folds every file's parse into one module, and folds again each time that
-module reaches a standard-library body the round before left unbuilt. Each of those rounds prints
-`merge: <K> fold(s), <R> of <N> file(s) re-merged` — the folds the round took, and how many of the
-program's `N` files its last fold merged; it kept the other `N − R` from the fold before.
-
-**The shared library memo.** A process that compiles many programs — a `spec-test` worker, the MCP
-server, the language server — keeps each library file's tokens and parse across compiles, and
-`--log=compiler:debug` prints one `shared stdlib memo` line per compile: the token, active-token and
-producer-mask hits, the files admitted and held, then the parse artifacts held, the parse hits, misses and
-publishes, how many held parses missed because ids they reference moved, and whether this program may
-share library parses at all (`shareable`, or the reason it parses the library cold: `shadowed`,
-`namesOverlap`, `rootInsideStdlib`). A view or parse loaded from the [library cache](#the-library-cache)
-counts as a hit here.
-
-**The library cache.** After its front end, every compile prints one line:
-
-```text
-library cache — baseline <loaded|built|unused>, <n> loaded, <n> written, <n> rejected, <n> library file(s) swept, <n> library file(s) parsed
-```
-
-`baseline` says where the library's declarations came from: `loaded` from the cache, `built` by this
-compile (which then wrote them), or `unused` when the program sweeps the library itself. The counts are the
-cache entries this compile loaded, wrote and rejected, then the library files whose declarations it swept
-and the library files it parsed. `rejected` includes the entries removed, and a damaged `hash-seed`
-replaced, when this compile wrote the tier's seed. The lines prefixed `library cache:` say why an entry was
-rejected or a baseline went unused, or, as `no library cache: <reason>`, why the compile ran without it.
-
-**The whole-program index.** After the front end, `the whole-program index after the front end: <field>=<value> …`
-lists the fields of the index's fingerprint, each a count or a digest, so two compiles of one program can be
-compared field by field.
-
-**The scratch band.** A compile that enforces the lint rules runs each lint-only audit over a scratch band of
-the index, and `a scratch band rewound <R> instance rows, <W> journaled writes` says how much one audit wrote
-before the index was put back as it was.
-
-**The front-end pool.** `front end: <W> worker(s) over <P> processor(s), <n> file(s), <n> adopted` sizes
-the pool that lexed and parsed the files no memo held. `adopted` counts the workers handed the signature
-index before they parse: a warm compile of a one-file program adopts at most one. The next line,
-`front end index overlay: <n> allocations`, is the allocation count of creating the overlay a parse
-writes into over the index the workers share. The line after it, `front end index copy: <n> allocations`, is
-the allocation count of one whole copy of that shared index, the figure the overlay's count is read against. A compile that keeps that work on the compiling thread prints
-`front end: serial, in process, <n> file(s) — <reason>`. The work stays there when the compiler's runtime
-cannot move a shared-record graph between threads, and under [`--allocations-by-tag`](#maxon-build), whose
-tally attributes each stage to the thread that runs it.
-
-**The Std fan-out.** `--log=codegen:debug` prints `stdFanOut: <N> of <M> function(s) hold an op`: the
-per-function Std passes run on a worker pool over the `N` of the module's `M` functions that hold at least
-one op. An unreached library body holds none, so `N` follows what the program reaches. The next line,
-`stdFanOut: <W> worker(s) over <P> processor(s), <N> function(s)`, sizes that pool.
-
-**The census by tag.** [`--census-by-tag`](#maxon-build) adds a third table under the residency one: the
-live heap at each phase boundary broken down by the type each allocation was tagged with. It prints the
-top five buckets for every phase sampled, then the whole table for the phase whose *live* level was
-highest (or for the named phase, when one is named), and closes with three lines that bound what the table
-can be trusted to say — the OS-direct mappings and allocator overhead no row counts, how many live slots
-carry no box header (those are attributed by whatever their first word holds, so they land in
-`(unattributable)` or in a bucket that is not theirs), and a self-check comparing the buckets' sum and the
-tally's own walk against `slabLiveBytes`. A tag past the end of the table is `(overflow)`, and bucket 0,
-which no type's tag occupies, is `(untagged)`.
-
-The census samples the heap once per boundary: `lex` and `directives` at the end of the front end's lexing
-drain, from one walk of the heap, and `parse` at the end of its parse drain. A phase that runs on the
-Std-pass or backend worker pools (`isel` and `encode` inside `regalloc`, the Std passes inside
-`stdFanOut`) has no boundary of its own, because the work of concurrent workers cannot be told apart.
-Naming one yields a report that says so and names the driver phase to name instead.
-
-Without `--log=compiler:debug` the flag still samples, but the numbers go only to `--metrics=<path>`.
-
-```bash
-maxon build app.maxon --log=compiler:debug --census-by-tag
-maxon build app.maxon --log=compiler:debug --census-by-tag=regalloc  # one phase, on a large compile
-```
-
-**The allocations by tag.** [`--allocations-by-tag`](#maxon-build) answers the other question: not what
-the heap is *holding* at a boundary but what the phase *asked for* between two of them, which is the
-figure an allocation that is freed before the boundary appears in at all. It prints the top five buckets
-for every phase, then the whole table for the phase that allocated most, and closes with a self-check:
-
-```text
-Σ over the sampled phases and buckets = <X> (and <N> more outside the phases sampled), the run's own allocation total at the last boundary = <Z> — equal
-```
-
-Each interval between two phase boundaries is credited to the innermost phase open across it, so a phase
-that excludes a nested one (`load` and `loadRuntime`) owns only its own allocations. Allocations made
-between phases, and those of every phase the run did not name, are the `<N>` outside the phases sampled,
-and the two sides are equal exactly. The tally is armed inside `loadProject`, so `load` is credited from
-there and the moments before count as outside. The front end runs serially on the compiling thread, so
-`lex`, `directives` and `parse` are tallied like any other phase. A phase that runs on the Std-pass or
-backend worker pools (`isel` and `encode` inside `regalloc`, the Std passes inside `stdFanOut`) cannot be
-named: the report says so and names the driver phase to name instead. A compiler built without
-`--debugstream` carries no tags, so every allocation is counted under `(untagged)`, per phase, and the
-headline says so.
-
-```bash
-maxon build app.maxon --log=compiler:debug --allocations-by-tag
-maxon build app.maxon --log=compiler:debug --allocations-by-tag=regalloc   # one phase
-```
-
 ### Exit Codes
 
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
 | `1` | The command ran and failed: a compile error, a failing check, a command line it cannot act on |
-| `2` | Nothing ran: the tree is not in a state to work on (another command holds its [tree lock](#the-tree-lock) or the output's [build lock](#the-build-lock), or a compiler binary is older than its sources), or a `maxon test` run could not happen |
-| `101` | A program's leak check found an allocation still held at exit. The program reports it, not the driver; `maxon test` reports it as `LEAKED`. |
+| `2` | A command that needs a path was given none (its usage line is printed); `check --verify-ir` without `--codegen`; and, for `maxon test`, a command line it refuses or a run that could not happen (`1` is a failed or empty selection) |
 
-Some commands forward another process's exit code instead: [`maxon execute`](#maxon-execute) returns the
-program's, and [`maxon upgrade`](#maxon-upgrade) the install script's. For those, only `1` is ever the
-driver's own. `maxon monitor`, `maxon coverage` and `maxon profile` have their own tables on
-[Debugging and Profiling](#debugging-and-profiling).
+Some commands forward another process's exit code instead: `maxon execute` returns the program's, `maxon run` the task's,
+a project file's program that exits non-zero without describing a build ends the command with its code, and `maxon upgrade`
+returns the install script's.
+
+A compiled program ends with its own `main`'s code, or with one of the runtime's:
+
+| Code | Meaning |
+|------|---------|
+| `1` | A panic, and a bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
+| `70` | A fatal error of the runtime: `fatal error: <reason>` on standard error |
+| `99` | The leak check: a program built with `--count-allocations` (as `maxon test` and `maxon corpus` build every program) returned from `main` with a box, a behaviour or a green thread still live. `maxon test` reports it as `LEAKED` |
+| `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
 
 ### Environment Variables
 
@@ -270,32 +145,42 @@ driver's own. `maxon monitor`, `maxon coverage` and `maxon profile` have their o
 
 | Variable | Read by | Effect |
 |----------|---------|--------|
-| `MAXON_RUN_CACHE_ROOT` | `run`, `build`, `cache`, every compile (the [library cache](#the-library-cache)) | Maxon caches under `<value>/maxon`. Consulted first |
-| `USERPROFILE` | `run`, `build`, `cache`, every compile (the [library cache](#the-library-cache)) on Windows | Maxon caches under `<value>\.maxon\cache` when `MAXON_RUN_CACHE_ROOT` is unset or cannot be created |
-| `HOME` | `run`, `build`, `cache`, every compile (the [library cache](#the-library-cache)) elsewhere | Maxon caches under `<value>/.maxon/cache` when `MAXON_RUN_CACHE_ROOT` is unset or cannot be created |
-| `LOCALAPPDATA`, then `TEMP` | `run`, `build`, `cache`, every compile (the [library cache](#the-library-cache)) on Windows | Last resort, under `<value>\maxon`, when the two above name no directory Maxon can create |
-| `TMPDIR` | `run`, `build`, `cache`, every compile (the [library cache](#the-library-cache)) elsewhere | Last resort, under `<value>/maxon`, when the two above name no directory Maxon can create |
+| `MAXON_RUN_CACHE_ROOT` | every `build`, `check`, `run`, `test` and `cache` | The build cache lives under `<value>/maxon`. Consulted first; the value `off` turns the cache off |
+| `USERPROFILE` (Windows), `HOME` (elsewhere) | the same | The cache lives under `<value>/.maxon/cache` when `MAXON_RUN_CACHE_ROOT` is unset or names no directory the compiler can make |
+| `LOCALAPPDATA` | the same, on Windows | Then `<value>\maxon` |
+| `TEMP` (Windows), `TMPDIR` (elsewhere) | the same | Last resort for the cache, `<value>/maxon`; also the directory the compiler's own subdirectory of temporary files (the runner of a project file, `execute`'s executables, the test runners') is made in |
 | `NO_COLOR`, `TERM` | `test --color=auto` | Set `NO_COLOR`, or `TERM=dumb`, to turn colour off |
 | `MAXON_IMAGE` | `upgrade` | Marks the container image; `upgrade` refuses and names `docker pull` |
-| `MAXON_INSTALL` | `upgrade` (written, not read) | `upgrade` sets it for the install script to the install the running compiler sits in, whatever your shell says |
-| `MAXON_COMPILER` | `build` (project target), `run` (written, not read) | Set for the project file or task program to the path of the compiler running it, so the program can ask that compiler, for example its `maxon version` |
-| `MAXON_SECOND_STAGE` | `build` (project target), `run` | Set, with any value, it makes a build asking for [`rebuild_with_output`](#building-again-with-the-written-program) end at its own output. The driver sets it to `1` for the program it runs |
-| `MAXON_SOURCE_ORDER` | every compile; `spec-test` (test-only) | `reversed`, the only value, reverses the order the compiler reads the program's and the library's files in, and the order of each file's top-level declarations, so a suite run under it checks that no result depends on file or declaration order. A declaration's block must close with an `end` in the same column as the declaration's first token; a top-level line that starts no declaration, or a block closed any other way, is the error `<path>:<line>: MAXON_SOURCE_ORDER=reversed reverses top-level declarations, and it cannot place the top-level declaration at this line`; `spec-test` counts a case that error stops as SKIPPED. Any other non-empty value is the error `MAXON_SOURCE_ORDER is '<value>', and its only value is 'reversed'`. `spec-test` exits with an error naming the variable for a target whose suite runs in a copy of the compiler inside the OrbStack machine, because the variable does not reach that copy. A build records the value, so changing it rebuilds (`option sourceOrder changed`). Unset or empty reads files in the order the walk finds them |
-| `MAXON_TEST_SERVICE_TAIL_STALL_MS` | every compile (test-only) | A count of milliseconds from 0 to 60000. Each compile worker sleeps that long after it sends an answer, before the answer's payloads are released, so a test can check that a memory report does not depend on how soon a worker finishes. Unset reads as 0; a value that is not a count in range is a panic. Counted allocation bytes follow the length of the environment, so two runs compared set it to values of equal length |
-| `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch): see [`maxon test`](#maxon-test) |
+| `MAXON_INSTALL` | `upgrade` (written, not read) | `upgrade` sets it for the install script to the install the running compiler sits in |
+| `SystemRoot` | `upgrade`, on Windows | Where Windows PowerShell is found to run the install script |
+| `MAXON_BUILD_DESCRIPTION` | the program of a project or task file (written, not read by the compiler) | The file the program's `Build` calls write the description of the build to; see [Describing a build](#describing-a-build) |
+| `MAXON_COMPILER` | the program of a project or task file (written, not read) | The path of the compiler running it, so the program can ask that compiler, for example for its `maxon version` |
+| `MAXON_SECOND_STAGE` | `build` (project target) | Set to `1` for the program a build with `rebuild_with_output` runs; a build that finds it set ends at its own output. See [Building again with the written program](#building-again-with-the-written-program) |
+| `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes, and reaches each program it starts |
+| `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch) |
+| `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
 
 **Read by a compiled program at run time:**
 
 | Variable | Effect |
 |----------|--------|
-| `MAXON_MAX_PROCS` | The number of processors the green-thread scheduler runs on. Default: the machine's processor count. A decimal number from 1 to 2147483647, optionally led by `+`, sets it exactly, above the machine's count as well as below it; any other value is ignored. `Scheduler.processorCount()` answers the resulting count. |
-| `MAXON_HASH_TIER` | Forces the tier the seeded hash ([`Hasher`](STDLIB_REFERENCE.md#hasher), [`KeyedHasher`](STDLIB_REFERENCE.md#keyedhasher), and every `String`, `Character` and `Array` `hash()`) runs on: `aes` or `software`. Unset or empty, the program takes the best tier the host has, `aes` before `software`; `software` is one function on every target, and the only tier `wasm32-wasi` has. A value that names no tier ends the program before `main` with exit code 1 and `MAXON_HASH_TIER=<value> is not a hash tier: expected aes or software` on stderr, and a tier the host lacks with `MAXON_HASH_TIER=<value> is not available on this host: its best hash tier is <best>`. A program reads this variable and `MAXON_HASH_SEED` only when it contains the hash runtime, and then checks both before `main`, whether or not it reaches a hash; a program with no hash runs whatever they hold. The compiler reads it too, and its library cache keeps one directory per tier. |
-| `MAXON_HASH_SEED` | Pins the process's hash seed, the one `Hasher` and every `hash()` fold from, which is otherwise drawn from the operating system at startup, and the sequence of seeds [`HashSeed.random()`](STDLIB_REFERENCE.md#hashseed) draws, which is otherwise fresh entropy at each call. Under a pin, the n-th draw of a process is the same seed on every run and on every tier, whichever thread makes it, and a pinned process asks the operating system for no entropy at startup. The value is 16 hexadecimal digits, upper or lower case, read in order as the seed's 8 bytes. Unset or empty draws a seed. Any other value ends the program before `main` with exit code 1 and `MAXON_HASH_SEED=<value> is not a hash seed: expected 16 hexadecimal digits` on stderr. A pin is readable by the program and inherited by the processes it starts, and a pinned process has no collision resistance against anyone who knows the pin, so a deployed program runs unpinned. [`scale-test`](#maxon-scale-test) sets it for every compile it measures, and [`spec-test`](#maxon-spec-test) and [`maxon test`](#maxon-test) for every program they run. |
-| `MAXON_PREEMPT` | `off` stops the scheduler from preempting a green thread that holds a processor, for a deliberate, reproducible run. Unset, empty or `on` is normal preemption. Any other value aborts the program at start. |
-| `MAXON_TRACK_DESCENDANTS` | Set by `maxon test` and `spec-test` for every program they run on a native target. A value starting `A` arms descendant tracking when the program starts, so [`Process.endDescendants()`](STDLIB_REFERENCE.md#process) finds every process it started; the text after the `A` is the token the program ends each stderr frame with, naming a process left running (`@@maxon-spec@@!<pid> <name>`, a tab, the token); the program then rewrites the `A` to `D`, so the processes it starts inherit the variable without arming. A host that refuses the tracking ends the program at start with a fatal naming it. With any other value, or unset, a program that calls `Process.endDescendants()` tracks its descendants from startup, for that call alone; every other program runs untracked. |
+| `MAXON_MAX_PROCS` | The number of processors the green-thread scheduler runs on. Default: the processors the process may use. A decimal number from 1 to 2147483647, optionally led by `+`, sets it exactly, above the machine's count as well as below it; any other value is ignored. `Scheduler.processorCount()` answers the resulting count |
+| `MAXON_PREEMPT` | `off` stops the scheduler from preempting a green thread that holds a processor, for a deliberate, reproducible run. Unset, empty or `on` is normal preemption. Any other value aborts the program at start |
+| `MAXON_HASH_TIER` | Forces the tier the seeded hash ([`Hasher`](STDLIB_REFERENCE.md#hasher), [`KeyedHasher`](STDLIB_REFERENCE.md#keyedhasher), and every `String`, `Character` and `Array` `hash()`) runs on: `aes` or `software`. Unset or empty takes the best tier the host has. A value that names no tier ends the program before `main` with exit code 1 and `MAXON_HASH_TIER=<value> is not a hash tier: expected aes or software` on standard error, and a tier the host lacks with `... is not available on this host: its best hash tier is <best>` |
+| `MAXON_HASH_SEED` | Pins the process's hash seed, otherwise drawn from the operating system at startup, and the sequence of seeds [`HashSeed.random()`](STDLIB_REFERENCE.md#hashseed) draws. The value is 16 hexadecimal digits, upper or lower case. Unset or empty draws a seed; any other value ends the program before `main` with exit code 1 and `MAXON_HASH_SEED=<value> is not a hash seed: expected 16 hexadecimal digits` |
+| `MAXON_TRACK_DESCENDANTS` | Set by `maxon test` and `spec-test` for every program they run. A value starting `A` arms descendant tracking when the program starts, so [`Process.endDescendants()`](STDLIB_REFERENCE.md#process) finds every process it started; the text after the `A` is the token the program ends each standard-error frame with when it names a process left running; the program then rewrites the `A` to `D`, so the processes it starts inherit the variable without arming. With any other value, or unset, a program that calls `Process.endDescendants()` tracks its descendants from startup, for that call alone |
+| `MAXON_COUNT_PREEMPTS`, `MAXON_COUNT_SLOWED_SENDS` | `on` writes, on standard error once the scheduler is drained, the counts of what preemption did or of the sends that backpressure slowed. For measuring the runtime |
+| `MAXON_DEBUGSTREAM` | Names the shared segment a `--debugstream` program writes its events to; `maxon monitor` sets it, and you do not |
 
-`MAXON_DEBUGSTREAM` is set by `maxon monitor`, and by `maxon debug --trace`, to attach a `--debugstream`
-program to the ring the driver created. You do not set it yourself.
+`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch: a program reads them only when it was built with `--hash-env`
+(a flag of `build`, `execute` and `interp` that usage does not list, which `corpus`, `spec-test`, `test`, `selftest` and
+`fuzz` imply for every program they build), and checks both before `main`. A program built without it draws its seed from
+the system's entropy and takes the best tier. A pin is readable by the program and inherited by the processes it starts, and
+gives no collision resistance against anyone who knows it, so a deployed program runs unpinned.
+
+The compiler keeps no log of its own: `--log=`, the memory censuses and the other diagnostic options of the old compiler's
+`build` are not in this one. `--timings` and `--trace=<file>` (above) show where a compile spends its time. They return in a
+later release.
 
 ## Project Structure
 
@@ -323,7 +208,7 @@ Each kind of file has its own extension, and each command reads its own kinds:
 
 | File | Read by |
 |------|---------|
-| `*.maxon` | every build, `maxon test` and `maxon execute` |
+| `*.maxon` | every build, `maxon check`, `maxon test` and `maxon execute` |
 | `*.maxtest` | `maxon test`, beside the project's `.maxon` sources, or alone when named |
 | `<name>.maxproj` | `maxon build` with no path or with a target word |
 | `<name>.maxtasks` | `maxon run` |
@@ -333,24 +218,15 @@ are refused, naming both. A file named `project.maxon` or `tasks.maxon` is an or
 
 ### Which files a build includes
 
-`maxon build <directory>` compiles every `.maxon` file beneath the directory as one program, except
-anything under a `.maxonignore` (below). `.maxproj`, `.maxtasks` and `.maxtest` files are outside every
-build: test sources are a separate category that only `maxon test` compiles.
+`maxon build <directory>` compiles every `.maxon` file beneath the directory as one program, one module per directory,
+except in the directories the walk skips (below). `.maxproj`, `.maxtasks` and `.maxtest` files are outside every build: test
+sources are a separate category that only `maxon test` compiles.
 
 **One project per tree.** A `.maxproj` file inside the tree of another project is refused with
-[E2074](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e2074), whichever of the two projects is built, and
-`maxon init` refuses to create one there.
+`E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there.
 
 The standard library is part of every compilation; the compiler finds it by walking up from its own
 executable, so nothing in the project refers to it. See the [Standard Library](STDLIB_REFERENCE.md).
-A program whose root is one file also compiles the [scriptlib](#the-scriptlib-directory) packages beside
-`stdlib/`.
-
-A file of the compiler's own `stdlib/` or `runtime/` that a build names — as its path, or in a
-described build's `sources` beside a program — is read once, as part of the library. A `runtime/` file
-is compiled as runtime-tier source wherever it is named from, with the tier's rules
-([The runtime tier](STDLIB_REFERENCE.md#the-runtime-tier)); built on its own it has no `main`, so the
-build stops at [E3001](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3001).
 
 ### The project file
 
@@ -359,14 +235,12 @@ the chosen target, and performs the build that target describes.
 
 **A project file is a program.** It is ordinary Maxon with the whole standard library available, so a
 build can compute what it compiles (read a directory, choose by host, derive a version from git) as well
-as list it. **Its targets are its exported (or `public`) functions of no parameters returning
+as list it. **Its targets are its exported functions of no parameters returning
 `ExitCode`**, declared at the left margin. A non-zero return or a crash fails the build and nothing is
-compiled. Every exported or `public` function of the file is a target, and every build checks all of
-them when the project file compiles, before anything runs: one that declares a parameter, a defaulted
-one included, is [E3225](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3225), one that does not return `ExitCode` is
-[E3002](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3002), and one that throws is [E3054](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3054).
-So `maxon build app` is refused when another export `helper` has the wrong shape; a helper drops its
-`export` (or `public`). A function an inactive `#if` excludes is no target of the build.
+compiled. Every exported function of the file is a target, and every build checks all of
+them when the project file compiles, before anything runs: one that declares a parameter is `E3225` and one that does
+not return `ExitCode` is `E3002`. So `maxon build app` is refused when another export `helper` has the wrong shape; a helper
+drops its `export`.
 
 ```maxon
 // myapp.maxproj
@@ -376,27 +250,22 @@ export function build() returns ExitCode
 end 'build'
 ```
 
-The project file is compiled **for the host**, whatever `--target` says, because this machine runs it.
-It is compiled on its own (the project's other files are outside it) and kept in the
-[run cache](#the-run-cache), outside the project.
-
-That compile is **silent**, and says only which of the two things happened to it:
+The project file is compiled **for the host**, whatever `--target` says, because this machine runs it. It is compiled on its
+own (the project's other files are outside it), to an executable in the compiler's directory of temporary files that is deleted
+once it has run, and every build compiles it again: there is no cache of the runner. The compile is **silent** apart from
+one line on standard output, ahead of the build's own report:
 
 ```text
-Compiled the build runner (myapp.maxproj)     # nothing in the cache matched, so it was compiled
-Used the cached build runner (myapp.maxproj)  # the cache had it, and nothing was compiled
+Compiled the build runner (myapp.maxproj)
 ```
 
-The line goes to stdout, ahead of the build's own report. The runner is scaffolding, so a reader gets
-one line about it in place of a second build's worth of output mixed into the answer they asked for —
-and **silenced is still heard**: a project file that fails to compile prints its diagnostics, and
-`--log=` anywhere on the command line leaves the runner's compile as loud as any other.
+A project file that fails to compile prints its diagnostics and `error: <file> could not be built — the reason is above`.
 
 #### Describing a build
 
-A target describes **one** build by calling `stdlib/Build.maxon`, which writes it as JSON to the file the
+A target describes **one** build by calling `stdlib/system/build/Build.maxon`, which writes it as JSON to the file the
 driver names in **`MAXON_BUILD_DESCRIPTION`**. The compiler reads that file back. A target or task that
-describes a second build in one run is refused.
+describes a second build in one run is refused, as is one that describes something that is not a build.
 
 **The description has a channel of its own so that stdout stays the program's.** A target or a task can
 print whatever it likes as it works, and it streams to the caller live. With the variable unset, the
@@ -408,31 +277,30 @@ compiler that is about to build, for example which commit its `maxon version` re
 
 | Call | Meaning |
 |---|---|
-| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:)` | Build one file or directory to one output. The common case. |
-| `Build.buildWithConfig(config)` | Build one `BuildConfig`, which can list several sources, compiled as one program in order. |
+| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:)` | Build one directory or file to one output. The common case. |
+| `Build.buildWithConfig(config)` | Build one `BuildConfig`. Its `sources` must hold exactly one path: an empty list is refused, and so is more than one, which names the directory that holds them all instead |
 | `Build.delegate(directory, target:, inputs:)` | Hand the whole description to a target of another directory's `.maxproj` file. |
 
 `output` defaults to `""`, `debugInfo` to `true`, `version` to `""`, `defines` to an empty list,
 `rebuildWithOutput` to `false` and `inputs` to an empty list. **A
 build that states no output is written to `.maxon/<name>`**, `<name>` being the project file's name
-without its extension (for a task, the `.maxtasks` file's). The keys the driver reads from the JSON are:
+without its extension (for a task, the `.maxtasks` file's), with the target's extension (`.exe` for Windows, none for Linux
+and macOS); the compiler creates the output directory if it is missing. The keys the driver reads from the JSON are:
 
 | Key | Type | Meaning |
 |-----|------|---------|
-| `output` | string, required unless `directory` | Where the executable goes, without the extension. The compiler adds `.exe` for Windows, `.wasm` for `wasm32-wasi`, and nothing for Linux and macOS. Relative to the current directory. Empty means `.maxon/<name>`. |
-| `sources` | list of strings, required unless `directory` | The files and directories to compile, in order. An empty list is refused. |
+| `output` | string, required unless `directory` | Where the executable goes; the compiler adds the target's extension where the path does not end in it. Relative to the current directory. Empty means `.maxon/<name>`. |
+| `sources` | list of strings, required unless `directory` | The one file or directory to compile. |
 | `directory` | string | A directory whose own `.maxproj` file describes this build. Stating it alongside `sources` or `rebuild_with_output` is refused, and so is an empty string. |
 | `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused. |
-| `debug_info` | `true` or `false` | Whether to write the `.mxdbg` sidecar (default `true`). |
-| `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux and `wasm32-wasi` binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
-| `defines` | list of `name=value` strings | The same as [`--define=`](#defines) on the command line. |
+| `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written only when the command line also gives `--debug-info`. |
+| `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
+| `defines` | list of `name=value` strings | The same as `--define=` on the command line. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
-| `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. The language server runs the project file again when one changes; see [`maxon lsp-server`](#maxon-lsp-server). With `directory`, they join the delegated project's own. A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
+| `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. The compiler checks them and nothing else yet (they are for the language server, which returns in a later release). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
 
 A field that is present but malformed is **refused**, naming the key, for example
-``error: myapp.maxproj's `sources` is not a list of strings``. A description that fails to parse as JSON
-is refused with what the target wrote, and a target that exits 0 having written none is refused as
-describing no build.
+``error: myapp.maxproj's `sources` is not a list of strings``.
 
 #### Delegating to another directory
 
@@ -449,9 +317,9 @@ The compiler runs that directory's project file **with the directory as its work
 resolves the relative `sources` and `output` it states against it — so the delegated project builds the
 same thing whether it is reached from above or built from inside. `target:` picks one of its targets the
 way `maxon build <word>` does; left empty, a project with one target builds it and one with several
-lists them and refuses. The command line's `--output=`, `--target`, `--define` and `--no-debug-info` are
-applied afterwards, exactly as they are to a build described in place. Delegation more than eight deep
-is refused as a cycle.
+lists them and refuses. The command line's `--output=`, `--target` and `--define` are
+applied afterwards, as they are to a build described in place. Delegation more than eight deep
+is refused as a cycle. A directory with no `.maxproj` file is refused.
 
 The delegated project owns the rest of the description, so a delegating one that also states `sources`
 or `rebuild_with_output` is refused, naming the key:
@@ -463,21 +331,18 @@ A delegated build hands the whole description to that directory's `.maxproj` fil
 
 #### The task file
 
-A `<name>.maxtasks` file holds the tasks [`maxon run`](#maxon-run) offers in its directory. It sits
+A `<name>.maxtasks` file holds the tasks `maxon run` offers in its directory. It sits
 wherever tasks are wanted — beside a project file, or in a directory that is no project at all. The two
 kinds of file have separate jobs:
 
-- **The `.maxproj` file says what the project IS.** Its presence marks where a project begins — the
-  editor's project root ([Editor Support](#editor-support)) — and its targets describe the builds.
+- **The `.maxproj` file says what the project IS.** Its presence marks where a project begins and its targets describe the builds.
 - **The `.maxtasks` file says what a person DOES here.** It marks nothing, so a directory of scripts
   holding one stays a directory of scripts.
 
-Both stand apart from the program (see [Which files a build includes](#which-files-a-build-includes)).
-
-Every target a `.maxproj` file declares and every task a `.maxtasks` file declares counts as an entry
-point, whichever one was asked for: the runner reaches the others by name, so an exported target or task
-is an entry point and stays clear of
-[E3092](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3092).
+Both stand apart from the program (see [Which files a build includes](#which-files-a-build-includes)). A task is an exported
+function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-`; the words after it are its
+command line, and with no task named `maxon run` lists them. A task that describes no build ends the command with its exit
+code; one that describes a build has it built with the options of `build`.
 
 #### Several targets
 
@@ -496,14 +361,14 @@ end 'gen_tool'
 
 ```bash
 maxon build            # with one target, builds it; with several, lists them and exits 1
-maxon build app        # builds the target `app`, into .maxon/myapp
+maxon build app        # builds the target `app`, into .maxon/myapp.exe
 maxon build gen-tool   # builds the target `gen_tool`
 ```
 
 The listing spells each target as `maxon build` takes it, with each `_` written `-`. A target name
 **outranks a path of the same spelling**: `maxon build app` builds the target even if a directory `app/`
 exists. A word no target declares is a path, so `maxon build some/file.maxon` builds that file in any
-project. Two or more positionals are always paths.
+project. Two or more positionals are refused.
 
 #### The command line wins
 
@@ -511,27 +376,13 @@ project. Two or more positionals are always paths.
 |--------------|-----------------|--------|
 | `--output=<path>` | `output` | The command line's path |
 | `--define=<name>=<value>` | `defines` | Both apply; for the same name, the command line's value wins |
-| `--no-debug-info` | `debug_info` | Either one can turn the sidecar off; it is written only when both allow it |
+| `--debug-info` | `debug_info` | The sidecar is written only when the command line gives the flag and the description allows it |
 | `--target=<cpu>-<os>` | *(no key)* | The built program uses the command line's target; the project file itself is always built for the host |
-
-#### Rebuilding a running compiler
-
-A build whose output is the compiler running the command (such as the Maxon repository's own) can still
-build. The new binary is written into the build's staging directory, as every build's is (see
-[`maxon build`](#maxon-build)). Once the compile succeeds, the compiler renames its running image to
-`maxon.previous` (`maxon.previous.exe` on Windows) and renames the new binary into the empty slot. If an older
-`maxon.previous` is itself still running, for example an editor's language server, it is renamed aside to
-`maxon.retired.<tag>.<start>.<pid>.<serial>`. A later build into that slot deletes the retired images nothing
-runs any longer, whether it is the compiler rebuilding itself or another compiler building into a slot that
-has a `maxon.previous` beside it. A **failed** build leaves
-the running compiler in place. Such a build always compiles: every build of the compiler changes the compiler identity a
-[build record](#up-to-date) would be checked against.
 
 #### Building again with the written program
 
 A build that states `rebuild_with_output` (`Build.build(…, rebuildWithOutput: true)`) is repeated by
-the program it writes. Once the build succeeds, whether it compiled or found its output
-[up to date](#up-to-date), the driver releases the build's locks, prints
+the program it writes. Once the build succeeds, the driver prints
 
 ```text
 Repeating this build with the program it just wrote, <absolute path of the output>
@@ -553,14 +404,14 @@ Not repeating this build with the program it wrote: dist/maxon is built for x64-
 
 ### Ignoring directories
 
-Place a `.maxonignore` file in a directory to exclude it, and everything beneath it, from builds,
-`maxon test` discovery and `maxon fmt`. The file is a flag; its contents are never read.
+A build, `maxon test` and `maxon check` skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory
+that holds a `.maxonignore` file, with everything beneath it. The file is a flag; its contents are never read.
 
 The marker means "do not sweep me into somebody else's program", not "this may not be compiled":
 **it excludes a directory the walk discovers, and never a path you named**. `maxon build
-fixtures/sample.maxon` compiles that file and `maxon fmt fixtures/sample.maxon` formats it; so do
-`maxon build fixtures` and `maxon fmt fixtures`, and so does naming a directory with a marker in an
-ancestor above it. Only a marker *below* the path you named can exclude anything.
+fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` where `fixtures/` holds the marker itself. Only a
+marker *below* the path you named can exclude anything. `maxon fmt` does not skip these directories, and reads a `.maxon` file
+it is given wherever it is.
 
 ### The `.maxon/` directory
 
@@ -568,8 +419,6 @@ ancestor above it. Only a marker *below* the path you named can exclude anything
 
 - `maxon test` stages its build in `<project>/.maxon/test/`, and a test file's run alone in
   `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`.
-- `maxon lint --tests` stages the same program in `<project>/.maxon/lint/`, and a test file's alone in
-  `<its directory>/.maxon/lint/<file name>/`, under a `.maxonignore` in `.maxon/lint/`.
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
 
@@ -577,79 +426,13 @@ A plain `maxon build <directory>` without `--output=` writes the executable into
 for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target
 to choose the location.
 
-### The tree lock
+### Not in this compiler yet
 
-Two commands writing the same output directories at once would corrupt each other's work, so some
-commands take a lock on the **checkout** they write into: the nearest directory above the path's physical
-spelling (every symbolic link followed) that holds a `stdlib/` directory (a Maxon source checkout or
-install). A project with no `stdlib/` above it takes no lock.
-
-The lock is the file `.maxon-tree.lock` at that root. It is taken by `spec-test`, `scale-test` (but not
-`scale-test --check-row`, which writes nothing), and by a
-`build` of a directory without `--output=`. `run`, `test`, `fmt` and builds with `--output=` take none.
-
-The lock file is a record of `key=value` lines: the holder's `pid`, a `token`, `sinceUnix`, `heldSeconds`,
-its command line as `argv`, and `host`, an identity of the machine and process namespace it runs in. Every
-change to the record is made under a second file, `.maxon-tree.lock.claim`, which one command at a time
-creates: a command creates the claim, waits a random 10–40 ms, and proceeds only if the claim still holds
-its own token. The record is written to a `.maxon-tree.lock.staged-*` file and renamed over the lock, so a
-reader sees a whole record or none.
-
-A command that finds the lock held prints the record it found, how long ago the holder last made progress,
-and whether its process is still running, then exits **2** without doing anything:
-
-```text
-error: this checkout is BUSY — another maxon command holds its tree lock, and two of them in one tree corrupt each other's output directories. Nothing was run.
-  lock:  C:\work\maxon\.maxon-tree.lock
-  held by:
-    pid=21480
-    ...
-  last progress: 3 s ago (a live holder refreshes the record every 5000 ms)
-  is it still alive? yes — process 21480 is running
-  Wait for it to finish, or end that process. A holder that refreshes nothing for 60 s, or a holder on this machine whose process has ended, is taken over automatically, with a line saying so.
-```
-
-The same headline, ending `is claiming its tree lock` or `is using its tree lock's claim file`, means another
-command held the claim file for the whole 2 s this one waits for it, backing off a random 20–120 ms between
-attempts. That refusal also exits **2**, and so does `error: the tree lock could not be taken — <reason>`,
-which a command prints when it cannot write the lock's files, for example in a checkout root it may not
-write.
-
-A command takes the lock over, printing a `warning: taking over …` line that quotes the old record, when:
-
-- the record names a process on this machine (the same `host`) that has ended;
-- the record names this command's own process id, which the operating system has reused; or
-- nothing has refreshed the record for 60 seconds. A live holder refreshes it every 5 seconds, and warns once
-  when it has gone 30 seconds without a refresh.
-
-Ages are measured against the filesystem's own clock, read from a `.maxon-tree.lock.claim.probe-*` file the
-command writes beside the lock, the same clock that stamps the files' modification times. A claim file untouched for
-10 seconds belongs to a command that ended mid-claim and is removed, with a warning. The same applies to the
-leftover `.maxon-tree.lock.claim.probe-*`, `.maxon-tree.lock.claim.removing-*` and
-`.maxon-tree.lock.staged-*` files of a command that ended before cleaning up.
-
-A holder that finds its lock taken over by another command says so, stops refreshing the lock, and leaves
-it to the new holder.
-
-### The build lock
-
-Two builds of one output would overwrite each other's executable and [build record](#up-to-date), so
-every `maxon build` — `--output=` builds included — and every `maxon lint --output=` locks its **output**
-before it decides whether the output is up to date, and holds the lock until the build record is written. The lock is
-`<cache>/build/locks/<key>.lock`, `<key>` being the hash of the output's physical path the build record is named by,
-with its claim file `<key>.lock.claim` beside it, so a build takes it only where a cache root is usable.
-
-It works as [the tree lock](#the-tree-lock) does: the same record, claim file, refresh, takeover and
-leftover files. A build that finds it held prints the same report and exits **2**, headed:
-
-```text
-error: app.exe is BUSY — another maxon command holds its build lock, and two builds of one output corrupt each other's output and build record. Nothing was run.
-```
-
-The lock is released before a [`rebuild_with_output`](#building-again-with-the-written-program) second
-stage starts, since that stage builds the same output. If the `build/locks/` directory is removed while a
-build is creating its claim file there, the build creates the directory again once; removed a second time,
-the build stops with `error: the build lock for <output> could not be taken — …` and exits **2**.
+The old compiler's up-to-date build (a build record beside the output, `Up to date -> <path>`, `--rebuild`), its tree lock
+and build lock (the `.maxon-tree.lock` file and the output's lock, exit code 2 when held), the staging directory that
+a build's output is renamed out of, and the renaming aside of a running compiler's image to `maxon.previous` return in a
+later release. Until then `build` always compiles (a module whose key has not changed is linked from the build cache), the
+output is written in place under no lock.
 
 ## Targets
 

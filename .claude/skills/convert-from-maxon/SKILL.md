@@ -16,8 +16,8 @@ for a missing feature, to `maxon-bin/`), then the file is regenerated.
 **Graduation.** Conversion is part of implementing a file, not an ongoing process. When a converted file of `stdlib/` is
 complete (it has every name of maxon's file that minimaxon can have, and what its specs still fail is outside it) it
 graduates, one group directory at a time: write `graduated` at the end of its line of `stdlib/files.txt`. From then on the
-file is hand-edited and the regeneration (`stdlib.ps1`, `gate stdlib`, the gate's "library regenerates") neither converts,
-writes nor compares it; keep its line in the listing, since `convert/library.maxon` reads the listing as the files
+file is hand-edited and the regeneration neither converted, wrote nor compared it again (every file has graduated, and the
+regeneration of `stdlib/` is gone: `gate stdlib` now writes only the curves' `CombTables.maxon`); keep its line in the listing, since `convert/library.maxon` reads the listing as the files
 converted and present, and a file that left it makes the files still converted over-export. Landing a graduation also
 deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `convert/convert.maxtest`),
 and the docs that describe it (docs/COMPILER.md "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
@@ -67,12 +67,9 @@ bin\convert.exe --out=C:\temp\conv C:\Users\Eric\Dev\maxon\stdlib\Math.maxon   #
 bin\convert.exe --check C:\Users\Eric\Dev\maxon\stdlib                          # each warning kind, its count and files
 ```
 
-`stdlib/` as a whole, but for the files that have graduated, is regenerated from `stdlib/files.txt` by `.\stdlib.ps1 C:\Users\Eric\Dev\maxon\stdlib` (on Linux
-`.\gate.ps1 stdlib <maxon's stdlib directory>`): it converts each listed file into its module (the module's directory
-under `stdlib/`, group directory included: `crypto/chacha`), then runs the
-compiler's `fix` over `stdlib/`. `gate stdlib --check <directory>` (the gate's step "library regenerates" when
-`MAXON_STDLIB` names it) fails when the regeneration differs from what is committed, so a change to `convert/`
-regenerates and commits the library in the same change.
+The conversion of `stdlib/` ended at the cutover, when its last file graduated: nothing regenerates the library from maxon's,
+and a file brought over from git history is converted once into its module (the module's directory under `stdlib/`, group
+directory included: `crypto/chacha`), finished by hand and committed as hand-edited source.
 
 - Input: files or directories (directories are walked for `*.maxon`, skipping dot-directories, sorted by path). No path or
   `-` reads stdin and writes stdout. A single file with no flag writes stdout.

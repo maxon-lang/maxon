@@ -4,19 +4,17 @@
 // the suites hold that compiler to what it must pass (gate/suites), and a run whose parts include main ends with the proof that
 // the host's seed reproduces itself, which is what holds a renewed seed on its own platform.
 
-let usage = "usage: gate check [--host-only] [--part=<parts>] [--record-specs=<maxon specs dir>] [corpus args...] | gate check --focused [--since=<rev>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]"
+let usage = "usage: gate check [--host-only] [--part=<parts>] [--record-specs=<maxon specs dir>] [corpus args...] | gate check --focused [--since=<rev>] [--maxon-specs=<dir>]"
 
 // compilerFromSeedStep is the step that builds maxon-bin/.maxon/maxon, which every part of the gate needs.
 export let compilerFromSeedStep = "compiler from the seed"
 
-let libraryStep = "library regenerates"
+// curveTablesStep is the step that holds the library's one generated file, the curves' tables, to what generating it gives
+// (gate stdlib, gate/library).
+export let curveTablesStep = "curve tables"
 
 // partMainWhy is what a run of a part other than main says of each step before the suites that it leaves to main.
 let partMainWhy = "the part main of the gate runs it"
-
-// maxonStdlibVariable names maxon's stdlib directory for the check that the library regenerates as committed: without it the
-// check is skipped, as the gate cannot assume where maxon is checked out.
-let maxonStdlibVariable = "MAXON_STDLIB"
 
 // generatedMarker is what a generator's output has in its name, and generatedRoots are where those files are.
 let generatedMarker = "_gen."
@@ -31,7 +29,7 @@ end 'generatedRoots'
 union Work
 	compilerFromSeed
 	generators
-	libraryRegenerates
+	curveTables
 	chain
 end 'Work'
 
@@ -54,7 +52,7 @@ function before() returns Steps
 	// After the compiler, which builds the generators of gen/: it is built from the generated files as they are committed, so a
 	// stale one is found here and not before.
 	all.push(Step.make("generators", work: Work.generators))
-	all.push(Step.make(libraryStep, work: Work.libraryRegenerates))
+	all.push(Step.make(curveTablesStep, work: Work.curveTables))
 	return all
 end 'before'
 
@@ -66,11 +64,9 @@ end 'chainStep'
 // Gate is a run of the gate on the host.
 type Gate
 	var host as suites.Host
-	// maxonStdlib is maxon's stdlib directory, which the check that the library regenerates reads, or "" where none is named.
-	var maxonStdlib as String
 
-	static function make(consumes host suites.Host, maxonStdlib String) returns Gate
-		return Gate{host: host, maxonStdlib: maxonStdlib.clone()}
+	static function make(consumes host suites.Host) returns Gate
+		return Gate{host: host}
 	end 'make'
 
 	// provesReproduction is whether the run ends with the proof that the host's seed reproduces itself: every run whose parts
@@ -96,7 +92,7 @@ type Gate
 		match work 'work'
 			compilerFromSeed then try compilers.Builder.make().buildCompiler(compilers.BuildMethod.bySeed)
 			generators then try generatedUnchanged()
-			libraryRegenerates then try libraryRegeneratesIfMaxon(maxonStdlib)
+			curveTables then try library.regenerate(true)
 			chain then try seed.provedHostSeed()
 		end 'work'
 	end 'perform'
@@ -167,16 +163,6 @@ function generatedUnchanged() throws sys.Failure
 	throw sys.fail("generated files were stale and are regenerated now; review and commit them:\n  {changed.joined(separator: "\n  ")}")
 end 'generatedUnchanged'
 
-// libraryRegeneratesIfMaxon checks that stdlib/ regenerates as committed from maxon's stdlib directory, and says the step is
-// skipped where none is named.
-function libraryRegeneratesIfMaxon(dir String) throws sys.Failure
-	if dir == "" 'unnamed'
-		suites.skip(libraryStep, why: "maxon is not checked out here: set {maxonStdlibVariable} to maxon's stdlib directory to run it, or run gate stdlib --check <maxon stdlib dir>")
-		return
-	end 'unnamed'
-	try library.regenerate(dir, checkOnly: true)
-end 'libraryRegeneratesIfMaxon'
-
 // Options are what the command line of `gate check` asks for.
 type Options
 	var hostOnly as bool
@@ -222,7 +208,7 @@ export function run(args StringArray) returns ExitCode
 		print("check: {target} has no seed to build the compiler from; it runs the lanes of a compiler that another host built: gate suites <compiler> (docs/COMPILER.md, \"Continuous integration\")\n")
 		return 1
 	end 'noSeed'
-	var gate = Gate.make(suites.Host.of(target, hostOnly: o.hostOnly, part: part), maxonStdlib: try Process.environmentVariable(maxonStdlibVariable) otherwise "")
+	var gate = Gate.make(suites.Host.of(target, hostOnly: o.hostOnly, part: part))
 	let compiler = try sys.absolute(compilers.compilerPath()) otherwise (error) 'path'
 		print("{error.text()}\n")
 		return 1

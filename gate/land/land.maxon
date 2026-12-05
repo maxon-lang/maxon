@@ -22,8 +22,6 @@ let dryRunFlag = "--dry-run"
 
 let maxonSpecsFlag = "--maxon-specs="
 
-let maxonStdlibFlag = "--maxon-stdlib="
-
 // defaultRounds is how many rounds a landing makes unless --rounds says otherwise: two that check without the lock, and the last,
 // which holds it.
 let defaultRounds = 3
@@ -43,10 +41,9 @@ export type Options
 	// dryRun does everything but the push to main, the lock included.
 	export var dryRun as bool
 	export var maxonSpecs as String
-	export var maxonStdlib as String
 
 	export static function parse(args StringArray, hostname String) returns Options throws sys.Failure
-		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, maxonSpecs: try Process.environmentVariable("MAXON_SPECS") otherwise "", maxonStdlib: try Process.environmentVariable("MAXON_STDLIB") otherwise ""}
+		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, maxonSpecs: try Process.environmentVariable("MAXON_SPECS") otherwise ""}
 		for a in args 'args'
 			if a.startsWith(whoFlag) 'who'
 				o.who = value(a, flag: whoFlag)
@@ -67,10 +64,8 @@ export type Options
 				o.dryRun = true
 			end 'dry' else if a.startsWith(maxonSpecsFlag) 'specs'
 				o.maxonSpecs = value(a, flag: maxonSpecsFlag)
-			end 'specs' else if a.startsWith(maxonStdlibFlag) 'stdlib'
-				o.maxonStdlib = value(a, flag: maxonStdlibFlag)
-			end 'stdlib' else 'unknown'
-				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {maxonSpecsFlag}<dir> {maxonStdlibFlag}<dir>")
+			end 'specs' else 'unknown'
+				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {maxonSpecsFlag}<dir>")
 			end 'unknown'
 		end 'args'
 		if o.who == "" or sys.fields(o.who).count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
@@ -110,7 +105,7 @@ end 'durationSeconds'
 // Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
 // logic, which passes every check but the one it names (focused, tier <name>, regenerate) and runs no compiler.
 export union Checks
-	gate(maxonSpecs String, maxonStdlib String)
+	gate(maxonSpecs String)
 	scripted(failing String)
 
 	function isScripted() returns bool
@@ -538,15 +533,15 @@ export type Landing
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted("focused", failing: failing)
-			gate(maxonSpecs, maxonStdlib) then try self.focusedGate(maxonSpecs, maxonStdlib: maxonStdlib)
+			gate(maxonSpecs) then try self.focusedGate(maxonSpecs)
 		end 'checks'
 	end 'focused'
 
-	function focusedGate(mutates self, maxonSpecs String, maxonStdlib String) throws sys.Failure
+	function focusedGate(mutates self, maxonSpecs String) throws sys.Failure
 		let held = try self.underMachine()
 		check.mainCINote()
 		var since = ""
-		let run = try check.changedRun(maxonSpecs, maxonStdlib: maxonStdlib, since: since) otherwise (error) 'unchanged'
+		let run = try check.changedRun(maxonSpecs, since: since) otherwise (error) 'unchanged'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
@@ -565,13 +560,13 @@ export type Landing
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted("tier {level.name()}", failing: failing)
-			gate(maxonSpecs, maxonStdlib) then try self.tieredGate(level, changed: changed, maxonSpecs: maxonSpecs, maxonStdlib: maxonStdlib)
+			gate(maxonSpecs) then try self.tieredGate(level, changed: changed, maxonSpecs: maxonSpecs)
 		end 'checks'
 	end 'tiered'
 
-	function tieredGate(mutates self, level Tier, changed StringArray, maxonSpecs String, maxonStdlib String) throws sys.Failure
+	function tieredGate(mutates self, level Tier, changed StringArray, maxonSpecs String) throws sys.Failure
 		let held = try self.underMachine()
-		let run = try check.Focused.make(changed.clone(), maxonSpecs: maxonSpecs, maxonStdlib: maxonStdlib) otherwise (error) 'unmade'
+		let run = try check.Focused.make(changed.clone(), maxonSpecs: maxonSpecs) otherwise (error) 'unmade'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unmade'
@@ -716,6 +711,6 @@ function runLanding(args StringArray) throws sys.Failure
 	let o = try Options.parse(args, hostname: hostname)
 	var timing = Timing.standard()
 	timing.wait = o.wait
-	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate(o.maxonSpecs.clone(), maxonStdlib: o.maxonStdlib.clone()), timing: timing)
+	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate(o.maxonSpecs.clone()), timing: timing)
 	try landing.run()
 end 'runLanding'

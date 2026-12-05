@@ -9,7 +9,8 @@ Each language feature must have a spec file in the `specs/` directory that serve
 1. **YAML Frontmatter** - Metadata about the feature
 2. **Documentation** - User-facing prose and examples, read by people; nothing extracts it
 3. **Tests** - Test cases, each a program the harness compiles and checks. The cases whose subject is the
-   emitted code live in the sibling directory `ir-specs/`, which `maxon spec-test ir-specs` runs.
+   emitted code (`ir-specs/`, `TargetIr` pins) are not carried by this release; they return in a later release
+   (see [Pinning emitted code](#pinning-emitted-code)).
 
 ## Spec File Structure
 
@@ -50,8 +51,8 @@ For code that should compile and run successfully:
 
 ```maxon
 function main() returns ExitCode
-		let x = 10
-		return x
+	let x = 10 as ExitCode
+	return x
 end 'main'
 ```
 ```exitcode
@@ -62,8 +63,8 @@ Optionally include stdout and/or stderr output:
 
 ```maxon
 function main() returns ExitCode
-		print("42")
-		return 0
+	print("42")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -74,9 +75,9 @@ end 'main'
 ```
 
 Leaving out the ```` ```exitcode ```` block asserts nothing about the exit code, whereas leaving out
-```` ```stdout ```` asserts the program printed nothing. A case whose subject is ownership (refcounts,
-drops, clones, moves, copy-on-write) pins ```` ```exitcode ```` `0`: a crash during teardown, or the leak
-gate's exit 101, happens after the last `print` and passes a stdout-only case.
+```` ```stdout ```` asserts the program printed nothing. A case whose subject is ownership (drops,
+clones, moves, frozen values, copy-on-write) pins ```` ```exitcode ```` `0`: a crash during teardown, or the leak
+gate's exit 99, happens after the last `print` and passes a stdout-only case.
 
 #### Per-target stdout
 
@@ -97,31 +98,29 @@ C:/Users/test
 Runtime stderr (e.g., panic messages with stack traces) can be verified with a `stderr` block:
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias Byte = int(0 to u8.max)
-
-function dangerous(value Integer) returns Byte
-	return value as Byte
-end
+function dangerous(value Count) returns ExitCode
+	panic("value {value} is out of range")
+end 'dangerous'
 
 function main() returns ExitCode
 	return dangerous(300)
-end
+end 'main'
 ```
 ```exitcode
 1
 ```
 ```stderr
-panic at example.test:6: Range check failed: value outside typealias 'Byte'
-Stack trace:
-  in dangerous
-  in main
-  in mrt_start
+panic at example.test:2: value 300 is out of range
 ```
 
 ### Pinning emitted code
 
-The fences the harness reads are the `*Fence` constants in `maxon-bin/Testing/SpecParser.maxon`. A case
+This compiler's runner (`maxon-bin/driver/spec.maxon`) reads no `TargetIr`, `RequiredFunctions`, `RequiredData` or
+`RequiredRdata` block, and `ir-specs/` is not carried: they return in a later release. A claim about the optimized IR
+of a program is a `// expect-ir:` line of a program under `tests/ir/` here. The rest of this section describes the
+format the blocks have in maxon and will have again.
+
+The fences the harness reads are the `*Fence` constants in `maxon-bin/driver/spec.maxon`. A case
 that opens any other tagged fence, such as ` ```RequiredIR `, is refused, naming the case and the fence.
 
 Three things pin what the compiler emits:
@@ -186,12 +185,12 @@ Example:
 
 ```maxon
 function main() returns ExitCode
-		let x = 3.14
-		if x == 3.14 'check'
-				return 1
-		end 'check' else 'other'
-				return 0
-		end 'other'
+	let x = 3.14
+	if x == 3.14 'check'
+		return 1
+	end 'check' else 'other'
+		return 0
+	end 'other'
 end 'main'
 ```
 ```exitcode
@@ -233,7 +232,7 @@ Note: Globals are sorted largest-first in the data section to minimize alignment
 
 For code that demonstrates compile/parse errors:
 
-```maxon
+```maxon error
 function main() returns ExitCode
 	let x = "not a number"
 	return x + 5
@@ -250,12 +249,12 @@ To test cross-file behavior (e.g., export visibility, multi-file builds), use `/
 ```maxon
 // --- file: lib/helper.maxon
 export function helper() returns ExitCode
-		return 42
+	return 42
 end 'helper'
 
 // --- file: main.maxon
 function main() returns ExitCode
-		return helper()
+	return helper()
 end 'main'
 ```
 ```exitcode
@@ -267,12 +266,12 @@ When `// --- file:` markers are present, each section is written to a separate t
 ```maxon
 // --- file: lib/helper.maxon
 function privateHelper() returns ExitCode
-		return 99
+	return 99
 end 'privateHelper'
 
 // --- file: main.maxon
 function main() returns ExitCode
-		return privateHelper()
+	return privateHelper()
 end 'main'
 ```
 ```maxoncstderr
@@ -290,7 +289,7 @@ When no `// --- file:` markers are present, behavior is unchanged (single-file t
 
 2. **`maxon` blocks** must be followed by EITHER:
    - `` `exitcode `` + optional `` `stdout `` and/or `` `stderr `` (for successful execution)
-   - `` `mm-trace `` or `` `log-trace `` (debug-stream trace assertion; see below)
+   - `` `log-trace `` (debug-stream trace assertion; see below)
    - `` `maxoncstderr `` (for compile/parse errors)
 
 3. **In the Documentation section:** nothing is extracted and nothing is compiled. The runnable region
@@ -301,9 +300,10 @@ When no `// --- file:` markers are present, behavior is unchanged (single-file t
    - Test name is prefixed with spec filename (e.g., `abs.float`)
    - ALL `maxon` blocks in Tests MUST have output blocks
 
-5. **Every case is compiled with the [lint rules](CLI_REFERENCE.md#maxon-lint) enforced**, as
-   `maxon lint` compiles a program, so a case's scaffolding uses every result it computes and every
-   declaration it makes: a discarded result is E3064 or E3065, and an unused declaration E3092 or E3219.
+5. **Lint rules.** maxon compiles every case with its lint rules enforced, so a case's scaffolding uses every
+   result it computes and every declaration it makes. This compiler has no `lint` yet (it returns in a later
+   release, see [CLI_REFERENCE.md](CLI_REFERENCE.md#commands)), so a case is compiled without them; write the
+   scaffolding as if they applied.
 
 ## Documentation Examples
 
@@ -334,11 +334,11 @@ line:
 | `<!-- Args: ... -->` | The argv the compiled program is spawned with, space-separated; a double-quoted run is one argument and may be empty (`""`). Capital `A`, matched exactly |
 | `<!-- unsupported-targets: t1, t2 -->` | Exclude the case from the named targets (`x64-windows`, `wasm32-wasi`, …; comma-separated); it runs on every other target. A missing or blank marker excludes nothing; a key naming no supported target, a key named twice, or a list naming every one, is a parse failure. A run case whose list leaves exactly one target FAILS on that target when the target refuses its construct (E3104); any other run case is reported there as a skip |
 | `<!-- targets: ... -->` | Retired. The parser refuses it: nothing reads it, so a case carrying it would run everywhere. Spell the lanes that cannot serve the case with `unsupported-targets:` instead |
-| `<!-- MmTrace -->` | Enable mm-trace capture mode (see below): the program is built with `--debugstream`, run under `maxon monitor --filter=mm`, and its normalized trace compared to the ` ```mm-trace ` block. Equivalent to adding the block |
+| `<!-- MmTrace -->` | maxon's memory-manager trace capture (see [mm-trace blocks](#mm-trace-blocks)). Not provided: this compiler has no per-allocation trace, and a case carrying it is skipped with that reason |
 | `<!-- LogTrace -->` | The same capture mode for the other family of the debug stream — the events the program writes through `__DebugStream` — compared to a ` ```log-trace ` block. A case selects one family, never both |
-| `<!-- AsyncTrace -->` | Compile with `--async-trace` and compare stderr after both sides have their `#<id>` green-thread ids densely renumbered in order of first appearance, so the block pins which thread each line names and not the id value, which depends on which processor's id batch the spawn drew from |
+| `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. Not provided, and skipped like `MmTrace` |
 | `<!-- DebugInfo -->` | Compile this case with debug info on, the way `maxon build` does; every other case compiles with it off |
-| `<!-- PoisonFreed -->` | Build a case that pins Target IR with `--poison-freed`. Every case that pins none is built with it, so a use-after-free in it reads the fill (`0x3F`) and not the stale value; a pinned case is built the way `maxon build` builds, so its pin shows the code a user's build emits. The marker on a case with no `TargetIr` block is refused |
+| `<!-- PoisonFreed -->` | maxon's `--poison-freed` build of a case that pins Target IR. Not provided: nothing here fills a freed box |
 | `<!-- network: live -->` | The case opens a socket to a real external host. It is left out of a default run and runs only under `--network`; `live` is the only value |
 | `<!-- procs: N -->` | Run the program with `MAXON_MAX_PROCS=N` in its environment, pinning the scheduler's processor count; `N` is decimal digits with an optional leading `+`, from 1 to 2147483647, the same values the scheduler honours |
 | `<!-- preempt: off -->` | Run the program with `MAXON_PREEMPT=off` in its environment, so the monitor takes no processor from the thread holding it; `off` is the only value |
@@ -346,7 +346,7 @@ line:
 | `<!-- stdin: hold -->` / `<!-- stdin: after "<line>" -->` | Give the program a stdin that blocks. `hold` is a pipe nobody ever writes to, so a read blocks for the program's whole life; `after "<line>"` writes one line (`hello`) and closes the pipe once the program's stdout shows `<line>`, so the read blocks and then completes. The line is one non-empty double-quoted run, matched against whole stdout lines exactly. The feed waits on the program's output alone, so the order "the program printed `<line>`, then the read returned" holds by construction; a program that never prints `<line>` keeps a stdin that blocks as `hold`'s does. Without the marker stdin is the null device and every read answers at once with EOF |
 | `<!-- runs: alone -->` | Run the case's program with no other case's program running beside it: the harness runs a spec's `alone` cases as a job of their own, after every other job has finished, and starts nothing else while it runs. It is for a program whose peak memory is set by a runtime limit, such as a green thread's stack grown to its 1 GiB maximum; `alone` is the only value |
 | `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<directory> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only `stdlib/` and `runtime/` sources may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory's subtree, so `stdlib` stages the case at the `stdlib/` root, where it sees the root files' unmarked declarations, and `stdlib/<directory>` (for example `stdlib/helpers/tls`) stages it in that directory, where it sees that directory's as well as the root files'; a directory that does not exist is refused. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. |
-| `<!-- process: own -->` | Keep the case out of every batch program: it compiles and runs in a program of its own. It is for a case that observes state the whole process shares, which no check of its source can see (a named resource an earlier case still holds, a per-process counter). `runs: alone` also changes when the case is scheduled; `own` changes only which process it runs in, and is the only value |
+| `<!-- process: own -->` | Accepted and needs nothing: every case compiles and runs in a program of its own. It marks a case that observes state the whole process shares |
 
 #### Which lanes a case excludes
 
@@ -373,7 +373,7 @@ Subprocess is the exception: a target that can never host a child process answer
 
 A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode `, one each of the portable
 ` ```stdout `, ` ```stderr ` and ` ```maxoncstderr `, one target-qualified block per target, and one
-` ```mm-trace ` or ` ```log-trace ` block. ` ```RequiredData `, ` ```RequiredRdata ` and
+` ```log-trace ` block (or maxon's ` ```mm-trace `, which a case skipped here carries). ` ```RequiredData `, ` ```RequiredRdata ` and
 ` ```RequiredFunctions ` blocks accumulate. A block closes on a line holding only ` ``` `.
 
 Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever they sit in the region, so
@@ -403,67 +403,18 @@ parse failure naming the file and line. It refuses:
 
 ### mm-trace blocks
 
-An ` ```mm-trace ` block asserts a program's memory-management behavior — heap
-allocations, reference-count transitions, and frees. A test enters **mm-trace
-capture mode** when it carries either a `<!-- MmTrace -->` directive or an
-` ```mm-trace ` block; in that mode the harness compiles the program with the
-binary debug-event stream enabled, runs it under `maxon monitor --filter=mm`,
-and compares the decoded, normalized trace against the block:
+An ` ```mm-trace ` block, with the `<!-- MmTrace -->` directive that selects the same mode, is maxon's assertion of a
+program's memory-management events: heap allocations, reference-count transitions and frees, read from the
+`--debugstream` ring under `maxon monitor --filter=mm`. This compiler has no such events: a value has one owner and its
+drop is emitted where its scope ends, and the debug stream carries the log family alone (see
+[MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#debugging-memory)). A case that carries the block or the directive is
+skipped, and an `AsyncTrace` case likewise. What a case about memory pins here is its ` ```exitcode `, since an
+executable built with `--count-allocations` (the spec tests are built with it) exits with 99 when a box is still
+live after `main`.
 
-````markdown
-<!-- test: heap-alloc-free -->
-```maxon
-function main() returns ExitCode
-	let sb = StringBuilder.create()
-	sb.append("ab")
-	sb.append("cd")
-	let s = sb.build()
-	return s.byteLength() as ExitCode
-end 'main'
-```
-```exitcode
-4
-```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc StringBuilder #2 size=16
-mm_alloc ElementBuffer #3 size=4
-mm_incref ArrayRecord #1 rc=2
-mm_alloc StringRecord #4 size=61
-mm_decref ArrayRecord #1 rc=1
-mm_alloc ArrayRecord #5 size=48
-mm_decref ArrayRecord #1 rc=0
-mm_decref ElementBuffer #3 rc=0
-mm_free ElementBuffer #3
-mm_free ArrayRecord #1
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_decref StringBuilder #2 rc=0
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-mm_free StringBuilder #2
-```
-````
-
-The trace is normalized so the blocks are stable across runs and machines:
-timestamps and depth indentation are stripped, and allocation ids (`#<id>`) are
-densely renumbered `1, 2, 3, …` by first appearance. Regenerate the block with
-`--update-required`, which writes it over the case's existing block, or after the case's last line when
-it has none, in the file's own line ending. The run refuses to write into a spec file that changed after
-it was parsed.
-
-**Event order is not normalized, and is not stable once a second green thread
-produces events.** The debug stream is one shared ring carrying no sequence
-number and no thread id, so with two producers the decoded order is the order
-they took the lock rather than the order the program ran — and the block is
-compared by exact string equality. A case that traces concurrent work must
-therefore pin `<!-- procs: 1 -->`: one processor is one producer, which makes
-ring order program order and the committed block the only order the program
-can produce. An ` ```exitcode ` block may accompany it (checked against
-the monitor's returned child exit code); an ` ```stdout ` block, if present, is
-checked via a separate untraced run since the monitor interleaves trace lines
-with the child's own stdout. mm-trace assertions are enforced by the spec
-runner.
+A ` ```log-trace ` block asserts the log family the same way: the case's program is built with `--debugstream`, run
+under the monitor, and the events it wrote through `__DebugStream` are compared to the block after their timestamps and
+depth indentation are stripped.
 
 ## Example: Complete Spec File
 
@@ -495,7 +446,7 @@ let y = abs(x)  // Returns 5.5
 ```maxon
 function main() returns ExitCode
 	let x = abs(-5.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise 1
 end 'main'
 ```
 
@@ -505,7 +456,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = abs(-5.5)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise 1
 end 'main'
 ```
 ```exitcode
@@ -515,7 +466,7 @@ end 'main'
 <!-- test: abs.zero -->
 ```maxon
 function main() returns ExitCode
-	return trunc(abs(0.0))
+	return try trunc(abs(0.0)) as ExitCode otherwise 1
 end 'main'
 ```
 ```exitcode
@@ -555,8 +506,7 @@ the process is ended. The harness sets `MAXON_TRACK_DESCENDANTS` for every execu
 arms itself from it, and at the end of the case, after `main` returns and its green threads have finished,
 ends each descendant still running and names it on a stderr line of its own, written in one write as
 `@@maxon-spec@@!<pid> <name>`, a tab and the token. The token is `<harness pid>-<serial>`; the harness arms
-the program with `MAXON_TRACK_DESCENDANTS=A<token>` and hands a generated batch program the same token as
-`--descendant-token=<token>`. The harness takes out of the stderr the case is compared against the frames
+the program with `MAXON_TRACK_DESCENDANTS=A<token>`. The harness takes out of the stderr the case is compared against the frames
 that carry its own token; every other line, a child's echoed frame included, is output the case is compared
 on, and the count the program ends with must equal the frames taken out. A process the case waited for has
 ended by then; a case that
@@ -571,97 +521,18 @@ whose ancestors in between all ended before the check ran, escapes it.
 
 Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, and a
 failing case's report ends with the pair of the phase that failed
-([`maxon spec-test`](CLI_REFERENCE.md#maxon-spec-test)). A case whose output follows a hash, such as a map's
+([`maxon spec-test`](CLI_REFERENCE.md#commands)). A case whose output follows a hash, such as a map's
 iteration order, differs from run to run; a case whose subject is one seed or one tier pins it with
 `<!-- env: MAXON_HASH_SEED=<16 hex digits> -->` or `<!-- env: MAXON_HASH_TIER=<tier> -->`.
 
-### Workers start warm
+### How a run compiles
 
-Every worker compiles its cases inside one process and starts from the
-[library cache](CLI_REFERENCE.md#the-library-cache): the standard library's tokens, declarations and
-parses that an earlier compile with the same compiler and target wrote, so each worker of a run after the
-first loads the library from it. After the summary, `spec-test` prints
-`library cache: <n> loaded, <n> written, <n> rejected` on stderr, summed over its workers.
-
-A worker also keeps the standard library's names between the passes that read a batchable case's names, and
-reads them again only when a case's library files or build settings differ. The line after the library
-cache's, `batch claims: <n> case(s) asked, library names read <n> time(s)`, counts those passes and the
-times the library's names were read, summed over its workers.
-
-A worker that writes to its stderr while it runs and then exits cleanly gives the run a
-`harness error: spec worker <n> wrote to stderr while running: <text>` line on stderr after the report,
-and the run exits 1. A worker that dies has its stderr printed with the report of its death.
-
-### Batched runs
-
-A default run compiles a spec's plain run cases into the fewest programs whose cases can share a program
-and runs each program once; `--batch=off` compiles and runs every case on its own. A nominal type
-name (`type`, `enum`, `union`, `interface`) is whole-program, and so is an extension method of one
-signature on one type, so two cases declaring the same name land in different programs, and so do a case
-declaring a nominal type and another case that names that word (a `typealias` of it, or the library's own type
-of that name), and a case declaring a `typealias` and another that names the word without declaring it. So do
-a case declaring a type that implements `Iterable`, `Iterator` or any other library interface with extension methods and a
-case that names one of those methods: the extension's body is expanded over every conformer in the program, and it
-cannot name a cursor type another directory leaves unexported (E3008). The declared and mentioned names come from the compiler's own front end, one pass per case
-in the worker's own compiler ([Workers start warm](#workers-start-warm)). Each batched case
-sits in its own directory, so its unmarked names stay its own, with its `main` renamed to an exported
-`__spec_case_<n>`, and a generated entry runs the cases selected by `--select=`
-between begin and end markers carrying each case's exit code. After each case's `main` returns and before
-its end marker, the entry calls `Scheduler.quiesce()`, which waits for every service and coroutine the
-case left running, so their output lands between the markers, and the end marker carries the count that is
-still outstanding. It then ends every process the case left running and carries their count too, naming
-each on its own stderr line ([What a case leaves behind](#what-a-case-leaves-behind)), so that case fails
-and its siblings keep their own verdicts. On wasm32-wasi the entry skips both and the end marker carries 0
-for each. A case's stdout and
-stderr are the bytes between its markers. A case whose end marker is missing or reports work still
-outstanding (a service the runtime owns for the whole program, such as the default log sink, counts), and
-every case of a program that exited non-zero (a panic, a crash, a leak at exit 101 or 75), runs
-again ALONE from the same binary with `--select=<n>`, and its verdict comes from that run. A case a program's
-compile refuses is dropped from the program so the rest still run, and compiled alone: when it builds, the
-case FAILS with the batch compile's diagnostic and a message saying the batching checks missed it, which is
-a batching gap the runner must close; when it does not build alone either (a target refusal such as E3104,
-or a real error), its own compile decides it as for any case. When the refusal names no case (an error in
-the generated entry file, say), the harness bisects the remaining cases by trial builds, within a fixed
-budget, until it has isolated each case that breaks the program. An isolated case that fails alone keeps its
-own compile error and gains a note that it broke the batch program its siblings share, naming any case it
-conflicted with; every other case is judged by its own run, in a program built without the isolated ones.
-A program the harness cannot build for a reason of the environment (a staging directory it cannot create or empty, a
-missing standard library or runtime, a driver failure), and a spent trial budget, leave every case involved
-to its own run alone. Each such program prints one `harness error:` line on stderr, after the report,
-naming those cases and the cause, and the run exits 1 even when every case passed. Output outside the markers belongs to no single case: a
-`default` declaration's expression runs before `main` for every case of a program, so what it prints
-lands ahead of the first marker, and a `--select=` rerun of the same binary prints it too. A program whose
-run left such output FAILS every one of its cases, and so does a case whose alone rerun died before the
-entry began, each with a message naming the cause: a case ran code before `main` that the batching checks
-did not catch, and the runner must keep it out of batches. A batched case
-that FAILS is compiled and run alone to diagnose the failure: when it passes alone the case FAILS with a
-message saying it passes alone but fails batched, which is a batching gap (a missing check, or a case
-that needs `<!-- process: own -->`); when it fails alone too, the solo failure is the verdict. The case
-counts as run alone either way, and a batched PASS stands.
-
-These cases always compile and run on their own: a compile-error case; a case pinning `stderr`; an `Args`
-marker; a `stdin`, `procs`, `preempt`, `env`, `network`, `tier: stdlib`, `process: own` or `runs: alone` marker; an `MmTrace`, `LogTrace`,
-`AsyncTrace` or `DebugInfo` marker; a stdlib-overlay or runtime-file section; a multi-file case;
-`__file__` or `__line__` in the source; a `TargetIr`, `RequiredFunctions`, `RequiredData` or
-`RequiredRdata` block; a top-level `export` declaration, which the lint rules refuse in a multi-file
-program when no file outside its directory uses it (E3092); and a `main` that is not exactly
-`function main() returns ExitCode` or `function main()` with one `end 'main'`. So does a case whose source
-names one of these words anywhere, a `typealias` included: `CommandLine` or `executablePath`, which read
-the batch program's own argv and path; a `HeapStats` call or one of the `Scheduler` and `Clock` calls that read process-wide runtime state (`Scheduler.counters()`, `Scheduler.currentStackBytes()`, `Scheduler.quiesce()`, `Scheduler.currentMachine()`, `Clock.threadCpuTicks()`), which earlier cases move;
-`__DebugStream`, whose name-id table is numbered across the whole program; `SampledProcess`, which takes
-another process's task port from an image the harness re-signs; and `Log`, `Logger`, `LogSink`,
-`TraceCapture`, `enterBackgroundPriority`, `pinToMachine`, `unpinFromMachine` or `MachinePin`, which set state
-the whole process shares. A case declaring any name the standard library
-also declares (an enum such as `StringError`, an alias such as `ByteArray`, an interface such as
-`InitableFromStringLiteral`) runs alone too, because every other case's use of that name would change meaning.
-
-So does a case whose own `default` declaration runs program code, or whose module-level `let` or `static let`
-initializer contains a call, which the compiler's front end answers before any batch is built
-(`ModuleInitNeed.runsProgramCode`): a `default` expression runs before `main` for every case of a program, so
-its effects would belong to no case, and an initializer with a call is refused (E3220) by the case's own
-compile. A case the front end refuses is placed alone, and its own compile reports why.
-
-The line under `N passed, M failed` counts them: `N run case(s) ran batched in M program(s); K ran alone`.
+Each case is compiled alone, as a program of its own, and run once from an executable of its own; there is no batching of
+cases into shared programs. A run of many cases compiles the standard library once, after the runtime, and links every case
+with those units, so a case adds, parses and checks only its own modules. A case whose compile cannot share that library (one
+with `<!-- DebugInfo -->`, or one that stages a library or runtime file of its own) is compiled on the run's own build cache.
+`docs/COMPILER.md`, "The spec tests", has the details. `<!-- process: own -->` is accepted and needs nothing, since every
+case runs in a process of its own.
 
 #### Commands
 
@@ -672,24 +543,19 @@ The line under `N passed, M failed` counts them: `N run case(s) ran batched in M
 # Run several specs in one run: every case any pattern selects
 ./maxon-bin/.maxon/maxon.exe spec-test --filter=arithmetic/ --filter=tuples/
 
-# Run every case on its own
-./maxon-bin/.maxon/maxon.exe spec-test --batch=off --filter=arithmetic/
+# Compile every case of one lane without running it
+./maxon-bin/.maxon/maxon.exe spec-test --target=arm64-macos --compile-only --filter=arithmetic/
 
-# The Target IR suite, on this host's lane and on another lane's compile
-./maxon-bin/.maxon/maxon.exe spec-test ir-specs
-./maxon-bin/.maxon/maxon.exe spec-test ir-specs --target=arm64-macos
-
-# Re-mint the inline blocks (trace captures, TargetIr pins) of the matching cases
-./maxon-bin/.maxon/maxon.exe spec-test ir-specs --update-required --filter=static-variables/
+# Only the tests that specs/passed.txt does not list, and record the new passes
+./maxon-bin/.maxon/maxon.exe spec-test --skip-passed --record-passed
 ```
 
 #### Adding Tests
 
 1. Create or edit `specs/<feature-name>.md`.
 2. Run `spec-test --filter=<feature-name>`.
-3. Implement until tests pass. A case that pins emitted code belongs in `ir-specs/<feature-name>.md`: write
-   its program and result blocks, add a `TargetIr:<lane>` block for the lane you run (any content), and
-   run `spec-test ir-specs --update-required --filter=<feature-name>/` on each lane.
+3. Implement until tests pass. A case that pins emitted code belongs in `ir-specs/<feature-name>.md` in maxon, which
+   this release does not carry (see [Pinning emitted code](#pinning-emitted-code)).
 4. Check the case against the list below.
 
 What a case must pin:
@@ -713,10 +579,10 @@ What a case must pin:
 - A case carrying `<!-- unsupported-targets: x64-windows -->` is never compiled on a Windows host, so a
   green host suite says nothing about it. `spec-test --target=<lane> --filter=<spec>/` compiles each case
   that lane selects without running it, in seconds: cross-compile every lane the marker leaves it on.
-- A case that pins only ` ```stdout ` passes while leaking: a leaking program exits 101 and prints what a
+- A case that pins only ` ```stdout ` passes while leaking: a leaking program exits 99 and prints what a
   correct run prints, and an unpinned exit code is not checked. A case whose subject is ownership or memory
   pins ` ```exitcode ` 0, and a file claiming leak coverage pins it on every case.
-- The leak gate counts allocations, so exit 101 cannot see a leaked OS handle. A case about a resource that
+- The leak gate counts allocations, so exit 99 cannot see a leaked OS handle. A case about a resource that
   is not memory pins an observable consequence instead: a live unclosed write handle makes a second open fail
   with a sharing violation.
 - A case that exists to fail if a mechanism breaks must not rest on a missing feature: it goes silently inert
@@ -735,8 +601,8 @@ What a case must pin:
 - Two guards added together each own a case: a pin for one reads as a pin for both, and the unpinned one can
   be deleted under a green suite. Say which half of an invariant a case set pins.
 - A spec's cases can all sit on one polarity of their subject, such as `int` elements on a path whose managed
-  arm owns the value. An ownership path gets three: the managed shape, an `int` control, and a co-owned source
-  the caller keeps reading afterwards.
+  arm owns the value. An ownership path gets three: the managed shape, an `int` control, and a source
+  the caller keeps reading afterwards (lent, or given a `clone()`).
 - `_ = call()` drops the result at that statement, not at scope exit. A case whose subject is a value's
   liveness keeps a binding and reads it after the thing being observed.
 - A `typealias` added to an existing spec program goes at the END of the block: a trailing alias resolves for
@@ -766,8 +632,8 @@ What a case must pin:
 the region and capability design (a Python repository outside this tree), and each case is pinned to the model's
 verdict on it: a program the model accepts runs and exits 0, and one it refuses fails to compile with the
 compiler's own diagnostic. A case's prose names the model rule, the model program and the red-team report it comes
-from. The files are grouped by what the program exercises: acquired states, windows over isolated regions, linear
-values, services, unions, and records and frozen data.
+from. The files are grouped by what the program exercises: acquired states (whose cases the conversion skips, since there is no `acquire` here), windows over isolated
+regions, linear values, services, unions, and records and frozen data.
 
 A case is written only where the model and the compiler agree, so the suite goes red the day the compiler stops
 agreeing with a verdict the model pinned. A program they disagree on is in no spec: the generator's report lists

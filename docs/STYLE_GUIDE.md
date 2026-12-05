@@ -42,7 +42,6 @@ typealias Amount = int(0 to i64.max)
 
 function calculate(start Amount) returns Amount
 	var value = start
-
 	if value > 0 'positive'
 		while value > 5 'loop'
 			value = value - 1
@@ -50,7 +49,6 @@ function calculate(start Amount) returns Amount
 	end 'positive' else 'zero'
 		value = 0
 	end 'zero'
-
 	return value
 end 'calculate'
 ```
@@ -74,11 +72,11 @@ All Maxon source files should use **LF (line feed, `\n`)** line endings, not CRL
 Use **camelCase** for function names. Start with a lowercase letter.
 
 ```maxon
-function calculateSum(a int, b int) returns int
-	return a + b
+function calculateSum(a Count, b Count) returns Count throws ArithmeticError
+	return try a + b
 end 'calculateSum'
 
-function printGreeting(name string) returns int
+function printGreeting(name String) returns ExitCode
 	print(name)
 	return 0
 end 'printGreeting'
@@ -89,17 +87,22 @@ end 'printGreeting'
 Use **camelCase** for variable names.
 
 ```maxon
-let myValue = 42
-let userCount = 100
-let isValid = true
+function main() returns ExitCode
+	let myValue = 42
+	let userCount = 100
+	let isValid = true
+	print("{myValue} {userCount} {isValid}\n")
+	return 0
+end 'main'
 ```
 
 ### Constants
 
-Use **UPPER_CASE** with underscores for constants (when supported).
+Use **UPPER_CASE** with underscores for top-level constants.
 
 ```maxon
 let MAX_ITERATIONS = 1000
+
 let DEFAULT_TIMEOUT = 30
 ```
 
@@ -107,7 +110,7 @@ let DEFAULT_TIMEOUT = 30
 
 Block identifiers (for `if`, `while`, `for`, `end`) should be descriptive and use **lowercase with hyphens or camelCase**.
 
-```maxon
+```maxon fragment
 if value > 0 'check-positive'
 	...
 end 'check-positive'
@@ -123,36 +126,24 @@ end 'mainLoop'
 
 ### Format
 
-```maxon
-returns returnType
+```maxon fragment
+function name(parameters) returns ReturnType
 	...
 end 'name'
 ```
 
 ### With Multiple Parameters
 
-Parameters should be on the same line:
+Parameters are on the same line:
 
 ```maxon
-function processData(input string, offset int, length int) returns int
-	...
+function processData(input String, offset Count, length Count) returns Count
+	return input.byteLength()
 end 'processData'
 ```
 
-If the line is too long, break after the opening parenthesis, put one parameter on each line, and close
-with `)` on its own line at the declaration's indentation, as `maxon fmt` writes it:
-
-```maxon
-function processData(
-	input string,
-	offset int,
-	length int
-) returns int
-	...
-end 'processData'
-```
-
-A call that is too long for one line breaks the same way.
+The layout allows a line break only where the grammar has one, never inside parentheses, so a parameter list and a call
+stay on one line however long they are; `maxon fmt` writes them so, and a list broken over several lines is `E2001`.
 
 ### Single Responsibility
 
@@ -166,27 +157,45 @@ Each function should have a single, well-defined purpose. Keep functions focused
 
 Place the block identifier immediately after the condition:
 
-```maxon
+```maxon fragment
 if condition 'check'
 	...
 end 'check'
 ```
 
-Always include a matching block identifier for the `end` statement.
+Always include a matching block identifier for the `end` statement. A labelled block may not repeat the label of
+a block that encloses it, or the name of its function (`E2081`).
+
+An `if` whose body is one simple statement is written on one line, with `then` and no label or `end`
+(`maxon rewrite --single-line-if` writes it so):
+
+```maxon
+function main() returns ExitCode
+	let count = 0
+	if count == 0 then return 1
+	return 0
+end 'main'
+```
 
 ### If-Else
 
+The `else` follows the `end` of the `if` and takes its own identifier:
+
 ```maxon
-if x > 0 'positive'
-	print("{x}")
-else
-	print("0")
-end 'positive'
+function main() returns ExitCode
+	let x = 3
+	if x > 0 'positive'
+		print("{x}\n")
+	end 'positive' else 'zero'
+		print("0\n")
+	end 'zero'
+	return 0
+end 'main'
 ```
 
 ### While Loops
 
-```maxon
+```maxon fragment
 while condition 'loop'
 	...
 end 'loop'
@@ -195,44 +204,48 @@ end 'loop'
 ### For Loops
 
 ```maxon
-for i = 0 to 10 'count'
-	print(i)
-end 'count'
+function main() returns ExitCode
+	for i in 0 to 10 'count'
+		print("{i}\n")
+	end 'count'
+	return 0
+end 'main'
 ```
+
+A loop that changes the elements of an array says so: `for mutates x in xs`.
 
 ### Break Statement
 
 Use `break` to exit loops early, with its corresponding block identifier nearby:
 
 ```maxon
-while true 'processLoop'
-	if shouldStop 'check'
-		break
-	end 'check'
-end 'processLoop'
+function main() returns ExitCode
+	var n = 0 as Count
+	while true 'processLoop'
+		n = try n + 1 otherwise 6
+		if n > 5 'check'
+			break
+		end 'check'
+	end 'processLoop'
+	return 0
+end 'main'
 ```
 
 ---
 
 ## Comments
 
-⛔ **Code is written with NO comments, and a single pass adds them at the end.** While a change is being
-written it keeps changing shape, so a comment written before the code settles is written and rewritten
-several times and most of it never reaches the commit. Every comment in this repository is authored by
-the `documenter` skill, run once on the finished diff immediately before the commit.
-
-The binding rules are the **Comments** entry of the Code Quality checklist in `AGENTS.md`:
-**concise and minimal, "why" never "how", present state only (no history), and a comment you edit is
-rewritten to conform.** ⚠ Writing them last is not a licence to write more: **the default is still no
-comment**, and most declarations end with none. This section is the Maxon-specific form of the rules.
+Write a comment only where the code cannot carry the point by itself, and keep it short. Comments say **why**,
+never how, describe the code as it is now, never what it used to be (version control holds that), and are
+rewritten when the code they describe changes. The default is no comment, and most declarations have none.
 
 ### The default is no comment
 
-Most lines need none. A comment earns its place only where the code cannot carry the point by itself.
+Most lines need none.
 
-```maxon
+```maxon fragment
 // Bad: restates the code
-let i = 0  // set i to zero
+let i = 0 // set i to zero
 
 // Bad: narrates the block below
 // Loop over the items and add them up
@@ -241,7 +254,7 @@ while count > 0 'loop'
 
 ### Comment the constraint, not the mechanism
 
-```maxon
+```maxon fragment
 // Good: the reason this bound is correct, which the code cannot say
 // Callers pass unsorted ids, so the scan cannot early-exit.
 while index < count 'scan'
@@ -249,77 +262,75 @@ while index < count 'scan'
 
 ### No history
 
-A comment describes the code as it is now. What it used to be is in git.
-
-```maxon
+```maxon fragment
 // Bad: history
 // We used to hash the name here; switched to the interned id in the parser rewrite.
 
 // Good: the invariant that still binds
-// Keyed by interned id — two spellings of one name must land on the same entry.
+// Keyed by interned id: two spellings of one name must land on the same entry.
 ```
 
 ### Comment style
 
-Use `//`, or `/* ... */` for a block comment. A comment-only block is still an empty block (E3082) —
-give the block a statement or delete it.
+Use `//` only: a `/* ... */` comment is an error (`E2001`). A comment is on a line of its own, indented like the
+line after it, or after code, separated from it by one space. A comment-only block is still an empty block
+(`E3082`): give the block a statement or delete it.
 
 ```maxon
-// Line comment
-let x = 5  // Trailing comment
+function main() returns ExitCode
+	// Line comment
+	let x = 5 // Trailing comment
+	print("{x}\n")
+	return 0
+end 'main'
 ```
 
 ---
 
 ## Whitespace
 
+The layout is part of the syntax: anything but the one layout is a syntax error (`E2001`, `E2010`), and `maxon fmt`
+writes it.
+
 ### Blank Lines
 
-Use blank lines to separate logical sections within functions:
+There are no blank lines inside a function body. A comment above a statement says what a group of statements is for:
 
 ```maxon
-function initialize() returns int
+function initialize() returns ExitCode
 	// Setup phase
-	let config = loadConfig()
-	let data = createData()
-
-	// Validation phase
-	if not isValid(config) 'invalid'
-		return 1
-	end 'invalid'
-
+	let config = 1
+	let data = 2
 	// Execution phase
-	return run(data)
+	return 0
 end 'initialize'
 ```
 
 ### Single Blank Line Between Top-Level Items
 
-Use a single blank line between function definitions:
+Exactly one blank line separates two top-level declarations, and, inside a type, an enum or a union, one blank
+line comes before each function unless it is the first line of the body:
 
 ```maxon
-function first() returns int
+function first() returns Count
 	return 1
 end 'first'
 
-function second() returns int
+function second() returns Count
 	return 2
 end 'second'
 ```
 
-### No Trailing Whitespace
+### One Space Between Tokens
 
-Remove trailing spaces at the end of lines. The VSCode formatter will do this automatically.
-
-### No Multiple Consecutive Blank Lines
-
-Avoid more than one blank line in a row. The formatter will consolidate multiple blank lines into one.
+Tokens on a line are separated by exactly one space, or by none after `(`, before `)` and `,`, and before the
+`(` of a call. Spaces are never lined up in columns, and a line has no trailing whitespace.
 
 ### The Formatter Enforces All Of This
 
-`maxon fmt` inserts the blank lines described above rather than merely preserving yours: one between
-adjacent groups at every nesting depth, none within a group. `docs/CLI_REFERENCE.md#maxon-fmt` states
-which lines form a group in each kind of scope.
+`maxon fmt` writes the layout, so run it rather than keeping it by hand; `maxon fmt --check` lists the files
+that are not in it. Indentation stays strict, since a wrong depth would change the program: `fmt` reports it and
+leaves the file alone.
 
 ---
 
@@ -327,22 +338,27 @@ which lines form a group in each kind of scope.
 
 ### Line Length
 
-Keep lines reasonably short for readability. Aim for under 80 characters when practical, but readability is more important than a strict limit.
+Keep lines reasonably short for readability. A line break is allowed only where the grammar has one, never inside
+parentheses, so a long parameter list or call stays on one line; bind a long argument to a name first.
 
 ```maxon
-// Good: clear and readable
-function calculateDistance(x1 int, y1 int, x2 int, y2 int) returns int
-	let dx = x2 - x1
-	let dy = y2 - y1
-	return sqrt(dx * dx + dy * dy)
-end 'calculateDistance'
+function squared(x Count) returns Count throws ArithmeticError
+	return try x * x
+end 'squared'
+
+function main() returns ExitCode
+	let side = 7
+	let area = try squared(side) otherwise 0
+	print("{area}\n")
+	return 0
+end 'main'
 ```
 
 ### Operator Spacing
 
 Use spaces around binary operators:
 
-```maxon
+```maxon fragment
 let result = a + b
 let comparison = x > y
 let product = a * b
@@ -352,7 +368,7 @@ let product = a * b
 
 No space before the opening parenthesis:
 
-```maxon
+```maxon fragment
 print(value)
 let x = calculateSum(a, b)
 ```
@@ -361,7 +377,7 @@ let x = calculateSum(a, b)
 
 Always use block identifiers with `end` statements:
 
-```maxon
+```maxon fragment
 // Good
 if condition 'check'
 	...
@@ -377,18 +393,9 @@ end
 
 ## Formatting Tool
 
-The VSCode extension includes a built-in code formatter that will automatically:
-
-- Normalize indentation to tabs
-- Consolidate multiple blank lines into one
-- Remove trailing whitespace
-- Ensure files end with a newline
-
-### Using the Formatter
-
-**Keyboard Shortcut:** `Ctrl+Shift+F` (Format Document) or `Ctrl+K Ctrl+F` (Format Selection)
-
-**On Save:** The formatter may be configured to run automatically on save (check your VSCode settings)
+`maxon fmt <path>...` puts the `.maxon` files and the Maxon code blocks of `.md` files under the paths in the
+layout: it normalizes the spacing between tokens, removes trailing whitespace and extra blank lines, and ensures
+files end with a newline.
 
 ---
 
@@ -397,46 +404,26 @@ The VSCode extension includes a built-in code formatter that will automatically:
 Here's a complete program following all style guide conventions:
 
 ```maxon
-typealias Number = int(0 to i64.max)
-typealias Positive = int(1 to i64.max)
-
-// Calculate the sum of integers from 1 to N
-function sum(n Number) returns Number
-	var result = 0 as Number
-	var i = 1 as Number
-
-	while i <= n 'loop'
-		result = result + i
-		i = i + 1
+// Adds the integers from 1 to n; the sum may overflow, so the function throws
+function sum(n Count) returns Count throws ArithmeticError
+	var result = 0 as Count
+	for i in 1 to n 'loop'
+		result = try result + i
 	end 'loop'
-
 	return result
 end 'sum'
 
-// Check if a number is prime
-function isPrime(num Positive) returns bool
-	if num <= 1 'notPrime'
-		return false
-	end 'notPrime'
-
-	var i = 2 as Positive
-	while i * i <= num 'divisorCheck'
-		if num mod i == 0 'hasDivisor'
-			return false
-		end 'hasDivisor'
-		i = i + 1
-	end 'divisorCheck'
-
-	return true
-end 'isPrime'
+// Checks whether a number is even
+function isEven(num Count) returns bool
+	if num mod 2 == 0 then return true
+	return false
+end 'isEven'
 
 function main() returns ExitCode
-	let total = sum(10)
+	let total = try sum(10) otherwise 0
 	print("{total}\n")
-
-	let prime = isPrime(7)
-	print("{prime}\n")
-
+	let even = isEven(total)
+	print("{even}\n")
 	return 0
 end 'main'
 ```
@@ -451,10 +438,9 @@ Key takeaways:
 - **Line Endings:** LF only
 - **Names:** camelCase for variables and functions
 - **Functions:** Single responsibility, clear names
-- **Comments:** None while writing code — the `documenter` skill adds them on the finished diff, and
-  what it adds is concise and minimal, why not how, present state only — no history
-- **Whitespace:** Blank lines separate logical sections
-- **Formatting:** Use the VSCode formatter automatically
+- **Comments:** only where the code cannot say it; why not how, present state only, no history
+- **Whitespace:** one space between tokens, one blank line between declarations, none inside a function body
+- **Formatting:** run `maxon fmt`
 - **Block Identifiers:** Always use descriptive identifiers with `end`
 
 Following these conventions ensures your Maxon code is:

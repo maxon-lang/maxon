@@ -12,8 +12,8 @@ with instance methods (`String`, `Array`, `FilePath`). A handful of names are fr
 (`ByteArray`, `StringArray`, `ExitCode`).
 
 A message or a `spawn` factory that calls a library operation which waits on another party, such as
-`HttpServer.serve`, `TraceCapture.stopCapture` or `Scheduler.quiesce`, is
-[E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221); the reference names each such operation. A service
+`HttpServer.serve` or `Scheduler.quiesce`, is
+E3221; the reference names each such operation. A service
 that makes a file, socket, subprocess or `HttpClient` call, or reads `stdin`, is held for as long as the peer
 takes, and messages queue behind it.
 
@@ -21,10 +21,11 @@ Generic types are used through a type alias that names the element type:
 
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let scores = ScoreArray.create(0)
+	var scores = ScoreArray.create(0)
 	scores.push(90)
 	print("{scores.count()}\n")
 	return 0
@@ -37,11 +38,11 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet |
-| [Collections](#array) | Array, List, Map, Set, Slot, FixedArray, Range, Iterators, Interfaces |
-| [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, TraceCapture, Process, Subprocess, SharedMemory, Debuggee, Sampler |
+| [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
+| [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
 | [Data](#json) | Json, Base64, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
-| [System](#clock) | Clock, Scheduler, HeapStats, Reply, SharedValue, Random, TrustStore, Math, Primitive Extensions |
+| [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
 
@@ -60,7 +61,7 @@ end 'main'
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |
 | `RandomDraw` / `RandomBound` / `RandomByteCount` | `int(0 to u64.max)` / `int(1 to u64.max)` / `int(0 to u64.max)` | Random |
-| `RootCertificates` | `Array with ByteArray` | TrustStore |
+| `RootCertificates` | `Array with ByteArray` | TlsClient |
 | `BytePos`, `GraphemeIndex` | `int(0 to u64.max)` | String |
 | `Codepoint` | `int(0 to 1114111)` | Character |
 | `CodepointDelta` | `int(-1114111 to 1114111)` | Character |
@@ -71,13 +72,11 @@ end 'main'
 | `HashDigest` | `bits(64)` | Hasher |
 | `OrderedWord` | `bits(64)` — a word read from or appended to a `ByteArray` in a byte order | Builtins |
 | `SourceLineNumber` | `int(1 to i32.max)` | Builtins |
-| `FileSize`, `Timestamp` | `int(0 to u64.max)` | File |
+| `FileSize` | `int(0 to u64.max)` | File |
+| `NanosOfSecond` | `int(0 to 999999999)` | File |
 | `DurationMs`, `InstantMs`, `DurationNanos`, `InstantNanos` | `int(0 to u64.max)` | Clock |
 | `UnixSeconds`, `UnixNanos`, `UnixDays` | `int(i64.min to i64.max)` | Clock |
 | `SchedulerProcessorCount` | `int(1 to u64.max)` | Scheduler |
-| `MailboxCapacity` | `int(1 to 2147483648)` — how many messages a service's mailbox may queue, set by `spawn(capacity: n)` ([Services](LANGUAGE_REFERENCE.md#mailboxes-and-failed-sends)) | Builtins |
-| `DefaultMailboxCapacity` | the constant `1024 as MailboxCapacity` — the capacity a bare `spawn` gives a mailbox | Builtins |
-| `ForeverMs` | the constant `u64.max as Milliseconds` — a `sendTimeout:` that waits for room as long as it takes, untimed ([Services](LANGUAGE_REFERENCE.md#mailboxes-and-failed-sends)) | Sleep |
 | `NetworkPort` | `int(0 to 65535)` | TcpClient; also `URL.port()` |
 | `EnvMap` | `Map with String, String` | Subprocess |
 | `JsonNodeId` / `JsonNodeIdArray` | `int(0 to u64.max)` / `Array with JsonNodeId` | Json |
@@ -87,7 +86,7 @@ A program may declare one of these names itself. Its declaration is then what th
 file of the program, and the library's is reached as `stdlib.ByteArray` (see
 [Qualified Names](LANGUAGE_REFERENCE.md#qualified-names)); the two are two types, and a value crossing
 between them needs a cast. Prefer the library's alias where it fits, and otherwise give your own a
-different name. A file reads its own directory's declaration of a name bare; two project declarations of one name a file can both see, in directories other than its own and the root, are **E3063**.
+different name. A file reads its own directory's declaration of a name bare; two project declarations of one name a file can both see, in directories other than its own and the root, are refused: name the one you mean with its module.
 
 ### Names a library signature asks for
 
@@ -114,8 +113,6 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `CivilYear` / `CivilMonth` / `CivilDay` | `int(i64.min to i64.max)` / `int(1 to 12)` / `int(1 to 31)` | Clock |
 | `LogInteger`, `LogRank` | `int(i64.min to i64.max)` / `int(i32.min to i32.max)` | Log |
 | `LogReal` | `float(f64.min to f64.max)` | Log |
-| `LogGroupPath`, `LogFieldArray` | `Array with String` / `Array with LogField` | Log |
-| `TraceKeyArray` | `Array with String` | TraceCapture |
 | `SocketDeadlineMs` | `int(0 to 4294967295)` — a socket deadline | TcpClient |
 | `ReadCapacity` | `int(1 to i64.max)` — the most bytes one `readSome` returns | Stream |
 | `LineCap` | `int(0 to u64.max)`, implementing `BytePos` — the longest line a read takes | Stream |
@@ -130,8 +127,6 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `SpawnEnvironment`, `StdioRuntimeTriple` | the records `Subprocess` hands the runtime | Subprocess |
 | `AssertedReal` | `float(f64.min to f64.max)` | Testing |
 | `Tolerance` | `float(0.0 to f64.max)` | Testing |
-| `CownTortureSize` | `int(1 to u32.max)` ([CownTorture](#cowntorture)) | Testing |
-| `CownTortureViolations` | `int(0 to u64.max)` ([CownTorture](#cowntorture)) | Testing |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
 `JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount`, `TableCapacity` and
@@ -155,23 +150,7 @@ qualified: `Array.ElementIterator`, `Array.ElementMemory`, `Map.Entry`, `List.Li
 
 Everything that is pure computation (strings, collections, `Json`, `Base64`, `Pem`, `DerReader`, the SHA-2, HMAC
 and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and so does `Random`. Operating-system facilities are available on `x64-windows`,
-`arm64-macos`, `arm64-linux` and `x64-linux`. `CommandLine`, `Process.environmentVariable` and
-`Process.currentEnvironmentEntries` also work on `wasm32-wasi`.
-
-On `wasm32-wasi` a call that needs a facility the target does not provide is refused **at compile time**,
-at the call site, rather than failing at run time:
-
-| Refused on `wasm32-wasi` | Error |
-|--------------------------|-------|
-| `File`, `Directory`, `Console` | E3104 |
-| `Clock.osTickMs`, `Clock.threadCpuTicks`, `MachinePin`, every `Scheduler` member but `parallelBoundary` | E3104 |
-| `Log`, `Logger`, `LogSink` and the log handlers: logging runs on services, which need green threads | E3104 |
-| `TcpClient`, `TcpListener`, `HttpClient`, `HttpServer` | E3104 |
-| `Process.executablePath`, `FilePath.resolvedPhysically`, `SharedSegment`, `TrustStore` | E3104 |
-| `Subprocess`, `StreamingSubprocess`, `Configuration` | E3074 |
-
-E3104 means this compiler has not implemented the facility for the target; E3074 means the platform has
-no process-spawn primitive at all. Guard such calls with `#if not os(Wasi)`.
+`arm64-macos`, `arm64-linux` and `x64-linux`. The `wasm32-wasi` target returns in a later release.
 
 ### Text at the operating-system boundary
 
@@ -194,7 +173,7 @@ reference goes out of scope. Programs use them through the library types (`File`
 
 The raw surface the library is written against belongs to the library tier: a source file under `stdlib/` or
 `runtime/`. Anywhere else each of these is
-[E3185](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3185) (see
+E3185 (see
 [Raw Memory and the Library Tier](LANGUAGE_REFERENCE.md#raw-memory-and-the-library-tier)):
 
 - every `__Builtins.*` intrinsic;
@@ -208,10 +187,10 @@ A program reaches the same facilities through the library:
 
 | Reading or action | API |
 |-------------------|-----|
-| The allocator's counters, levels, census and scavenger | [HeapStats](#heapstats) |
+| The allocator's counters and scavenger | [HeapStats](#heapstats) |
 | The machine's uptime, a thread's CPU time | `Clock.osTickMs()`, `Clock.threadCpuTicks()` |
 | This process's id, namespace and priority; another process's liveness | `Process.id()`, `Process.namespace()`, `Process.enterBackgroundPriority()`, `Process.isAlive(pid)` |
-| Logical CPUs, scheduler counters, stack size, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.currentStackBytes()`, `Scheduler.pinToMachine()`, [`MachinePin`](#machinepin) |
+| Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](#machinepin) |
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
 | Terminal colour, raw standard input | `Console.stdoutWantsColor()`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
@@ -234,11 +213,8 @@ The rules for the runtime files themselves are in [The Runtime Tier](LANGUAGE_RE
 
 ### The scriptlib tier
 
-A `scriptlib/` directory beside `stdlib/` holds your own packages, and a program whose root is one file
-compiles them with the standard library. Every file in it is yours. A package is compiled as the library
-is, with the raw surface above closed to it as it is to a program
-([E3185](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3185)). See
-[The scriptlib directory](CLI_REFERENCE.md#the-scriptlib-directory).
+The `scriptlib/` directory of packages shared by scripts, and `check-scriptlib`, return in a later release; a top-level
+directory named `scriptlib` is refused (E3182).
 
 ## Core Functions
 
@@ -265,8 +241,9 @@ To print something that is not a `String`, interpolate it: `print("{count}\n")`.
 | `ceil(x float)` | `float` | Round toward positive infinity. |
 | `round(x float)` | `float` | Round to nearest; halfway cases round to even (`round(2.5)` is `2.0`). |
 | `trunc(x float)` | `FullRangeInt` | Truncate toward zero; the way to turn a `float` into an integer. Cast the result to reach a narrower alias. |
-| `min(a float, b float)` | `float` | The smaller value. Integer arguments are converted. |
-| `max(a float, b float)` | `float` | The larger value. Integer arguments are converted. |
+| `min(a float, b float)` | `float` | The smaller value. |
+| `max(a float, b float)` | `float` | The larger value. |
+| `min(a int, b int)`, `max(a int, b int)` | integer | Of two integers, an integer of the operands' alias, or of the exact range of the result, so the integers need no `trunc` and no cast back. A float on either side is the float function. |
 
 A float result whose range the compiler knows — from a literal, a `let` constant or another range-known
 value — carries that range and fits any float alias admitting it; any other is a `FullRangeFloat`.
@@ -277,7 +254,7 @@ Trigonometry, logarithms and powers are in [Math](#math).
 
 | Builtin | Description |
 |---------|-------------|
-| `sizeof(TypeName)` | Storage size of a type in bytes, as a constant `Count`: `int` and `float` are 8, `bool` and `byte` are 1. |
+| `sizeof(TypeName)` | Storage size of a type in bytes, as a constant `Count`: `int` and `float` are 8, `bool` and `Byte` are 1. |
 | `countof(TypeName)` | How many elements a fixed-size container type holds, as a `Count`, such as `FixedArray with 3 Coord`. A type with no fixed element count, a runtime-sized `FixedArray with Coord` among them, is refused (E2015); ask the value for `count()`. |
 | `__file__`, `__line__` | Legal only as a parameter's default value; each expands at the **call site**. |
 
@@ -290,7 +267,6 @@ function check(ok bool, from String = __file__, at SourceLineNumber = __line__) 
 	if not ok 'bad'
 		printError("{from}:{at}: check failed\n")
 	end 'bad'
-
 	return ok
 end 'check'
 
@@ -302,7 +278,7 @@ end 'main'
 
 ### Parsing text into numbers
 
-`int`, `float`, `bool` and `byte` each have a static `fromString` that throws `ParseError.invalidFormat`
+`int`, `float`, `bool` and `Byte` each have a static `fromString` that throws `ParseError.invalidFormat`
 on malformed input. A type of your own can offer the same shape by implementing `Parsable`
 (`static function fromString(input String) returns Self throws <error>`).
 
@@ -311,9 +287,8 @@ function main() returns ExitCode
 	let n = try int.fromString("42") otherwise 0
 	let f = try float.fromString("3.25") otherwise 0.0
 	let b = try bool.fromString("true") otherwise false
-	let y = try byte.fromString("255") otherwise 0
+	let y = try Byte.fromString("255") otherwise 0
 	let bad = try int.fromString("x1") otherwise -1
-
 	print("{n} {f} {b} {y} {bad}\n")
 	print("{abs(-5.5)} {floor(-3.2)} {round(2.5)} {trunc(-3.7)} {min(3.0, 5.0)}\n")
 	sleep(1)
@@ -335,7 +310,7 @@ cluster**, a user-perceived character: `"é👍🏽".count()` is 2, although it 
 Positions are `StringIndex` values, which carry both a grapheme index and a byte position so stepping
 never rescans the string.
 
-`String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Iterable`
+`String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Iterable`
 (over `Character`) and `Cloneable`.
 
 ```maxon
@@ -344,16 +319,14 @@ function main() returns ExitCode
 	let parts = "a,b,,c".split(",")
 	print("{parts.count()}\n")
 	print("{"x-y-z".replace("-", with: "+")} {"x-y-z".replaceFirst("-", with: "+")}\n")
-
+	let start = s.startIndex()
 	let comma = try s.findFirst(",") otherwise s.endIndex()
-	let head = s.slice(s.startIndex(), endIndex: comma)
-	let five = s.sliceLength(s.startIndex(), length: 5)
+	let head = s.slice(start, endIndex: comma)
+	let five = s.sliceLength(start, length: 5)
 	print("{comma.charIndex()} {head} {five}\n")
-
 	for c in "héllo" 'each'
 		print("[{c}]")
 	end 'each'
-
 	print("\n{"  padded  ".trim()}|{"Hello".toUpper()}\n")
 	return 0
 end 'main'
@@ -368,7 +341,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `String.from(bytes ByteArray)` | `String` | A string over the bytes. The bytes are not validated as UTF-8. |
 | `String.init(managed)` | `String` | The compiler's literal initializer, over library-tier storage; programs write a literal. |
 | `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
-| `cstr()` | `cstring` | Library tier ([E3185](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3185) elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
+| `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
 
 ### Properties
@@ -381,6 +354,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
 | `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
+| `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
 
@@ -402,8 +376,11 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `indexAfter(idx StringIndex)` | `StringIndex` | Next grapheme boundary. Throws `StringError` at `endIndex()`. |
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
 | `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
-| `slice(start StringIndex, endIndex StringIndex)` | `String` | The graphemes in `[start, endIndex)`. |
-| `sliceLength(start StringIndex, length GraphemeIndex)` | `String` | `length` graphemes starting at `start`. |
+| `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
+| `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
+| `sliceBytes(start StringIndex, endPos BytePos)` | `borrowed String` | A view of the bytes from `start` to `endPos`. |
+
+A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
 `StringIndex` implements `Equatable` and `Comparable`:
 
@@ -419,12 +396,10 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 function main() returns ExitCode
 	let s = "héllo"
 	var i = s.endIndex()
-
 	while i != s.startIndex() 'backwards'
 		i = try s.indexBefore(i) otherwise break
 		print("{s.charAt(i)}")
 	end 'backwards'
-
 	print("\n")
 	return 0
 end 'main'
@@ -439,17 +414,19 @@ Output: `olléh`.
 | `split(delimiter String)` | `StringArray` | The pieces between delimiters, empty pieces included. An empty delimiter, or an empty string, gives a one-element array. |
 | `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
 | `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
+| `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
+| `repeated(count Count)` | `String` | The string written `count` times. |
+| `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
 | `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
 | `toUpper()` | `String` | ASCII `a`–`z` raised; other characters are unchanged (`"Héllo".toUpper()` is `"HéLLO"`). |
-| `append(other String)` | — | Append in place. |
 
 ### Trimming
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `trim(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | Remove characters in `chars` from both ends; by default Unicode whitespace and newlines. |
-| `trimStart(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | From the start only. |
-| `trimEnd(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | From the end only. |
+| `trim(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | Remove characters in `chars` from both ends; by default Unicode whitespace and newlines. |
+| `trimStart(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | From the start only. |
+| `trimEnd(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | From the end only. |
 
 Trimming walks grapheme clusters, so
 `"\r\n"` is one unit: a set holding `'\r'` but not `"\r\n"` trims neither.
@@ -468,37 +445,24 @@ Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `Byte
 `StringIterator` implements `Iterator with Character`: `StringIterator.create(s)`, `current()`,
 `advance()`.
 
-### StringBuilder
+### Building a String
 
-`String.append` and `StringBuilder` both grow their buffer geometrically, so appending in a loop is amortized
-constant time per byte with either. `StringBuilder` adds `reserve` for a known final size and a `clear` that
-keeps the capacity for reuse; build with it and take the finished `String` at the end.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `StringBuilder.create()` | `StringBuilder` | An empty builder. |
-| `reserve(byteCount BytePos)` | — | Allocate room up front when the final size is known. |
-| `append(other String)` | — | Append a piece. |
-| `byteLength()` | `BytePos` | Bytes accumulated so far. |
-| `isEmpty()` | `bool` | True when nothing has been appended. |
-| `clear()` | — | Discard the contents, keeping the capacity. |
-| `build()` | `String` | Hand the bytes over as a `String`. The builder is empty afterwards. |
+There is no `StringBuilder` and no `String.append`. A `String` is built by interpolation, and an interpolation assigned back
+to the `String` it starts with, `s = "{s}{x}"`, appends in place: the growth is geometric, so appending in a loop is
+amortized constant time per byte, and an interpolation is one allocation with each part written into place.
 
 ```maxon
 function main() returns ExitCode
-	let out = StringBuilder.create()
-
+	var text = ""
 	for i in 1 to 3 'each'
-		out.append("item {i};")
+		text = "{text}item {i};"
 	end 'each'
-
-	let text = out.build()
-	print("{text} {out.isEmpty()}\n")
+	print("{text} {text.isEmpty()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `item 1;item 2;item 3; true`.
+Output: `item 1;item 2;item 3; false`.
 
 ### Errors and aliases
 
@@ -614,11 +578,10 @@ data, read as `CharacterSet.letters` with no call. `from` builds a set of exactl
 
 ```maxon
 function main() returns ExitCode
-	let members = CharSet.create()
+	var members = CharSet.create()
 	members.insert('x')
 	members.insert('y')
 	let xy = CharacterSet.from(members)
-
 	print("[{"xyhixy".trim(xy)}] [{"123abc456".trim(CharacterSet.decimalDigits)}]\n")
 	print("{CharacterSet.symbols.contains('$')} {CharacterSet.lowercaseLetters.contains('ß')}\n")
 	return 0
@@ -640,22 +603,20 @@ folds each element's `hash()` in turn.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let a = ScoreArray.create(0)
+	var a = ScoreArray.create(0)
 	a.push(5)
 	a.push(1)
 	a.push(4)
-
-	let last = try a.pop() otherwise 0
+	let last = a.pop()
 	a.insert(0, value: 9)
 	a.sort()
-
 	for x in a 'each'
 		print("{x} ")
 	end 'each'
-
 	a.sortBy(function(x Score, y Score) gives y.compare(x))
 	let first = try a.first() otherwise 0
 	let missing = try a.get(50) otherwise -1
@@ -670,14 +631,14 @@ Output: `1 5 9` and `4 9 -1 true`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time ([E3195](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3195)): every array states its capacity. |
+| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time (E3195): every array states its capacity. |
 | `Array.create(n)` | `Array` | `n` zero-valued elements, in one allocation when they take at most 256 bytes. `n` is an `ElementIndex`. Refused at compile time (E3106) for an element type with no zero value — a struct, a `String`, a nested container, a `Promise`, a ranged alias that excludes 0, or an enum or union whose raw values include no 0; create those with `create(n, zeroed: false)`. `create(n, zeroed: true)` follows the same rule. |
 | `Array.create(n, zeroed: false)` | `Array` | An empty array with room for `n` elements, in one allocation when they take at most 256 bytes; append with `push`. `n` is an `ElementIndex` and `zeroed:` is a literal `true` or `false`. Available for every element type. |
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
 | `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
 | `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
-| `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is [E3185](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3185). |
+| `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
 ### Reading
 
@@ -686,24 +647,28 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `count()` | `Count` | Number of elements. |
 | `isEmpty()` | `bool` | True when `count()` is 0. |
 | `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `slice` or `clone` copied from co-allocated storage owns its storage and reports the larger of its length and 4, or 0 when empty. |
-| `get(index)` | `Element` | Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
-| `first()` | `Element` | Throws like `get(0)`. |
-| `last()` | `Element` | Throws `indexOutOfBounds` when empty. |
-| `slice(start, endIndex)` | `Array` | Elements `[start, endIndex)`. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. |
-| `contains(element Element)` | `bool` | Element test. Requires `Element is Equatable`. |
-| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element is Equatable`. |
+| `get(index)` | `borrowed Element` | Lends the element, so the array still owns it; a copy is `.clone()`. Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
+| `first()` | `borrowed Element` | Lends the element. Throws like `get(0)`. |
+| `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
+| `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
+| `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
+| `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
+| `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
+| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
 
 ### Writing
 
 | Member | Description |
 |--------|-------------|
-| `set(index, value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
-| `push(value Element)` | Append one element. |
+| `set(index, consumes value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
+| `push(consumes value Element)` | Move one element in at the end. |
 | `append(other Array)` | Append every element of another array. |
 | `appendMemory(source)` | Append every element of raw storage (another array's `managed`) without wrapping it in an `Array`. Its argument is library-tier storage, so library code calls it; a program appends another array with `append`. |
 | `pop()` | Remove and return the last element. Throws `indexOutOfBounds` when empty. |
-| `insert(at, value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
+| `insert(at, consumes value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
 | `remove(at)` | Remove and return the element at `at`. Throws `indexOutOfBounds`. |
+| `swapRemove(at)` | Remove and return the element at `at` in constant time by moving the last element into the gap, so the order of the rest changes. Throws as `remove` does. |
+| `dropEmpty(consumes self)` | End an empty array whose elements cannot be dropped. |
 | `clear()` | Remove every element, keeping the capacity. |
 
 ### Capacity and length
@@ -722,8 +687,8 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 
 | Member | Description |
 |--------|-------------|
-| `sort()` | Stable sort by `Comparable.compare`. Requires `Element is Comparable`. |
-| `sortUnstable()` | Unstable sort (pattern-defeating quicksort). Requires `Element is Comparable`. |
+| `sort()` | Stable sort by `Comparable.compare`. Requires `Element implements Comparable`. |
+| `sortUnstable()` | Unstable sort (pattern-defeating quicksort). Requires `Element implements Comparable`. |
 | `sortBy(cmp function(Element, Element) returns Ordering)` | Stable sort by a comparator; any element type. |
 | `sortUnstableBy(cmp function(Element, Element) returns Ordering)` | Unstable sort by a comparator. |
 
@@ -734,7 +699,7 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 | `createIterator()` | `ArrayIterator` | Positioned at the first element. Throws `IterationError.exhausted` when empty. |
 | `cursor()` | `ArrayIterator` | The same as `createIterator()`. |
 
-`map`, `filter`, `containsWhere(predicate)` and `withIterator` come from [Iterable](#interfaces).
+`map`, `filter`, and `containsWhere(predicate)` come from [Iterable](#interfaces).
 
 ### ArrayError
 
@@ -750,47 +715,47 @@ there was never filled.
 
 ## List
 
-`List` is a doubly linked list: O(1) insertion and removal at both ends, O(n) access by index. It implements
-`Iterable`, `Cloneable` and array construction: `List from [1, 2, 3]`, or `List from values` over any `Array`.
+`List` is a ring buffer over an array: O(1) insertion and removal at both ends and O(1) access by index, and O(n) insertion
+and removal in the middle, which move the elements on the nearer side of the index. It implements
+`Iterable` and array construction: `List from [1, 2, 3]`, or `List from values` over any `Array`.
 
 | Member | Returns | Complexity | Description |
 |--------|---------|-----------|-------------|
 | `List.create()` | `List` | O(1) | An empty list. |
 | `count()` | `Count` | O(1) | Number of elements. |
 | `isEmpty()` | `bool` | O(1) | True when empty. |
-| `first()` | `Element` | O(1) | Throws `ArrayError` when empty. |
-| `last()` | `Element` | O(1) | Throws `ArrayError` when empty. |
-| `get(index)` | `Element` | O(n) | Throws `ArrayError.indexOutOfBounds`. |
-| `prepend(value Element)` | — | O(1) | Add to the front. |
-| `append(value Element)` | — | O(1) | Add to the back. |
-| `insert(at, value Element)` | — | O(n) | `at` may be `0` through `count()`. Past `count()` throws `ArrayError.indexOutOfBounds`. |
+| `first()` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError` when empty. A copy is `.clone()`. |
+| `last()` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError` when empty. |
+| `get(index)` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError.indexOutOfBounds`. |
+| `prepend(consumes value Element)` | — | O(1) | Move `value` to the front. |
+| `append(consumes value Element)` | — | O(1) | Move `value` to the back. |
+| `insert(at, consumes value Element)` | — | O(n) | `at` may be `0` through `count()`. Past `count()` throws `ArrayError.indexOutOfBounds`. Needs an `Element` that can be dropped. |
 | `removeFirst()` | `Element` | O(1) | Throws `ArrayError` when empty. |
 | `removeLast()` | `Element` | O(1) | Throws `ArrayError` when empty. |
 | `remove(at)` | `Element` | O(n) | Throws `ArrayError.indexOutOfBounds`. |
-| `clear()` | — | O(n) | Remove every element. |
-| `clone()` | `List` | O(n) | A deep copy. A copy of an element that is or holds a promise is E3141. |
+| `clear()` | — | O(n) | Remove every element. Needs an `Element` that can be dropped. |
+| `dropEmpty(consumes self)` | — | O(1) | End an empty list of values that have destructors. |
+| `clone()` | `List` | O(n) | The built-in deep copy, as of every `Copyable` type. A copy of an element that is or holds a promise is E3141. |
 | `createIterator()` | `ListIterator` | O(1) | Throws `IterationError.exhausted` when empty. |
 
-`ListIterator` implements `Iterator with Element`: `current()` and `advance()`.
+`ListIterator` implements `Iterator with Element`: `current()`, which lends the element, and `advance()`.
 
 The list's throwing methods throw `ArrayError`.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreList = List with Score
 
 function main() returns ExitCode
-	let list = ScoreList.create()
+	var list = ScoreList.create()
 	list.append(2)
 	list.prepend(1)
 	try list.insert(2, value: 3) otherwise panic("index is within [0, count]")
-
 	let front = try list.removeFirst() otherwise 0
-
 	for value in list 'each'
 		print("{value} ")
 	end 'each'
-
 	print("\n{front} {list.count()}\n")
 	return 0
 end 'main'
@@ -810,25 +775,23 @@ resizes when it is three-quarters full.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Map.create()` | `Map` | An empty map. |
-| `insert(key immutable Key, value Value)` | — | Add a new entry. Throws `MapError.keyAlreadyExists` when the key is present. |
-| `upsert(key immutable Key, value Value)` | — | Add the entry, or replace the value of an existing key. |
-| `get(key Key)` | `Value` | Throws `MapError.keyNotFound`. |
+| `insert(consumes key Key, consumes value Value)` | — | Add a new entry. Throws `MapError.keyAlreadyExists` when the key is present. |
+| `upsert(consumes key Key, consumes value Value)` | — | Add the entry, or replace the value of an existing key. |
+| `get(key Key)` | `borrowed Value` | Lends the value; throws `MapError.keyNotFound`. A copy is `.clone()`. |
 | `contains(key Key)` | `bool` | Key test. |
 | `remove(key Key)` | `bool` | Remove the entry; true when the key was present. |
 | `count()` | `EntryCount` | Number of entries. |
 | `getCapacity()` | table capacity | Total slots in the table: `0` for a map from `create()` until its first insert, `16` after that for a small map. A table is rebuilt, at its capacity or twice it, once its entries plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
-| `clone()` | `Map` | An independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
+| `clone()` | `Map` | The built-in independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
 | `createIterator()` | `MapIterator` | Throws `IterationError.exhausted` when empty. |
 
 `MapIterator` implements `Iterator with (Key, Value)`: `current()` and `advance()`.
 
-A key is stored in an `immutable` slot. A number, `String` or other value type needs nothing, a constant such
-as a `b"..."` literal is inserted as it is, and a record or array built at run time is `freeze`d where it
-is inserted (`counts.upsert(freeze ByteArray.create(3), value: 7)`); an unfrozen one is
-[E3207](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3207). A stored key is read-only: a key read back from
-the map, by iteration or otherwise, is `immutable` and takes no writes
-([E3197](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3197)), so a key's hash stays the one it was filed under,
-and it goes straight into an `immutable` holder with no copy. `clone()` gives a key to change.
+`insert` and `upsert` take the key and the value `consumes`: a value built for the call moves in with no copy, and a caller
+that goes on using its key writes `key.clone()`. A key that is an element of a collection is E3901, and one used after the
+call is E3102. A frozen value given for a key or value of the type it holds is E3197; `thaw(...)` gives an owned copy. The
+table owns its keys, which it never writes, so a key's hash stays the one it was filed under. `insert`, `upsert` and `remove`
+need a `Key` and a `Value` that can be dropped.
 
 ```maxon
 enum MapError implements Error
@@ -839,25 +802,22 @@ end 'MapError'
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Ages = Map with String, Age
 
 function main() returns ExitCode
-	let ages = Ages.create()
+	var ages = Ages.create()
 	try ages.insert("ann", value: 30) otherwise panic("new key")
-
 	try ages.insert("ann", value: 31) otherwise 'duplicate'
 		print("ann is already present\n")
 	end 'duplicate'
-
 	ages.upsert("bob", value: 25)
 	ages.upsert("ann", value: 32)
 	let ann = try ages.get("ann") otherwise 0
 	print("{ann} {ages.contains("bob")} {ages.remove("bob")} {ages.count()}\n")
-
 	for (name, age) in ages 'each'
 		print("{name}: {age}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -875,27 +835,24 @@ with [`Hasher`](#hasher); integer and float elements hash without it.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Set.create()` | `Set` | An empty set. |
-| `insert(element immutable Element)` | — | Add an element; inserting a present element does nothing. |
+| `insert(consumes element Element)` | — | Move an element in; inserting a present element does nothing. Needs an `Element` that can be dropped. |
 | `contains(element Element)` | `bool` | Membership test. |
 | `remove(element Element)` | `bool` | Remove; true when the element was present. |
 | `count()` | `MemberCount` | Number of elements. |
 | `getCapacity()` | table capacity | Total slots in the table. A table is rebuilt, at its capacity or twice it, once its members plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
-| `clone()` | `Set` | An independent copy of every element; changing either set leaves the other unchanged. |
+| `clone()` | `Set` | The built-in independent copy of every element; changing either set leaves the other unchanged. |
 | `createIterator()` | `SetIterator` | Throws `IterationError.exhausted` when empty. |
 
 `SetIterator` implements `Iterator with Element`: `current()` and `advance()`.
 
-An element is stored in an `immutable` slot, as a `Map` key is: a value type needs nothing, and a record or
-array built at run time is `freeze`d where it is inserted. An element read back from the set is `immutable` and
-takes no writes ([E3197](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3197)); `clone()` gives one to change.
-`Set from values` over an `Array` of value types takes any array; over elements that are not value types, the
-array holds `immutable` elements (`Array with immutable Name`).
+`insert` takes the element `consumes`, as `Map.insert` takes a key: an element built for the call moves in with no copy, and a
+caller that goes on using it writes `element.clone()`. The set owns its elements, which it never writes.
 
 ```maxon
 typealias Tags = Set with String
 
 function main() returns ExitCode
-	let tags = Tags.create()
+	var tags = Tags.create()
 	tags.insert("red")
 	tags.insert("red")
 	tags.insert("blue")
@@ -906,10 +863,11 @@ end 'main'
 
 Output: `2 true true 1`.
 
-## Slot
+## Cell
 
-`Slot with T` is a named place that holds one `T` or none. `T` is any type, a `unique` one included. A slot
-is an ordinary record, so it lives in a field and inside an `isolated` region.
+`Cell with T` is a named place that holds one `T` or none (maxon's `Slot`). `T` is any type, a noncopyable one included. A cell
+is an ordinary record, so it lives in a field and inside an `isolated` region. It keeps its value in an array of none or one,
+so a value that is 0 is a value, and a value moves in with `fill` and out with `take`; `held` lends it in place.
 
 ```maxon
 type Job
@@ -920,14 +878,14 @@ type Job
 	end 'create'
 end 'Job'
 
-typealias JobSlot = Slot with Job
+typealias JobCell = Cell with Job
 
 function main() returns ExitCode
-	let slot = JobSlot.create("jobs")
-	slot.fill(Job.create(3))
-	print("{slot.isFull()} {slot.held().n}\n")
-	let job = slot.take()
-	print("{job.n} {slot.isEmpty()}\n")
+	var cell = JobCell.create("jobs")
+	cell.fill(Job.create(3))
+	print("{cell.isFull()} {cell.held().n}\n")
+	let job = cell.take()
+	print("{job.n} {cell.isEmpty()}\n")
 	return 0
 end 'main'
 ```
@@ -936,13 +894,43 @@ Output: `true 3` and `3 true`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Slot.create(name String)` | `Slot` | An empty slot. `name` appears in the panic of a misuse. |
-| `isEmpty()` / `isFull()` | `bool` | Whether the slot holds a value. |
-| `fill(item T)` | — | Puts `item` in the slot. Panics naming the slot when it is full. |
-| `replace(item T)` | — | Puts `item` in the slot whether or not it was full. |
-| `held()` | `T` | Reads the value and leaves it in the slot. Panics naming the slot when it is empty. |
-| `take()` | `T` | Moves the value out. Panics naming the slot when it is empty. |
-| `clear()` | — | Empties the slot; an empty slot stays empty. |
+| `Cell.create(name String)` | `Cell` | An empty cell. `name` appears in the panic of a misuse. |
+| `isEmpty()` / `isFull()` | `bool` | Whether the cell holds a value. |
+| `fill(mutates self, consumes item T)` | — | Moves `item` into the cell. Panics naming the cell when it is full. |
+| `replace(mutates self, consumes item T)` | — | Moves `item` in whether or not the cell was full, dropping what it held; `T` is `Droppable`. |
+| `held()` | `borrowed T` | Lends the value and leaves it in the cell. Panics naming the cell when it is empty. |
+| `take(mutates self)` | `T` | Moves the value out. Panics naming the cell when it is empty. |
+| `clear(mutates self)` | — | Empties the cell, dropping what it held; an empty cell stays empty. `T` is `Droppable`. |
+
+## Option
+
+`Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
+program's own `Option` hides it. Use it through an alias that names the element type.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `isSome()` | `bool` | Whether the option holds a value. |
+| `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
+
+```maxon
+typealias MaybeCount = Option with Count
+
+function firstEven(numbers Array with Count) returns MaybeCount
+	for n in numbers 'each'
+		if n mod 2 == 0 then return MaybeCount.some(n)
+	end 'each'
+	return MaybeCount.none
+end 'firstEven'
+
+function main() returns ExitCode
+	let found = firstEven([3, 5, 8, 9])
+	let missing = firstEven([1, 3])
+	print("{found.isSome()} {missing.isSome()} {found.unwrap()}\n")
+	return 0
+end 'main'
+```
+
+Output: `true false 8`.
 
 ## FixedArray
 
@@ -953,7 +941,7 @@ implements `Iterable`. The growable array is [`Array`](#array).
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A pure call: discarding the result with `_ =` is E3064. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
+| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
 | `FixedArray.create(n)` | `FixedArray` | Through a runtime-sized alias (`typealias Buf = FixedArray with Coord`): `n` zero elements in one allocation, `n` an `ElementIndex`. A constant `n` gives the sized type `FixedArray with n Coord`. The length is fixed at creation, so `push` and `reserve` are refused; an argument other than `n` and `value:`, or no `n`, is **E3194**. |
 | `FixedArray.create(value: v)` | `FixedArray` | Through an alias that states a count (`Vec3.create(value: v)`): every element starts as `v`. The element may be a managed value, a ranged alias that excludes 0 or an enum whose raw values include no 0, which `Vec3.create()` refuses (E3106); each slot of a managed element holds its own reference to `v`. A length argument is **E3194**. |
 | `FixedArray.create(n, value: v)` | `FixedArray` | Through a runtime-sized alias: `n` elements, each starting as `v`, in one allocation. Legal for an element with no zero value, as `create(value: v)` is. A constant `n` gives the sized type `FixedArray with n Coord`. |
@@ -969,8 +957,8 @@ A fixed array's length is set when it is built, by the count its type states or 
 its whole life; the members above are all it has.
 
 An index the compiler proves inside `0 to N-1` makes `get` and `set` total: the call cannot throw, is
-written without `try`, and a `try` on it is **E3055**. A proven index is a constant, a value whose ranged
-type lies inside (`typealias Slot = int(0 to 2) implements ElementIndex` for a `FixedArray with 3`), the
+written without `try`, and a `try` on it is **E3944**. A proven index is a constant, a value whose ranged
+type lies inside (`typealias Lane = int(0 to 2) implements ElementIndex` for a `FixedArray with 3`), the
 counter of a counted `for` loop between compile-time bounds inside the size, or a `let` computed from
 those. A constant index at or past the size is **E3005**. Any other index is checked at run time and needs
 `try` (**E3057** without it), as every index into a runtime-sized fixed array is. See
@@ -978,6 +966,7 @@ those. A constant index at or past the size is **E3005**. Any other index is che
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Coord
 
 function readOr(v Vec3, index ElementIndex, fallback Coord) returns Coord
@@ -985,20 +974,16 @@ function readOr(v Vec3, index ElementIndex, fallback Coord) returns Coord
 end 'readOr'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(1, value: 7)
-
 	for i in 0 upto countof(Vec3) 'fill'
-		v.set(i, value: v.get(i) + 1)
+		v.set(i, value: try v.get(i) + 1 otherwise 0)
 	end 'fill'
-
 	let literal = FixedArray from [1, 2, 3]
 	var sum = 0 as Count
-
 	for x in literal 'each'
-		sum = sum + x
+		sum = try sum + x otherwise 0
 	end 'each'
-
 	print("{v.count()} {countof(Vec3)} {v.get(1)} {readOr(v, index: 3, fallback: -1)} {sum}\n")
 	return 0
 end 'main'
@@ -1038,15 +1023,12 @@ Both implement `Iterable with (RangeBound, RangeIterator)`; `RangeBound` is `int
 function main() returns ExitCode
 	let inclusive = 1 to 4
 	var total = 0 as RangeBound
-
 	for x in inclusive 'sum'
-		total = total + x
+		total = try total + x otherwise 0
 	end 'sum'
-
-	for (iter, x) in (10 upto 13).withIterator() 'each'
-		print("{iter.index()}:{x} ")
+	for (i, x) in (10 upto 13).enumerated() 'each'
+		print("{i}:{x} ")
 	end 'each'
-
 	print("total={total}\n")
 	return 0
 end 'main'
@@ -1095,20 +1077,18 @@ at the argument door rather than read as a move the other way.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let values = ScoreArray.create(0)
-
+	var values = ScoreArray.create(0)
 	for i in 1 to 5 'fill'
 		values.push(i * 10)
 	end 'fill'
-
-	let c = try values.cursor() otherwise panic("not empty")
+	var c = try values.cursor() otherwise panic("not empty")
 	try c.advance() otherwise panic("has a second element")
 	let ahead = try c.peek(2) otherwise 0
 	print("{c.index()} {c.current()} {ahead}\n")
-
 	try c.advanceBy(3) otherwise panic("in range")
 	let beyond = try c.peek(1) otherwise -1
 	print("{c.current()} {beyond}\n")
@@ -1147,11 +1127,11 @@ The protocols the library and the language are built on.
 | `Equatable` | `function equals(other Self) returns bool` | `==`, `!=`, `contains` |
 | `Comparable` | `function compare(other Self) returns Ordering` | `sort()` |
 | `Hashable` | `function hash() returns HashValue` | `Map` keys, `Set` elements |
-| `Cloneable` | `function clone() returns Self` | `clone()` |
+| `Cloneable` | extends `Copyable`: the built-in `clone()` meets it, and a type that declares its own `clone` is refused (E3006) | a bound that may call `clone()` |
 | `Stringable` | `function toString() returns String` | `"{value}"` |
 | `FormattedStringable` | `function toString(format String) returns String` | `"{value:format}"` — the text after the colon is passed as `format` |
-| `Iterator with Element` | `current() returns Element`, `advance(mutable self) throws IterationError` | iterators |
-| `BidirectionalIterator` | extends `Iterator`; `retreat(mutable self) throws IterationError` | reversible iterators |
+| `Iterator with Element` | `current() returns Element`, `advance(mutates self) throws IterationError` | iterators |
+| `BidirectionalIterator` | extends `Iterator`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
 | `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
 
@@ -1186,12 +1166,13 @@ end 'Ordering'
 | `Iterable` | `map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
 | `Iterable` | `filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
 | `Iterable` | `containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
-| `Iterable` | `withIterator()` | iterator pairs | Iterate as `for (iter, element) in collection.withIterator()`, with the iterator in hand. |
+
+`filter` needs `Element` to be `Copyable`, since it keeps a clone of each element. `for (i, x) in xs.enumerated()` is a form of the `for`, not a method: it binds each element's `ElementIndex` to `i`.
 
 ```maxon
 typealias Cents = int(0 to u32.max)
 
-type Money implements FormattedStringable, Equatable, Comparable, Hashable, Cloneable
+type Money implements FormattedStringable, Equatable, Comparable, Hashable
 	let cents as Cents
 
 	static function create(cents Cents) returns Money
@@ -1213,18 +1194,14 @@ type Money implements FormattedStringable, Equatable, Comparable, Hashable, Clon
 	function hash() returns HashValue
 		return cents.hash()
 	end 'hash'
-
-	function clone() returns Money
-		return Money{cents: cents}
-	end 'clone'
 end 'Money'
 
 typealias Prices = Set with Money
 
 function main() returns ExitCode
 	let price = Money.create(250)
-	let prices = Prices.create()
-	prices.insert(price)
+	var prices = Prices.create()
+	prices.insert(price.clone())
 	prices.insert(price.clone())
 	print("{price:EUR} | {price:USD} | {price == Money.create(250)} {price.compare(Money.create(1))} {prices.count()}\n")
 	return 0
@@ -1251,13 +1228,15 @@ Output: `EUR 250 | USD 250 | true greaterThan 1`.
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was; the check and the move are one step, so of several processes renaming onto one path exactly one succeeds. |
 | `File.info(path FilePath)` | `FileInfo` | `FileInfoError` | Size, timestamps and attributes, from one OS call. |
+| `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileInfoError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
 
 | Type | Definition |
 |------|------------|
 | `FileSize` | `int(0 to u64.max)` — bytes |
-| `Timestamp` | `int(0 to u64.max)` — whole seconds since the Unix epoch |
+| `Timestamp` | a record of `seconds` (`UnixSeconds`, negative before 1970) and `nanos` (`NanosOfSecond`): a moment on the file system's clock |
+| `FileCreatedTime` | a union: `time(stamp Timestamp)`, or `notReported` where the system records no birth time |
 | `ByteArray` | `Array with Byte` |
 
 `FileInfo` has read-only fields and a factory, `FileInfo.create(size, modifiedTime:, createdTime:,
@@ -1267,10 +1246,16 @@ accessedTime:, isDirectory:, isReadOnly:)`:
 |-------|------|-------------|
 | `size` | `FileSize` | Size in bytes |
 | `modifiedTime` | `Timestamp` | Last modification |
-| `createdTime` | `Timestamp` | Creation |
+| `createdTime` | `FileCreatedTime` | Creation, where the system records it |
 | `accessedTime` | `Timestamp` | Last access |
 | `isDirectory` | `bool` | The path is a directory |
 | `isReadOnly` | `bool` | The file is read-only |
+
+A `Timestamp` holds the nanoseconds the file system gives (multiples of 100 ns on Windows). It is `Equatable` and
+`Comparable` by its seconds and then its nanoseconds, and interpolates as the lossless decimal `1600000000.000000500`.
+`Timestamp.create(seconds, nanos:)`, `Timestamp.fromUnixSeconds(seconds)` and `Timestamp.fromUnixNanos(nanos)` make one;
+`unixSeconds()` reads its whole seconds and `unixNanos()` its nanoseconds since 1970, which throws `ArithmeticError` more than
+about 292 years from 1970.
 
 `FilePermission` is `normal` (0666) or `executable` (0755 on Unix).
 
@@ -1303,18 +1288,14 @@ or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the ca
 function main() returns ExitCode
 	let dir = FilePath from "scratch"
 	_ = Directory.create(dir)
-
 	let notes = dir.join("notes.txt")
 	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes}")
-
 	let text = try File.readText(notes) otherwise ""
 	let info = try File.info(notes) otherwise panic("just written")
 	print("{text} {info.size} {info.isDirectory}\n")
-
 	let moved = dir.join("moved.txt")
 	try File.rename(notes, to: moved) otherwise panic("rename failed")
 	print("{File.exists(notes)} {File.exists(moved)}\n")
-
 	try File.delete(moved) otherwise panic("delete failed")
 	let gone = try File.readText(moved) otherwise "no such file"
 	print("{gone}\n")
@@ -1402,11 +1383,9 @@ end 'PathResolveError'
 function main() returns ExitCode
 	let base = FilePath from "project"
 	let source = base.join("src").join("main.maxon")
-
 	let relative = try source.relativeTo(base) otherwise FilePath.empty()
 	let parent = try source.parent() otherwise FilePath.empty()
 	let web = try FilePath.from("https://example.com/x") otherwise FilePath.empty()
-
 	print("{source.filename()} {source.stem()} {source.fileExtension()} {parent.filename()}\n")
 	print("{source.isInside(base)} {source.isRelative()} {relative.join("x").isEmpty()} {web.isEmpty()}\n")
 	print("{source.changeExtension(".txt").filename()}\n")
@@ -1425,9 +1404,10 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.list(path FilePath)` | `FilePathArray` | `DirectoryListError` | The entries of a directory, each joined onto `path`. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
+| `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
 | `Directory.create(path FilePath)` | `bool` | — | Create the directory and any missing parents. True when the directory exists afterwards. |
 | `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. A file or a link at `path`, a dangling link included, throws `deleteFailed`; `notFound` means nothing is at `path`. |
-| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` ([WaitDeadline](#waitdeadline)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
+| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy files as `removeTree` does. |
 | `Directory.currentPath()` | `FilePath` | — | The working directory. |
 
@@ -1461,11 +1441,9 @@ function main() returns ExitCode
 	let dir = FilePath from "listing-demo"
 	print("{Directory.create(dir.join("nested"))} {Directory.exists(dir)}\n")
 	try File.writeText(dir.join("a.txt"), content: "a") otherwise panic("write")
-
 	for entry in try Directory.list(dir) otherwise panic("list") 'each'
 		print("{entry.filename()} {Directory.isDirectory(entry)}\n")
 	end 'each'
-
 	print("{Directory.currentPath().isAbsolute()}\n")
 	return 0
 end 'main'
@@ -1489,25 +1467,21 @@ terminator included, and `ended` once input has ended; `readBytes(n)` answers up
 the same buffer.
 
 ```maxon
-function echoLine(stdin StdinReader) returns bool
+function echoLine(mutates stdin StdinReader) returns bool
 	let read = try stdin.readLine() otherwise return false
-
 	match read 'read'
 		line(text) then print("[{text}]\n")
 		ended then return false
 	end 'read'
-
 	return true
 end 'echoLine'
 
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	var lines = 0 as Count
-
 	while echoLine(stdin) 'read'
-		lines = lines + 1
+		lines = try lines + 1 otherwise 0
 	end 'read'
-
 	print("{lines} lines\n")
 	return 0
 end 'main'
@@ -1522,12 +1496,12 @@ Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 li
 source's own operations (`send` on a `TcpClient`, `close()` on a `FileSource`), and the bytes read from it but
 not yet handed out.
 
-```maxon
+```maxon fragment
 interface ByteSource
-	function readSome(mutable self, most ReadCapacity) returns isolated ByteArray throws StreamError
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
 end 'ByteSource'
 
-type StreamReader uses Source where Source is ByteSource
+type StreamReader uses Source where Source implements ByteSource
 ```
 
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
@@ -1539,8 +1513,8 @@ arrives, and an empty array only at the end of the stream.
 | `readLine()` | `LineOrEnd` | `StreamError` | `line(text)` without its LF or a CR before it, however long, a last line with no LF included; `ended` at the end of the stream. |
 | `readLineWithin(cap LineCap)` | `LineRead` | `StreamError` | `line(text)` and `ended` as `readLine`; `pastTheCap` when no LF arrives within `cap` bytes. |
 | `readUntil(delimiter String, cap LineCap)` | `LineRead` | `StreamError` | The text up to `delimiter`, nothing stripped; the delimiter is consumed. `ended` when the stream ends before a delimiter, and `pastTheCap` as `readLineWithin`. |
-| `readBytes(count BytePos)` | `isolated ByteArray` | `StreamError` | Exactly `count` bytes, fewer only at the end of the stream. |
-| `readToEnd()` | `isolated ByteArray` | `StreamError` | Every byte left. |
+| `readBytes(count BytePos)` | `ByteArray` | `StreamError` | Exactly `count` bytes, fewer only at the end of the stream. |
+| `readToEnd()` | `ByteArray` | `StreamError` | Every byte left. |
 | `unreadBytes()` | `BytePos` | — | The bytes read from the source and not yet handed out. |
 
 `pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them. `StreamMessageCap`, 64 MiB,
@@ -1584,26 +1558,23 @@ end 'StreamError'
 | `StdinSource` | `StdinReader` | `Console.stdin()` ([Console](#console)) |
 
 Each source's `readSome(most ReadCapacity)` is public. `FileSource.close()` closes its file. A `TcpClient` and
-a `TlsStream` are unique, so `StreamReader.over` moves one into the reader, and the program sends through
+a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader, and the program sends through
 `reader.source`.
 
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "notes.txt"
 	try File.writeText(path, content: "one\r\ntwo\n") otherwise return 1
-
-	let reader = try File.openRead(path) otherwise return 2
-	let first = try reader.readLine() otherwise return 3
-	let rest = try reader.readToEnd() otherwise return 4
-	reader.source.close()
-
+	var reader = try File.openRead(path) otherwise return 2
+	let first = try reader.readLine() otherwise panic("read failed")
+	let rest = try reader.readToEnd() otherwise panic("read failed")
+	try reader.source.close() otherwise return 3
 	let line = match first 'first'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'first'
-
 	print("{line} {String.from(rest)}")
-	try File.delete(path) otherwise return 5
+	try File.delete(path) otherwise return 4
 	return 0
 end 'main'
 ```
@@ -1643,63 +1614,61 @@ Run as `program 50` it prints `50 rounds`, run bare it prints `1000 rounds`, and
 
 ## Log
 
-`Log` is a structured logger modelled on Go's `log/slog`: a record is a level, a message and typed attributes,
-and a handler service formats and writes it. A program logs with its first call:
+The log library makes no program-wide default: a program makes a `Logger` (or a `LogRoot` that makes them) and passes it to
+the functions that log. A record is a level, a message and typed attributes, and it is written, whole, before the call
+returns. The arguments of a call are lazy (see Lazy parameters in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md)), so a call
+the logger refuses is one compare and a branch, and evaluates neither the message nor the attributes.
 
 ```maxon
+function load(log Logger, rows Count)
+	log.debug("parsed {rows} rows")
+	log.info("loaded", attrs: [LogAttr.count("rows", value: rows)])
+end 'load'
+
 function main() returns ExitCode
-	Log.info("started", attrs: [LogAttr.string("mode", value: "fast"), LogAttr.int("workers", value: 4)])
+	let log = Logger.console(level: LogLevel.info, format: LogLineFormat.json, options: LogOptions.create(addTime: false))
+	log.info("started", attrs: [LogAttr.string("mode", value: "fast"), LogAttr.count("workers", value: 4)])
+	load(log, rows: 12)
+	let requests = log.withAttrs([LogAttr.string("service", value: "api")]).withGroup("req")
+	requests.error("failed", attrs: [LogAttr.bool("retry", value: false)])
 	return 0
 end 'main'
 ```
 
-writes one line to stderr:
+Output:
 
 ```
-time=2026-09-27T12:34:56.789Z level=INFO msg=started mode=fast workers=4
+{"level":"INFO","msg":"started","mode":"fast","workers":4}
+{"level":"INFO","msg":"loaded","rows":12}
+{"level":"ERROR","msg":"failed","service":"api","req":{"retry":false}}
 ```
 
-The standard library's default sink is a `TextLogHandler` on stderr with the time on (RFC 3339, UTC,
-milliseconds) and a minimum level of INFO.
-
-Only an enabled call builds a record: the level is checked at the call, before anything reaches the handler.
-A call sends its record to the handler and returns, and the handler writes it; the default handler's mailbox
-holds as many records as `InstrumentationMailboxCapacity`, so a call does not wait, and a `Log` call may be made
-from a message or a `spawn` factory. A record logged after the handler has stopped is discarded. When the program
-exits normally, or ends in a `panic`, a fatal stack overflow or a hardware fault, every record still queued is
-written first, ahead of the panic line. A fatal path hands its processor to the handler and waits until nothing
-else runs or half a second has passed; the wait is skipped when the faulting thread holds a runtime lock, runs on a scheduler's own stack, or is part-way through parking.
-
-Logging runs on services, so it is refused on `wasm32-wasi`
-([E3104](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3104)), at the call.
+The text format writes `time=… level=… source=file:line msg=…` and then ` key=value` for each attribute; a value that is
+empty or holds a space, a control byte, a quote, `=` or the delete byte is quoted with `Json.quote`'s escapes. The JSON format
+writes one object per line, and a float that JSON cannot hold as a string.
 
 ### Writing records
 
-Each writer takes `message String`, then `attrs LogAttrArray` (default empty), then `file String` and
-`line SourceLineNumber`, which default to the caller's location and feed the handler's `addSource` output.
+Each writer takes `lazy message String`, then `lazy attrs LogAttrs` (default empty), then `file String` and
+`line SourceLineNumber`, which default to the caller's location and feed the `source` output.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Log.trace`, `Log.debug`, `Log.info`, `Log.warn`, `Log.error` | — | Log `message` at that level through the default sink. |
-| `Log.log(level LogLevel, message String, …)` | — | Log at any level, a custom one included. |
-| `Log.enabled(level LogLevel)` | `bool` | True when the default sink's minimum admits `level` — a guard for attributes that are costly to compute. |
-| `Log.default()` | `Logger` | A logger over the current default sink. |
-| `Log.setDefault(sink LogSink)` | — | Make `sink` the default for every thread. |
+| `Logger.console(level, stream, format, options)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
+| `Logger.file(path FilePath, level, format, options)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
+| `trace`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
+| `log(level LogLevel, message, attrs, file, line)` | — | Log at any level, a custom one included. |
+| `enabled(level LogLevel)` | `bool` | True when this logger writes `level`: a guard for work that only a record needs. |
+| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped. |
 
-A helper of your own forwards its caller's location by declaring the same two defaulted parameters and
-passing them on:
-
-```maxon
-extension Log
-	public static function audit(message String, attrs LogAttrArray = LogAttrArray.create(0), file String = __file__, line SourceLineNumber = __line__)
-		Log.log(LogLevel.named("AUDIT", rank: 2), message: message, attrs: attrs, file: file, line: line)
-	end 'audit'
-end 'Log'
-```
+A lazy argument holds no `try`, `await` or closure (E3984) and moves nothing of the caller's (E3983), so a `String` put in an
+attribute is copied: `LogAttr.string("path", value: path.clone())`. Bind a value that needs a `try` before the call, or
+guard the work with `if log.enabled(LogLevel.debug)`. A function with a lazy parameter meets no requirement (E3988), so a
+program passes the `Logger` itself and does not put it behind an interface of its own.
 
 ### Levels
 
-A `LogLevel` is a rank; a record is written when its rank is at or above the minimum.
+A `LogLevel` is a rank; a record is written when its rank is at or above the logger's floor.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1709,112 +1678,53 @@ A `LogLevel` is a rank; a record is written when its rank is at or above the min
 | `rank` | `LogRank` | The rank. |
 | `name()` | `String` | The printed name. |
 
+`LogLevels` is the immutable value of a sink's floor with its overrides by level group: `LogLevels.minimum(level)`, then
+`level()`, `groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
+`withoutGroupLevel(group)`. The most specific group wins: an override for `db.pool`, else `db`, else the minimum.
+
 ### Attributes
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `LogAttr.string(key String, value String)` | `LogAttr` | A text attribute. |
+| `LogAttr.count(key String, value Count)` | `LogAttr` | A count attribute. |
 | `LogAttr.int(key String, value LogInteger)` | `LogAttr` | An integer attribute. |
 | `LogAttr.float(key String, value LogReal)` | `LogAttr` | A float attribute, printed in its shortest round-trip form. |
 | `LogAttr.bool(key String, value bool)` | `LogAttr` | A boolean attribute. |
-| `LogAttr.group(name String, attrs LogAttrArray)` | `LogAttr` | `attrs` qualified by `name`. |
-| `fields` | `LogFieldArray` | The attribute flattened to fields. |
+| `LogAttr.group(name String, attrs LogAttrs)` | `LogAttr` | `attrs` nested under `name`: `req.method` in text, `"req":{"method":…}` in JSON. |
 
-`LogAttrArray` is `Array with LogAttr`, written as an array literal at the call. Groups flatten: each attribute
-becomes a `LogField`, which is what a handler receives.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogField.create(key String, value LogValue, groups LogGroupPath)` | `LogField` | A field. |
-| `groups` | `LogGroupPath` | The enclosing group names, outermost first. |
-| `key`, `value` | `String`, `LogValue` | The key within its innermost group, and the value. |
-| `dottedKey()` | `String` | The groups and the key joined with `.`: `req.method`. |
-
-`LogValue` is a union with the cases `text(value String)`, `integer(value LogInteger)`, `real(value LogReal)`
-and `boolean(value bool)`.
+`LogAttrs` is `Array with LogAttr`, written as an array literal at the call. There is no `LogField`, `LogValue` or frozen
+record.
 
 ### Loggers
 
-A `Logger` carries attributes and a group to every record it writes. It keeps the sink it was built on and
-obeys that sink's level changes, including the ones made after it was built.
+A `Logger` carries its own copy of its floor, and attributes and a group to every record it writes.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `withAttrs(attrs LogAttrArray)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
-| `withGroup(name String)` | `Logger` | A logger whose later attributes, bound or passed, are qualified by `name`. |
-| `trace`, `debug`, `info`, `warn`, `error`, `log` | — | As on `Log`, through this logger. |
-| `enabled(level LogLevel)` | `bool` | True when this logger would write `level`, its group's override included. |
-| `level()`, `setLevel`, `groupLevel`, `setGroupLevel`, `clearGroupLevel` | | As on `Log`, on this logger's sink. |
+| `withAttrs(attrs LogAttrs)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
+| `withGroup(name String)` | `Logger` | A logger whose later attributes are nested under `name`. It nests attributes only; level groups are the root's. |
+| `level()` | `LogLevel` | The floor. |
+| `setLevel(level LogLevel)` | — | Change this logger's floor, never below its group's least, so an admitted call always has a sink. |
+| `withLevel(level LogLevel)` | `Logger` | A copy of this logger with another floor. |
 
-### Changing levels at run time
+### A root and its sinks
 
-The levels belong to the sink. A change takes effect on the next call from any thread, for every `Logger`
-on that sink; concurrent changes each land.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `Log.level()` | `LogLevel` | The minimum. |
-| `Log.setLevel(level LogLevel)` | — | Set the minimum. |
-| `Log.setGroupLevel(group String, level LogLevel)` | — | Give loggers in `group` their own minimum. |
-| `Log.clearGroupLevel(group String)` | — | Return `group` to the minimum. |
-| `Log.groupLevel(group String)` | `LogLevel` | The level in effect for `group`: its override, else the minimum. |
-
-A group is named by its path joined with `.`: a logger made by `withGroup("db").withGroup("pool")` obeys the
-override for `db.pool`, else the one for `db`, else the minimum. `Log`'s own writers are outside every group.
-
-`LogLevels` is the immutable value those calls replace: `LogLevels.minimum(level)`, then `level()`,
-`groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
-`withoutGroupLevel(group)`. `LogLevelVar` is `SharedValue with LogLevels` — the live cell a sink reads (see
-[SharedValue](#sharedvalue)).
-
-### Handlers and sinks
-
-A `LogHandler` is a service interface with one requirement, `handle(mutable self, record immutable LogRecord) returns bool`. A sink
-pairs a handler with its levels:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogSink.create(handler LogHandler.handle, levels LogLevelVar)` | `LogSink` | A sink; `handler` is a spawned service. |
-| `handler`, `levels` | `LogHandler.handle`, `LogLevelVar` | Its parts. |
-| `enabled`, `level`, `groupLevel`, `setLevel`, `setGroupLevel`, `clearGroupLevel` | | As on `Log`, on this sink. |
-
-The default sink is a registry key: `Log.setDefault(sink)` registers `sink` for every later lookup on every
-thread, and a program's own top-level `default LogSink = …` declaration takes precedence over the standard library's
-([Program-Wide Defaults](LANGUAGE_REFERENCE.md#program-wide-defaults--default)).
-
-The two handlers write each record with one write, so lines from different threads stay whole:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `TextLogHandler.create(options LogHandlerOptions)` | `TextLogHandler` | `key=value` pairs in the order `time`, `level`, `source` (`file:line`), `msg`, then the attributes; the time is RFC 3339 with milliseconds. A text value is quoted with `Json.quote`'s escapes when it is empty or holds a space, a control byte, `"` or `=`. A group's attributes print with dotted keys. |
-| `JsonLogHandler.create(options LogHandlerOptions)` | `JsonLogHandler` | One JSON object per line: `time` (RFC 3339 with nanoseconds), `level`, `source` as `{"file":…,"line":…}`, `msg`, then the attributes, a group as a nested object. A non-finite float is a string. |
-| `LogHandlerOptions.create(stream LogStream, addTime bool, addSource bool)` | `LogHandlerOptions` | Where to write, and whether to include the time and the caller's location. |
-| `LogHandlerOptions.standard()` | `LogHandlerOptions` | Stderr, time on, source off. |
-| `stream`, `addTime`, `addSource` | | The options' fields. |
-
-`LogStream` has the cases `standardError` and `standardOutput`.
-
-A handler of your own implements `LogHandler`, declares its parameter `record immutable LogRecord`, and receives a frozen `LogRecord`:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `time` | `UnixNanos` | When the record was made. |
-| `level`, `message` | `LogLevel`, `String` | |
-| `attrs` | `LogFieldArray` | The logger's bound fields, then the call's own. |
-| `file`, `line` | `String`, `SourceLineNumber` | The caller's location. |
-| `LogRecord.create(time, level:, message:, attrs:, file:, line:)` | `LogRecord` | A record. `attrs` is an `isolated LogFieldArray`: pass a fresh array or an `isolated` local. `freeze` the record to send it to a handler. |
+A `LogRoot` is a linear owner of named sinks, each with its own levels. It makes the loggers, changes the levels, and its `end`
+closes the files it opened and gives each custom writer back to its `finish`.
 
 ```maxon
 function main() returns ExitCode
-	let options = LogHandlerOptions.create(LogStream.standardOutput, addTime: false, addSource: false)
-	let levels = LogLevelVar.create(LogLevels.minimum(LogLevel.debug))
-	Log.setDefault(LogSink.create(spawn JsonLogHandler.create(options), levels: levels))
-
-	let requests = Log.default().withAttrs([LogAttr.string("service", value: "api")]).withGroup("req")
-	requests.debug("served", attrs: [LogAttr.string("method", value: "GET"), LogAttr.int("status", value: 200)])
-	Log.setGroupLevel("req", level: LogLevel.info)
-	requests.debug("filtered")
-	Log.error("failed", attrs: [LogAttr.bool("retry", value: false)])
+	var root = LogRoot.create()
+	try root.addConsole("out", level: LogLevel.debug, format: LogFormat.text(LogOptions.create(addTime: false))) otherwise panic("sink")
+	try root.setGroupLevel("out", group: "db", level: LogLevel.warn) otherwise panic("sink")
+	let app = root.logger()
+	let db = root.logger(group: "db")
+	app.debug("started")
+	db.info("filtered")
+	db.warn("slow", attrs: [LogAttr.float("seconds", value: 1.5)])
+	let ended = try root.end() otherwise 0
+	print("{ended}\n")
 	return 0
 end 'main'
 ```
@@ -1822,44 +1732,48 @@ end 'main'
 Output:
 
 ```
-{"level":"DEBUG","msg":"served","service":"api","req":{"method":"GET","status":200}}
-{"level":"ERROR","msg":"failed","retry":false}
+level=DEBUG msg=started
+level=WARN msg=slow seconds=1.5
+0
 ```
 
-## TraceCapture
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `LogRoot.create()` | `LogRoot` | — | A root with no sink. |
+| `addConsole(name, stream, level, format)` | — | `LogError` | A sink that writes to a standard stream. |
+| `addFile(name, path FilePath, level, format)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
+| `addWriter(name, consumes writer LogWriter, level, format)` | — | `LogError` | A sink over a writer of the program's own. |
+| `logger(group String = "")` | `Logger` | — | A logger of a level group, whose floor is the least of its sinks' floors for the group. |
+| `setLevel(sink, level)` | — | `LogError` | Change a sink's floor. |
+| `setGroupLevel(sink, group, level)` | — | `LogError` | Give a level group its own floor on a sink. |
+| `clearGroupLevel(sink, group)` | — | `LogError` | Return a group to the sink's floor. |
+| `subscribe(listener LogLevelListener.handle)` | — | — | Send each later level change to a service. |
+| `dropped(sink)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
+| `end(destructs self)` | `Count` | `LogEndError` | Ends the root and gives how many sinks it ended. The console sinks are not ended, since the streams are the process's. Every sink is ended even where one fails, and the first failure is `closeFailed(sink)`. |
 
-`TraceCapture` records trace keys so a test can check which internal path ran. `trace` records only between
-`startCapture` and `stopCapture`; for levelled output see [Log](#log).
+`LogError` has the cases `noSuchSink(name)`, `duplicateSink(name)` and `openFailed(name, cause)`. `LogFormat` is
+`text(options)`, `json(options)` or `custom(formatter)`; `LogOptions.create(addTime, addSource)` says whether a line carries its
+time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`, and `LogOptions.standard()` is
+the time on and the source off. `LogLineFormat` has the cases `text` and `json`, and `LogStream` the cases `standardOutput` and
+`standardError`. `Logger.console` writes to standard output by default.
 
-A capture holds only the keys the program emitted itself. The capture lives in a recorder service, the
-library's `default` for its capture control: a program that calls `TraceCapture` spawns that service before
-`main` runs, and every thread and service traces into the one capture.
+### Changing levels at run time
 
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `TraceCapture.trace(key String)` | — | Send `key` to the recorder when capturing. Use a stable dotted name. |
-| `TraceCapture.startCapture()` | — | Clear the recorder, then switch capturing on. |
-| `TraceCapture.stopCapture()` | `TraceKeyArray` | Switch capturing off, then await the recorder's keys, in the order it received them; the recorder starts empty again. |
-| `TraceCapture.fired(capturedKeys TraceKeyArray, key String)` | `bool` | True when `key` was recorded at least once. |
+No word is shared between threads: each logger carries its own copy of its floor, and a change reaches it by a new logger or
+by a message. A root's change makes a new frozen `LogLevelTable` and sends it to each service that subscribed. A service
+implements `LogLevelListener` with `setLogLevels(mutates self, levels frozen with LogLevelTable)`, which hands the table to its
+logger's `applyLevels`; declare that message `@policy Latest`, so only the newest table is handled. A service that has stopped
+is dropped at the first send it fails. A service that did not subscribe, or code that holds a logger and is given no new one,
+keeps the floor it had.
 
-`trace` and `startCapture` hand the recorder a command and return: its mailbox holds as many commands as
-`InstrumentationMailboxCapacity`, so neither waits, and a message or a `spawn` factory may call them.
-`stopCapture` waits for the recorder's reply, as long as it takes, so it is called from `main`, a test body or a
-coroutine; a message or factory that reaches it is
-[E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221). In a cancelled coroutine `stopCapture` returns an
-empty array.
+### Formats and writers of your own
 
-```maxon
-function main() returns ExitCode
-	TraceCapture.startCapture()
-	TraceCapture.trace("cache.miss")
-	let keys = TraceCapture.stopCapture()
-	print("{TraceCapture.fired(keys, key: "cache.miss")} {TraceCapture.fired(keys, key: "cache.hit")}\n")
-	return 0
-end 'main'
-```
-
-Output: `true false`.
+`LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`) and `LogWriter` (`write(mutates self, bytes
+ByteArray)` and `finish(consumes self)`) require `service`, since they run on whatever thread logs. A writer is moved into its
+sink and called under the sink's lock, one record whole at a time, so it keeps its state with no lock of its own. It must be
+droppable to be an interface value, so an open file is no writer: `addFile` is the file sink. A custom formatter is lent a
+`LogRecord` with `time`, `level`, `message`, `attrs`, `bound` (the bytes of the logger's bound attributes as the formatter wrote
+them), `group`, `file` and `line`.
 
 ## Process
 
@@ -1878,7 +1792,7 @@ and WASI, matching what each platform can report.
 | `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: the `/proc/self/ns/pid` link target on Linux, the boot-session UUID on macOS, the machine's `MachineGuid` on Windows; `""` when the host withholds it. Two processes may probe each other's ids when their namespaces are equal. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
-| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#maxon-test)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
+| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.enterBackgroundPriority()` | `BackgroundPriority` | — | Put this process at background scheduling priority and answer the priority the OS reports afterwards: a priority class on Windows (`BELOW_NORMAL_PRIORITY_CLASS`, 16384), a nice value under POSIX (10). Children spawned afterwards inherit it. `BackgroundPriority` is `int(i64.min to i64.max)`. |
 | `Process.environmentVariable(name String)` | `String` | `ProcessIntrospectionError.variableUnset`, `.environmentUnreadable` | The variable's value. Names are case-insensitive on Windows (`Path` answers to `PATH`) and exact elsewhere. An unset variable throws; a variable set to `""` returns `""`. |
 | `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry, in the order the OS reports them. Throws when the OS fails to hand the environment over. |
@@ -1913,23 +1827,24 @@ the name the host gives its executable with every byte outside printable ASCII s
 
 ## Subprocess
 
-`Subprocess` starts child processes. `Subprocess.run` waits for the child and collects its output;
+`MxSubprocess` starts child processes. `MxSubprocess.run` waits for the child and collects its output;
 `Configuration` gives full control; `StreamingSubprocess` keeps the child's pipes open for line-by-line
 conversation. A spawn from a green thread parks that green thread, so others keep running.
 
-Not available on `wasm32-wasi`, which has no process spawning: every call is refused at compile time with
-E3074.
+The library's five types of this page carry the prefix `Mx` (`MxSubprocess`, `MxExecutable`, `MxWaitDeadline`,
+`MxCollectedOutput` and `MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`,
+`Executable`, `WaitDeadline`, `CollectedOutput` and `SubprocessError`, which take no `Configuration`, `workingDirectory:` or
+`deadline:`. A program that runs a child names the `Mx` types, except where a call takes a built-in: `Directory.removeTree` and
+`Directory.removeContents` take the built-in `WaitDeadline`.
 
 ```maxon
 function main() returns ExitCode
-	let args = StringArray.create(0)
+	var args = StringArray.create(0)
 	args.push("--version")
-
-	let result = try Subprocess.run(Executable.name("git"), arguments: args) otherwise (e) 'failed'
+	let result = try MxSubprocess.run(MxExecutable.name("git"), arguments: args) otherwise (e) 'failed'
 		print("could not run git: {e.displayReason()}\n")
 		return 1
 	end 'failed'
-
 	print("{result.succeeded()} {result.exitCode()} {result.stdout.startsWith("git version")}\n")
 	return 0
 end 'main'
@@ -1937,38 +1852,38 @@ end 'main'
 
 With `git` on `PATH`, it prints `true 0 true`.
 
-### Subprocess
+### MxSubprocess
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Subprocess.run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline WaitDeadline = WaitDeadline.none)` | `CollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([WaitDeadline](#waitdeadline)). |
-| `Subprocess.runConfiguration(config Configuration)` | `CollectedOutput` | Run a configuration; `config.run()` calls this. |
-| `Subprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
+| `MxSubprocess.run(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
+| `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
+| `MxSubprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
 
-All of them throw `SubprocessError`.
+All of them throw `MxSubprocessError`.
 
-### WaitDeadline
+### MxWaitDeadline
 
 ```maxon
-union WaitDeadline
+union MxWaitDeadline
 	none
 	within(timeoutMs WaitDeadlineMs)
-end 'WaitDeadline'
+end 'MxWaitDeadline'
 ```
 
 How long a run or a `StreamingSubprocess.wait` waits for the child: `none` until it exits, `within(timeoutMs)`
 at most `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`). A deadline
 that passes kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
-be fully ended ([SubprocessError](#subprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
+be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for a file another process holds open ([Directory](#directory)).
 
-### Executable
+### MxExecutable
 
 ```maxon
-union Executable
+union MxExecutable
 	name(value String)
 	path(value FilePath)
-end 'Executable'
+end 'MxExecutable'
 ```
 
 `name` is searched for when the child is spawned; `path` is used as given. A relative `path` is relative
@@ -2009,20 +1924,20 @@ assign the fields you need, then run it.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `executable` | `Executable` | as given |
+| `executable` | `MxExecutable` | as given |
 | `arguments` | `StringArray` | empty |
 | `workingDirectory` | [`WorkingDirectory`](#workingdirectory) | `inherit` |
 | `environment` | `Environment` | `inherit` |
 | `standardInput` | `InputSource` | `none` |
 | `standardOutput` | `OutputDestination` | `collect` up to 16 MiB |
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
-| `deadline` | [`WaitDeadline`](#waitdeadline) | `none` |
+| `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `run()` | `CollectedOutput` | Run and collect. Throws `SubprocessError`. |
-| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process is outside the process tree of any deadline ([SubprocessError](#subprocesserror)). Throws `SubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
+| `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
+| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process is outside the process tree of any deadline ([MxSubprocessError](#mxsubprocesserror)). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
 `PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
 `PlatformOptions.defaults()` sets both false.
@@ -2047,7 +1962,7 @@ end 'InputSource'
 union OutputDestination
 	discard
 	inherit
-	collect(limitBytes int(0 to u64.max))
+	collect(limitBytes ByteLimit)
 	file(path FilePath)
 end 'OutputDestination'
 ```
@@ -2075,7 +1990,7 @@ override's spelling, and a map that names one variable in two spellings makes th
 |-------------------|------------|
 | `discard` | Dropped |
 | `inherit` | Passed through to this process's stream |
-| `collect(limitBytes)` | Captured into `CollectedOutput`, truncated at the `limitBytes` limit |
+| `collect(limitBytes)` | Captured into `MxCollectedOutput`, truncated at the `limitBytes` limit |
 | `file(path)` | Written to a file |
 
 A run feeds `bytes` input while it drains the child's output, so a child that writes before it
@@ -2086,7 +2001,7 @@ holds open and the pipes of other spawns in progress at the same moment stay wit
 
 ### Results
 
-`CollectedOutput` has public fields and a factory, `CollectedOutput.create(status, stdout:, stderr:, pid:,
+`MxCollectedOutput` has public fields and a factory, `MxCollectedOutput.create(status, stdout:, stderr:, pid:,
 durationMs:)`:
 
 | Field / method | Type | Description |
@@ -2100,8 +2015,8 @@ durationMs:)`:
 
 ```maxon
 union TerminationStatus
-	exited(code int(0 to u32.max))
-	signalled(code int(0 to u32.max))
+	exited(code ExitInt)
+	signalled(code ExitInt)
 end 'TerminationStatus'
 ```
 
@@ -2109,10 +2024,10 @@ On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying
 end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code. `isSuccess()`
 is true for `exited(0)`; `code()` returns the number either way.
 
-### SubprocessError
+### MxSubprocessError
 
 ```maxon
-union SubprocessError implements Error
+union MxSubprocessError implements Error
 	executableNotFound(name String)
 	spawnFailed(reason String)
 	busy
@@ -2122,7 +2037,7 @@ union SubprocessError implements Error
 	detachRefused(osError OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
-end 'SubprocessError'
+end 'MxSubprocessError'
 ```
 
 `executableNotFound` is thrown on every target when the executable does not exist: a bare name no search
@@ -2168,7 +2083,7 @@ is true for it and `timedOut()` false.
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
 breakaway on it.
 
-`statusLost(stdout, stderr)` is what `Subprocess.run` and `StreamingSubprocess.wait` throw for a
+`statusLost(stdout, stderr)` is what `MxSubprocess.run` and `StreamingSubprocess.wait` throw for a
 child that has ended while another process took its exit status, so the status is unavailable, before any
 deadline fired; once a deadline has fired the answer is `timeout` or `treeNotEnded` wherever the status went. It carries the
 output `run` collected; `wait` throws empty fields. Whether the status is available
@@ -2193,7 +2108,7 @@ end 'RunProcessError'
 
 The error the library-tier intrinsic `__Builtins.runProcess` throws: `spawnFailed` when its command names
 nothing the host can start, and `statusLost` when the child ended while another process took its exit status.
-A program starts processes through `Subprocess`, which reports its failures as `SubprocessError`.
+A program starts processes through `Subprocess`, which reports its failures as `MxSubprocessError`.
 
 ### Spawn records
 
@@ -2212,22 +2127,22 @@ request after request. A read or a wait parks the calling green thread, so its s
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `SubprocessError` | Spawn in the parent's working directory. |
-| `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `SubprocessError` | With a working directory. |
-| `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `SubprocessError` | With a working directory and an environment. |
-| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool)` | `StreamingSubprocess` | `SubprocessError` | As `spawnWithEnvironment`; with `traced`, the child is created for a debugger: on Windows and Linux this process becomes its debugger, and on macOS the child is created suspended, for a debugger to attach to by its `processId()`. |
-| `processId()` | `Pid` | `SubprocessError` | The child's operating-system process id. Throws once the handle is released. |
-| `writeStdinLine(line String)` | — | `SubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
-| `writeStdin(text String)` | — | `SubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
-| `takeStdout()` | `isolated ChildOutputReader` | `SubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released. The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |
-| `takeStderr()` | `isolated ChildOutputReader` | `SubprocessError` | As `takeStdout()`, for the child's stderr. Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
+| `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `MxSubprocessError` | Spawn in the parent's working directory. |
+| `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
+| `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
+| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`; with `traced`, the child is created for a debugger: on Windows and Linux this process becomes its debugger, and on macOS the child is created suspended, for a debugger to attach to by its `processId()`. |
+| `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id. Throws once the handle is released. |
+| `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
+| `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
+| `takeStdout()` | `ChildOutputReader` | `MxSubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released. The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |
+| `takeStderr()` | `ChildOutputReader` | `MxSubprocessError` | As `takeStdout()`, for the child's stderr. Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
 | `pollExit()` | `ExitPoll` | — | Whether the child has exited, without blocking or killing it: `running`, `exited(code)`, or `reapedElsewhere` when another process has taken its exit status, so this process cannot tell whether it still runs. Whether a status is available depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go. A released handle answers `running`. On Linux and macOS a child a signal killed reports `exited(128 + signal)`. |
 | `pollTermination()` | `TerminationPoll` | — | As `pollExit()`, answering how the child ended: `signalled(signal)` for a child a signal killed on Linux and macOS, `exited(code)` otherwise. |
 | `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed and a released handle answer `true`. |
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
-| `wait(deadline WaitDeadline = WaitDeadline.none)` | exit code | `SubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [SubprocessError](#subprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
+| `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
 
@@ -2235,7 +2150,7 @@ request after request. A read or a wait parks the calling green thread, so its s
 union ExitPoll
 	running
 	reapedElsewhere
-	exited(code int(0 to u32.max))
+	exited(code ExitInt)
 end 'ExitPoll'
 
 union TerminationPoll
@@ -2266,33 +2181,27 @@ ends its streams and the reads parked on them.
 
 ```maxon
 function main() returns ExitCode
-	let args = StringArray.create(0)
+	var args = StringArray.create(0)
 	args.push("--version")
-
-	let child = try StreamingSubprocess.spawn(Executable.name("git"), arguments: args) otherwise (e) 'spawn'
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("git"), arguments: args) otherwise (e) 'spawn'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'spawn'
-
-	let output = try child.takeStdout() otherwise return 1
+	var output = try child.takeStdout() otherwise return 1
 	let read = try output.readLine() otherwise return 1
-
 	let line = match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
-
 	let code = try child.wait() otherwise (e) 'wait'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'wait'
-
 	let state = match child.pollExit() 'poll'
 		running gives "running"
 		reapedElsewhere gives "reaped elsewhere"
 		exited(c) gives "exited {c}"
 	end 'poll'
-
 	child.release()
 	print("{line.startsWith("git version")} {code} {state}\n")
 	return 0
@@ -2303,7 +2212,7 @@ With `git` on `PATH`, it prints `true 0 exited 0`.
 
 ## SharedMemory
 
-A `SharedSegment` is a named block of memory that several processes map at once: one publishes it under a
+A `SharedSegment` is a noncopyable, named block of memory that several processes map at once: one publishes it under a
 name, another adopts the same name and sees the same bytes. Available on `x64-windows` (Win32 section
 objects), `arm64-macos` (`shm_open` and `mmap`) and both Linux targets (a `/dev/shm` file and `mmap`);
 refused at compile time elsewhere.
@@ -2316,7 +2225,6 @@ refused at compile time elsewhere.
 | `readWord(offset SegmentOffset)` | `SegmentWord` | `SharedMemoryError` | The 64-bit word `offset` bytes in. |
 | `writeWord(offset SegmentOffset, value SegmentWord)` | — | `SharedMemoryError` | Write a 64-bit word `offset` bytes in. |
 | `copyOut(offset SegmentOffset, byteCount SegmentByteCount)` | `ByteArray` | `SharedMemoryError` | An independent copy of a byte range. |
-| `close()` | — | — | Unmap and release the section, and withdraw its name if this segment published it. Idempotent. A `readWord`, `writeWord` or `copyOut` afterwards throws `SharedMemoryError.closed`. |
 
 `readWord` is an acquire load and `writeWord` a release store, so a word is how one process announces
 bytes to another: once `readWord` returns a value another process wrote with `writeWord`, every write that
@@ -2329,9 +2237,9 @@ and touches nothing.
 **`create` adopts a name that is already published**, keeping the size that section already has; on every
 target one smaller than `bytes` is refused with `SharedMemoryError.createFailed`. Two processes creating one
 name at once both succeed, one publishing and one adopting. On Linux and macOS a section whose publisher exited
-without `close()` is still published, and `create` adopts it. **`publish` only publishes**: a caller that needs
-a fresh section gets one, or `createFailed` when the name is taken. **`close` withdraws the name only when this
-segment published it**: an adopter's `close` leaves the name published for as long as the publisher holds it.
+without its drop running is still published, and `create` adopts it. **`publish` only publishes**: a caller that needs
+a fresh section gets one, or `createFailed` when the name is taken. **Dropping a segment withdraws the name only when this
+segment published it**: an adopter's drop leaves the name published for as long as the publisher holds it.
 
 | Type | Definition |
 |------|------------|
@@ -2345,7 +2253,6 @@ union SharedMemoryError implements Error
 	mapFailed
 	invalidName
 	outOfBounds
-	closed
 end 'SharedMemoryError'
 ```
 
@@ -2354,24 +2261,23 @@ end 'SharedMemoryError'
 `invalidName`: the name is empty, longer than 31 bytes, or holds a `/`, a `\` or a NUL byte. The rule is the
 same on every target (31 bytes is macOS's limit), so a name that works on one host works on all of them.
 `mapFailed`: no address space for the view. `outOfBounds`: a `readWord`, `writeWord` or `copyOut` would
-reach past the end of the section. `closed`: a `readWord`, `writeWord` or `copyOut` on a segment after its
-`close()`.
+reach past the end of the section.
 
-Always `close()` a segment. A section stays alive while any view of it is mapped, and on Linux and macOS the
-name outlives the process until it is withdrawn or the machine restarts.
+A segment has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published the name,
+withdraws it, so the section goes when its last owner does. End the owner's scope, or pass the segment to a function that
+consumes it, to release it sooner. A section stays alive while any view of it is mapped, and on Linux and macOS the name
+outlives a process whose drop did not run until it is withdrawn or the machine restarts.
 
 ```maxon
 function main() returns ExitCode
-	let segment = try SharedSegment.create("docs-demo-segment", bytes: 4096) otherwise (e) 'failed'
+	var segment = try SharedSegment.create("docs-demo-segment", bytes: 4096) otherwise (e) 'failed'
 		print("no segment: {e}\n")
 		return 1
 	end 'failed'
-
 	try segment.writeWord(8, value: 42) otherwise return 2
 	let word = try segment.readWord(8) otherwise return 2
 	let copied = try segment.copyOut(8, byteCount: 8) otherwise return 2
 	print("{segment.segmentName()} {word} {copied.count()}\n")
-	segment.close()
 	return 0
 end 'main'
 ```
@@ -2624,10 +2530,11 @@ every native target.
 
 ## TcpClient
 
-`TcpClient` is a TCP connection over IPv4 or IPv6. It closes its socket when the last reference to it goes
-away, so `close()` is optional. A connection its holder owns alone moves into a [service](LANGUAGE_REFERENCE.md#services--spawn),
-a message or a reply, and the receiving green thread reads and writes it; the network poller wakes that thread
-wherever it runs. The same holds for a `TcpListener` and a `TlsStream`.
+`TcpClient` is a TCP connection over IPv4 or IPv6. It is noncopyable and has a destructor, `close()`, so it cannot be
+dropped: a program ends every `TcpClient` by calling `close()` on it, or by moving it to something that does (E3919
+otherwise). A connection moves into a [service](LANGUAGE_REFERENCE.md#services--spawn), a message or a reply, and the
+receiving green thread reads and writes it; the network poller wakes that thread wherever it runs. The same holds for a
+`TcpListener` and a `TlsStream`.
 
 A host holding a colon is a bare IPv6 literal (`::1`, `2001:db8::7`, `::ffff:192.0.2.1`; no brackets and no
 zone id) and connects over an IPv6 socket; one outside the address grammar throws `resolveFailed`. Every
@@ -2646,11 +2553,11 @@ lines, asks that one nameserver only, and waits on it for as long as it takes to
 | `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and connect. `resolveFailed` or `connectFailed`, or `timedOut` when the connection is not made within `deadlineMs`; `0` waits with no deadline. |
 | `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
-| `readSome(most ReadCapacity)` | `isolated ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a read that waits longer than this throw `StreamError.timedOut`. Measured from this call; `0` clears it. |
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
-| `close()` | — | — | Close the connection. Idempotent. |
+| `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
 
 A deadline setter and `shutdownWrite` throw `connectionClosed` when the socket is already closed.
 
@@ -2692,7 +2599,7 @@ unaffected.
 
 `TcpListener` is a listening socket. It has no `send` or `readSome`; `accept()` returns a `TcpClient` for each
 connection. `accept()` parks its green thread until a connection arrives, so a waiting server blocks no OS
-thread. It closes when the last reference goes away. Same targets as `TcpClient`.
+thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClient`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -2700,42 +2607,29 @@ thread. It closes when the last reference goes away. Same targets as `TcpClient`
 | `port()` | `NetworkPort` | — | The bound port, as the OS reports it. |
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
-| `close()` | — | — | Stop listening and release the port. Idempotent. |
+| `close(destructs self)` | — | `NetworkError` | Stop listening, release the port and end the value. |
 
 `SO_REUSEADDR` is not set, so binding a port a live listener holds throws `bindFailed`.
 
 ```maxon
-function echoOnce(listener TcpListener) returns ExitCode throws NetworkError
-	let conn = try listener.accept()
-	let data = try conn.readSome(1024) otherwise return 1
-	_ = try conn.send(String.from(data))
-	return 0
+function echoOnce(mutates listener TcpListener)
+	var conn = try listener.accept() otherwise panic("accept failed")
+	let data = try conn.readSome(1024) otherwise panic("read failed")
+	_ = try conn.send(String.from(data)) otherwise panic("send failed")
+	try conn.close() otherwise panic("close failed")
 end 'echoOnce'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
 	let port = listener.port()
 	let server = async echoOnce(listener)
-
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused'
-		server.cancel()
-		return 2
-	end 'refused'
-	try client.setReadDeadline(5000) otherwise 'noDeadline'
-		server.cancel()
-		return 3
-	end 'noDeadline'
-	_ = try client.send("ping") otherwise 'unsent'
-		server.cancel()
-		return 4
-	end 'unsent'
-	let reply = try client.readSome(1024) otherwise 'unanswered'
-		server.cancel()
-		return 5
-	end 'unanswered'
-	client.close()
-
-	_ = try await server otherwise 9
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("connect failed")
+	try client.setReadDeadline(5000) otherwise panic("deadline failed")
+	_ = try client.send("ping") otherwise panic("send failed")
+	let reply = try client.readSome(1024) otherwise panic("read failed")
+	try client.close() otherwise panic("close failed")
+	await server
+	try listener.close() otherwise panic("close failed")
 	print("{String.from(reply)}\n")
 	return 0
 end 'main'
@@ -2749,7 +2643,7 @@ Output: `ping`.
 [`TlsStream`](#tlsstream) that reads and writes the decrypted bytes. TLS 1.3 and TLS 1.2 are enabled; the suites
 are ChaCha20-Poly1305, AES-128-GCM and AES-256-GCM (TLS 1.2 with ECDHE and an ECDSA or RSA certificate), over
 X25519 and secp256r1. The server's chain is verified for the name the client connects to, against the operating
-system's root certificates unless `TlsClientOptions` names others. Available on `x64-windows`, `arm64-macos`,
+system's trust unless `TlsClientOptions` names others. Available on `x64-windows`, `arm64-macos`,
 `arm64-linux` and `x64-linux`; refused at compile time (E3104) on `wasm32-wasi`.
 
 | Member | Returns | Throws | Description |
@@ -2762,7 +2656,7 @@ sent for it. A client that gets the server's alert, or sends one, throws the mat
 
 ### TlsClientOptions
 
-`TlsClientOptions.create()` holds the defaults: the system roots, TLS 1.3 and TLS 1.2, no ALPN protocol, no
+`TlsClientOptions.create()` holds the defaults: the system's trust, TLS 1.3 and TLS 1.2, no ALPN protocol, no
 client certificate, the server name of the host, a 30 s handshake deadline, the current time. A setter returns
 nothing and replaces what the option held. A configuration that no handshake could use is refused where it is set.
 
@@ -2777,28 +2671,21 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long the handshake may take, from when `connect` starts it, before `connect` throws `handshakeTimedOut`; `0` waits with no deadline. |
 | `setVerificationTime(seconds UnixSeconds)` | — | The Unix time certificates are checked at, in place of the clock. |
 
-A connection that trusts the system roots reads them from the operating system the first time one is needed, on its
-own thread, and the result is kept for the rest of the process: later connections use it. No connection waits for
-another's read, so connections that start together while nothing is kept each read the source, and one result is
-kept. When the roots cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made, and the
-failed read is kept: every later connection that trusts the system roots throws the same without reading again. A
-message body may therefore make a TLS connection or an `HttpClient` request.
+System trust is verified through the platform, as current Go does: there is no pool of system roots to read. On macOS and
+Windows a chain under the system's trust is judged by the platform's verifier (`SecTrustEvaluateWithError`, crypt32's chain
+engine and SSL policy), and on Linux by the library's own verifier over the roots on disk, read once for the process. When
+the system's trust cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made. A message body
+may therefore make a TLS connection or an `HttpClient` request.
 
 ```maxon
 function main() returns ExitCode
-	let options = TlsClientOptions.create()
-
+	var options = TlsClientOptions.create()
 	try options.setApplicationProtocols(["h2", "http/1.1"]) otherwise return 1
-
-	let stream = try TlsClient.connect("example.com", port: 443, options: options) otherwise return 2
-
-	_ = try stream.send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n") otherwise return 3
-
-	let head = try stream.readSome(4096) otherwise return 4
-
+	var stream = try TlsClient.connect("example.com", port: 443, options: options) otherwise return 2
+	_ = try stream.send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n") otherwise panic("send failed")
+	let head = try stream.readSome(4096) otherwise panic("read failed")
 	stream.close()
 	print(String.from(head))
-
 	return 0
 end 'main'
 ```
@@ -2816,7 +2703,7 @@ ALPN the first of its protocols the client lists. Same targets as `TlsClient`.
 | `port()` | `NetworkPort` | — | The bound port. |
 | `accept()` | `TlsStream` | `TlsError` | The next connection, before its handshake. The handshake's errors surface from the stream's first `send`, `readSome` or `handshake()`, and the listener goes on accepting; `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | Make an `accept()` still waiting for a connection `milliseconds` after this call throw `timedOut`; `0` clears it. |
-| `close()` | — | — | Stop listening. Idempotent. |
+| `close(destructs self)` | — | — | Stop listening and end the listener. |
 
 The handshake runs on the stream's first `send`, `readSome`, `shutdownWrite` or `handshake()`, under the options'
 handshake deadline (30 s by default), so a client that connects and then stalls holds only its own stream. A server
@@ -2838,23 +2725,21 @@ clients meanwhile.
 With client certificates asked for, the CertificateRequest names the subjects of `roots`.
 
 ```maxon
-function serve(listener TlsListener) returns ExitCode
-	let stream = try listener.accept() otherwise return 1
-	let request = try stream.readSome(4096) otherwise return 2
-
-	_ = try stream.send("echo:{String.from(request)}") otherwise return 3
+function serve(mutates listener TlsListener)
+	var stream = try listener.accept() otherwise panic("accept failed")
+	let request = try stream.readSome(4096) otherwise panic("read failed")
+	_ = try stream.send("echo:{String.from(request)}") otherwise panic("send failed")
 	stream.close()
-
-	return 0
 end 'serve'
 
 function main() returns ExitCode
 	let chain = "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
 	let key = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 	let identity = try TlsIdentity.fromPem(chain, key: key) otherwise return 1
-	let listener = try TlsListener.bind("127.0.0.1", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 2
-
-	return serve(listener)
+	var listener = try TlsListener.bind("127.0.0.1", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 2
+	serve(listener)
+	listener.close()
+	return 0
 end 'main'
 ```
 
@@ -2880,7 +2765,7 @@ bytes are the application data, and a write is split into records of at most 16 
 |--------|---------|--------|-------------|
 | `send(data String)`, `sendBytes(data ByteArray)` | `BytePos` | `TlsError` | Send every byte; returns the count. `closed` after `close` or `shutdownWrite`. A send that fails part-way, at its write deadline or on a transport error, fails the write side for good: this call throws the failure and every later `send` and `shutdownWrite` throws the same one, because the peer may hold part of a record. |
 | `handshake()` | — | `TlsError` | Run the handshake if it has not run; a stream whose handshake has completed returns at once. `send`, `readSome` and `shutdownWrite` run it first. A failure is thrown here, closes the connection, and every later call throws `closed`. |
-| `readSome(most ReadCapacity)` | `isolated ByteArray` | `StreamError` | Between one and `most` bytes of application data; the stream is a [`ByteSource`](#stream). After the peer's close_notify and the data before it, an empty array; a TCP connection that ends without one throws `secure(truncated)`. `timedOut` past the read deadline, `closed` once the stream is closed, and `secure(error)` for every other `TlsError`, a failed handshake included. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes of application data; the stream is a [`ByteSource`](#stream). After the peer's close_notify and the data before it, an empty array; a TCP connection that ends without one throws `secure(truncated)`. `timedOut` past the read deadline, `closed` once the stream is closed, and `secure(error)` for every other `TlsError`, a failed handshake included. |
 | `protocol()` | `TlsProtocol` | `TlsError` | `tls13` or `tls12`, whichever was negotiated. `handshakePending` until the handshake has completed. |
 | `cipherSuite()` | `TlsCipherSuite` | `TlsError` | `tls13(suite)` with a `Tls13CipherSuite`, or `tls12(suite)` with a `Tls12CipherSuite`. `handshakePending` until the handshake has completed. |
 | `applicationProtocol()` | `TlsApplicationProtocol` | `TlsError` | `negotiated(name)` or `unnegotiated`. `handshakePending` until the handshake has completed. |
@@ -2888,30 +2773,28 @@ bytes are the application data, and a write is split into records of at most 16 
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | A read that waits longer than this throws `timedOut`; the stream stays usable. Measured from this call; `0` clears it. Set before the handshake has completed, it applies from the moment the handshake completes. `closed` once the stream is closed. |
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | A write that cannot finish within this many milliseconds of this call throws `timedOut` and fails the write side (see `send`). Measured from this call; `0` clears it. Set before the handshake has completed, it applies from the moment the handshake completes. `closed` once the stream is closed. |
 | `shutdownWrite()` | — | `TlsError` | Send close_notify and stop sending: the peer reads the end of the stream while this side can still read. The close_notify is written under a write deadline of 5 seconds, which replaces the one set; a peer that has stopped reading ends it with `timedOut`. |
-| `close()` | — | — | Send close_notify, under a write deadline of 5 seconds, and close the connection; a stream whose write side has failed sends none. Idempotent. |
+| `close(destructs self)` | — | — | Send close_notify, under a write deadline of 5 seconds, close the connection and end the stream; a stream whose write side has failed sends none. It never throws, since the peer may already be gone. |
 
 `TlsApplicationProtocol` is a union: `unnegotiated`, or `negotiated(name String)`. `TlsProtocol` is `tls13` or `tls12`.
 `TlsCipherSuite` is a union of the two suite enums: `Tls13CipherSuite` is `aes128GcmSha256` (0x1301),
 `aes256GcmSha384` (0x1302) or `chaCha20Poly1305Sha256` (0x1303), and `Tls12CipherSuite` is
 `ecdheEcdsaAes128GcmSha256` (0xC02B), `ecdheRsaAes128GcmSha256` (0xC02F), `ecdheEcdsaAes256GcmSha384` (0xC02C),
 `ecdheRsaAes256GcmSha384` (0xC030), `ecdheEcdsaChaCha20Poly1305Sha256` (0xCCA9) or
-`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A stream that goes out of scope closes its socket as a `TcpClient` does, without a close_notify, which
-the peer reads as `truncated`; `close()` is how a peer is told the data is complete. A fatal alert, from the peer
+`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
+data is complete (a connection that ends without one the peer reads as `truncated`). A fatal alert, from the peer
 or found by this side, ends the stream: the error is thrown once and every later call, the deadline setters included, throws `closed`.
 
 ```maxon
 function main() returns ExitCode
-	let stream = try TlsClient.connect("example.com", port: 443) otherwise return 1
-	let negotiated = try stream.cipherSuite() otherwise return 2
-	let protocol = try stream.protocol() otherwise return 3
+	var stream = try TlsClient.connect("example.com", port: 443) otherwise return 1
+	let negotiated = try stream.cipherSuite() otherwise panic("handshake")
+	let protocol = try stream.protocol() otherwise panic("handshake")
 	let suite = match negotiated 'suite'
 		tls13(chosen) gives chosen.name
 		tls12(chosen) gives chosen.name
 	end 'suite'
-
 	print("{protocol.name} {suite}\n")
 	stream.close()
-
 	return 0
 end 'main'
 ```
@@ -2958,7 +2841,7 @@ end 'TlsError'
 | `truncated` | The TCP connection ended without a close_notify, so the data may be incomplete. |
 | `closed` | The stream was closed, or ended in an error that was already thrown. |
 | `handshakePending` | `protocol()`, `cipherSuite()`, `applicationProtocol()` or `peerCertificates()` was called on a stream whose handshake has not completed. |
-| `trustStoreUnavailable` | The system roots cannot be read. |
+| `trustStoreUnavailable` | The system's trust cannot be read. |
 | `entropyUnavailable` | The operating system refused the random bytes the handshake needs, before anything was sent: no alert goes out. |
 | `invalidConfiguration` | An option no handshake could use. |
 | `invalidCertificate`, `invalidPrivateKey`, `invalidPem` | A `TlsIdentity` input could not be used. |
@@ -3028,7 +2911,7 @@ An `https` URL is fetched over TLS: the client dials the URL's port (443 by defa
 the request inside the session. The URL's host is the server name sent in the ClientHello (SNI) and the name the
 server's certificate must match; an IP address literal is matched against the certificate's IP addresses and
 sends no server name. The client offers the ALPN protocol `http/1.1`, whatever `tls` lists. The chain is verified
-against the operating system's root certificates, at the current time, unless `tls` says otherwise.
+against the system's trust, at the current time, unless `tls` says otherwise.
 
 `tls` is a [`TlsClientOptions`](#tlsclientoptions), so every option of `TlsClient` applies:
 
@@ -3066,12 +2949,10 @@ end 'describe'
 
 function main() returns ExitCode
 	let request = try HttpRequest.create(HttpMethod.get, url: "https://example.com/") otherwise return 1
-
 	let response = try HttpClient.send(request) otherwise (error) 'failed'
 		print("request failed: {describe(error)}\n")
 		return 1
 	end 'failed'
-
 	print("{response.statusCode().number()} {response.body().byteLength()} bytes\n")
 	return 0
 end 'main'
@@ -3081,14 +2962,11 @@ With a root of your own and a client certificate:
 
 ```maxon
 function fetch(url String, root ByteArray, identity TlsIdentity) returns String
-	let tls = TlsClientOptions.create()
-
-	try tls.setTrustedRoots(RootCertificates from [root]) otherwise return "no usable root"
+	var tls = TlsClientOptions.create()
+	try tls.setTrustedRoots(RootCertificates from [root.clone()]) otherwise return "no usable root"
 	tls.setIdentity(identity)
-
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad url"
 	let response = try HttpClient.send(request, tls: tls) otherwise return "request failed"
-
 	return response.body()
 end 'fetch'
 ```
@@ -3145,26 +3023,25 @@ field.
 | `StatusCode` | A union; `number()` gives the code as an `HttpStatusNumber` (`int(100 to 999)`). Any status without a named case is `other(code HttpStatusNumber)`. Named cases: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505 |
 
 ```maxon
-function serveOnce(listener TcpListener) returns ExitCode throws NetworkError
-	let conn = try listener.accept()
-	_ = try conn.readSome(4096) otherwise return 1
-	_ = try conn.send("HTTP/1.1 200 OK\r\nX-Demo: yes\r\nContent-Length: 2\r\n\r\nhi")
-	conn.close()
-	return 0
+function serveOnce(mutates listener TcpListener)
+	var conn = try listener.accept() otherwise panic("accept failed")
+	_ = try conn.readSome(4096) otherwise panic("read failed")
+	_ = try conn.send("HTTP/1.1 200 OK\r\nX-Demo: yes\r\nContent-Length: 2\r\n\r\nhi") otherwise panic("send failed")
+	try conn.close() otherwise panic("close failed")
 end 'serveOnce'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
 	let port = listener.port()
 	let server = async serveOnce(listener)
-
 	let response = try HttpClient.get("http://127.0.0.1:{port}/hello") otherwise (e) 'failed'
 		print("request failed: {e}\n")
 		server.cancel()
+		try listener.close() otherwise panic("close failed")
 		return 1
 	end 'failed'
-
-	_ = try await server otherwise 9
+	await server
+	try listener.close() otherwise panic("close failed")
 	let demo = try response.header("x-demo") otherwise "absent"
 	print("{response.statusCode().number()} {response.reason()} {response.body()} {demo}\n")
 	return 0
@@ -3200,403 +3077,154 @@ when the caller set none.
 
 ## HttpServer
 
-An HTTP/1.1 server over `TcpListener`, on the same green-thread scheduler `TcpClient` and `HttpClient`
-run on, serving HTTPS when it is bound with `bindTls`. It implements a documented subset: bodies framed by
-`Content-Length`, one request per connection, and every response sent with `Connection: close`, after which the
-connection closes. Keep-alive, chunked transfer and `Expect: 100-continue` are outside it.
+An HTTP/1.1 server over a listening socket, on the same green-thread scheduler `TcpClient` and `HttpClient` run on,
+serving HTTPS when it is bound with `bindTls`. Its connections are services that read their sockets by readiness, so an
+idle connection holds no green thread. A connection is kept alive after an answer, and a request's body, framed by
+`Content-Length` or chunked, is read whole before the handler is called, up to the configured cap. Framing is strict: a
+request that breaks it is refused with the status the RFC names (400, 408, 413, 417, 431, 501 or 505) before the handler
+runs. Every answer carries a `Date` field.
 
-### HttpServer
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `HttpServer.bind(host String, port NetworkPort)` | `HttpServer` | `NetworkError` | Bind and listen. `port: 0` takes whichever free port the kernel gives. |
-| `HttpServer.bindTls(host String, port NetworkPort, options TlsServerOptions)` | `HttpServer` | `TlsError` | Bind and serve HTTPS: each accepted connection runs the TLS handshake under `options` before its request is read. See [HTTPS](#https-server). |
-| `port()` | `NetworkPort` | — | The port this server is bound to. |
-| `setLimits(caps HttpServerLimits)` | — | — | Replace the caps later requests are parsed under. |
-| `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `HttpServerError` | Make an `accept()` still waiting `milliseconds` after this call throw `acceptTimedOut`; `0` clears it. Throws `listenerClosed` once the server is closed. |
-| `accept()` | `HttpExchange` | `HttpServerError` | Take the next connection and the one request on it. An `OPTIONS *` is answered here, and the next connection taken. |
-| `serve(handler immutable HttpHandler)` | `HttpServeEnd` | — | Accept and answer until a listener failure, the accept deadline, or `.cancel()` on the promise of the `async` call that runs it, serving each connection in a service of its own. On a server already closed it returns `closed` at once. `serve` waits for its connections, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221). |
-| `close()` | — | — | Stop listening and release the port: a later `accept()` throws `listenerClosed`, and a later `serve` returns `closed`. A server running in an `async` call is lent to that coroutine, so it is cancelled first and closed after (see [Starting a Coroutine](LANGUAGE_REFERENCE.md#starting-a-coroutine)). |
-
-`serve` moves each accepted connection, a `TcpClient` or a `TlsStream`, to a service of its own, which reads its
-request and runs its handler. A client that stalls delays only its own connection, and a handler that computes
-without waiting delays only its own: connections run on as many processors as the program has. Connections in
-flight are bounded by the operating system's socket limits, each in time by [`HttpServerLimits`](#httpserverlimits)
-and, for TLS, by the options' handshake deadline. `serve` returns once the listener has ended and every
-connection it took has finished or has deferred its answer to an [`HttpResponder`](#httpresponder): the
-connection's service keeps the connection open until the answer arrives or the last handle to that service
-is dropped, and `serve` has no deadline for it.
-
-The handler is one read-only value every connection reads at once: `serve` takes it `immutable`. A handler whose
-fields are all `let` values (numbers, `String`, `bool`, enums, service handles) is already such a value and is
-passed as it is, and `freeze` of it is [E3200](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3200); a handler
-holding a record or array built at run time is frozen first with `freeze`, or is an `immutable` handler the
-caller received. `HttpHandler.handle` is read-only and never waits: a conformer whose method writes its own
-field or awaits a reply fails to conform to `HttpHandler`
-([E3210](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3210)). State the connections share, or the caller reads
-when `serve` returns, lives in a [service](LANGUAGE_REFERENCE.md#services--spawn) the handler holds a handle to,
-as in the example below: `handle` sends the service a message and discards the reply with `_ =`, and the caller
-reads the state afterwards with `await`. Give the handler a `handle.clone()` for each handle it keeps. A handler
-that holds an OS handle, a function value or a promise cannot be passed to `serve`.
+A handler answers through a linear exchange and returns the token the answer gives, so answering twice, or not at all, is
+refused at compile time:
 
 ```maxon
-type Visits
-	var seen as Count
+type Hello implements HttpHandler
+	let greeting as String
 
-	static function create() returns Visits
-		return Visits{seen: 0}
+	static function create(greeting String) returns Hello
+		return Hello{greeting: greeting.clone()}
 	end 'create'
 
-	export function record() returns Count
-		self.seen = self.seen + 1
-
-		return self.seen
-	end 'record'
-
-	export function total() returns Count
-		return self.seen
-	end 'total'
-end 'Visits'
-
-type CountingHandler implements HttpHandler
-	let visits as Visits.handle
-
-	static function create(visits Visits.handle) returns CountingHandler
-		return CountingHandler{visits: visits}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		_ = try visits.record() otherwise throw HttpServerError.sendFailed
-
-		try exchange.respondWith(StatusCode.ok, body: "counted", contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let target = exchange.request.target()
+		return exchange.respondWith(StatusCode.ok, body: "{greeting} {target}", contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'CountingHandler'
+end 'Hello'
 
 function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	let visits = spawn Visits.create()
-	try server.setAcceptDeadline(30000) otherwise return 2
-
-	_ = server.serve(CountingHandler.create(visits.clone()))
-
-	let total = try await visits.total() otherwise return 3
-
-	print("{total} visits\n")
-
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
+	let port = server.port()
+	let serving = server.serve(freeze(Hello.create("hello")))
+	let response = try HttpClient.get("http://127.0.0.1:{port}/world") otherwise panic("request failed")
+	print("{response.statusCode().number()} {response.body()}\n")
+	serving.stop(1000)
 	return 0
 end 'main'
 ```
 
-The program answers `counted` to every request until no connection has arrived for 30 seconds, then prints
-`<n> visits`.
+Output: `200 hello /world`.
 
-`serve` hands each exchange to `handler.handle`. A handler that throws, or returns without answering, has
-its exchange answered `500` with an empty body, and `handler.faulted` is told; a handler that returns after
-`respondLater` leaves the answer to its [`HttpResponder`](#httpresponder). A request `accept()` refuses
-has already been answered with its status (see [Protocol errors](#protocol-errors)), and `serve` goes on
-to the next connection. When the OS refuses one connection (`acceptInterrupted`), `serve` tells
-`handler.faulted`, waits 5 ms and accepts again; each consecutive interruption doubles the wait, up to
-1 s, and the next connection taken resets it. `HttpAcceptRetryMs` is `int(0 to 1000)`, that wait.
+### HttpServer
 
-`serve` returns an `HttpServeEnd` naming why it stopped:
+An `HttpServer` is a bound listener that is not yet serving. It holds the listening socket, so it is ended by `serve` or
+`close`.
 
-| Case | Meaning |
-|------|---------|
-| `closed` | `serve` was called on a server already closed with `close()` |
-| `listenerFailed` | The listener failed (`acceptFailed`) |
-| `acceptDeadlinePassed` | The accept deadline passed (`acceptTimedOut`) |
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpServer.bind(host String, port NetworkPort)` | `HttpServer` | `NetworkError` | Bind and listen. `port: 0` takes whichever free port the kernel gives. |
+| `HttpServer.bindTls(host String, port NetworkPort, options TlsServerOptions)` | `HttpServer` | `TlsError` | Bind and serve HTTPS: each accepted connection runs the TLS handshake under `options` before its request is read, offering the ALPN protocol `http/1.1`. See [HTTPS](#https-server). |
+| `port()` | `NetworkPort` | — | The port this server is bound to. |
+| `serve(destructs self, consumes handler frozen with HttpHandler, config ServerConfig = ServerConfig.create())` | `HttpServing` | — | Serve the connections that come, each a service of its own under `config`, until `stop` on what this gives. Every connection calls `handler`, which they share frozen, for each request it reads. |
+| `close(destructs self)` | — | — | Stop listening and release the port, serving nothing. |
+
+The handler is one read-only value every connection reads at once, so `serve` takes it `frozen with HttpHandler`: build it
+with `freeze(...)`. State the connections share lives in a [service](LANGUAGE_REFERENCE.md#services--spawn) the handler
+holds a handle to.
+
+### HttpServing
+
+An `HttpServing` holds the owner of the server's accept loop, so it cannot be dropped: a program ends it with `wait()` or
+`stop(deadlineMs)` before `main` returns.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `stop(destructs self, deadlineMs SocketDeadlineMs)` | — | Close the listener at once and an idle connection at once; a connection busy with a request finishes its answer and closes. One still open `deadlineMs` after the stop is closed then. Returns once every connection has ended. |
+| `wait(destructs self)` | — | Wait until the server has stopped. Nothing but a stop ends a server, so a `wait()` serves for as long as the process runs. |
+
+### ServerConfig
+
+`ServerConfig.create()` gives the defaults, sized for clients that misbehave by bug, not for attackers; its fields are
+public and `var`.
+
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `headDeadlineMs` | `SocketDeadlineMs` | 10000 | A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait: 408 and a close otherwise. |
+| `maxHeadBytes` | `HttpByteCap` | 32768 | The most bytes of a request's head: 431 past it. |
+| `maxRequestLineBytes` | `HttpByteCap` | 8192 | The most bytes of a request line: 431 past it. |
+| `maxHeaderCount` | `Count` | 100 | The most header lines: 431 past it. |
+| `bodyDeadlineMs` | `SocketDeadlineMs` | 60000 | A request's body must have arrived this long after its head: 408 and a close otherwise. |
+| `maxBodyBytes` | `HttpByteCap` | 1048576 | The most bytes of a request's body: 413 and a close past it. |
+| `writeDeadlineMs` | `SocketDeadlineMs` | 60000 | A send that makes no progress for this long fails, and the connection closes. |
+| `idleTimeoutMs` | `SocketDeadlineMs` | 75000 | A kept-alive connection with no request coming is closed after this long. |
+| `lingerMs`, `lingerBytes` | `SocketDeadlineMs`, `HttpByteCap` | 500, 262144 | A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so the close does not reset the answer. |
+| `maxConnections` | `ConnectionCap` | `unlimited` | `unlimited` or `atMost(connections)`: at the cap the server accepts no more until one ends, and the kernel's backlog holds the rest. |
 
 ### HTTPS server
 
 `HttpServer.bindTls(host, port:, options:)` takes the [`TlsServerOptions`](#tlsserveroptions) of a
 [`TlsListener`](#tlslistener): the identity it presents, the TLS versions, and whether clients are asked for a
-certificate (`requestClientCertificates`) or must present one (`requireClientCertificates`). The server offers
-the ALPN protocol `http/1.1` whatever `options` lists, so a client that offers only other protocols (`h2`) is
-refused by the handshake, and a client that offers none is served. The handshake of each connection runs when its
-request is first read, before any of the request, bounded by the options' `setHandshakeDeadline` (30 s by default);
-a client that stalls holds only its own connection, which ends as `tlsFailed(handshakeTimedOut)`. `accept` takes one
-connection at a time, so a stalled client delays it for that long, and `serve` serves connections concurrently. The accept deadline of `setAcceptDeadline` is a different outcome: no connection arrived, `acceptTimedOut`, which ends `serve`.
-
-A connection whose handshake fails is `HttpServerError.tlsFailed(error)` from `accept`, carrying the
-[`TlsError`](#tlserror) (`certificateRejected` for a client chain the server refused, `protocolError` for the
-alert it sent, `peerAlert` for the client's), and `serve` goes on to the next connection. A plain HTTP client that
-reaches the TLS port is refused the same way. A TLS session that fails while the request is read is also
-`tlsFailed`.
-
-```maxon
-type HelloHandler implements HttpHandler
-	static function create() returns HelloHandler
-		return HelloHandler{}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		let greeting = match exchange.security() 'security'
-			plaintext gives "hello over plain HTTP\n"
-			tls(protocol, _, _, _) gives "hello over {protocol.name}\n"
-		end 'security'
-
-		try exchange.respondWith(StatusCode.ok, body: greeting, contentType: "text/plain")
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'HelloHandler'
-
-function main() returns ExitCode
-	let certificates = try File.readText(FilePath from "server.pem") otherwise return 1
-	let key = try File.readText(FilePath from "server.key") otherwise return 2
-	let identity = try TlsIdentity.fromPem(certificates, key: key) otherwise return 3
-	let server = try HttpServer.bindTls("0.0.0.0", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 4
-
-	_ = server.serve(HelloHandler.create())
-
-	return 0
-end 'main'
-```
-
-`HttpExchange.security()` tells a handler how the request arrived.
-
-| `HttpConnectionSecurity` case | Meaning |
-|-------------------------------|---------|
-| `plaintext` | The server was bound with `bind`. |
-| `tls(protocol, cipherSuite, applicationProtocol, peerCertificates)` | The TLS version (`TlsProtocol`) and cipher suite (`TlsCipherSuite`) negotiated, the ALPN protocol (`TlsApplicationProtocol`, `unnegotiated` when the client offered none), and the DER chain the client presented, leaf first, empty when it presented none. |
-
-With `requireClientCertificates` the chain has been verified under the roots given there by the time the handler
-reads it. With `requestClientCertificates` it is empty for a client that presented none.
+certificate (`requestClientCertificates`) or must present one (`requireClientCertificates`). The server offers the ALPN
+protocol `http/1.1` whatever `options` lists, so a client that offers only other protocols (`h2`) is refused by the
+handshake, and a client that offers none is served. The handshake runs under the head deadline, a failure sends its alert
+and closes, and a peer's close_notify is the end of the connection.
 
 ### Requests
 
-A request line is `METHOD target HTTP/x.y`, its three parts separated by single spaces. The method is one
-of `HttpMethod`'s, in upper case. The target takes one of three forms:
+A request line is `METHOD target HTTP/x.y`. An unknown method is 501, a version other than 1 is 505, and an expectation other
+than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` before the body is read. The target is handed to
+the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
+Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
-- origin-form, `/path?query`;
-- absolute-form, `http://host:port/path?query` (`https://` on a server bound with `bindTls`, and only that), the
-  scheme in any case. The URL's host and port come from the target, and an HTTP/1.1 request carries a `Host`
-  header beside it as well;
-- `*`, with `OPTIONS` alone. `accept()` answers `OPTIONS *` itself with `200`, an `Allow` header listing
-  every `HttpMethod` and an empty body, and goes on to the next connection.
-
-A path and query hold RFC 3986 characters and percent escapes, and a host is checked as `URL.parse` checks
-one. An HTTP/1.1 request carries a `Host` header; an HTTP/1.0 request may leave it out. Up to four empty
-lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
+| `RequestHead` member | Returns | Description |
+|----------------------|---------|-------------|
+| `method` | `HttpMethod` | The method. |
+| `minorVersion` | `Count` | 0 or 1; a minor version above 1 is read as 1. |
+| `framing` | `BodyFraming` | `none`, `length(bytes)` or `chunked`. |
+| `closes` | `bool` | Whether the connection closes after the answer. |
+| `expectsContinue` | `bool` | Whether the request asked to be told to send its body. |
+| `target()` | `String` | The request target, as it was sent. |
+| `fieldCount()`, `fieldName(at)`, `fieldValue(at)` | `Count`, `HttpFieldName`, `HttpFieldValue` | The field lines in the order they came, walked with `for i in 0 upto head.fieldCount()`; nothing is allocated until a name or value is asked for. |
+| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
+| `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
 ### HttpExchange
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `security()` | `HttpConnectionSecurity` | — | Whether the request arrived over TLS, and what the handshake settled. See [HTTPS server](#https-server). |
-| `request()` | `HttpRequest` | — | The request that arrived, with its body. For an origin-form target `url()` is built as `http://<Host><target>` (`https://` on a TLS server), so `path` and `query()` read the target; an HTTP/1.0 request that sent no `Host` has a hostless `url()`, whose `host()` throws `fieldNotPresent`. For an absolute-form target `url()` is read from the target. |
-| `respond(response HttpResponse)` | — | `HttpServerError` | Write the response and close the connection. Throws `alreadyResponded` on a second answer, `invalidResponse` for a response the rules below refuse, and `sendFailed` when the write fails or outlasts `writeDeadlineMs`. |
-| `respondWith(code StatusCode, body String, contentType String)` | — | `HttpServerError` | Answer a status, a body and its content type, as `respond` does. |
-| `respondLater()` | `HttpResponder` | `HttpServerError` | End the handler's duty to answer and hand the answer to whoever holds the returned [`HttpResponder`](#httpresponder). Throws `alreadyResponded` on an exchange already answered or deferred, and `deferralUnavailable` on an exchange `accept()` returned, which no connection service owns. |
+An `HttpExchange` owns the request and the connection's socket for the handler's call. Each way to answer consumes it and
+gives the one `HttpAnswered` the handler returns. A send that fails is the connection's, which closes, so answering
+throws nothing.
 
-`respond` and `respondWith` record that the exchange is answered, whether it came from `accept()` or is the
-`exchange` parameter `serve` hands a handler. A handler that must consult a service before it can answer calls
-`respondLater` and returns.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `request` | `RequestHead` | The request's head. |
+| `requestBody` | `ByteArray` | The request's body, whole, read up to `ServerConfig.maxBodyBytes`. |
+| `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
+| `respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue)` | `HttpAnswered` | Answer with `code`, its reason phrase and `body` of the type `contentType`. |
+| `fail(consumes self, code StatusCode)` | `HttpAnswered` | Answer with `code` and no body: `return exchange.fail(StatusCode.internalServerError)`. |
+| `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. The file is closed within the call. |
+| `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
+| `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
 
-Every response carries `Connection: close`, and a `Content-Length` computed from its body whenever its
-status allows a body: every status but 204 and 304, which end at their headers. The server writes both
-headers itself, in place of any `Connection` or `Content-Length` the handler set. `respond` throws
-`invalidResponse` for a 204 or 304 given a body, a header name that is an invalid HTTP token, or a reason
-phrase or header value holding a control character other than tab. The answer to a `HEAD` request is the
-head alone, its `Content-Length` the length of the body it would have carried.
-
-When the peer sent bytes past the request, beyond its `Content-Length`, the server answers, shuts its
-write side, and reads and discards what the peer still sends — for up to 500 ms or 256 KiB — before it
-closes. Closing with those bytes unread would reset the connection, which can destroy the answer before
-the peer reads it. A refused request's answer closes the same way, unless the peer has already gone.
+An `HttpAnswer` is `HttpAnswer.create(status StatusCode, fields HttpFields, body String)`. `HttpFields.create()` makes the
+fields and `add(name HttpFieldName, value HttpFieldValue)` throws `HttpFieldError`. A field name is an `HttpFieldName`, a
+common name written by its case or `custom` with its text, and a value is an `HttpFieldValue`, `HttpFieldValue.plainText`
+and the other common ones or `text` with its text; `HttpFieldName.of(name)` and `HttpFieldValue.of(value)` make them from
+text and throw `HttpFieldError` for text that is not a field name or value.
 
 ### HttpResponder
 
-`exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. The
-handler returns, and whoever holds the responder answers: a handler that must consult a service before it can
-answer sends the responder to that service in a message of its own, so no message waits for another.
-
-```maxon
-typealias Count = int(0 to 1000000)
-
-type Auth
-	var checked as Count
-
-	static function create() returns Self
-		return Self{checked: 0}
-	end 'create'
-
-	export function check(token String, responder HttpResponder)
-		self.checked = self.checked + 1
-
-		let code = StatusCode.ok if token == "/secret" else StatusCode.unauthorized
-
-		try responder.respondWith(code, body: token, contentType: "text/plain") otherwise (e) 'unsent'
-			match e 'why'
-				notSent(back) then back.abandon()
-				invalidResponse(back) then back.abandon()
-			end 'why'
-		end 'unsent'
-	end 'check'
-end 'Auth'
-
-function refuse(responder HttpResponder)
-	try responder.respondWith(StatusCode.serviceUnavailable, body: "busy", contentType: "text/plain") otherwise (e) 'unsent'
-		match e 'why'
-			notSent(back) then back.abandon()
-			invalidResponse(back) then back.abandon()
-		end 'why'
-	end 'unsent'
-end 'refuse'
-
-type AuthHandler implements HttpHandler
-	let auth as Auth.handle
-
-	static function create(auth Auth.handle) returns AuthHandler
-		return AuthHandler{auth: auth}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		let responder = try exchange.respondLater()
-		let token = exchange.request().url().path
-
-		try self.auth.check(token, responder: responder) otherwise (e) 'busy'
-			match e 'why'
-				mailboxFull(_, back) then refuse(back)
-				serviceStopped(_, back) then refuse(back)
-			end 'why'
-		end 'busy'
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'AuthHandler'
-
-function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	let auth = spawn Auth.create()
-	try server.setAcceptDeadline(1000) otherwise return 2
-
-	_ = server.serve(AuthHandler.create(auth.clone()))
-
-	return 0
-end 'main'
-```
-
-The program answers `200` to `/secret` and `401` to any other path, each from the `Auth` service.
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `respond(response isolated HttpResponse)` | — | `HttpResponderError` | Answer the request and consume the responder. The answer is a send to the connection's service that never waits. |
-| `respondWith(code StatusCode, body String, contentType String)` | — | `HttpResponderError` | Answer a status, a body and its content type, as `respond` does. |
-| `abandon()` | — | — | Close the connection with no answer: the one way to end a responder that cannot answer. |
-
-An `HttpResponder` is a [linear value](LANGUAGE_REFERENCE.md#linear-types-and-finalizers): `respond`,
-`respondWith` and `abandon` are its finalizers, and every path consumes it exactly once. It lives in a local, a
-parameter or a message argument, so a service that consults another service carries it in each continuation
-message. A failed answer throws `HttpResponderError`, a union whose cases carry the responder back, to answer
-again or to `abandon`:
-
-| `HttpResponderError` case | Meaning |
-|---------------------------|---------|
-| `notSent(responder)` | The connection's service could not take the answer; the handler of the failure answers `503` through the returned responder or abandons it. |
-| `invalidResponse(responder)` | The response breaks the [rules for a response](#httpexchange): a `204` or `304` with a body, an invalid header name, or a control character in a reason phrase or header value. |
-
-A send to another service that fails hands the responder back in `mailboxFull` or `serviceStopped`, and the
-handler of the failure consumes it, as `refuse` does above. An exchange `accept()` returned has no connection
-service, and `respondLater` on it throws `deferralUnavailable`. There is no deadline for an answer: a deferred
-exchange keeps its connection until the answer arrives or the last handle to the connection's service is
-dropped.
+`exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. It is linear:
+each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
+it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
+and any message may send it. An answer to a connection that has ended goes nowhere.
 
 ### HttpHandler
 
-The interface `serve` calls for each exchange.
+| Requirement | Description |
+|-------------|-------------|
+| `handle(consumes exchange HttpExchange)` returns `HttpAnswered` | Answer one exchange. It throws nothing: a handler answers its own failures. |
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `handle(exchange mutable HttpExchange)` | — | `HttpServerError` | Answer one exchange. A conformer spells `mutable` on the parameter too. |
-| `faulted(fault HttpHandlerFault)` | — | — | Told of each exchange `serve` answered in the handler's place, and of each interrupted accept. |
-
-`HttpHandlerFault` says what happened. Every case but the last carries the `request`, and the `threw`
-cases the `fault` the handler threw.
-
-| Case | Meaning |
-|------|---------|
-| `threw(request, fault)` | The handler threw before answering; the exchange was answered `500` |
-| `threwAfterResponding(request, fault)` | The handler threw after its answer was sent |
-| `threwAfterAFailedResponse(request, fault)` | The handler threw after its own answer failed to send |
-| `threwAfterDeferring(request, fault)` | The handler threw after `respondLater`; its responder still owes the answer |
-| `threwWithoutAnyAnswer(request, fault)` | The handler threw before answering, and the `500` failed to send too |
-| `returnedWithoutResponding(request)` | The handler returned without answering; the exchange was answered `500` |
-| `returnedWithoutAnyAnswer(request)` | The handler returned without answering, and the `500` failed to send too |
-| `acceptInterrupted(retryMs)` | The OS refused one connection; `serve` accepts again in `retryMs` milliseconds |
-
-`describe()` renders a fault as one line, such as `POST /items failed with invalidResponse and was
-answered 500`.
-
-### HttpServerLimits
-
-`HttpServerLimits.create()` gives `maxHeaderBytes` 16384, `maxBodyBytes` 1048576, and `readDeadlineMs`
-and `writeDeadlineMs` 10000 each. All four are public fields.
-
-| Member | Type | Description |
-|--------|------|-------------|
-| `HttpServerLimits.create()` | `HttpServerLimits` | The defaults above. |
-| `maxHeaderBytes` | `HttpByteCap` | How much of a header block is read before `headersTooLarge`. |
-| `maxBodyBytes` | `HttpByteCap` | The largest `Content-Length` accepted. |
-| `readDeadlineMs` | `SocketDeadlineMs` | How long a request may take to arrive whole, from the moment its connection is taken (a TLS connection: from the moment its handshake completes), before `readTimedOut`. |
-| `writeDeadlineMs` | `SocketDeadlineMs` | How long each answer may take to send before the send fails. |
-
-`HttpByteCap` is `int(0 to 1099511627776)`, 1 TiB.
-
-### Protocol errors
-
-A request `accept()` refuses is answered on its connection with the status below and an empty body before
-its error is thrown, so the peer hears why.
-
-| Condition | Status | `HttpServerError` |
-|-----------|--------|-------------------|
-| A request line of other than three parts, a method or target that breaks its grammar, a version spelled other than `HTTP/<digit>.<digit>`, a malformed header line, an HTTP/1.1 request without `Host`, a repeated `Host`, a `Content-Length` other than a run of digits, or one that repeats with a different value, or `*` with a method other than `OPTIONS` | 400 | `malformedRequest` |
-| The connection closed or failed before the request was whole | 400, when it can still be sent | `connectionClosed` |
-| A header block longer than `maxHeaderBytes` | 431 | `headersTooLarge` |
-| `Content-Length` above `maxBodyBytes`, checked before the body is read | 413 | `bodyTooLarge` |
-| `Transfer-Encoding` present | 501 | `unsupportedTransferEncoding` |
-| A method outside `HttpMethod` | 501 | `unsupportedMethod` |
-| An HTTP major version other than 1 | 505 | `unsupportedVersion` |
-| The request incomplete when `readDeadlineMs` has passed | 408 | `readTimedOut` |
-| The TLS handshake failed, or the TLS session failed while the request was read | none; the connection is closed | `tlsFailed(error)` |
-
-`accept()` also throws `listenerClosed`, `acceptFailed`, `acceptTimedOut` and `acceptInterrupted`, which
-concern the listener alone. `respond` throws `alreadyResponded`, `invalidResponse` and
-`sendFailed`, and `respondLater` throws `alreadyResponded` and `deferralUnavailable`. `HttpServerError` is a union, matched rather than compared with `==`; `tlsFailed(error)` is its one
-case that carries a value, the [`TlsError`](#tlserror).
-
-```maxon
-type HelloHandler implements HttpHandler
-	let greeting as String
-
-	static function create(greeting String) returns HelloHandler
-		return HelloHandler{greeting: greeting}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		try exchange.respondWith(StatusCode.ok, body: greeting, contentType: "text/plain")
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'HelloHandler'
-
-function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	_ = server.serve(HelloHandler.create("hello\n"))
-
-	return 0
-end 'main'
-```
+`HttpHandler` requires `service`, so a connection may call it: `handle` waits on no other service. A handler is shared,
+frozen, by every connection of its server, and is read only.
 
 ## URL
 
@@ -3636,7 +3264,6 @@ function main() returns ExitCode
 	let port = try url.port() otherwise 0
 	let query = try url.query() otherwise ""
 	print("{url.scheme} {host} {port} {url.path} {query} {url}\n")
-
 	let base = try URL.parse("http://a/b/c/d?q") otherwise return 1
 	let resolved = try URL.resolve(base, reference: "../g") otherwise return 1
 	let mail = try URL.parse("mailto:someone@example.com") otherwise return 1
@@ -3695,7 +3322,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonNode.numberNode(value JsonFloat)` | A number |
 | `JsonNode.stringNode(value String)` | A string |
 | `JsonNode.arrayNode(children JsonNodeIdArray)` | An array of already-added nodes |
-| `JsonNode.objectNode(keys StringArray, children JsonNodeIdArray)` | An object; `keys[i]` names `children[i]` |
+| `JsonNode.objectNode(keys StringArray, children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
 
 ### Kinds and errors
 
@@ -3713,21 +3340,20 @@ function main() returns ExitCode
 		print("invalid JSON: {e}\n")
 		return 1
 	end 'bad'
-
 	let name = try doc.getString(doc.root, key: "name") otherwise "?"
 	let stars = try doc.getInt(doc.root, key: "stars") otherwise 0
 	let tags = try doc.getChild(doc.root, key: "tags") otherwise 0
 	let second = try doc.arrayAt(tags, index: 1) otherwise 0
 	print("{doc.rootKind()} {name} {stars} {doc.get(second).stringValue}\n")
-
-	let built = JsonDoc.create()
-	let keys = StringArray.create(0)
-	let children = JsonNodeIdArray.create(0)
+	var built = JsonDoc.create()
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
 	keys.push("ok")
 	children.push(built.add(JsonNode.boolNode(true)))
 	keys.push("score")
 	children.push(built.add(JsonNode.numberNode(1.5)))
-	built.root = built.add(JsonNode.objectNode(keys, children: children))
+	let root = built.add(JsonNode.objectNode(keys, children: children))
+	built.root = root
 	print("{Json.stringify(built)}\n")
 	return 0
 end 'main'
@@ -3758,12 +3384,10 @@ function main() returns ExitCode
 	let text = Base64.encode("Maxon".toByteArray())
 	let back = try Base64.decode(text) otherwise return 1
 	print("{text} {String.from(back)}\n")
-
 	let unpadded = try Base64.decode("TWF4b24") otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{unpadded.count()}\n")
 	return 1
 end 'main'
@@ -3800,13 +3424,10 @@ decoded with `Base64.decode`.
 function main() returns ExitCode
 	let text = try Pem.encode("PUBLIC KEY", data: "key bytes".toByteArray()) otherwise return 1
 	print(text)
-
 	let blocks = try Pem.decode("a comment line\n{text}") otherwise return 1
-
 	for block in blocks 'each'
 		print("{block.label}: {String.from(block.bytes)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -3883,25 +3504,21 @@ octet are not part of the string.
 ```maxon
 function hex(bytes ByteArray) returns String
 	var text = ""
-
 	for b in bytes 'each'
-		text.append("{b:02x}")
+		text = "{text}{b:02x}"
 	end 'each'
-
 	return text
 end 'hex'
 
 function main() returns ExitCode
-	let outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
-	let numbers = try outer.enterSequence() otherwise return 1
+	var outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
+	var numbers = try outer.enterSequence() otherwise return 1
 	let first = try numbers.readInteger() otherwise return 1
 	print("{hex(first)} {numbers.isAtEnd()}\n")
-
 	_ = try numbers.readInteger() otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -3948,19 +3565,16 @@ every way of splitting a message gives its one-call digest.
 ```maxon
 function hex(bytes ByteArray) returns String
 	var text = ""
-
 	for b in bytes 'each'
-		text.append("{b:02x}")
+		text = "{text}{b:02x}"
 	end 'each'
-
 	return text
 end 'hex'
 
 function main() returns ExitCode
-	let digest = Digest.create(HashAlgorithm.sha256)
+	var digest = Digest.create(HashAlgorithm.sha256)
 	digest.update("a".toByteArray())
 	digest.update("bc".toByteArray())
-
 	print("{hex(digest.finalize())}\n")
 	print("{sha384("abc".toByteArray()).count()} {sha512("abc".toByteArray()).count()}\n")
 	return 0
@@ -3989,11 +3603,9 @@ function main() returns ExitCode
 	let tag = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	let received = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	var hex = ""
-
 	for b in tag 'each'
-		hex.append("{b:02x}")
+		hex = "{hex}{b:02x}"
 	end 'each'
-
 	print("{hex} {constantTimeEqual(tag, b: received)}\n")
 	return 0
 end 'main'
@@ -4022,12 +3634,10 @@ function main() returns ExitCode
 	let secret = "shared secret".toByteArray()
 	let key = try hkdf(HashAlgorithm.sha256, salt: ByteArray.create(0), inputKeyMaterial: secret, info: "client key".toByteArray(), length: 16) otherwise return 1
 	print("{key.count()}\n")
-
 	_ = try hkdf(HashAlgorithm.sha256, salt: ByteArray.create(0), inputKeyMaterial: secret, info: ByteArray.create(0), length: 8161) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -4075,12 +3685,10 @@ supply random bytes, `signPkcs1v15` and `signPss` panic.
 ```maxon
 function main() returns ExitCode
 	let message = "hello".toByteArray()
-
 	_ = try Rsa.verifyPss(ByteArray.create(0), hash: HashAlgorithm.sha256, message: message, signature: ByteArray.create(0)) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -4095,8 +3703,7 @@ for any other. `seal` accepts up to 2^36 − 32 bytes of plaintext, the most its
 covers. The AES block, counter-mode and Galois-mode (GHASH) operations run on AES-NI on x64 (with PCLMULQDQ, SSSE3 and SSE4.1)
 and on the ARMv8 Crypto extension on arm64 (with PMULL) when the CPU provides them, and on a
 constant-time software cipher otherwise, including on `wasm32-wasi`; on either path the time taken does
-not depend on the key or the data. `seal` and `open` are pure calls on every target: discarding the result with `_ =`
-is E3064, and for `open` the result is also the authentication check.
+not depend on the key or the data. For `open` the result is also the authentication check.
 
 `sealInto(output ByteArray, at ElementIndex, nonce ByteArray, plaintext ByteArray, additionalData ByteArray)`
 writes what `seal` returns into `output` from index `at`, an array the caller owns and may reuse from one call
@@ -4124,8 +3731,7 @@ on either path the time taken is independent of the key and the data.
 The `Into` forms reuse an array the caller owns: they grow `output` to `at + 16` bytes, zero-filled, when it is
 shorter, keep the bytes outside the block, and leave `output` as it was when they throw.
 
-`encryptBlock`, `decryptBlock` and `xorKeyStream` are pure calls on every target: discarding the result with `_ =` is
-E3064. The `Into` forms write the caller's array.
+The `Into` forms of `encryptBlock`, `decryptBlock` and `xorKeyStream` write the caller's array.
 
 `AesCounter` is the 32-bit big-endian block counter of counter mode, `int(0 to u32.max)`.
 `AesKeyStreamError` has two cases: `invalidNonceLength` for a nonce of a size other than 12 bytes, and `counterOverflow`
@@ -4155,17 +3761,14 @@ XOR of their plaintexts, and let an attacker forge tags.
 function main() returns ExitCode
 	let key = ByteArray.create(32)
 	let nonce = ByteArray.create(12)
-
 	let aead = try ChaCha20Poly1305.create(key) otherwise return 1
 	let sealed = try aead.seal(nonce, plaintext: "hello".toByteArray(), additionalData: "v1".toByteArray()) otherwise return 1
 	let opened = try aead.open(nonce, sealed: sealed, additionalData: "v1".toByteArray()) otherwise return 1
 	print("{sealed.count()} {opened.count()}\n")
-
 	let forged = try aead.open(nonce, sealed: sealed, additionalData: "v2".toByteArray()) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{forged.count()}\n")
 	return 1
 end 'main'
@@ -4237,11 +3840,10 @@ Both calls run in time independent of the private key. Derive keys from the shar
 
 ```maxon
 function main() returns ExitCode
-	let alice = ByteArray.create(0)
+	var alice = ByteArray.create(0)
 	alice.growFilled(32, value: 1)
-	let bob = ByteArray.create(0)
+	var bob = ByteArray.create(0)
 	bob.growFilled(32, value: 2)
-
 	try 'agree'
 		let fromAlice = EcdhP256.sharedSecret(alice, peerPublicKey: EcdhP256.publicKey(bob))
 		let fromBob = EcdhP256.sharedSecret(bob, peerPublicKey: EcdhP256.publicKey(alice))
@@ -4252,7 +3854,6 @@ function main() returns ExitCode
 			invalidPublicKey then print("bad public key\n")
 		end 'why'
 	end 'refused'
-
 	return 0
 end 'main'
 ```
@@ -4421,7 +4022,6 @@ function main() returns ExitCode
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{chain.count()}\n")
 	return 1
 end 'main'
@@ -4453,21 +4053,20 @@ and mixing the seed into the table itself is
 [maxon-lang/maxon#79](https://github.com/maxon-lang/maxon/issues/79).
 
 The tier is chosen once, before `main`: `aes` (`AESENC` on x64, `AESE` and `AESMC` on arm64) when the CPU
-has AES, else `software`, which is one function on every target and the tier `wasm32-wasi` always runs.
-Each tier is a different hash. [`MAXON_HASH_TIER`](CLI_REFERENCE.md#environment-variables) forces one, and
-[`MAXON_HASH_SEED`](CLI_REFERENCE.md#environment-variables) pins the process seed and the seeds
-[`HashSeed.random()`](#hashseed) draws.
+has AES, else `software`, which is one function on every target.
+Each tier is a different hash. `MAXON_HASH_TIER` forces one, and `MAXON_HASH_SEED` pins the process seed and the seeds
+[`HashSeed.random()`](#hashseed) draws. Both are a testing switch: a program reads them only when it was built with the
+`--hash-env` flag of `build`, `execute` and `interp`, which the test runners imply for every program they build; a program
+built without it draws its secret from the system's entropy and takes the best tier its processor runs.
 
 ```maxon
 function main() returns ExitCode
-	let first = Hasher.create()
+	var first = Hasher.create()
 	first.combineBytes("ab".toByteArray())
 	first.combine(7)
-
-	let second = Hasher.create()
+	var second = Hasher.create()
 	second.combineBytes("ab".toByteArray())
 	second.combine(7)
-
 	print("{first.finalize() == second.finalize()}\n")
 	return 0
 end 'main'
@@ -4500,10 +4099,9 @@ everywhere.
 ```maxon
 function main() returns ExitCode
 	let seed = HashSeed.random()
-	let hasher = KeyedHasher.create(seed)
+	var hasher = KeyedHasher.create(seed)
 	hasher.combineBytes("ab".toByteArray())
 	hasher.combine(7)
-
 	let direct = KeyedHasher.combined(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "ab".toByteArray()), value: 7)
 	print("{hasher.finalize() == direct}\n")
 	return 0
@@ -4518,13 +4116,13 @@ Every `KeyedHasher` fold starts from a `HashSeed`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 70 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
+| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 70 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
 | `toBytes()` | `ByteArray` | — | The seed as exactly 8 bytes. |
 | `HashSeed.fromBytes(bytes ByteArray)` | `HashSeed` | `HashSeedError` | The seed 8 bytes spell; any other count throws `HashSeedError.wrongByteCount`. |
 
 A seed written with `toBytes` and read back with `fromBytes` is the same seed, so a seed stored beside the
 digests it made keys them in a later process on the same tier. The compiler's
-[library cache](CLI_REFERENCE.md#the-library-cache) keeps its seed this way.
+build cache keeps its seed this way.
 
 ## Clock
 
@@ -4616,18 +4214,15 @@ Output: `2024-10-04 11017`, then `2023-11-14T22:13:20.123Z`.
 | Method | Description |
 |--------|-------------|
 | `Scheduler.yield()` | Let the next runnable green thread run. The caller resumes behind everything that was already runnable. When nothing else is runnable it returns promptly, so a loop that yields is a busy wait that lets others progress. It uses no timer, unlike `sleep(0)`, and is safe in a program that never starts a green thread. |
-| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `SchedulerProcessorCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast): the machine's logical processor count, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the machine's count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
+| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `WorkerCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast, and `@workers Scheduler.processorCount()` needs no conversion): the processors available to the process, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the available count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
 | `Scheduler.machineCpuCount()` | The machine's logical processor count, at least 1, whatever `MAXON_MAX_PROCS` sets: every active processor in every processor group on Windows, the processors this process may run on under Linux. A `SchedulerProcessorCount`. |
 | `Scheduler.counters()` | The scheduler's event counters since the program started, as a `SchedulerCounters`, each read once. |
-| `Scheduler.currentStackBytes()` | The calling green thread's current stack size in bytes, a `StackByteCount` (`int(0 to u64.max)`). A stack grows on demand and halves once the thread has been idle with most of it unused. |
-| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221). |
-| `Scheduler.parallelBoundary()` | A compile-time marker with no run-time effect. A CPU-bound function calls it to mark a spawn of itself as deliberate, which satisfies [E3073](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3073) for a function that only computes. |
+| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is E3221. |
 | `Scheduler.pinToMachine()` | Bind the calling green thread to the machine (OS thread) running it, and answer whether it did. A pinned thread that parks resumes on the same machine. Pins nest: each one taken is released once. |
 | `Scheduler.unpinFromMachine()` | Release one pin the calling green thread took; the last release frees it from its machine. Called by a green thread that holds no pin, it is a fatal runtime error. |
 | `Scheduler.currentMachine()` | The machine running the calling green thread, as a `MachineIndex` (`int(0 to u64.max)`); `0` is no machine. |
 
-On `wasm32-wasi` `parallelBoundary()` compiles and every other member is refused (E3104). Green threads,
-`async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
+Green threads, `async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
 
 ```maxon
 function worker() returns ExitCode
@@ -4650,14 +4245,15 @@ Output: `worker` then `main`.
 ### MachinePin
 
 `MachinePin` is a pin of the calling green thread to its machine, held as a value: it takes one pin the way
-`Scheduler.pinToMachine()` does, and releases it when it is released or dropped, whichever comes first.
+`Scheduler.pinToMachine()` does. It has two destructors, `release` and `surrender`, so it cannot be copied or dropped: every
+path that takes one releases it, surrenders it or moves it on (E3919; a `clone` is E3918), and a second release is a use of a
+moved value (E3102). A pin never crosses to another green thread (E3217 at a service).
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `MachinePin.acquire()` | `MachinePin` | Pin the calling green thread to the machine running it. |
 | `held()` | `bool` | True while the pin is held; false when there was no machine to pin to, and after `release()`. |
-| `release()` | — | Release the pin. A later `release()` or drop finds it released and returns. |
-| `clone()` | — | Panics: a pin is released once, so it is held in one place. |
+| `release(destructs self)` | — | Release the pin. |
 
 Releasing a held pin is a fatal runtime error in three cases, each with its own message: from code that is
 not running on a green-thread machine, from a green thread other than the one that took it, and when that
@@ -4682,14 +4278,13 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 | `netpollBlocks` | Times a green thread suspended on the network poller waiting for a socket. |
 | `idleProcessors` | Processors idle with no machine right now. |
 | `threadRecordsCarved` | Green-thread records and reply cells ever carved from the scheduler's arena. |
-| `timerScanSteps` | Timer-heap entries inspected while cancelling deadlines. |
+| `timerScanSteps` | Always 0: a cancel of a deadline leaves its entry dead where the entry's own index says, so it inspects no entry it does not name. |
 | `globalPushes` | Green threads ever pushed onto the global run queue. |
 
 ## HeapStats
 
-`HeapStats` reads the allocator's own counters and levels. It is a namespace with no fields. `thread()`,
-`process()`, `slab()` and `census()` answer heap records, and a record still live at a later `slab()` or
-`census()` is a slot that reading counts. The scalar readings (`threadAllocations()` and its five siblings)
+`HeapStats` reads the allocator's own counters. It is a namespace with no fields. `thread()` and
+`process()` answer heap records. The scalar readings (`threadAllocations()` and its five siblings)
 allocate nothing, so two of them bracket a stretch of code without counting the reads themselves.
 
 | Method | Returns | Description |
@@ -4697,9 +4292,6 @@ allocate nothing, so two of them bracket a stretch of code without counting the 
 | `HeapStats.allocationsMade()` | `HeapCount` | Tracked (managed-box) allocations since the process started. |
 | `HeapStats.allocationsLive()` | `HeapCount` | Tracked allocations live now. |
 | `HeapStats.bytesAllocated()` | `HeapBytes` | Bytes those tracked allocations handed out, cumulative. |
-| `HeapStats.rawAllocationsMade()` | `HeapCount` | Raw (header-free) allocations since the process started: element buffers, string bytes, closure environments. |
-| `HeapStats.rawAllocationsLive()` | `HeapCount` | Raw allocations live now. |
-| `HeapStats.rawBytesAllocated()` | `HeapBytes` | Bytes those raw allocations handed out, cumulative. |
 | `HeapStats.allocationsTagged(tag HeapBucketIndex)` | `HeapCount` | Tracked allocations whose allocation tag is `tag`, cumulative. Bucket 0 holds the untagged ones and 2047 every tag from 2047 up; the buckets sum to `allocationsMade()`. Tags exist in a `--debugstream` build; every other build answers 0. |
 | `HeapStats.bytesTagged(tag HeapBucketIndex)` | `HeapBytes` | Bytes those tagged allocations asked for, cumulative. |
 | `HeapStats.threadAllocations()`, `HeapStats.threadFrees()` | `HeapCount` | The calling green thread's allocations and frees, both layers together. |
@@ -4708,40 +4300,15 @@ allocate nothing, so two of them bracket a stretch of code without counting the 
 | `HeapStats.processBytes()` | `HeapBytes` | The bytes every thread's allocations asked for, both layers together, a box's header included. |
 | `HeapStats.thread()` | `HeapActivity` | The calling green thread's allocations, frees and bytes, both layers together. |
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, both layers together, a box's header included. Each figure only rises, so two readings bracket a phase while other threads allocate. |
-| `HeapStats.slab()` | `SlabUsage` | The slab's levels now. |
-| `HeapStats.census(mode HeapCensusMode)` | `SlabCensus` | Walk every live slot once and tally it into 2048 buckets. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
 `HeapActivity` has three fields: `allocations` and `frees` (`HeapCount`) and `bytes` (`HeapBytes`). A
 program with no green threads answers `thread()` from the process-wide totals.
 
-`SlabUsage` holds bytes of slot, a size class's rounding included:
-
-| Field | Type | Holds |
-|-------|------|-------|
-| `live` | `HeapBytes` | Slots handed out. |
-| `free` | `HeapBytes` | Slots on some span's free list, a slot queued by a free on another processor included. `live + free` is every slot of every live span. |
-| `cachedFree` | `HeapBytes` | The part of `free` a processor's cache can still reach; `free - cachedFree` is free memory stranded in spans a live slot keeps alive. |
-| `parked` | `HeapBytes` | Whole spans holding no live slot: the backlog `scavenge()` reclaims. |
-| `committed` | `HeapBytes` | Arena memory backed by physical pages, plus live direct OS mappings. |
-| `remoteFrees` | `HeapCount` | Frees performed on a processor other than the one caching the slot's span, cumulative. |
-
-`HeapCensusMode` chooses what a bucket of `census` holds: `byTag` (0), the slots whose allocation tag is the
-bucket index (in a `--debugstream` build), or `bySizeClass` (1), the slots of that size class. In `byTag`
-mode bucket 2046 holds slots with no plausible tag and 2047 tags past the table.
-
-| `SlabCensus` member | Returns | Description |
-|---------------------|---------|-------------|
-| `mode` | `HeapCensusMode` | The mode it was taken in. |
-| `tallyBytes` | `HeapBytes` | The live bytes the walk visited. |
-| `liveBytes` | `HeapBytes` | The slab's `live` level read right after the walk, before the snapshot's own arrays exist; it equals `tallyBytes` when nothing else allocated in between. |
-| `bucketCount(index HeapBucketIndex)` | `HeapCount` | Live slots in bucket `index`. |
-| `bucketBytes(index HeapBucketIndex)` | `HeapBytes` | Their bytes. |
-
 `scavenge()` destroys every span with no live slot, so its chunks serve any size class again, and hands the
 operating system the physical pages of every 64 KiB granule that stayed wholly free across two calls. The
 first call after a population is dropped answers 0 and the second answers the bytes; a granule reused in
-between stays committed. On `wasm32-wasi` the chunks return to the arena and linear memory keeps its size.
+between stays committed.
 
 `HeapCount` and `HeapBytes` are `int(0 to u64.max)`; `HeapBucketIndex` is `int(0 to 2047)`.
 
@@ -4750,15 +4317,15 @@ typealias Payload = Array with Byte
 
 function main() returns ExitCode
 	let before = HeapStats.processAllocations()
-	let kept = Payload.create(0)
+	var kept = Payload.create(0)
 	kept.push(1)
 	let after = HeapStats.processAllocations()
-	print("{after > before} {HeapStats.slab().live > 0} {kept.count()}\n")
+	print("{after > before} {kept.count()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `true true 1`.
+Output: `true 1`.
 
 ## Reply
 
@@ -4770,10 +4337,12 @@ answers through the `Reply`. The rules for `reply.later()` and for where a `Repl
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyReply = Reply with Tally
+
 typealias TallyReplyArray = Array with TallyReply
 
-type Ledger
+service Ledger
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -4781,17 +4350,17 @@ type Ledger
 		return Self{total: 0, waiting: TallyReplyArray.create(0)}
 	end 'create'
 
-	export function ask() returns Tally throws ReplyStopped
+	export function ask(mutates self) returns Tally throws ReplyStopped
 		let pending = reply.later()
 		self.waiting.push(pending)
 		return
 	end 'ask'
 
-	export function deposit(amount Tally)
-		self.total = self.total + amount
+	export function deposit(mutates self, amount Tally)
+		self.total = try self.total + amount otherwise 0
 	end 'deposit'
 
-	export function settle()
+	export function settle(mutates self)
 		let pending = try self.waiting.pop() otherwise return
 		pending.answer(self.total)
 	end 'settle'
@@ -4805,6 +4374,7 @@ function main() returns ExitCode
 	try ledger.settle() otherwise panic("a running service with room takes the send")
 	let total = try await asked otherwise panic("the continuation answered")
 	print("{total}\n")
+	ledger.shutdown()
 	return 0
 end 'main'
 ```
@@ -4815,67 +4385,13 @@ Output: `42`.
 |--------|---------|-------------|
 | `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
 
-A `Reply` is [unique](LANGUAGE_REFERENCE.md#unique-types): it lives in a service's state, in a container or in a message
+A `Reply` is [noncopyable](LANGUAGE_REFERENCE.md#destructors): it lives in a service's state, in a container or in a message
 argument, and is answered at most once. `ReplyStopped` is the error the caller's `await` receives when a `Reply` is
 dropped unanswered, a holder freed with it still inside included:
 
 | `ReplyStopped` case | Meaning |
 |---------------------|---------|
 | `serviceStopped` | The `Reply` was dropped without an answer. |
-
-## SharedValue
-
-`SharedValue with T` is a live cell every thread can read: a reader takes an immutable snapshot lock-free,
-and a writer publishes a whole new value. Use it through an alias:
-`typealias ConfigCell = SharedValue with Config`. `T` is any type whose value graph reaches no OS handle,
-function value or promise, also through a conformer the program converts to an interface the graph holds
-([E3171](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3171)): records with `var`
-fields, `Array` and `Map` publish as well as scalars, strings and service handles. `T` is a concrete type: a
-type parameter of the enclosing type or interface is E3171. It is the run-time form of
-a registry key's `default` ([`SharedValue`](LANGUAGE_REFERENCE.md#sharedvalue--a-live-value-made-at-run-time)).
-
-A value `current()` returns, like a registry `default`'s, is read-only all the way down: a write through it is
-[E3197](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3197), and handing it to a parameter the callee writes is
-[E3207](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3207); `clone()` gives a mutable copy. `publish` takes a
-value with no other owner ([E3174](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3174)); publish a fresh value
-or a `clone()`. A tuple of heap-free elements is published as a copy
-([Moves and Sharing](LANGUAGE_REFERENCE.md#moves-and-sharing)).
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `SharedValue.create(value T)` | `SharedValue with T` | A cell holding `value`. A `clone()` of the cell is the same cell, so hand one to a service and it sees every publish. |
-| `current()` | `T` | The value published last. A snapshot stays valid after later publishes. |
-| `publish(value T)` | — | Make `value` current for every later `current()` on every thread. |
-| `publish(value T, replacing T)` | `bool` | Publish only while `replacing` — a value `current()` returned — is still current. On `true` it is published; on `false` the current value stays and `value` is dropped. |
-
-A read-modify-write re-reads `current()` and retries `publish(…, replacing:)` until it answers `true`, so
-concurrent writers each land.
-
-```maxon
-type Config
-	export let n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Config'
-
-typealias Integer = int(i64.min to i64.max)
-typealias ConfigCell = SharedValue with Config
-
-function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create(1))
-	let seen = cell.current()
-	cell.publish(Config.create(3))
-	let stale = cell.publish(Config.create(2), replacing: seen)
-	let latest = cell.current()
-	let fresh = cell.publish(Config.create(5), replacing: latest)
-	print("{seen.n} {stale} {fresh} {cell.current().n}\n")
-	return 0
-end 'main'
-```
-
-Output: `1 false true 5`.
 
 ## Random
 
@@ -4899,56 +4415,12 @@ target — `wasm32-wasi` included, through `wasi:random`.
 ```maxon
 function main() returns ExitCode
 	let roll = try Random.below(6) otherwise panic("no random source")
-	print("{roll + 1}\n")
+	print("{roll}\n")
 	return 0
 end 'main'
 ```
 
-It prints a number from 1 to 6.
-
-## TrustStore
-
-`TrustStore` reads the root certificates the operating system trusts, as DER bytes ready for
-[`DerReader`](#der). Parsing them is X.509's job. Each call reads the store; TLS connections that trust the system
-roots share one read per process ([`TlsClientOptions`](#tlsclientoptions)).
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `TrustStore.systemRoots()` | `RootCertificates` | `TrustStoreError` | The DER bytes of every root certificate in the operating system's store, one `ByteArray` each. |
-
-| Name | Definition |
-|------|------------|
-| `RootCertificates` | `Array with ByteArray` |
-
-Each target reads its own store:
-
-| Target | Source |
-|--------|--------|
-| `x64-windows` | The `ROOT` system store, through `crypt32.dll`. Only a program that uses `TrustStore` imports it. |
-| `arm64-macos` | The certificates of the system, admin and user trust-settings domains (`SecTrustSettingsCopyCertificates`), through the Security and CoreFoundation frameworks, filtered by their SSL trust settings. Only a program that uses `TrustStore` links them. |
-| `x64-linux`, `arm64-linux` | The first existing file of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and `/etc/ssl/cert.pem`, read as the `CERTIFICATE` blocks of a PEM file. |
-| `wasm32-wasi` | A call is refused at compile time (E3104). |
-
-The macOS answer is the set of roots the machine trusts for TLS. A certificate in the system domain is a root when it
-is self-issued. A certificate in the admin or user domain is a root when its trust settings for the SSL policy (the
-user domain first, the admin domain when the user has none) say `TrustRoot` and it is self-issued, or `TrustAsRoot`
-and it is not. Only trust settings that apply to the SSL policy without a host name count, and a certificate those
-settings deny is left out even when the system domain lists it.
-
-| `TrustStoreError` case | When |
-|------------------------|------|
-| `unavailable` | The store cannot be opened or enumerated to its end (Windows, macOS), or none of the bundle files exists (Linux). |
-| `malformed` | The store holds no certificates or a certificate with no bytes (Windows, macOS), or a Linux bundle is invalid PEM or holds zero `CERTIFICATE` blocks. |
-
-```maxon
-function main() returns ExitCode
-	let roots = try TrustStore.systemRoots() otherwise return 1
-	print("{roots.count()} roots\n")
-	return 0
-end 'main'
-```
-
-It prints the number of roots the store holds.
+It prints a number from 0 to 5.
 
 ## Math
 
@@ -5008,7 +4480,7 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | The same text as interpolation. |
 | `clone()` | `Self` | The value itself. |
-| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for anything else and for a value outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
 
 ```maxon
 function main() returns ExitCode
@@ -5027,7 +4499,7 @@ Output: `greaterThan 5 equalTo greaterThan 5`.
 `Expect` is the assertion library a `test` declaration uses. Every matcher throws `TestFailure.assertion`
 when it does not hold, so a test stops at its first failed assertion. A test body calls matchers without
 `try`; in a helper function a test calls, a matcher needs `try` like any throwing call.
-`maxon test` runs a project's tests — see [CLI_REFERENCE.md](CLI_REFERENCE.md).
+`maxon test` runs a project's tests — see [CLI_REFERENCE.md](CLI_REFERENCE.md#commands).
 
 ```maxon
 test 'splits on commas'
@@ -5097,7 +4569,7 @@ reported as a failure naming the error and the line of the operation that threw 
 ### TestScratch
 
 `TestScratch` names the two directories `maxon test` makes for each test process, empty when the process
-starts ([Scratch directories](CLI_REFERENCE.md#maxon-test)). The runner removes both when the process ends,
+starts ([Scratch directories](CLI_REFERENCE.md#commands)). The runner removes both when the process ends,
 and a process that passes but leaves an entry in either fails, naming the entry. Each directory is named by
 its physical path, every symbolic link along it resolved.
 
@@ -5117,26 +4589,14 @@ enum TestScratchError implements Error
 end 'TestScratchError'
 ```
 
-### CownTorture
-
-`CownTorture` stress-tests the runtime's multi-cown acquire, the primitive that takes several services' states
-at once. It is what `scripts/multicore-stress/cown-multi-torture.maxon` runs.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `violations(cownCount, workers:, rounds:)` | `CownTortureViolations` | `workers` green threads each run `rounds` rounds. A round draws a service or a pair of services from `cownCount` services (a draw may repeat one) and either sends the first a message or acquires the pair and holds it across a yield. One worker stops a service half way through, so later acquires of it answer stopped and later sends to it fail. Answers how many times a held service was entered again, plus one when the per-service entry counts do not add up to the messages delivered and the services acquired, plus one for every acquire of the stopped service that did not answer stopped; 0 means mutual exclusion and the stopped answer held. `cownCount` must be a power of two, and any other value aborts the process. It waits for the green threads it starts, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3221). |
-
-`CownTortureSize` is `int(1 to u32.max)`, the type of all three arguments, and `CownTortureViolations` is
-`int(0 to u64.max)`.
-
 ## Build
 
 `Build` is how a target of a `.maxproj` project file, or a task of a `.maxtasks` file, describes what
 `maxon build` compiles. A target is an exported function of no parameters returning `ExitCode`, and every build checks every
 exported function of the file for that shape
-([E3225](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3225),
-[E3002](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3002),
-[E3054](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3054)); these
+(E3225,
+E3002,
+E3054); these
 calls write the description as JSON to the file the driver names in `MAXON_BUILD_DESCRIPTION`, and the
 compiler reads it back. With that variable unset the description goes to stdout, so a project file run
 by hand can be inspected. A target describes one build, and a second description in the same run is
@@ -5161,27 +4621,26 @@ end 'gen_tool'
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
-| `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`, which may list several sources. |
+| `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`. A build compiles one source root, so a `sources` of more than one path is refused. |
 | `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to a target of `directory`'s own `.maxproj` file, run with that directory as its working directory. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one. `inputs` joins the delegated project's own. |
 | `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped; `build`, `buildWithConfig` and `delegate` use it. |
 
-`output` omits the extension; the compiler adds `.exe` on Windows and `.wasm` for `wasm32-wasi`.
-`debugInfo` controls the `<output>.mxdbg` sidecar that `maxon debug` and `maxon profile` read, and
-`maxon build --no-debug-info` turns it off whatever the description says.
+`output` omits the extension; the compiler adds `.exe` on Windows.
+`debugInfo` controls the `<output>.mxdbg` debug sidecar, which is written only with `--debug-info` on the command line.
 
 ### BuildConfig
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `output` | `String` | Where the executable goes, without an extension. Empty means `.maxon/<name>`, as for `Build.build`. |
-| `sources` | `StringArray` | Files and directories compiled as one program, in order. An empty list is refused. |
+| `sources` | `StringArray` | The one file or directory compiled as the program. An empty list is refused, and so is a list of more than one path: name the directory that holds them all. |
 | `debug_info` | `bool` | Write the `.mxdbg` sidecar. |
 | `version` | `String` | A dotted product version stamped into the binary (a `VS_VERSIONINFO` resource on Windows, `LC_SOURCE_VERSION` on macOS); empty means unversioned. A component that is not a number, or that the target's version field cannot hold, refuses the build. |
 | `defines` | `StringArray` | `name=value` pairs, each replacing a top-level `String` constant's default, as `maxon build --define` does. |
 | `directory` | `String` | The directory whose own `.maxproj` file describes this build. Empty for an ordinary build; stating it alongside `sources` is refused. |
 | `delegateTarget` | `String` | With `directory`, which of the delegated project's targets to build. |
 | `rebuildWithOutput` | `bool` | Once a build for the host succeeds, run the written program with the same command line in the same directory, adding `MAXON_SECOND_STAGE=1`, and exit with its exit code; a build that finds `MAXON_SECOND_STAGE` set ends at its own output. Stating it alongside `directory` is refused. See [Building again with the written program](CLI_REFERENCE.md#building-again-with-the-written-program). |
-| `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. The language server runs the project file again when one of them changes; a directory is refused. See [`maxon lsp-server`](CLI_REFERENCE.md#maxon-lsp-server). |
+| `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. |
 
 `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "",
 defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false,
@@ -5189,6 +4648,7 @@ inputs StringArray = empty)` builds
 one.
 
 `defines` is how a project file puts something it computed into the binary, such as a version derived
-from git. A define whose name matches no constant, or more than one, is refused (E3149, E3150), as is a
+from git. A define names a top-level constant of the program's own modules only; a name that matches no such constant, a constant of the standard
+library included, or more than one, is refused (E3149, E3150), as is a
 constant whose initializer is something other than a plain string literal (E3151). A `--define` on the
 command line wins over the described build's.

@@ -2580,7 +2580,7 @@
   `contentType` is an `HttpFieldValue`; and a body given with a status that has none (204, 304) is left out, the head sent
   and the connection kept. A handler in this style:
 
-  ```maxon
+  ```maxon fragment
   let MadeBy = HttpFieldName from "X-Made-By"
 
   let TheHandler = HttpFieldValue from "the handler"
