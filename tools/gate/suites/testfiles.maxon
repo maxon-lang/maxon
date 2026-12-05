@@ -1,0 +1,84 @@
+// The runs of named files of tests. A file of tests may call the helpers of its module's other files of tests, which
+// `maxon test <file.maxtest>` does not compile: it compiles the file alone with the module's source. A named file is run as its
+// directory, which compiles every file of tests there, filtered to the file's own tests.
+
+let manualTestFileSuffix = ".manual.maxtest"
+
+let manualFlag = "--manual"
+
+let filterFlag = "--filter="
+
+// filterSeparator is where `maxon test` splits the value of a filter into patterns.
+let filterSeparator = ","
+
+let pathSeparator = "/"
+
+let workingDirectory = "."
+
+export typealias TestRuns = Array with StringArray
+
+// TestRun is one `maxon test` of a directory, filtered to its named files. A filter is a file's path from the repository's root,
+// as the run, started there, shows the file; `maxon test` matches it by containment, case ignored, against each test's name and
+// its file's path, so a sibling whose name holds the file's name is not selected, and only a test whose name holds the path, or a
+// file whose path below the directory ends in the same path again, is selected besides the file's own.
+type TestRun
+	var dir as String
+	var files as StringArray
+	var manual as bool
+	// whole is a run of every test of the directory, which a named file that declares no test of its own asks for: what it
+	// changes is the tests of its module that call it.
+	var whole as bool
+
+	static function of(dir String) returns TestRun
+		return TestRun{dir: dir.clone(), files: StringArray.create(0), manual: false, whole: false}
+	end 'of'
+
+	function args() returns StringArray
+		var out = words("test")
+		out.push(dir.clone())
+		if manual then out.push(manualFlag)
+		if whole then return out
+		for file in files 'files'
+			out.push("{filterFlag}{file}")
+		end 'files'
+		return out
+	end 'args'
+end 'TestRun'
+
+// testFileRuns are the runs of the named files of tests, each a path from the repository's root with slashes: one for each
+// directory that holds one, in the order of the files.
+export function testFileRuns(files StringArray) returns TestRuns throws sys.Failure
+	var dirs = StringArray.create(0)
+	for file in files 'files'
+		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
+		let dir = directoryOfTestFile(file)
+		if not dirs.contains(dir) then dirs.push(dir)
+	end 'files'
+	var runs = TestRuns.create(0)
+	for dir in dirs 'dirs'
+		var run = TestRun.of(dir)
+		for file in files 'files'
+			if directoryOfTestFile(file) != dir then continue 'files'
+			run.files.push(file.clone())
+			if file.endsWith(manualTestFileSuffix) then run.manual = true
+			if not try declaresTest(file) then run.whole = true
+		end 'files'
+		runs.push(run.args())
+	end 'dirs'
+	return runs
+end 'testFileRuns'
+
+function directoryOfTestFile(file String) returns String
+	var parts = file.split(pathSeparator)
+	_ = try parts.pop() otherwise panic("gate: a split path has a part")
+	if parts.count() == 0 then return workingDirectory
+	return parts.joined(separator: pathSeparator)
+end 'directoryOfTestFile'
+
+// declaresTest is whether the file of tests declares a test, found as `maxon test` finds one: a line that starts with testStart.
+function declaresTest(file String) returns bool throws sys.Failure
+	for line in sys.lines(try sys.readText(file)) 'lines'
+		if line.startsWith(testStart) then return true
+	end 'lines'
+	return false
+end 'declaresTest'

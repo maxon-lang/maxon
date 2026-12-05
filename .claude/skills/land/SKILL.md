@@ -139,7 +139,7 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included | `maxon test <that file>` (`test files`) |
+| a `.maxtest` file anywhere, `.manual.maxtest` included | its tests, compiled with its directory's other files of tests (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
@@ -151,7 +151,10 @@ runner takes those that schedule), and, for a program that names the host in `//
 other target instead of a run. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
-file; every other row is written back as it was. A case step that selects nothing prints `ran no case` and why.
+file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory
+that holds a case, with `--manual` for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test
+<file>` does not compile; a changed file that declares no test runs its directory unfiltered. A case step that selects nothing
+prints `ran no case` and why.
 
 **By the paths changed** (the landing commits their output, or they test the gate): `tools/gen/`, a generator's input or a
 `*_gen.*` file adds `generators`, which fail on a stale generated file, and `generators' tests` (also `runtime/`,

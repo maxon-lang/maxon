@@ -292,18 +292,23 @@ row that holds it, and nothing is inferred from a source file to the tests that 
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included | `maxon test <that file>` (`test files`) |
+| a `.maxtest` file anywhere, `.manual.maxtest` included | its tests, compiled with its directory's other files of tests (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon`, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`) |
 | a deleted case of any other kind; any other path | no case |
 
-Each case step runs its cases in one run however many there are: `corpus cases` is `corpus <cases> --verify-ir` on the host, then
+Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), and a program or project that lists the
 host in `// unsupported-targets:` is compiled for each other target (`--compile-only --verify-ir`) instead of run; `spec cases` is
 `spec-test specs --only=<file.md>... --require-passed --record-passed --interpret --no-shared-library`, and on Windows the record of
-the rows scoped without `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows). A case step with no case prints
+the rows scoped without `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
+`test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual`
+when one is a `.manual.maxtest`, since a file of tests may call the helpers of the other files of tests of its module, which
+`test <file>` does not compile. A filter is the file's path from the root, which no sibling's path holds (`golden.maxtest`'s selects
+none of `x64_golden_gen.maxtest`'s), and a changed file that declares no test runs its directory with no filter, as what it changes
+is the tests that call it. `real git tests` runs its file the same way. A case step with no case prints
 `ran no case` and why. A missing case kind fails the gate's build, as a `match` over `PathKind` and `CaseStep` names every member.
 
 By the paths changed, the steps whose output a landing commits or that test the gate: `tools/gate/land/` or what a landing merges and

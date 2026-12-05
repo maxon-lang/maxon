@@ -83,9 +83,31 @@ test 'a benchmark is compiled for every target'
 	expectCases("tests/bench/array-indexing.maxon tests/bench/go/array-indexing.go", host: "x64-windows", want: "benchmark tests/bench/array-indexing.maxon")
 end 'a benchmark is compiled for every target'
 
-test 'a test file is run by name, a manual one too'
+test 'a test file is selected, a manual one too'
 	expectCases("maxon-bin/check/rules.maxtest tools/gate/land/landing.manual.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tools/gate/land/landing.manual.maxtest")
-end 'a test file is run by name, a manual one too'
+end 'a test file is selected, a manual one too'
+
+function expectTestRuns(files String, want String)
+	let all = try suites.testFileRuns(changedOf(files)) otherwise (error) 'refused'
+		panic("{files}: {error.text()}")
+	end 'refused'
+	var runs = StringArray.create(0)
+	for args in all 'runs'
+		runs.push(args.joined(separator: " "))
+	end 'runs'
+	let got = runs.joined(separator: "; ")
+	if got != want then panic("{files} ran \"{got}\", want \"{want}\"")
+end 'expectTestRuns'
+
+// golden.maxtest calls the helpers of the generated files of tests beside it, which a run of it by name does not compile.
+test 'a test file is run as its directory, filtered to its own tests, one run for each directory'
+	expectTestRuns("maxon-bin/backend/golden.maxtest maxon-bin/check/rules.maxtest maxon-bin/backend/codegen.maxtest tools/gate/land/landing.manual.maxtest", want: "test maxon-bin/backend --filter=maxon-bin/backend/golden.maxtest --filter=maxon-bin/backend/codegen.maxtest; test maxon-bin/check --filter=maxon-bin/check/rules.maxtest; test tools/gate/land --manual --filter=tools/gate/land/landing.manual.maxtest")
+end 'a test file is run as its directory, filtered to its own tests, one run for each directory'
+
+// A file that declares no test changes the tests of its module that call it, so its directory runs whole.
+test 'a test file with no test of its own runs its directory whole'
+	expectTestRuns("maxon-bin/backend/golden.maxtest maxon-bin/backend/x64_golden_gen.maxtest", want: "test maxon-bin/backend")
+end 'a test file with no test of its own runs its directory whole'
 
 // A deleted spec file is selected, so that a recording run drops its rows; a deleted case of any other kind is no case.
 test 'a spec file is selected, a deleted one too, and a deleted program is not'
