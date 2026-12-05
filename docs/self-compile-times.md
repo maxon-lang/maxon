@@ -625,6 +625,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | c585c584 | A command's walk of a directory leaves out what discovery leaves out of a program | 213126 | 2701 | 2719 | 2722 | 9076789 | 847.2 | 879.1 | desky x64-windows | Cached +5.6% | 1937 |
 | 2026-12-05 | dedd755c | A value bound by a conditional try is dropped once when its block throws | 213126 | 2754 | 2735 | 2632 | 9076597 | 842.2 | 873.4 | desky x64-windows |  | 1826 |
 | 2026-12-05 | 4c13d6fd | A source file that cannot be read is refused as an input, with its own code | 213136 | 2753 | 2798 | 2746 | 9076597 | 846.4 | 880.4 | desky x64-windows |  | 1835 |
+| 2026-12-05 | 75146411 | A project of tests with no main checks clean under check --tests and fix | 213144 | 2702 | 2654 | 2676 | 9076853 | 837.7 | 867.1 | desky x64-windows |  | 1818 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
