@@ -15,6 +15,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 . scripts/lib/host-binaries.sh
+. scripts/lib/selfargs.sh
 
 maxon_require_long_paths build-from-seed.sh || exit 1
 
@@ -28,10 +29,9 @@ c1="bin/c1$MAXON_EXE_EXT"
 "$seed" build gate --output="$gate"
 
 build_with() {
-	local compiler="$1" output="$2" args=()
-	mapfile -t args < <("$gate" selfargs "$compiler" "$output" | tr -d '\r')
-	[ "${#args[@]}" -gt 0 ] || { echo "build-from-seed.sh: gate selfargs gave no arguments" >&2; exit 1; }
-	"$compiler" "${args[@]}"
+	local compiler="$1" output="$2"
+	maxon_selfargs build-from-seed.sh "$gate" selfargs "$compiler" "$output" || exit 1
+	"$compiler" "${maxon_selfargs_out[@]}"
 }
 
 build_with "$seed" "$c1"

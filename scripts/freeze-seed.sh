@@ -37,6 +37,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 . scripts/lib/host-binaries.sh
+. scripts/lib/selfargs.sh
 . scripts/lib/archive.sh
 . scripts/lib/checksums.sh
 . scripts/lib/seed.sh
@@ -85,10 +86,8 @@ freeze_one() {
 
 	mkdir -p "$stage"
 	echo "freeze-seed.sh: building $target (log: $log)"
-	local build_args=()
-	mapfile -t build_args < <(sh ./gate.sh selfargs "$maxon" "$binary" --target="$target" | tr -d '\r')
-	[ "${#build_args[@]}" -gt 0 ] || { echo "freeze-seed.sh: gate selfargs gave no arguments" >&2; return 1; }
-	nice -n "$BuildNice" "$maxon" "${build_args[@]}" > "$log" 2>&1 \
+	maxon_selfargs freeze-seed.sh sh ./gate.sh selfargs "$maxon" "$binary" --target="$target" || return 1
+	nice -n "$BuildNice" "$maxon" "${maxon_selfargs_out[@]}" > "$log" 2>&1 \
 		|| { echo "freeze-seed.sh: the $target build failed — see $log" >&2; return 1; }
 	[ -f "$binary" ] || { echo "freeze-seed.sh: the $target build wrote no $binary — see $log" >&2; return 1; }
 
