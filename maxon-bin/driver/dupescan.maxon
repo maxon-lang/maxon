@@ -1,0 +1,225 @@
+// The dupescan command reports the groups of duplicated and near-duplicated code under its paths (dupescan.findGroups).
+
+let defaultMinTokens = 50 as Count
+
+let defaultSimilarity = 80 as Count
+
+let mostSimilarity = 100 as Count
+
+// generatedSuffix ends the name of a file a generator writes, whose copies are its generator's to fold.
+let generatedSuffix = "_gen.maxon"
+
+// shownSubstitutions is the most substitutions the text report lists of a group; the JSON report lists every one.
+let shownSubstitutions = 12 as Count
+
+let placeIndent = "   "
+
+let detailIndent = "      "
+
+let textSeparator = " | "
+
+type DupescanFlags
+	var paths as ast.StringList
+	var json as bool
+	var includeGenerated as bool
+	var minTokens as Count
+	var similarity as Count
+
+	static function new() returns DupescanFlags
+		return DupescanFlags{paths: ast.StringList.create(0), json: false, includeGenerated: false, minTokens: defaultMinTokens, similarity: defaultSimilarity}
+	end 'new'
+end 'DupescanFlags'
+
+// dupescanCommand is the dupescan command: rest holds the command's name, then the paths and the options in any order.
+function dupescanCommand(rest StringArray) returns ExitCode
+	var flags = DupescanFlags.new()
+	for i in 1 upto rest.count() 'args'
+		let arg = rest.get(i)
+		if arg == commandline.jsonFlag 'json'
+			flags.json = true
+		end 'json' else if arg == commandline.includeGeneratedFlag 'generated'
+			flags.includeGenerated = true
+		end 'generated' else if hasPrefix(arg, prefix: commandline.minTokensFlagPrefix) 'tokens'
+			match consumes parseCount(arg.sliceBytes(commandline.minTokensFlagPrefix.byteLength(), endPos: arg.byteLength())) 'count'
+				some(n) then flags.minTokens = n
+				none then return refuseDupescanValue(arg, wanted: "a count of tokens")
+			end 'count'
+		end 'tokens' else if hasPrefix(arg, prefix: commandline.similarityFlagPrefix) 'similarity'
+			match consumes parseCount(arg.sliceBytes(commandline.similarityFlagPrefix.byteLength(), endPos: arg.byteLength())) 'percent'
+				some(n) then flags.similarity = n
+				none then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
+			end 'percent'
+			if flags.similarity == 0 or flags.similarity > mostSimilarity then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
+		end 'similarity' else 'path'
+			flags.paths.push(arg.clone())
+		end 'path'
+	end 'args'
+	if flags.paths.count() == 0 'none'
+		printError(usage(commandline.dupescanCommandName))
+		return usageExitCode
+	end 'none'
+	return dupescanPaths(flags)
+end 'dupescanCommand'
+
+function refuseDupescanValue(arg String, wanted String) returns ExitCode
+	printError("{arg}: the value is not {wanted}\n")
+	return usageExitCode
+end 'refuseDupescanValue'
+
+// isScannedPath is whether the scan reads the file: Maxon source, and a generator's output only when asked for.
+function isScannedPath(path String, includeGenerated bool) returns bool
+	if not project.isSourceFile(path) then return false
+	return includeGenerated or not path.endsWith(generatedSuffix)
+end 'isScannedPath'
+
+// dupescanPaths scans the files under the paths and prints the groups found. A file that does not lex is reported and
+// left out when a directory holds it, since a corpus holds programs refused on purpose, and is an error when it was named.
+function dupescanPaths(flags DupescanFlags) returns ExitCode
+	var found = ast.StringList.create(0)
+	if not collectSourceFilesOf(flags.paths, files: found) then return diagnosticsExitCode
+	var corpus = dupescan.Corpus.new()
+	var failed = false
+	for path in found 'files'
+		if not isScannedPath(path, includeGenerated: flags.includeGenerated) then continue 'files'
+		let text = try File.readText(try FilePath.from(path) otherwise panic("dupescan: {path} is not a path")) otherwise panic("dupescan: cannot read {path}")
+		let skippedBefore = corpus.skipped.count()
+		corpus.add(path, text: text)
+		if corpus.skipped.count() > skippedBefore and containsPath(flags.paths, path: path) then failed = true
+	end 'files'
+	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(flags.minTokens, similarity: flags.similarity))
+	if flags.json 'json'
+		print("{dupescanJson(corpus, groups: groups)}\n")
+	end 'json' else 'text'
+		print(dupescanText(corpus, groups: groups))
+	end 'text'
+	if failed then return diagnosticsExitCode
+	return 0
+end 'dupescanPaths'
+
+function dupescanText(corpus dupescan.Corpus, groups dupescan.Groups) returns String
+	var out = ""
+	for e in corpus.skipped 'skipped'
+		out = "{out}skipped  {e.format()}\n"
+	end 'skipped'
+	for g in 0 upto groups.count() 'groups'
+		let group = groups.get(g)
+		out = "{out}\n{g + 1}. {group.places.count()} copies of {group.tokens} tokens, at least {group.similarity}% alike\n"
+		for p in group.places 'places'
+			out = "{out}{placeIndent}{placeLabel(corpus, place: p)}"
+			if p.scope != "" then out = "{out}  in {p.scope}"
+			if p.similarity < mostSimilarity or p.textSimilarity < mostSimilarity then out = "{out}  ({p.similarity}% alike, {p.textSimilarity}% written alike)"
+			out = "{out}\n"
+			if p.extra.count() > 0 then out = "{out}{detailIndent}only here: {lineSpansText(p.extra)}\n"
+			if p.missing.count() > 0 then out = "{out}{detailIndent}not here: {lineSpansText(p.missing)} of the first\n"
+		end 'places'
+		if group.substitutions.count() > 0 then out = "{out}{placeIndent}written differently:\n"
+		for s in 0 upto group.substitutions.count() 'substitutions'
+			if s == shownSubstitutions 'more'
+				out = "{out}{detailIndent}and {group.substitutions.count() - shownSubstitutions} more\n"
+				break 'substitutions'
+			end 'more'
+			out = "{out}{detailIndent}{joinedTexts(group.substitutions.get(s).texts)}\n"
+		end 'substitutions'
+	end 'groups'
+	return "{out}\n{groups.count()} groups of duplicated code in {corpus.files.count()} files, {corpus.skipped.count()} skipped because they do not lex\n"
+end 'dupescanText'
+
+function placeLabel(corpus dupescan.Corpus, place dupescan.Place) returns String
+	return "{(try corpus.files.get(place.file) otherwise panic("dupescan: a place of no file")).path}:{place.firstLine}-{place.lastLine}"
+end 'placeLabel'
+
+// lineSpansText is the lines of the spans, as `line 4` or `lines 4-6, 9`.
+function lineSpansText(spans dupescan.LineSpans) returns String
+	var out = ""
+	for s in spans 'spans'
+		if out != "" then out = "{out}, "
+		if s.first == s.last 'one'
+			out = "{out}{s.first}"
+		end 'one' else 'run'
+			out = "{out}{s.first}-{s.last}"
+		end 'run'
+	end 'spans'
+	if spans.count() == 1 and spans.get(0).first == spans.get(0).last then return "line {out}"
+	return "lines {out}"
+end 'lineSpansText'
+
+function joinedTexts(texts StringArray) returns String
+	var out = ""
+	for t in texts 'texts'
+		if out != "" then out = "{out}{textSeparator}"
+		out = "{out}{t}"
+	end 'texts'
+	return out
+end 'joinedTexts'
+
+// dupescanJson is the report as one JSON document: the files scanned, those skipped, and each group with its places and
+// its substitutions.
+function dupescanJson(corpus dupescan.Corpus, groups dupescan.Groups) returns String
+	var doc = JsonDoc.create()
+	var listed = JsonNodeIdArray.create(0)
+	for group in groups 'groups'
+		var places = JsonNodeIdArray.create(0)
+		for p in group.places 'places'
+			var keys = StringArray.create(0)
+			var children = JsonNodeIdArray.create(0)
+			pushJsonString(doc, keys: keys, children: children, key: "file", value: (try corpus.files.get(p.file) otherwise panic("dupescan: a place of no file")).path)
+			pushJsonNumber(doc, keys: keys, children: children, key: "firstLine", value: p.firstLine)
+			pushJsonNumber(doc, keys: keys, children: children, key: "lastLine", value: p.lastLine)
+			pushJsonString(doc, keys: keys, children: children, key: "scope", value: p.scope)
+			pushJsonNumber(doc, keys: keys, children: children, key: "similarity", value: p.similarity)
+			pushJsonNumber(doc, keys: keys, children: children, key: "textSimilarity", value: p.textSimilarity)
+			keys.push("extraLines")
+			children.push(lineSpansJson(doc, spans: p.extra))
+			keys.push("missingLines")
+			children.push(lineSpansJson(doc, spans: p.missing))
+			places.push(doc.add(JsonNode.objectNode(keys, children: children)))
+		end 'places'
+		var substitutions = JsonNodeIdArray.create(0)
+		for s in group.substitutions 'substitutions'
+			substitutions.push(stringsJson(doc, texts: s.texts))
+		end 'substitutions'
+		var keys = StringArray.create(0)
+		var children = JsonNodeIdArray.create(0)
+		pushJsonNumber(doc, keys: keys, children: children, key: "tokens", value: group.tokens)
+		pushJsonNumber(doc, keys: keys, children: children, key: "similarity", value: group.similarity)
+		keys.push("places")
+		children.push(doc.add(JsonNode.arrayNode(places)))
+		keys.push("substitutions")
+		children.push(doc.add(JsonNode.arrayNode(substitutions)))
+		listed.push(doc.add(JsonNode.objectNode(keys, children: children)))
+	end 'groups'
+	var skipped = StringArray.create(0)
+	for e in corpus.skipped 'skipped'
+		skipped.push(e.format())
+	end 'skipped'
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
+	pushJsonNumber(doc, keys: keys, children: children, key: "files", value: corpus.files.count())
+	keys.push("skipped")
+	children.push(stringsJson(doc, texts: skipped))
+	keys.push("groups")
+	children.push(doc.add(JsonNode.arrayNode(listed)))
+	let rootNode = doc.add(JsonNode.objectNode(keys, children: children))
+	doc.root = rootNode
+	return Json.stringify(doc)
+end 'dupescanJson'
+
+function lineSpansJson(mutates doc JsonDoc, spans dupescan.LineSpans) returns JsonNodeId
+	var items = JsonNodeIdArray.create(0)
+	for s in spans 'spans'
+		var keys = StringArray.create(0)
+		var children = JsonNodeIdArray.create(0)
+		pushJsonNumber(doc, keys: keys, children: children, key: "first", value: s.first)
+		pushJsonNumber(doc, keys: keys, children: children, key: "last", value: s.last)
+		items.push(doc.add(JsonNode.objectNode(keys, children: children)))
+	end 'spans'
+	return doc.add(JsonNode.arrayNode(items))
+end 'lineSpansJson'
+
+function stringsJson(mutates doc JsonDoc, texts StringArray) returns JsonNodeId
+	var items = JsonNodeIdArray.create(0)
+	for t in texts 'texts'
+		items.push(doc.add(JsonNode.stringNode(t.clone())))
+	end 'texts'
+	return doc.add(JsonNode.arrayNode(items))
+end 'stringsJson'

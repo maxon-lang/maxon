@@ -1,0 +1,167 @@
+// A scan's corpus: the tokens of every file it reads, laid end to end in flat arrays indexed by a token's place in the
+// whole corpus, so that a run of tokens in one file is a range of places.
+
+typealias Kinds = Array with Byte
+
+typealias Words = Array with diag.U32
+
+let newlineByte = 10 as Byte
+
+// ScannedFile is a file of the corpus: its text and the places of its tokens, from first up to limit.
+export type ScannedFile
+	export var path as String
+	export var text as String
+	export var first as Count
+	export var limit as Count
+
+	static function make(consumes path String, consumes text String, first Count, limit Count) returns ScannedFile
+		return ScannedFile{path: path, text: text, first: first, limit: limit}
+	end 'make'
+end 'ScannedFile'
+
+export typealias ScannedFiles = Array with ScannedFile
+
+// Corpus holds, for each token, its kind, which is all the scan compares, and where it is: its file, its offset and
+// length in that file's text, and its line. A file's end and the module's end are not tokens of the corpus.
+export type Corpus
+	export var files as ScannedFiles
+	var kinds as Kinds
+	var starts as Words
+	var lengths as Words
+	var lines as Words
+	// columns is each token's place in its line, counting the tokens before it there.
+	var columns as Words
+	var fileOf as Words
+	// skipped is a file that does not lex, which the scan leaves out.
+	export var skipped as diag.ErrorList
+
+	export static function new() returns Corpus
+		return Corpus{files: ScannedFiles.create(0), kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), skipped: diag.ErrorList.create(0)}
+	end 'new'
+
+	export function count() returns Count
+		return kinds.count()
+	end 'count'
+
+	// add lexes the text and lays its tokens after those of the files added before it, or, when it does not lex, records
+	// why in skipped.
+	export function add(mutates self, path String, text String)
+		var errs = diag.ErrorList.create(0)
+		var toks = syntax.Tokens.create(0)
+		try 'lex'
+			toks = syntax.lexSource(syntax.sourceOf(text.clone(), path: path), errs: errs, lenient: true)
+		end 'lex' otherwise 'refused'
+			skipped.push(try errs.pop() otherwise panic("dupescan: the lexer failed with no error"))
+			return
+		end 'refused'
+		let file = try files.count() as diag.U32 otherwise panic("dupescan: more files than a corpus can number")
+		let first = kinds.count()
+		var line = 1 as Count
+		var scanned = 0 as Count
+		var column = 0 as Count
+		for t in toks 'tokens'
+			if t.kind == syntax.TokenKind.fileEnd or t.kind == syntax.TokenKind.eof then continue 'tokens'
+			let start = t.start as Count
+			while scanned < start and scanned < text.byteLength() 'lines'
+				if text.byteAt(scanned) == newlineByte then line = try line + 1 otherwise panic("dupescan: more lines than a count holds")
+				scanned = scanned + 1
+			end 'lines'
+			kinds.push(try t.kind.ordinal as Byte otherwise panic("dupescan: a token kind past a byte"))
+			starts.push(t.start)
+			lengths.push(t.length)
+			lines.push(try line as diag.U32 otherwise panic("dupescan: a line past the range of its record"))
+			columns.push(try column as diag.U32 otherwise panic("dupescan: a column past the range of its record"))
+			column = try column + 1 otherwise panic("dupescan: a column past a count")
+			if t.kind == syntax.TokenKind.newline then column = 0
+			fileOf.push(file)
+		end 'tokens'
+		files.push(ScannedFile.make(path.clone(), text: text.clone(), first: first, limit: kinds.count()))
+	end 'add'
+
+	export function kindAt(at Count) returns Byte
+		return try kinds.get(at) otherwise panic("dupescan: a token past the corpus")
+	end 'kindAt'
+
+	export function lineAt(at Count) returns Count
+		return wordOf(lines, at: at) as Count
+	end 'lineAt'
+
+	export function columnAt(at Count) returns Count
+		return wordOf(columns, at: at) as Count
+	end 'columnAt'
+
+	export function fileAt(at Count) returns Count
+		return wordOf(fileOf, at: at) as Count
+	end 'fileAt'
+
+	export function fileOfToken(at Count) returns borrowed ScannedFile
+		return try files.get(self.fileAt(at)) otherwise panic("dupescan: a token of no file")
+	end 'fileOfToken'
+
+	export function textAt(at Count) returns String
+		let start = wordOf(starts, at: at) as Count
+		let length = wordOf(lengths, at: at) as Count
+		let file = self.fileOfToken(at)
+		return file.text.sliceBytes(start, endPos: start + length).clone()
+	end 'textAt'
+
+	// sameText is whether two tokens are written alike, read in place: the alignment asks it of most pairs of tokens it
+	// compares.
+	export function sameText(a Count, b Count) returns bool
+		let length = wordOf(lengths, at: a) as Count
+		if length != wordOf(lengths, at: b) as Count then return false
+		let startA = wordOf(starts, at: a) as Count
+		let startB = wordOf(starts, at: b) as Count
+		let fileA = self.fileAt(a)
+		let fileB = self.fileAt(b)
+		for i in 0 upto length 'bytes'
+			if self.byteOf(fileA, offset: startA + i) != self.byteOf(fileB, offset: startB + i) then return false
+		end 'bytes'
+		return true
+	end 'sameText'
+
+	function byteOf(file Count, offset Count) returns Byte
+		return (try files.get(file) otherwise panic("dupescan: a file past the corpus")).text.byteAt(offset)
+	end 'byteOf'
+
+	// significant is how many tokens of the region are not layout.
+	export function significant(r Region) returns Count
+		var n = 0 as Count
+		for at in r.start upto r.limit 'tokens'
+			if not self.isLayout(at) then n = n + 1
+		end 'tokens'
+		return n
+	end 'significant'
+
+	export function isLayout(at Count) returns bool
+		return isLayoutKind(self.kindAt(at))
+	end 'isLayout'
+
+	// startsLine is whether the token is the first of its line that is not layout.
+	export function startsLine(at Count) returns bool
+		if self.isLayout(at) then return false
+		let file = self.fileOfToken(at)
+		if at == file.first then return true
+		return self.isLayout(try at - 1 otherwise panic("dupescan: a token before the corpus"))
+	end 'startsLine'
+
+	export function isNewline(at Count) returns bool
+		return (self.kindAt(at) as Count) == syntax.TokenKind.newline.ordinal
+	end 'isNewline'
+end 'Corpus'
+
+function wordOf(words Words, at Count) returns diag.U32
+	return try words.get(at) otherwise panic("dupescan: a token past the corpus")
+end 'wordOf'
+
+// isLayoutKind is whether a token kind is a line's end or a change of its indent, which carry the shape of the code and no
+// text a reader would call a difference.
+export function isLayoutKind(kind Byte) returns bool
+	return (kind as Count) == syntax.TokenKind.newline.ordinal or (kind as Count) == syntax.TokenKind.indent.ordinal or (kind as Count) == syntax.TokenKind.dedent.ordinal
+end 'isLayoutKind'
+
+// isWordKind is whether a token kind is a name or a literal: the tokens a copy changes when it renames or swaps a value,
+// whose texts are the parameters a shared helper would take.
+export function isWordKind(kind Byte) returns bool
+	return (kind as Count) == syntax.TokenKind.name.ordinal or (kind as Count) == syntax.TokenKind.integer.ordinal or (kind as Count) == syntax.TokenKind.floatNumber.ordinal or (kind as Count) == syntax.TokenKind.string.ordinal or (kind as Count) == syntax.TokenKind.byteString.ordinal
+end 'isWordKind'

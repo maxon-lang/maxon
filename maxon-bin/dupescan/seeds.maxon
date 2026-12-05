@@ -1,0 +1,139 @@
+// Seeds: places where two runs of seedLength tokens have the same kinds. Every run of the corpus is hashed, and a file
+// keeps the least hash of each winnowWindow runs in a row, so that a shared run of seedLength + winnowWindow - 1 tokens
+// or more always yields a seed while the index holds a fraction of the runs.
+
+// seedLength is the tokens a seed covers: about one line and a half, long enough that two runs alike by chance are rare.
+export let seedLength = 12 as Count
+
+let winnowWindow = 8 as Count
+
+// commonLimit is the most places a run may have before it is taken for the language's boilerplate, which every file
+// writes, rather than for code copied: such a run seeds nothing.
+let commonLimit = 48 as Count
+
+let fnvOffset = 0xCBF29CE484222325 as Word64
+
+let fnvPrime = 0x100000001B3 as Word64
+
+type Fingerprint
+	var hash as Word64
+	var at as Count
+
+	static function make(hash Word64, at Count) returns Fingerprint
+		return Fingerprint{hash: hash, at: at}
+	end 'make'
+end 'Fingerprint'
+
+typealias Fingerprints = Array with Fingerprint
+
+typealias Hashes = Array with Word64
+
+// Seed is a run of seedLength tokens at a and the run of the same kinds at b, after a in the corpus.
+export type Seed
+	export var a as Count
+	export var b as Count
+
+	static function make(a Count, b Count) returns Seed
+		return Seed{a: a, b: b}
+	end 'make'
+end 'Seed'
+
+export typealias Seeds = Array with Seed
+
+function runHash(c Corpus, at Count) returns Word64
+	var h = fnvOffset
+	for i in 0 upto seedLength 'kinds'
+		h = (h xor (c.kindAt(try at + i otherwise panic("dupescan: a run past the corpus")) as Word64)) * fnvPrime
+	end 'kinds'
+	return h
+end 'runHash'
+
+// winnow adds the fingerprints of the file: of each winnowWindow runs in a row, the one of least hash, the last of them on
+// a tie, once.
+function winnow(c Corpus, file ScannedFile, mutates prints Fingerprints)
+	let tokens = try file.limit - file.first otherwise panic("dupescan: a file that ends before it starts")
+	if tokens < seedLength then return
+	let runs = tokens - seedLength + 1
+	var hashes = Hashes.create(0)
+	for i in 0 upto runs 'hash'
+		hashes.push(runHash(c, at: try file.first + i otherwise panic("dupescan: a run past the corpus")))
+	end 'hash'
+	var windows = 1 as Count
+	if runs > winnowWindow then windows = runs - winnowWindow + 1
+	let width = try runs - windows + 1 otherwise panic("dupescan: more windows than runs")
+	var taken = 0 as Count
+	var any = false
+	for w in 0 upto windows 'windows'
+		var least = w
+		for i in w upto try w + width otherwise panic("dupescan: a window past its runs") 'runs'
+			if hashAt(hashes, at: i) <= hashAt(hashes, at: least) then least = i
+		end 'runs'
+		if any and least == taken then continue 'windows'
+		prints.push(Fingerprint.make(hashAt(hashes, at: least), at: try file.first + least otherwise panic("dupescan: a run past the corpus")))
+		taken = least
+		any = true
+	end 'windows'
+end 'winnow'
+
+function hashAt(hashes Hashes, at Count) returns Word64
+	return try hashes.get(at) otherwise panic("dupescan: a run past its file")
+end 'hashAt'
+
+function placeAt(prints Fingerprints, at Count) returns Count
+	return (try prints.get(at) otherwise panic("dupescan: a fingerprint past the index")).at
+end 'placeAt'
+
+function fingerprintOrder(a Fingerprint, b Fingerprint) returns Ordering
+	if a.hash < b.hash then return Ordering.lessThan
+	if a.hash > b.hash then return Ordering.greaterThan
+	return table.countOrder(a.at, b: b.at)
+end 'fingerprintOrder'
+
+// sameRun is whether the seedLength tokens at a and at b have the same kinds, which two runs of one hash need not.
+function sameRun(c Corpus, a Count, b Count) returns bool
+	for i in 0 upto seedLength 'kinds'
+		if c.kindAt(try a + i otherwise panic("dupescan: a run past the corpus")) != c.kindAt(try b + i otherwise panic("dupescan: a run past the corpus")) then return false
+	end 'kinds'
+	return true
+end 'sameRun'
+
+// findSeeds is every pair of places whose runs share a fingerprint and are not boilerplate, sorted by their files and
+// then by place.
+export function findSeeds(c Corpus) returns Seeds
+	var prints = Fingerprints.create(0)
+	for f in c.files 'files'
+		winnow(c, file: f, prints: prints)
+	end 'files'
+	prints.sortBy(fingerprintOrder)
+	var seeds = Seeds.create(0)
+	var from = 0 as Count
+	while from < prints.count() 'hashes'
+		var until = from + 1
+		while until < prints.count() and prints.get(until).hash == prints.get(from).hash 'same'
+			until = until + 1
+		end 'same'
+		if until >= from + 2 and until <= from + commonLimit 'shared'
+			for i in from upto until 'left'
+				for j in i + 1 upto until 'right'
+					let a = placeAt(prints, at: i)
+					let b = placeAt(prints, at: j)
+					if c.fileAt(a) == c.fileAt(b) and b < (try a + seedLength otherwise panic("dupescan: a run past the corpus")) then continue 'right'
+					if sameRun(c, a: a, b: b) then seeds.push(Seed.make(a, b: b))
+				end 'right'
+			end 'left'
+		end 'shared'
+		from = until
+	end 'hashes'
+	seeds.sortBy(function(x Seed, y Seed) gives seedOrder(c, x: x, y: y))
+	return seeds
+end 'findSeeds'
+
+function seedOrder(c Corpus, x Seed, y Seed) returns Ordering
+	let byFileA = table.countOrder(c.fileAt(x.a), b: c.fileAt(y.a))
+	if byFileA != Ordering.equalTo then return byFileA
+	let byFileB = table.countOrder(c.fileAt(x.b), b: c.fileAt(y.b))
+	if byFileB != Ordering.equalTo then return byFileB
+	let byA = table.countOrder(x.a, b: y.a)
+	if byA != Ordering.equalTo then return byA
+	return table.countOrder(x.b, b: y.b)
+end 'seedOrder'

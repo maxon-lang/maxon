@@ -1,0 +1,163 @@
+// Regions: seeds chained into runs that two places share, allowing the gaps and the shifts that an inserted, deleted or
+// changed statement makes between seeds.
+
+// maxGap is the most tokens between two seeds of one chain: a changed statement of about four lines.
+let maxGap = 40 as Count
+
+// maxDrift is the most a chain's second place may move against its first between two seeds, which is the most tokens a
+// copy inserts or deletes there.
+let maxDrift = 24 as Count
+
+export type Region
+	export var start as Count
+	export var limit as Count
+
+	export static function make(start Count, limit Count) returns Region
+		return Region{start: start, limit: limit}
+	end 'make'
+
+	export function tokens() returns Count
+		return try limit - start otherwise panic("dupescan: a region that ends before it starts")
+	end 'tokens'
+
+	export function holds(other Region) returns bool
+		return start <= other.start and other.limit <= limit
+	end 'holds'
+
+	// overlap is how many tokens two regions share.
+	export function overlap(other Region) returns Count
+		var from = start
+		if other.start > from then from = other.start
+		var until = limit
+		if other.limit < until then until = other.limit
+		if until <= from then return 0
+		return until - from
+	end 'overlap'
+end 'Region'
+
+export typealias Regions = Array with Region
+
+// RegionPair is two regions that a chain of seeds found alike, a before b in the corpus.
+export type RegionPair
+	export var a as Region
+	export var b as Region
+
+	export static function make(consumes a Region, consumes b Region) returns RegionPair
+		return RegionPair{a: a, b: b}
+	end 'make'
+end 'RegionPair'
+
+export typealias RegionPairs = Array with RegionPair
+
+type Chain
+	var firstA as Count
+	var firstB as Count
+	var lastA as Count
+	var lastB as Count
+
+	static function start(s Seed) returns Chain
+		return Chain{firstA: s.a, firstB: s.b, lastA: s.a, lastB: s.b}
+	end 'start'
+
+	// drift is how far the seed is off the diagonal of the chain's last seed.
+	function drift(s Seed) returns Count
+		let mine = try lastB - lastA otherwise panic("dupescan: a chain whose second place is before its first")
+		let theirs = try s.b - s.a otherwise panic("dupescan: a seed whose second place is before its first")
+		if mine > theirs then return mine - theirs
+		return theirs - mine
+	end 'drift'
+
+	// takes is whether the seed can follow the chain's last.
+	function takes(s Seed) returns bool
+		if s.a <= lastA or s.b <= lastB then return false
+		if s.a - lastA > maxGap or s.b - lastB > maxGap then return false
+		return self.drift(s) <= maxDrift
+	end 'takes'
+
+	function region() returns RegionPair
+		let limitA = try lastA + seedLength otherwise panic("dupescan: a chain past the corpus")
+		let limitB = try lastB + seedLength otherwise panic("dupescan: a chain past the corpus")
+		return RegionPair.make(Region.make(firstA, limit: limitA), b: Region.make(firstB, limit: limitB))
+	end 'region'
+end 'Chain'
+
+typealias Chains = Array with Chain
+
+// chainSeeds is the region pairs of the seeds, which findSeeds sorted by their files and then by place. A pair whose two
+// regions overlap is a file repeating itself in place, as a table does, and is left out.
+export function chainSeeds(c Corpus, seeds Seeds) returns RegionPairs
+	var pairs = RegionPairs.create(0)
+	var open = Chains.create(0)
+	var fileA = 0 as Count
+	var fileB = 0 as Count
+	for s in seeds 'seeds'
+		if c.fileAt(s.a) != fileA or c.fileAt(s.b) != fileB 'files'
+			closeChains(c, open: open, pairs: pairs, before: Option.none)
+			fileA = c.fileAt(s.a)
+			fileB = c.fileAt(s.b)
+		end 'files'
+		closeChains(c, open: open, pairs: pairs, before: Option.some(s.a))
+		var best = open.count()
+		var bestDrift = maxDrift
+		for i in 0 upto open.count() 'open'
+			let ch = open.get(i)
+			if not ch.takes(s) then continue 'open'
+			let drift = ch.drift(s)
+			if best == open.count() or drift < bestDrift 'better'
+				best = i
+				bestDrift = drift
+			end 'better'
+		end 'open'
+		if best == open.count() 'fresh'
+			open.push(Chain.start(s))
+			continue 'seeds'
+		end 'fresh'
+		var ch = try open.get(best).clone() otherwise panic("dupescan: a chain past the open chains")
+		ch.lastA = s.a
+		ch.lastB = s.b
+		try open.set(best, value: ch) otherwise panic("dupescan: a chain past the open chains")
+	end 'seeds'
+	closeChains(c, open: open, pairs: pairs, before: Option.none)
+	return pairs
+end 'chainSeeds'
+
+// closeChains moves into pairs the open chains that no seed at or after before can follow, and every open chain when there
+// is no seed to come.
+function closeChains(c Corpus, mutates open Chains, mutates pairs RegionPairs, before Option with Count)
+	var kept = Chains.create(0)
+	for ch in open 'open'
+		if canFollow(ch, before: before) 'live'
+			kept.push(ch.clone())
+			continue 'open'
+		end 'live'
+		let pair = extended(c, pair: ch.region())
+		if c.fileAt(pair.a.start) == c.fileAt(pair.b.start) and pair.b.start < pair.a.limit then continue 'open'
+		pairs.push(pair)
+	end 'open'
+	open = kept
+end 'closeChains'
+
+function canFollow(ch Chain, before Option with Count) returns bool
+	return match before 'next'
+		some(at) gives (try ch.lastA + maxGap otherwise panic("dupescan: a chain past the corpus")) >= at
+		none gives false
+	end 'next'
+end 'canFollow'
+
+// extended is the pair grown at both ends for as long as its regions' tokens have the same kinds: a chain ends at its last
+// seed, which may stop short of the end of what the two places share by up to a seed and a window of tokens.
+function extended(c Corpus, pair RegionPair) returns RegionPair
+	var a = pair.a.clone()
+	var b = pair.b.clone()
+	let fileA = c.fileOfToken(a.start)
+	let fileB = c.fileOfToken(b.start)
+	while a.start > fileA.first and b.start > fileB.first and c.kindAt(a.start - 1) == c.kindAt(b.start - 1) 'back'
+		a.start = a.start - 1
+		b.start = b.start - 1
+	end 'back'
+	while a.limit < fileA.limit and b.limit < fileB.limit and a.limit < b.start and c.kindAt(a.limit) == c.kindAt(b.limit) 'ahead'
+		a.limit = a.limit + 1
+		b.limit = b.limit + 1
+	end 'ahead'
+	return RegionPair.make(a, b: b)
+end 'extended'

@@ -1,0 +1,99 @@
+let original = "function sumPositive(values Array with Count, limit Count) returns Count\n\tvar total = 0 as Count\n\tfor v in values 'each'\n\t\tif v > limit 'big'\n\t\t\tprint(\"skipping \{v\}\\n\")\n\t\t\tcontinue 'each'\n\t\tend 'big'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\t\tprint(\"added \{v\}\\n\")\n\tend 'each'\n\tif total > 1000 'large'\n\t\tprint(\"large total\\n\")\n\tend 'large'\n\treturn total\nend 'sumPositive'\n"
+
+// renamed is original with its names and literals changed.
+let renamed = "function addSmall(items Array with Count, cap Count) returns Count\n\tvar sum = 0 as Count\n\tfor item in items 'items'\n\t\tif item > cap 'over'\n\t\t\tprint(\"dropping \{item\}\\n\")\n\t\t\tcontinue 'items'\n\t\tend 'over'\n\t\tsum = try sum + item otherwise panic(\"total overflows\")\n\t\tprint(\"kept \{item\}\\n\")\n\tend 'items'\n\tif sum > 500 'large'\n\t\tprint(\"large sum\\n\")\n\tend 'large'\n\treturn sum\nend 'addSmall'\n"
+
+// inserted is renamed with a statement on line 9 that original does not have.
+let inserted = "function addSmall(items Array with Count, cap Count) returns Count\n\tvar sum = 0 as Count\n\tfor item in items 'items'\n\t\tif item > cap 'over'\n\t\t\tprint(\"dropping \{item\}\\n\")\n\t\t\tcontinue 'items'\n\t\tend 'over'\n\t\tsum = try sum + item otherwise panic(\"total overflows\")\n\t\tlog(item)\n\t\tprint(\"kept \{item\}\\n\")\n\tend 'items'\n\tif sum > 500 'large'\n\t\tprint(\"large sum\\n\")\n\tend 'large'\n\treturn sum\nend 'addSmall'\n"
+
+// unlike shares with original only the shape every function has.
+let unlike = "function describe(name String, depth Count) returns String\n\tlet prefix = name.trim()\n\tif depth == 0 then return prefix\n\treturn \"\{prefix\}/\{depth\}\"\nend 'describe'\n"
+
+let fewTokens = 20 as Count
+
+let alikeEnough = 80 as Count
+
+function scanned(texts StringArray) returns Groups
+	var c = Corpus.new()
+	for i in 0 upto texts.count() 'texts'
+		c.add("file{i}.maxon", text: texts.get(i))
+	end 'texts'
+	if c.skipped.count() > 0 then panic("dupescan: a test's file does not lex: {c.skipped.get(0).format()}")
+	return findGroups(c, options: Options.make(fewTokens, similarity: alikeEnough))
+end 'scanned'
+
+function onlyGroup(groups Groups) returns Group
+	if groups.count() != 1 then panic("dupescan: {groups.count()} groups, not one")
+	return groups.get(0).clone()
+end 'onlyGroup'
+
+function requirePlace(group Group, at Count, file Count, firstLine Count, lastLine Count)
+	let p = try group.places.get(at) otherwise panic("dupescan: no place {at}")
+	if p.file != file or p.firstLine != firstLine or p.lastLine != lastLine then panic("dupescan: place {at} is file {p.file} lines {p.firstLine}-{p.lastLine}, not file {file} lines {firstLine}-{lastLine}")
+end 'requirePlace'
+
+function hasSubstitution(group Group, first String, second String) returns bool
+	for s in group.substitutions 'substitutions'
+		if s.texts.count() == 2 and s.texts.get(0) == first and s.texts.get(1) == second then return true
+	end 'substitutions'
+	return false
+end 'hasSubstitution'
+
+test 'an exact copy is one group of two places with nothing written differently'
+	let g = onlyGroup(scanned([original, original]))
+	requirePlace(g, at: 0, file: 0, firstLine: 1, lastLine: 15)
+	requirePlace(g, at: 1, file: 1, firstLine: 1, lastLine: 15)
+	if g.similarity != 100 or g.substitutions.count() != 0 then panic("dupescan: an exact copy is {g.similarity}% alike with {g.substitutions.count()} substitutions")
+end 'an exact copy is one group of two places with nothing written differently'
+
+test 'a copy with its names and literals changed names each change as a substitution'
+	let g = onlyGroup(scanned([original, renamed]))
+	if g.similarity != 100 then panic("dupescan: a renamed copy is {g.similarity}% alike")
+	if not hasSubstitution(g, first: "total", second: "sum") then panic("dupescan: the renamed local is not a substitution")
+	if not hasSubstitution(g, first: "1000", second: "500") then panic("dupescan: the changed literal is not a substitution")
+	if hasSubstitution(g, first: "large", second: "large") then panic("dupescan: a text written alike is a substitution")
+end 'a copy with its names and literals changed names each change as a substitution'
+
+test 'a statement a copy inserts is the one line only that copy has'
+	let g = onlyGroup(scanned([original, inserted]))
+	requirePlace(g, at: 1, file: 1, firstLine: 1, lastLine: 16)
+	let p = g.places.get(1)
+	if p.extra.count() != 1 or p.extra.get(0).first != 9 or p.extra.get(0).last != 9 then panic("dupescan: the inserted statement is not the one line only the copy has")
+	if p.missing.count() != 0 then panic("dupescan: the copy is missing a line of the first")
+end 'a statement a copy inserts is the one line only that copy has'
+
+test 'a fragment shared by two different functions is reported as its lines alone'
+	let body = "\tvar total = 0 as Count\n\tfor v in values 'each'\n\t\tif v > limit 'big'\n\t\t\tprint(\"skipping \{v\}\\n\")\n\t\t\tcontinue 'each'\n\t\tend 'big'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\tend 'each'\n"
+	let first = "function first(values Array with Count, limit Count) returns String\n\tlet name = \"first\"\n\tlet other = name.trim()\n{body}\treturn \"\{other\}\"\nend 'first'\n"
+	let second = "function second(values Array with Count, limit Count, scale Count) returns Count\n\tif scale == 0 then return scale\n\tlet unused = scale * 2\n\tprint(\"\{unused\}\")\n{body}\treturn total * scale\nend 'second'\n"
+	let g = onlyGroup(scanned([first, second]))
+	requirePlace(g, at: 0, file: 0, firstLine: 4, lastLine: 11)
+	requirePlace(g, at: 1, file: 1, firstLine: 5, lastLine: 12)
+end 'a fragment shared by two different functions is reported as its lines alone'
+
+test 'functions alike only in the shape of every function are no group'
+	if scanned([original, unlike]).count() != 0 then panic("dupescan: unlike functions are a group")
+end 'functions alike only in the shape of every function are no group'
+
+test 'a place names the declaration it is in, a method by its type'
+	let typed = "type Totals\n\tvar seen as Count\n\n{original.replace("function", with: "\tfunction").replace("\n\t", with: "\n\t\t").replace("\nend 'sumPositive'", with: "\n\tend 'sumPositive'")}end 'Totals'\n"
+	let g = onlyGroup(scanned([original, typed]))
+	if g.places.get(0).scope != "sumPositive" then panic("dupescan: the first place is in '{g.places.get(0).scope}'")
+	if g.places.get(1).scope != "Totals.sumPositive" then panic("dupescan: the method's place is in '{g.places.get(1).scope}'")
+end 'a place names the declaration it is in, a method by its type'
+
+test 'groups are ranked by what folding them saves, the most first'
+	let groups = scanned([unlike, original, original, original, renamed.replace("addSmall", with: "other"), "{renamed.replace("addSmall", with: "x")}"])
+	if groups.count() == 0 then panic("dupescan: no group")
+	for i in 1 upto groups.count() 'ranks'
+		if groups.get(i).saving() > groups.get(i - 1).saving() then panic("dupescan: group {i} saves more than the one before it")
+	end 'ranks'
+	if groups.get(0).places.count() != 5 then panic("dupescan: the five copies are {groups.get(0).places.count()} places")
+end 'groups are ranked by what folding them saves, the most first'
+
+test 'a file that does not lex is skipped and named'
+	var c = Corpus.new()
+	c.add("broken.maxon", text: "function f()\n\treturn \"unterminated\nend 'f'\n")
+	c.add("fine.maxon", text: original)
+	if c.skipped.count() != 1 or c.files.count() != 1 then panic("dupescan: {c.skipped.count()} skipped and {c.files.count()} scanned, not one of each")
+end 'a file that does not lex is skipped and named'

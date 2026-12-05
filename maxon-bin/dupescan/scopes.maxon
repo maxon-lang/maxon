@@ -1,0 +1,71 @@
+// Scopes: the declaration a place is in, named as a reader finds it, read from the tokens alone, since a place is reported
+// whether or not its file parses.
+
+let scopeSeparator = "."
+
+let quoteByte = 39 as Byte
+
+// Scope is a declaration open at a token: the label its end names, and what the report calls it.
+type Scope
+	var label as String
+	var shown as String
+
+	static function make(consumes label String, consumes shown String) returns Scope
+		return Scope{label: label, shown: shown}
+	end 'make'
+end 'Scope'
+
+typealias Scopes = Array with Scope
+
+// opensNamedBlock is whether a token of the kind starts a declaration whose name follows it and whose end names it.
+function opensNamedBlock(kind Count) returns bool
+	return kind == syntax.TokenKind.kw_function.ordinal or kind == syntax.TokenKind.kw_type.ordinal or kind == syntax.TokenKind.kw_union.ordinal or kind == syntax.TokenKind.kw_enum.ordinal or kind == syntax.TokenKind.kw_interface.ordinal or kind == syntax.TokenKind.kw_service.ordinal or kind == syntax.TokenKind.kw_extension.ordinal
+end 'opensNamedBlock'
+
+// isEndLabel is whether a token of the kind can name the block an end closes: a test's name is no label, since it may hold
+// spaces, and is lexed as at the test's start.
+function isEndLabel(kind Count) returns bool
+	return kind == syntax.TokenKind.label.ordinal or kind == syntax.TokenKind.testName.ordinal
+end 'isEndLabel'
+
+// scopeAt is the declarations open at the end of the line of the token, outermost first, which for a place that starts
+// with a declaration's first line is that declaration; empty at the top level of a file.
+export function scopeAt(c Corpus, at Count) returns String
+	let file = c.fileOfToken(at)
+	var until = at
+	while until < file.limit and not c.isNewline(until) 'line'
+		until = until + 1
+	end 'line'
+	var open = Scopes.create(0)
+	for t in file.first upto until 'tokens'
+		let kind = c.kindAt(t) as Count
+		let next = t + 1
+		if next >= file.limit then break 'tokens'
+		if opensNamedBlock(kind) and (c.kindAt(next) as Count) != syntax.TokenKind.lParen.ordinal 'declaration'
+			let name = c.textAt(next)
+			open.push(Scope.make(name.clone(), shown: name))
+		end 'declaration' else if kind == syntax.TokenKind.testName.ordinal and not (t > file.first and (c.kindAt(t - 1) as Count) == syntax.TokenKind.kw_end.ordinal) 'test'
+			let name = unquoted(c.textAt(t))
+			open.push(Scope.make(name.clone(), shown: "test '{name}'"))
+		end 'test' else if kind == syntax.TokenKind.kw_end.ordinal and isEndLabel(c.kindAt(next) as Count) 'end'
+			let count = open.count()
+			if count > 0 and open.get(count - 1).label == unquoted(c.textAt(next)) then _ = try open.pop() otherwise panic("dupescan: a scope past the list")
+		end 'end'
+	end 'tokens'
+	var shown = ""
+	for s in open 'shown'
+		if shown == "" 'first'
+			shown = s.shown.clone()
+		end 'first' else 'inner'
+			shown = "{shown}{scopeSeparator}{s.shown}"
+		end 'inner'
+	end 'shown'
+	return shown
+end 'scopeAt'
+
+// unquoted is the text of a test's name without the quotes around it, which a label's token does not cover.
+function unquoted(text String) returns String
+	let n = text.byteLength()
+	if n >= 2 and text.byteAt(0) == quoteByte and text.byteAt(n - 1) == quoteByte then return text.sliceBytes(1, endPos: n - 1).clone()
+	return text.clone()
+end 'unquoted'

@@ -1,0 +1,31 @@
+let dupescanProgram = "function sumPositive(values Array with Count, limit Count) returns Count\n\tvar total = 0 as Count\n\tfor v in values 'each'\n\t\tif v > limit 'big'\n\t\t\tcontinue 'each'\n\t\tend 'big'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\tend 'each'\n\tif total > 1000 'large'\n\t\treturn 1000\n\tend 'large'\n\treturn total\nend 'sumPositive'\n"
+
+test 'dupescan reads Maxon source and tests, and a generated file only when asked'
+	if not isScannedPath("a/b.maxon", includeGenerated: false) then panic("dupescan: a source file is not scanned")
+	if not isScannedPath("a/b.maxtest", includeGenerated: false) then panic("dupescan: a test file is not scanned")
+	if isScannedPath("a/b.md", includeGenerated: true) then panic("dupescan: a Markdown file is scanned")
+	if isScannedPath("a/nodes_gen.maxon", includeGenerated: false) then panic("dupescan: a generated file is scanned unasked")
+	if not isScannedPath("a/nodes_gen.maxon", includeGenerated: true) then panic("dupescan: a generated file is not scanned when asked")
+end 'dupescan reads Maxon source and tests, and a generated file only when asked'
+
+test 'the JSON report of dupescan holds each group with its places and substitutions'
+	var corpus = dupescan.Corpus.new()
+	corpus.add("first.maxon", text: dupescanProgram)
+	corpus.add("second.maxon", text: dupescanProgram.replace("1000", with: "500"))
+	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(20, similarity: 80))
+	let doc = try Json.parse(dupescanJson(corpus, groups: groups)) otherwise panic("dupescan: the report is not JSON")
+	let root = doc.root
+	if (try doc.getInt(root, key: "files") otherwise panic("dupescan: the report has no files")) != 2 then panic("dupescan: the report does not count two files")
+	let listed = try doc.getChild(root, key: "groups") otherwise panic("dupescan: the report has no groups")
+	if (try doc.arrayLength(listed) otherwise panic("dupescan: groups is no array")) != 1 then panic("dupescan: the report does not hold one group")
+	let group = try doc.arrayAt(listed, index: 0) otherwise panic("dupescan: no first group")
+	let places = try doc.getChild(group, key: "places") otherwise panic("dupescan: the group has no places")
+	let place = try doc.arrayAt(places, index: 1) otherwise panic("dupescan: the group has no second place")
+	if (try doc.getString(place, key: "file") otherwise panic("dupescan: the place has no file")) != "second.maxon" then panic("dupescan: the second place is not in second.maxon")
+	if (try doc.getInt(place, key: "firstLine") otherwise panic("dupescan: the place has no first line")) != 1 then panic("dupescan: the second place does not start on line 1")
+	if (try doc.getString(place, key: "scope") otherwise panic("dupescan: the place has no scope")) != "sumPositive" then panic("dupescan: the place is not in sumPositive")
+	let substitutions = try doc.getChild(group, key: "substitutions") otherwise panic("dupescan: the group has no substitutions")
+	let changed = try doc.arrayAt(substitutions, index: 0) otherwise panic("dupescan: the group has no substitution")
+	let second = try doc.arrayAt(changed, index: 1) otherwise panic("dupescan: the substitution has no second text")
+	if doc.get(second).stringValue != "500" then panic("dupescan: the substitution's second text is not 500")
+end 'the JSON report of dupescan holds each group with its places and substitutions'

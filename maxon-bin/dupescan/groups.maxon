@@ -1,0 +1,434 @@
+// Groups: the region pairs that verify, joined into the sets of places that copy one piece of code. Two regions of a file
+// that cover mostly the same tokens are one place; places that pair are one group.
+
+// sameExtentPercent is how much of the larger of two overlapping regions the overlap must cover for them to be one place:
+// a pair found inside a larger copy is a group of its own, since its other place may copy only that part.
+let sameExtentPercent = 50 as Count
+
+// Options are what a scan reports: copies of at least minTokens tokens that are at least similarity percent alike.
+export type Options
+	export var minTokens as Count
+	export var similarity as Count
+
+	export static function make(minTokens Count, similarity Count) returns Options
+		return Options{minTokens: minTokens, similarity: similarity}
+	end 'make'
+end 'Options'
+
+export type LineSpan
+	export var first as Count
+	export var last as Count
+
+	static function make(first Count, last Count) returns LineSpan
+		return LineSpan{first: first, last: last}
+	end 'make'
+end 'LineSpan'
+
+export typealias LineSpans = Array with LineSpan
+
+// Place is one copy of a group: its region, the declaration it is in, how alike it is to the group's first place, and,
+// against that first place, the lines of each that the other has no counterpart of.
+export type Place
+	export var file as Count
+	export var region as Region
+	export var firstLine as Count
+	export var lastLine as Count
+	export var scope as String
+	export var similarity as Count
+	export var textSimilarity as Count
+	// extra is this place's lines the first place has no counterpart of, missing the first place's lines this place has no
+	// counterpart of. The first place has neither.
+	export var extra as LineSpans
+	export var missing as LineSpans
+
+	static function make(file Count, consumes region Region, firstLine Count, lastLine Count, consumes scope String) returns Place
+		return Place{file: file, region: region, firstLine: firstLine, lastLine: lastLine, scope: scope, similarity: percent, textSimilarity: percent, extra: LineSpans.create(0), missing: LineSpans.create(0)}
+	end 'make'
+end 'Place'
+
+export typealias Places = Array with Place
+
+// Substitution is a name or a literal that the copies write differently: its text in each place, in the order of the
+// group's places. The substitutions of a group are the parameters of the function that would replace its copies.
+export type Substitution
+	export var texts as StringArray
+
+	static function make(consumes texts StringArray) returns Substitution
+		return Substitution{texts: texts}
+	end 'make'
+end 'Substitution'
+
+export typealias Substitutions = Array with Substitution
+
+// Group is the places that copy one piece of code, the first being the one the others were aligned with.
+export type Group
+	export var places as Places
+	// tokens is the size of the first place, in tokens that are not layout.
+	export var tokens as Count
+	export var similarity as Count
+	export var substitutions as Substitutions
+
+	static function make(consumes places Places, tokens Count, similarity Count, consumes substitutions Substitutions) returns Group
+		return Group{places: places, tokens: tokens, similarity: similarity, substitutions: substitutions}
+	end 'make'
+
+	// saving is about how many tokens folding the copies into one would remove, which ranks the groups.
+	export function saving() returns Count
+		return try (places.count() - 1) * tokens otherwise panic("dupescan: a saving past a count")
+	end 'saving'
+
+	// within is whether every place of the group lies inside a place of other, which has at least as many: the group then
+	// adds nothing to other.
+	function within(other Group) returns bool
+		if places.count() > other.places.count() then return false
+		for p in places 'places'
+			var held = false
+			for q in other.places 'others'
+				if p.file == q.file and q.region.holds(p.region) 'holds'
+					held = true
+					break 'others'
+				end 'holds'
+			end 'others'
+			if not held then return false
+		end 'places'
+		return true
+	end 'within'
+end 'Group'
+
+export typealias Groups = Array with Group
+
+typealias Links = Array with Count
+
+typealias Flags = Array with bool
+
+typealias Alignments = Array with Alignment
+
+typealias Seen = table.StringMap with bool
+
+type Joins
+	var parent as Links
+
+	static function of(count Count) returns Joins
+		var parent = Links.create(0)
+		for i in 0 upto count 'each'
+			parent.push(i)
+		end 'each'
+		return Joins{parent: parent}
+	end 'of'
+
+	function root(mutates self, handle Count) returns Count
+		var at = handle
+		while self.parentOf(at) != at 'up'
+			let grand = self.parentOf(self.parentOf(at))
+			try parent.set(at, value: grand) otherwise panic("dupescan: a handle past the union")
+			at = grand
+		end 'up'
+		return at
+	end 'root'
+
+	function parentOf(at Count) returns Count
+		return try parent.get(at) otherwise panic("dupescan: a handle past the union")
+	end 'parentOf'
+
+	// join makes one set of the sets of a and b, whose root is the lesser root, so that roots follow the handles' order.
+	function join(mutates self, a Count, b Count)
+		let ra = self.root(a)
+		let rb = self.root(b)
+		if ra == rb then return
+		if ra < rb 'lower'
+			try parent.set(rb, value: ra) otherwise panic("dupescan: a handle past the union")
+		end 'lower' else 'higher'
+			try parent.set(ra, value: rb) otherwise panic("dupescan: a handle past the union")
+		end 'higher'
+	end 'join'
+end 'Joins'
+
+// verifiedPairs is the pairs whose regions, made whole lines, align as alike as options ask and are large enough.
+export function verifiedPairs(c Corpus, candidates RegionPairs, options Options) returns RegionPairs
+	var kept = RegionPairs.create(0)
+	for pair in candidates 'pairs'
+		var whole as RegionPair
+		match consumes wholeLinePair(c, pair: pair) 'whole'
+			some(w) then whole = w
+			none then continue 'pairs'
+		end 'whole'
+		let a = whole.a.clone()
+		let b = whole.b.clone()
+		let sa = c.significant(a)
+		let sb = c.significant(b)
+		if sa < options.minTokens or sb < options.minTokens then continue 'pairs'
+		if not canReach(sa, significantB: sb, threshold: options.similarity) then continue 'pairs'
+		if align(c, a: a, b: b).similarity() < options.similarity then continue 'pairs'
+		kept.push(whole)
+	end 'pairs'
+	return kept
+end 'verifiedPairs'
+
+// wholeLinePair is the pair with both regions cut to whole lines, none when either holds no whole line.
+function wholeLinePair(c Corpus, pair RegionPair) returns Option with RegionPair
+	var a as Region
+	match consumes wholeLines(c, region: pair.a) 'a'
+		some(r) then a = r
+		none then return Option.none
+	end 'a'
+	var b as Region
+	match consumes wholeLines(c, region: pair.b) 'b'
+		some(r) then b = r
+		none then return Option.none
+	end 'b'
+	return Option.some(RegionPair.make(a, b: b))
+end 'wholeLinePair'
+
+// wholeLines is the region cut to the lines it holds whole: from the first token that starts a line to the end of the last
+// line that ends in it.
+export function wholeLines(c Corpus, region Region) returns Option with Region
+	var start = region.start
+	while start < region.limit and not c.startsLine(start) 'start'
+		start = start + 1
+	end 'start'
+	var limit = region.limit
+	while limit > start and not c.isNewline(limit - 1) 'end'
+		limit = limit - 1
+	end 'end'
+	if limit <= start then return Option.none
+	return Option.some(Region.make(start, limit: limit))
+end 'wholeLines'
+
+// groupPairs joins the verified pairs into groups, aligns each place with the group's first, keeps the places as alike as
+// options ask, and ranks the groups by what folding them would save.
+export function groupPairs(c Corpus, pairs RegionPairs, options Options) returns Groups
+	var regions = Regions.create(0)
+	for pair in pairs 'regions'
+		regions.push(pair.a.clone())
+		regions.push(pair.b.clone())
+	end 'regions'
+	var extents = Joins.of(regions.count())
+	let order = byPlace(regions)
+	for i in 0 upto order.count() 'sweep'
+		let ri = regionAt(regions, at: order.get(i))
+		for k in i + 1 upto order.count() 'later'
+			let rk = regionAt(regions, at: order.get(k))
+			if rk.start >= ri.limit then break 'later'
+			if sameExtent(ri, other: rk) then extents.join(order.get(i), b: order.get(k))
+		end 'later'
+	end 'sweep'
+	var copies = Joins.of(regions.count())
+	for p in 0 upto pairs.count() 'pairs'
+		let left = extents.root(p * 2)
+		let right = extents.root(p * 2 + 1)
+		if left != right then copies.join(left, b: right)
+	end 'pairs'
+	var groups = Groups.create(0)
+	var done = Links.create(0)
+	for i in 0 upto regions.count() 'groups'
+		let extent = extents.root(i)
+		if extent != i then continue 'groups'
+		let group = copies.root(i)
+		if group != i or done.contains(group) then continue 'groups'
+		done.push(group)
+		var members = Regions.create(0)
+		for k in 0 upto regions.count() 'members'
+			if extents.root(k) != k or copies.root(k) != group then continue 'members'
+			members.push(spanOfExtent(regions, extents: extents, root: k))
+		end 'members'
+		if members.count() < 2 then continue 'groups'
+		match consumes verifiedGroup(c, members: members, options: options) 'verified'
+			some(g) then groups.push(g)
+			none then continue 'groups'
+		end 'verified'
+	end 'groups'
+	return ranked(groups)
+end 'groupPairs'
+
+function regionAt(regions Regions, at Count) returns Region
+	return try regions.get(at).clone() otherwise panic("dupescan: a region past the list")
+end 'regionAt'
+
+// byPlace is the handles of the regions in the order of their places.
+function byPlace(regions Regions) returns Links
+	var order = Links.create(0)
+	for i in 0 upto regions.count() 'order'
+		order.push(i)
+	end 'order'
+	order.sortBy(function(x Count, y Count) gives regionOrder(regions, x: x, y: y))
+	return order
+end 'byPlace'
+
+function regionOrder(regions Regions, x Count, y Count) returns Ordering
+	let rx = regionAt(regions, at: x)
+	let ry = regionAt(regions, at: y)
+	let byStart = table.countOrder(rx.start, b: ry.start)
+	if byStart != Ordering.equalTo then return byStart
+	let byLimit = table.countOrder(rx.limit, b: ry.limit)
+	if byLimit != Ordering.equalTo then return byLimit
+	return table.countOrder(x, b: y)
+end 'regionOrder'
+
+// sameExtent is whether two regions cover so much the same tokens that they are one place. Regions are of one file when
+// they overlap, since a file's tokens are a range of the corpus.
+function sameExtent(r Region, other Region) returns bool
+	var larger = r.tokens()
+	if other.tokens() > larger then larger = other.tokens()
+	return try r.overlap(other) * percent >= larger * sameExtentPercent otherwise panic("dupescan: a region past a count")
+end 'sameExtent'
+
+// spanOfExtent is the tokens of every region of one place.
+function spanOfExtent(regions Regions, mutates extents Joins, root Count) returns Region
+	var span = regionAt(regions, at: root)
+	for k in 0 upto regions.count() 'regions'
+		if extents.root(k) != root then continue 'regions'
+		let r = regionAt(regions, at: k)
+		if r.start < span.start then span.start = r.start
+		if r.limit > span.limit then span.limit = r.limit
+	end 'regions'
+	return span
+end 'spanOfExtent'
+
+// verifiedGroup is the group of the places in the order of the corpus, aligned with the first, without those not as alike
+// as options ask and those that share tokens with a place kept before them; none when fewer than two are left.
+function verifiedGroup(c Corpus, members Regions, options Options) returns Option with Group
+	let order = byPlace(members)
+	let first = regionAt(members, at: try order.get(0) otherwise panic("dupescan: a group with no place"))
+	var places = Places.create(0)
+	places.push(placeOf(c, region: first))
+	var alignments = Alignments.create(0)
+	var similarity = percent
+	for k in 1 upto order.count() 'members'
+		let r = regionAt(members, at: order.get(k))
+		if sharesTokens(places, region: r) then continue 'members'
+		let alignment = align(c, a: first, b: r)
+		if alignment.similarity() < options.similarity then continue 'members'
+		var place = placeOf(c, region: r)
+		place.similarity = alignment.similarity()
+		place.textSimilarity = alignment.textSimilarity()
+		place.extra = unmatchedLines(c, region: r, matches: alignment.matches, second: true)
+		place.missing = unmatchedLines(c, region: first, matches: alignment.matches, second: false)
+		if place.similarity < similarity then similarity = place.similarity
+		places.push(place)
+		alignments.push(alignment)
+	end 'members'
+	if places.count() < 2 then return Option.none
+	let substitutions = substitutionsOf(c, first: first, alignments: alignments)
+	return Option.some(Group.make(places, tokens: c.significant(first), similarity: similarity, substitutions: substitutions))
+end 'verifiedGroup'
+
+function sharesTokens(places Places, region Region) returns bool
+	for p in places 'places'
+		if p.region.overlap(region) > 0 then return true
+	end 'places'
+	return false
+end 'sharesTokens'
+
+function placeOf(c Corpus, region Region) returns Place
+	let last = try region.limit - 1 otherwise panic("dupescan: an empty place")
+	return Place.make(c.fileAt(region.start), region: region.clone(), firstLine: c.lineAt(region.start), lastLine: c.lineAt(last), scope: scopeAt(c, at: region.start))
+end 'placeOf'
+
+// unmatchedLines is the lines of the region that hold a token, not layout, that the matches leave unpaired: of the second
+// region of the alignment when second, else of the first.
+function unmatchedLines(c Corpus, region Region, matches Matches, second bool) returns LineSpans
+	var paired = Flags.create(region.tokens())
+	for mt in matches 'matches'
+		var at = mt.a
+		if second then at = mt.b
+		try paired.set(at - region.start, value: true) otherwise panic("dupescan: a match outside its region")
+	end 'matches'
+	var spans = LineSpans.create(0)
+	for at in region.start upto region.limit 'tokens'
+		if c.isLayout(at) or (try paired.get(at - region.start) otherwise panic("dupescan: a token outside its region")) then continue 'tokens'
+		let line = c.lineAt(at)
+		let count = spans.count()
+		if count > 0 'extend'
+			var last = spans.get(count - 1).clone()
+			if line <= last.last then continue 'tokens'
+			if line == last.last + 1 'adjacent'
+				last.last = line
+				spans.set(count - 1, value: last)
+				continue 'tokens'
+			end 'adjacent'
+		end 'extend'
+		spans.push(LineSpan.make(line, last: line))
+	end 'tokens'
+	return spans
+end 'unmatchedLines'
+
+// substitutionsOf is, for each name and literal of the first place that every other place pairs with a token and some
+// place writes differently, its text in every place, once for each different set of texts.
+function substitutionsOf(c Corpus, first Region, alignments Alignments) returns Substitutions
+	var found = Substitutions.create(0)
+	var seen = Seen.new()
+	var cursors = Links.create(alignments.count())
+	for at in first.start upto first.limit 'tokens'
+		if not isWordKind(c.kindAt(at)) then continue 'tokens'
+		var texts = StringArray.create(0)
+		texts.push(c.textAt(at))
+		var everywhere = true
+		for k in 0 upto alignments.count() 'places'
+			match pairedWith(alignments.get(k).matches, cursors: cursors, index: k, at: at) 'paired'
+				some(other) then texts.push(c.textAt(other))
+				none then everywhere = false
+			end 'paired'
+		end 'places'
+		if not everywhere or allAlike(texts) then continue 'tokens'
+		let key = joinedKey(texts)
+		if seen.has(key) then continue 'tokens'
+		seen.insert(key, value: true)
+		found.push(Substitution.make(texts))
+	end 'tokens'
+	return found
+end 'substitutionsOf'
+
+// pairedWith is the token the matches pair with at, which the cursor of index moves past: the tokens of the first place are
+// asked in order.
+function pairedWith(matches Matches, mutates cursors Links, index Count, at Count) returns Option with Count
+	var cursor = try cursors.get(index) otherwise panic("dupescan: a cursor past the places")
+	while cursor < matches.count() and matches.get(cursor).a < at 'skip'
+		cursor = cursor + 1
+	end 'skip'
+	try cursors.set(index, value: cursor) otherwise panic("dupescan: a cursor past the places")
+	if cursor < matches.count() and matches.get(cursor).a == at then return Option.some(matches.get(cursor).b)
+	return Option.none
+end 'pairedWith'
+
+function allAlike(texts StringArray) returns bool
+	for t in texts 'texts'
+		if t != (try texts.get(0) otherwise panic("dupescan: no texts")) then return false
+	end 'texts'
+	return true
+end 'allAlike'
+
+let keySeparator = "\u0001"
+
+function joinedKey(texts StringArray) returns String
+	var key = ""
+	for t in texts 'texts'
+		key = "{key}{keySeparator}{t}"
+	end 'texts'
+	return key
+end 'joinedKey'
+
+// ranked is the groups less those within another, the largest saving first, then by where their first place is.
+function ranked(groups Groups) returns Groups
+	var kept = Groups.create(0)
+	for i in 0 upto groups.count() 'groups'
+		var redundant = false
+		for k in 0 upto groups.count() 'others'
+			if k == i or not groups.get(i).within(groups.get(k)) then continue 'others'
+			// Two groups within each other are the same places: the first of them stays.
+			if groups.get(k).within(groups.get(i)) and k > i then continue 'others'
+			redundant = true
+			break 'others'
+		end 'others'
+		if not redundant then kept.push(groups.get(i).clone())
+	end 'groups'
+	kept.sortBy(groupOrder)
+	return kept
+end 'ranked'
+
+function groupOrder(x Group, y Group) returns Ordering
+	let bySaving = table.countOrder(y.saving(), b: x.saving())
+	if bySaving != Ordering.equalTo then return bySaving
+	let px = try x.places.get(0).clone() otherwise panic("dupescan: a group with no place")
+	let py = try y.places.get(0).clone() otherwise panic("dupescan: a group with no place")
+	return table.countOrder(px.region.start, b: py.region.start)
+end 'groupOrder'
