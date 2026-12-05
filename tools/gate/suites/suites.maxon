@@ -41,8 +41,6 @@ let serviceGraphs = "200"
 // natively, which takes seconds where the wide run (fuzz --concurrent --native --count=2000) takes minutes.
 let concurrentSeeds = "40"
 
-let cacheVariable = "MAXON_RUN_CACHE_ROOT"
-
 let wslVariable = "WSLENV"
 
 export let hostOnlyFlag = "--host-only"
@@ -398,8 +396,8 @@ export type Suite
 			checkStdlib then try self.eachCheckedTarget("check stdlib")
 			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
 			converter then try self.compile(words("check {programs.converterSource} --tests"))
-			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource)
-			benchRunner then _ = try programs.program(compiler, source: programs.benchRunnerSource)
+			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource, env: sys.noEnvironment())
+			benchRunner then _ = try programs.program(compiler, source: programs.benchRunnerSource, env: sys.noEnvironment())
 			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
 			gateTests then try self.compile(words("test {gateSource}"))
 			tmpdirUnset then try self.compilesWithoutTmpdir()
@@ -458,16 +456,15 @@ export type Suite
 	// cacheOffEnvironment is the run's environment for a compile that neither reads nor writes the build cache, the variable named
 	// in WSLENV too.
 	function cacheOffEnvironment() returns EnvMap
-		var off = env.clone()
-		off.upsert(cacheVariable.clone(), value: "off")
+		var off = compilers.cacheOffIn(env)
 		let wsl = (try off.get(wslVariable) otherwise "").clone()
-		off.upsert(wslVariable.clone(), value: specs.wslVariables(wsl, name: cacheVariable))
+		off.upsert(wslVariable.clone(), value: specs.wslVariables(wsl, name: selftouch.cacheVariable))
 		return off
 	end 'cacheOffEnvironment'
 
 	// buildEnvRunner builds tools/envrun/ with the compiler, for the host, at envRunnerPath, when what it is built from changed.
 	function buildEnvRunner() throws sys.Failure
-		let exe = try sys.absolute(try programs.program(compiler, source: programs.envRunnerSource))
+		let exe = try sys.absolute(try programs.program(compiler, source: programs.envRunnerSource, env: sys.noEnvironment()))
 		let want = try sys.absolute(envRunnerPath())
 		if exe != want then throw sys.fail("envrun: built {exe}, where the runners are given {want}")
 	end 'buildEnvRunner'

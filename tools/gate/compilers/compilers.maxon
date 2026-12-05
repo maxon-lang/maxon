@@ -36,6 +36,18 @@ export function seed() returns String throws sys.Failure
 	return path
 end 'seed'
 
+// cacheOffIn is a copy of env in which the compiler neither reads nor writes its build cache.
+export function cacheOffIn(env EnvMap) returns EnvMap
+	var off = env.clone()
+	off.upsert(selftouch.cacheVariable.clone(), value: selftouch.cacheOff.clone())
+	return off
+end 'cacheOffIn'
+
+// cacheOffEnvironment is the environment of a compile that neither reads nor writes the build cache, and no other.
+export function cacheOffEnvironment() returns EnvMap
+	return cacheOffIn(sys.noEnvironment())
+end 'cacheOffEnvironment'
+
 // compilerSources are what the compiler is built from: its own source, the runtime and the library that a build of it reads,
 // and the seed.
 function compilerSources() returns StringArray throws sys.Failure
@@ -89,7 +101,7 @@ export type Builder
 		let compiler = compilerPath()
 		let seedPath = try seed()
 		match method 'method'
-			bySeed then try self.buildSelfWith(try sys.absolute(seedPath), path: compiler)
+			bySeed then try self.buildSelfWith(try sys.absolute(seedPath), path: compiler, env: cacheOffEnvironment())
 			throughC1 then try self.buildThroughC1(seedPath, compiler: compiler)
 		end 'method'
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
@@ -101,8 +113,8 @@ export type Builder
 	// buildThroughC1 has the seed build C1 and C1 build the compiler, and removes C1, which nothing reads after.
 	function buildThroughC1(seedPath String, compiler String) throws sys.Failure
 		let c1 = named("c1")
-		try self.buildSelfWith(seedPath, path: c1)
-		try self.buildSelfWith(c1, path: compiler)
+		try self.buildSelfWith(seedPath, path: c1, env: cacheOffEnvironment())
+		try self.buildSelfWith(c1, path: compiler, env: sys.noEnvironment())
 		sys.remove(c1)
 	end 'buildThroughC1'
 
@@ -140,10 +152,12 @@ export type Builder
 		return try buildArgs(compiler, path: path, args: args)
 	end 'selfBuildArgs'
 
-	// buildSelfWith has the compiler build maxon-bin/ to the executable at path.
-	export function buildSelfWith(compiler String, path String) throws sys.Failure
+	// buildSelfWith has the compiler build maxon-bin/ to the executable at path, in env. The seed is given cacheOffEnvironment: it
+	// is frozen at an older commit, so its cache keys can miss a change that a later compiler's cover, and a shared cache could
+	// restore a state that does not belong to the compile. A compiler built from the tree takes the cache.
+	export function buildSelfWith(compiler String, path String, env EnvMap) throws sys.Failure
 		let args = try self.selfBuildArgs(compiler, path: path, extra: StringArray.create(0))
-		try sys.execute("", env: sys.noEnvironment(), name: compiler, args: args)
+		try sys.execute("", env: env, name: compiler, args: args)
 	end 'buildSelfWith'
 end 'Builder'
 

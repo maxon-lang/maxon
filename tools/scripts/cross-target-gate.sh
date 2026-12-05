@@ -178,6 +178,7 @@ else
 	# found by walking up from the EXECUTABLE, so a `maxon` on PATH would compile this checkout against
 	# the RELEASE's sources and succeed. The slot binary first, then the seed; never a PATH lookup.
 	builder="$(maxon_compiler_path .)"
+	builder_env=
 	if [ ! -x "$builder" ]; then
 		builder="$(maxon_downloaded_path .)"
 		if ! seed_require_current cross-target-gate "$builder"; then
@@ -185,9 +186,11 @@ else
 			printf '%s\n' "${ROWS[@]}"
 			exit 1
 		fi
+		# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
+		builder_env=MAXON_RUN_CACHE_ROOT=off
 	fi
 
-	if ! "$builder" build; then
+	if ! env $builder_env "$builder" build; then
 		echo "cross-target-gate: the compiler failed to build — nothing downstream can be trusted." >&2
 		row "ALL" "FAIL" "build failed"
 		printf '%s\n' "${ROWS[@]}"

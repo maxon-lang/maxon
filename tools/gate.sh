@@ -11,6 +11,7 @@ export MINIMAXON_LAUNCH_DIR
 cd "$(dirname "$0")/.."
 
 exe=
+builder_env=
 case "$(uname -s)/$(uname -m)" in
 	Linux/x86_64) builder=.bootstrap/maxon ;;
 	Darwin/arm64) builder=.bootstrap/maxon ;;
@@ -26,7 +27,10 @@ if [ -z "$builder" ] && [ "${1:-}" = suites ]; then
 	done
 fi
 case "$builder" in
-	.bootstrap/*) bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; } ;;
+	.bootstrap/*)
+		bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
+		# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
+		builder_env=MAXON_RUN_CACHE_ROOT=off ;;
 esac
 if [ -z "$builder" ] || [ ! -f "$builder" ]; then
 	echo "tools/gate.sh: $(uname -s) $(uname -m) has no seed to build tools/gate/ with ('$builder'); it runs the lanes of a compiler that another host built: ./tools/gate.sh suites <compiler>" >&2
@@ -48,7 +52,7 @@ if [ ! -x "$gate" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$fingerprint
 	# The stamp is written before the build, so that a file changed while tools/gate/ is built is newer than it and builds it again.
 	printf '%s\n' "$fingerprint" > "$stamp"
 	build_status=0
-	"$builder" build tools/gate --output="$gate" || build_status=$?
+	env $builder_env "$builder" build tools/gate --output="$gate" || build_status=$?
 	if [ "$build_status" -ne 0 ]; then
 		rm -f "$stamp"
 		seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none

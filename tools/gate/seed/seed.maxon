@@ -36,17 +36,10 @@ function removeOutputs(paths StringArray)
 	end 'paths'
 end 'removeOutputs'
 
-// cacheOffEnvironment has every build of the chain uncached, since the cache does not know which runtime or which compiler a
-// module was compiled with.
-function cacheOffEnvironment() returns EnvMap
-	var env = EnvMap.create()
-	env.upsert(selftouch.cacheVariable.clone(), value: "off")
-	return env
-end 'cacheOffEnvironment'
-
-// stage runs one build of the chain, uncached.
-function stage(name String, compiler String, args StringArray) throws sys.Failure
-	let out = try sys.ran("", env: cacheOffEnvironment(), name: compiler, args: args)
+// stage runs one build of the chain in env: every build is uncached, since the cache does not know which runtime or which
+// compiler a module was compiled with.
+function stage(name String, compiler String, args StringArray, env EnvMap) throws sys.Failure
+	let out = try sys.ran("", env: env, name: compiler, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}\nchain: {name} failed: {sys.commandText(compiler, args: args)}: {out.ending}")
 end 'stage'
 
@@ -59,13 +52,13 @@ function chain(builder compilers.Builder, seed String, c1 String, c2 String, c3 
 	sys.remove(c3)
 	try sys.makeDirectories(c3)
 	let c3File = sys.joined(c3, rel: try sys.baseName(c2))
-	try stage(try sys.baseName(c1), compiler: seed, args: try builder.selfBuildArgs(seed, path: c1, extra: StringArray.create(0)))
+	try stage(try sys.baseName(c1), compiler: seed, args: try builder.selfBuildArgs(seed, path: c1, extra: StringArray.create(0)), env: compilers.cacheOffEnvironment())
 	let c1Path = try sys.absolute(c1)
-	try stage(try sys.baseName(c2), compiler: c1Path, args: try builder.selfBuildArgs(c1Path, path: c2, extra: StringArray.create(0)))
+	try stage(try sys.baseName(c2), compiler: c1Path, args: try builder.selfBuildArgs(c1Path, path: c2, extra: StringArray.create(0)), env: compilers.cacheOffEnvironment())
 	let c2Path = try sys.absolute(c2)
 	var verify = StringArray.create(0)
 	verify.push("--verify-ir")
-	try stage(try sys.baseName(c3File), compiler: c2Path, args: try builder.selfBuildArgs(c2Path, path: c3File, extra: verify))
+	try stage(try sys.baseName(c3File), compiler: c2Path, args: try builder.selfBuildArgs(c2Path, path: c3File, extra: verify), env: compilers.cacheOffEnvironment())
 	let two = try sys.readBytes(c2)
 	let three = try sys.readBytes(c3File)
 	if not two.equals(three) then throw sys.fail("chain: {c2} and {c3File} differ, so the compiler does not reproduce itself")

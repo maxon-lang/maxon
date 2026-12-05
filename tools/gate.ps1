@@ -67,7 +67,10 @@ try {
 	if ($kept -ne $fingerprint -or -not (Test-Path -LiteralPath $gate)) {
 		[void](New-Item -ItemType Directory -Force bin)
 		if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp }
-		$build = Invoke-Native $seed @('build', 'tools/gate', "--output=$gate") -Capture
+		# The seed runs with the build cache off, for this run alone: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
+		$cacheRoot = $env:MAXON_RUN_CACHE_ROOT
+		$env:MAXON_RUN_CACHE_ROOT = 'off'
+		try { $build = Invoke-Native $seed @('build', 'tools/gate', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 		if ($build.ExitCode -ne 0) {
 			foreach ($line in $build.Output) { "$line" }
 			$rec = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--print-record') -Capture
