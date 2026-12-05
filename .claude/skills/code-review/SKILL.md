@@ -64,6 +64,10 @@ formatting.
 
 ## 3. ⭐ ELIMINATE DUPLICATED CODE — the top priority, by user directive
 
+**Start with the scanner:** run `maxon dupescan .` over the whole repository and read every group
+that holds a changed place. It finds copies that look alike, even renamed or edited; the reading below finds the
+rest.
+
 It applies to pre-existing duplication in the files touched, not just new code. When the `land` skill dispatched you,
 duplication the new code takes part in is fixed in this diff; pre-existing duplication it does not take
 part in is reported, to be fixed after the landing.

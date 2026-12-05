@@ -15,7 +15,10 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 ## The order of a landing
 
 1. **Commit in your own worktree.** The patch is cut from commits against the merge base, never as "the diff against
-   origin/main": main moves, and such a diff reverts what landed meanwhile.
+   origin/main": main moves, and such a diff reverts what landed meanwhile. **Before the final commit, a change to
+   Maxon source is scanned for duplication** (`maxon dupescan .` over the whole repository; `maxon-bin/AGENTS.md`,
+   "No duplicated logic"): every group the change takes part in is folded first, and the landing report says what
+   the scan found and what was folded.
 2. **Look at CI first.** `gh run list --branch main --limit 3`. A red main does not stop a landing when its red has a
    known cause and somebody is fixing it: land, and say in the report what is red and who has it. Hold only when nobody
    owns the red (finding its owner is then the first job) or when your change touches what fails. Never wait for a run
