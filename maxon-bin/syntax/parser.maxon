@@ -2113,8 +2113,9 @@ end 'blanksBefore'
 let reservedPrefix = "__"
 
 // parseSourceInto parses the module of the handle from its source; a module of the library tier may declare its reserved
-// names. Where it recovers, a syntax error abandons only what it is in (Parser.recovers).
-function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
+// names. Where it recovers, a syntax error abandons only what it is in (Parser.recovers). With everyBranch it reads every
+// branch of a directive, as the formatter does, and the target chooses none.
+function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
 	var errs = diag.ErrorList.create(0)
 	var toks = Tokens.create(0)
 	var failed = false
@@ -2126,7 +2127,7 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	if failed then return ParseResult.err(errs)
 	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
 	try 'directives'
-		resolved = resolveBuildDirectives(src, toks: toks, target: target, debugStream: debugStream, formatting: false, errs: errs)
+		resolved = resolveBuildDirectives(src, toks: toks, target: target, debugStream: debugStream, formatting: everyBranch, errs: errs)
 	end 'directives' otherwise 'unresolved'
 		failed = true
 	end 'unresolved'
@@ -2154,7 +2155,7 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 end 'parseSourceInto'
 
 export function parseSource(module diag.ModuleID, path String, consumes src String) returns ParseResult
-	return parseSourceInto(module, path: path.clone(), src: sourceOf(src, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: false, recovers: false, minted: ast.StringList.create(0))
+	return parseSourceInto(module, path: path.clone(), src: sourceOf(src, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: false, recovers: false, minted: ast.StringList.create(0), everyBranch: false)
 end 'parseSource'
 
 export function parseModuleFiles(module diag.ModuleID, consumes path String, consumes filePaths ast.StringList, consumes fileTexts ast.StringList, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
@@ -2173,5 +2174,11 @@ export function parseModuleFiles(module diag.ModuleID, consumes path String, con
 		files.push(ast.FileSpan.make(filePaths.get(i).clone(), text: text, start: startOff, endOff: endOff))
 		startOff = endOff
 	end 'spans'
-	return parseSourceInto(module, path: path, src: Source.make(text, files: files), target: target, debugStream: debugStream, libraryTier: libraryTier, recovers: recovers, minted: minted)
+	return parseSourceInto(module, path: path, src: Source.make(text, files: files), target: target, debugStream: debugStream, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
 end 'parseModuleFiles'
+
+// parseEveryBranch parses one file with every branch of its directives, recovering from a syntax error, as a module of the
+// library tier, whose reserved names it may declare: dupescan names the declaration a place is in whatever target builds it.
+export function parseEveryBranch(module diag.ModuleID, path String, consumes text String) returns ParseResult
+	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: true, recovers: true, minted: ast.StringList.create(0), everyBranch: true)
+end 'parseEveryBranch'

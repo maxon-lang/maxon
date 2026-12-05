@@ -1,0 +1,121 @@
+let scanText = "maxon dupescan maxon-bin runtime stdlib tools"
+
+// placeJson is one place of a scanner's report, written `file:scope`.
+function placeJson(written String) returns String
+	let parts = written.split(":")
+	let file = Json.quote(try parts.get(0) otherwise panic("{written} names no file"))
+	let scope = Json.quote(try parts.get(1) otherwise panic("{written} names no scope"))
+	return "\{\"file\":{file},\"firstLine\":3,\"lastLine\":9,\"scope\":{scope},\"similarity\":100,\"textSimilarity\":100,\"extraLines\":[],\"missingLines\":[]\}"
+end 'placeJson'
+
+// reportOf is the scanner's report of the groups, each its places separated by spaces.
+function reportOf(groups StringArray) returns String
+	var listed = StringArray.create(0)
+	for group in groups 'groups'
+		var places = StringArray.create(0)
+		for place in group.split(" ") 'places'
+			places.push(placeJson(place))
+		end 'places'
+		listed.push("\{\"tokens\":60,\"similarity\":100,\"places\":[{places.joined(separator: ",")}],\"substitutions\":[]\}")
+	end 'groups'
+	return "\{\"files\":9,\"skipped\":[],\"groups\":[{listed.joined(separator: ",")}]\}"
+end 'reportOf'
+
+function oneGroup(group String) returns String
+	var groups = StringArray.create(0)
+	groups.push(group.clone())
+	return reportOf(groups)
+end 'oneGroup'
+
+// ledgersWith are a ledger file for every area, `ceiling 0`, but the area's, which is the text.
+function ledgersWith(area String, text String) returns LedgerFiles
+	var files = LedgerFiles.create(0)
+	for a in areaTable() 'areas'
+		var body = "ceiling 0\n"
+		if a.name == area then body = text.clone()
+		files.push(LedgerFile.of("{a.name}{ledgerExtension}", text: body))
+	end 'areas'
+	return files
+end 'ledgersWith'
+
+function problemsOf(report String, files LedgerFiles) returns String
+	let found = try problems(report, files: files, scan: scanText) otherwise (error) 'failed'
+		return error.text()
+	end 'failed'
+	return found.joined(separator: "\n\n")
+end 'problemsOf'
+
+function passes(report String, files LedgerFiles, what String)
+	let found = problemsOf(report, files: files)
+	if found != "" then panic("{what}: {found}")
+end 'passes'
+
+// fails holds the problems of the report to name every one of the texts, separated by `|`.
+function fails(report String, files LedgerFiles, what String, names String)
+	let found = problemsOf(report, files: files)
+	if found == "" then panic("{what} passed")
+	for name in names.split("|") 'names'
+		if not found.contains(name) then panic("{what} does not say \"{name}\": {found}")
+	end 'names'
+end 'fails'
+
+let gatePair = "tools/gate/check/focused.maxon:ruleOf tools/gate/check/focused.maxon:Focused.plan"
+
+test 'a ceiling area is held to its count both ways'
+	let report = oneGroup(gatePair)
+	passes(report, files: ledgersWith("gate", text: "ceiling 1\n"), what: "gate at its ceiling")
+	fails(report, files: ledgersWith("gate", text: "ceiling 0\n"), what: "gate over its ceiling", names: "gate|ceiling 1")
+	fails(oneGroup("tools/gate/sys/sys.maxon:fields"), files: ledgersWith("gate", text: "ceiling 2\n"), what: "gate under its ceiling", names: "gate|ceiling 1")
+end 'a ceiling area is held to its count both ways'
+
+test 'an audited area explains each group by the row of its places'
+	let row = "reason the rule and the plan read one name each\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\n"
+	passes(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\n{row}"), what: "a group with its row")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n"), what: "a group with no row", names: "tools/gate/check/focused.maxon:3|reason <why the copies stay>\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf")
+	let wider = "reason three copies\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\ntools/gate/sys/sys.maxon\tfields\n"
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\n{wider}"), what: "a group that is a strict part of a row", names: "gate.txt:3: the row matches no group|it now reads\nreason three copies\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf")
+	fails(reportOf(StringArray.create(0)), files: ledgersWith("gate", text: "audited\n\n{row}"), what: "a stale row", names: "matches no group|delete it")
+end 'an audited area explains each group by the row of its places'
+
+test 'a group repeated in one scope is a row of repeated lines'
+	let twice = "tools/gate/sys/sys.maxon:fields tools/gate/sys/sys.maxon:fields"
+	passes(oneGroup(twice), files: ledgersWith("gate", text: "audited\n\nreason one loop and its unrolled twin\ntools/gate/sys/sys.maxon\tfields\ntools/gate/sys/sys.maxon\tfields\n"), what: "a group twice in one scope")
+	fails(oneGroup(twice), files: ledgersWith("gate", text: "audited\n\nreason one place\ntools/gate/sys/sys.maxon\tfields\n"), what: "a row that names a repeated place once", names: "reason one place\ntools/gate/sys/sys.maxon\tfields\ntools/gate/sys/sys.maxon\tfields")
+end 'a group repeated in one scope is a row of repeated lines'
+
+test 'a ledger file is refused for what it does not say'
+	let places = "tools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\n"
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\n{places}"), what: "a row with no reason", names: "gate.txt:3|reason")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason \n{places}"), what: "a row with an empty reason", names: "gate.txt:3|reason")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "ceiling one\n"), what: "a malformed header", names: "gate.txt:1|ceiling <count>")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "ceiling 01\n"), what: "a count not written plainly", names: "gate.txt:1")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\ntools/gate/check/focused.maxon\truleOf\ntools/gate/check/focused.maxon\tFocused.plan\n"), what: "unsorted places", names: "gate.txt:3|sorted")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\ntools/gate/check/focused.maxon ruleOf\n"), what: "a place with no tab", names: "gate.txt:4")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\nreason kept\n{places}"), what: "a row with no blank line before it", names: "gate.txt:2")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\n"), what: "a row of no places", names: "gate.txt:3")
+end 'a ledger file is refused for what it does not say'
+
+test 'every area has its ledger file and every ledger file an area'
+	var files = ledgersWith("gate", text: "ceiling 1\n")
+	files.push(LedgerFile.of("gates.txt", text: "ceiling 0\n"))
+	fails(oneGroup(gatePair), files: files, what: "a ledger of no area", names: "tools/dupes/gates.txt")
+	var missing = LedgerFiles.create(0)
+	for f in ledgersWith("gate", text: "ceiling 1\n") 'files'
+		if f.name != "check.txt" then missing.push(f.clone())
+	end 'files'
+	fails(oneGroup(gatePair), files: missing, what: "an area with no ledger", names: "tools/dupes/check.txt|ceiling 0")
+end 'every area has its ledger file and every ledger file an area'
+
+test 'a group goes to the one area that holds all of its places'
+	passes(oneGroup("maxon-bin/check/owners.maxon:a maxon-bin/check/lends.maxon:b"), files: ledgersWith("check", text: "ceiling 1\n"), what: "a group of maxon-bin/check")
+	passes(oneGroup("maxon-bin/check/owners.maxon:a maxon-bin/ir/lower.maxon:b"), files: ledgersWith("cross-maxon-bin", text: "ceiling 1\n"), what: "a group of check and ir")
+	passes(oneGroup("stdlib/text/Json.maxon:a tools/gate/sys/sys.maxon:b"), files: ledgersWith("cross-tree", text: "ceiling 1\n"), what: "a group of stdlib and tools/gate")
+	passes(oneGroup("maxon-bin/Main.maxon:main maxon-bin/mxdbg/read.maxon:b"), files: ledgersWith("maxon-bin", text: "ceiling 1\n"), what: "a group of the rest of maxon-bin")
+	passes(oneGroup("maxon-bin/opt/scalar.maxon:a tools/sampler/main.maxon:b"), files: ledgersWith("cross-tree", text: "ceiling 1\n"), what: "a group of maxon-bin and tools")
+	fails(oneGroup("tools/newtool/main.maxon:a tools/gate/sys/sys.maxon:b"), files: ledgersWith("gate", text: "ceiling 0\n"), what: "a place in no area", names: "tools/newtool/main.maxon|areaTable")
+end 'a group goes to the one area that holds all of its places'
+
+test 'a report that is not the scanner fails'
+	fails("not JSON", files: ledgersWith("gate", text: "ceiling 0\n"), what: "a report that is not JSON", names: "not JSON")
+	fails("\{\"files\":1,\"skipped\":[\"tools/gate/x.maxon: no lex\"],\"groups\":[]\}", files: ledgersWith("gate", text: "ceiling 0\n"), what: "a skipped file", names: "tools/gate/x.maxon: no lex")
+end 'a report that is not the scanner fails'

@@ -166,13 +166,12 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   wrong and how to fix it, and is a `diag.CompileError` in the stage's error list. Any panic is an internal compiler
   error. A syntax error gets the parser's generic error, not a dedicated diagnostic.
 - **No duplicated logic.** Factor shared code into one helper, including duplication that already exists.
-  **Before the final commit of a change to Maxon source, run `maxon dupescan` over the whole repository**, from
-  its root, with the compiler the tree builds (`maxon-bin\.maxon\maxon.exe dupescan .`): the scan is fast, and
-  a copy of new code may sit in a directory the change never opened. A group that
-  holds a place the change added or edited is folded into one before the commit: the group's listed differences
-  are the parameters of the function that replaces its places. A group the change takes no part in is reported,
-  not fixed in this commit. The scan matches code that looks alike; one decision made in two places that do not
-  look alike is still found only by reading.
+  **The gate's step `duplication ledger` scans the repository** and holds each area's groups to its ledger in
+  `tools/dupes/` (docs/COMPILER.md, "Tests"), and fails naming the area and the fix. A change that takes part in a
+  group folds it before the commit (the group's listed differences are the parameters of the function that
+  replaces its places), or, where the area's ledger is audited, adds the group's row with the reason the copies
+  stay; a fold writes the area's lower ceiling. The scan matches code that looks alike; one decision made in two
+  places that do not look alike is still found only by reading.
 - **Comments explain why, never how, and never history.** Most code needs none. Git holds the history.
 - **No magic values.** Name constants that carry meaning.
 

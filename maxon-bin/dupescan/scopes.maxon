@@ -1,71 +1,170 @@
-// Scopes: the declaration a place is in, named as a reader finds it, read from the tokens alone, since a place is reported
-// whether or not its file parses.
+// Scopes: the declaration a place is in, named as a reader finds it, read from the parse of the place's file.
 
 let scopeSeparator = "."
 
-let quoteByte = 39 as Byte
+let extensionShown = "extension"
 
-// Scope is a declaration open at a token: the label its end names, and what the report calls it.
-type Scope
-	var label as String
+// scannedModule numbers the module of one file's parse, whose diagnostics the scan never shows.
+let scannedModule = 0 as diag.ModuleID
+
+// DeclaredScope is a declaration with a body: where it starts, where its `end` label ends, and what the report calls it.
+type DeclaredScope
+	var start as Count
+	var until as Count
 	var shown as String
 
-	static function make(consumes label String, consumes shown String) returns Scope
-		return Scope{label: label, shown: shown}
+	static function make(start Count, until Count, consumes shown String) returns DeclaredScope
+		return DeclaredScope{start: start, until: until, shown: shown}
 	end 'make'
-end 'Scope'
 
-typealias Scopes = Array with Scope
+	// holds is whether the declaration is open at the end of a line: the line of its `end` ends where the declaration does,
+	// and is outside it.
+	function holds(lineEnd Count) returns bool
+		return start < lineEnd and lineEnd < until
+	end 'holds'
+end 'DeclaredScope'
 
-// opensNamedBlock is whether a token of the kind starts a declaration whose name follows it and whose end names it.
-function opensNamedBlock(kind Count) returns bool
-	return kind == syntax.TokenKind.kw_function.ordinal or kind == syntax.TokenKind.kw_type.ordinal or kind == syntax.TokenKind.kw_union.ordinal or kind == syntax.TokenKind.kw_enum.ordinal or kind == syntax.TokenKind.kw_interface.ordinal or kind == syntax.TokenKind.kw_service.ordinal or kind == syntax.TokenKind.kw_extension.ordinal
-end 'opensNamedBlock'
+typealias DeclaredScopes = Array with DeclaredScope
 
-// isEndLabel is whether a token of the kind can name the block an end closes: a test's name is no label, since it may hold
-// spaces, and is lexed as at the test's start.
-function isEndLabel(kind Count) returns bool
-	return kind == syntax.TokenKind.label.ordinal or kind == syntax.TokenKind.testName.ordinal
-end 'isEndLabel'
+// declaredScopes is every declaration with a body in the file, in every branch of its directives, each before those it
+// holds. A syntax error abandons only what it is in, and a file that does not parse declares none.
+function declaredScopes(path String, text String, toks syntax.Tokens) returns DeclaredScopes
+	let parsed = syntax.parseEveryBranch(scannedModule, path: path, text: text.clone())
+	var scopes = DeclaredScopes.create(0)
+	match consumes parsed 'parsed'
+		ok(m) then addDeclarations(m, toks: toks, scopes: scopes)
+		recovered(m, _) then addDeclarations(m, toks: toks, scopes: scopes)
+		err(_) then return scopes
+	end 'parsed'
+	return scopes
+end 'declaredScopes'
+
+function addDeclarations(m ast.ParsedModule, toks syntax.Tokens, mutates scopes DeclaredScopes)
+	for d in m.decls 'decls'
+		if not isWritten(m.tree, d: d) then continue 'decls'
+		match d 'decl'
+			funcDecl(f) then addFunction(m.tree, f: f, toks: toks, scopes: scopes)
+			typeDecl(td) then addHolder(m.tree, id: td.id, endRef: td.endRef, shown: td.name, methods: td.methods, toks: toks, scopes: scopes)
+			enumDecl(ed) then addHolder(m.tree, id: ed.id, endRef: ed.endRef, shown: ed.name, methods: ed.methods, toks: toks, scopes: scopes)
+			unionDecl(ud) then addHolder(m.tree, id: ud.id, endRef: ud.endRef, shown: ud.name, methods: ud.methods, toks: toks, scopes: scopes)
+			extensionDecl(xd) then addHolder(m.tree, id: xd.id, endRef: xd.endRef, shown: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, toks: toks, scopes: scopes)
+			interfaceDecl(ifd) then addScope(m.tree, id: ifd.id, endRef: ifd.endRef, shown: ifd.name, toks: toks, scopes: scopes)
+			constDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+		end 'decl'
+	end 'decls'
+end 'addDeclarations'
+
+// isWritten is whether the source writes the declaration: the parse also keeps one it abandoned by its name alone, whose
+// places take the scope around it, and files declarations of its own, a union's companion enum and a type's message
+// union, at the node of the declaration they come from.
+function isWritten(tree ast.Tree, d ast.Decl) returns bool
+	let id = d.nodeID()
+	if tree.isAbandoned(id) then return false
+	let kind = tree.kindOf(id)
+	return match d 'decl'
+		funcDecl(_) gives kind == ast.NodeKind.funcDecl
+		constDecl(_) gives kind == ast.NodeKind.constDecl
+		typeDecl(_) gives kind == ast.NodeKind.typeDecl
+		enumDecl(_) gives kind == ast.NodeKind.enumDecl
+		unionDecl(_) gives kind == ast.NodeKind.unionDecl
+		aliasDecl(_) gives kind == ast.NodeKind.aliasDecl
+		interfaceDecl(_) gives kind == ast.NodeKind.interfaceDecl
+		extensionDecl(_) gives kind == ast.NodeKind.extensionDecl
+	end 'decl'
+end 'isWritten'
+
+// addHolder adds a declaration that holds methods, then the methods it did not abandon.
+function addHolder(tree ast.Tree, id ast.NodeID, endRef ast.NodeID, shown String, methods ast.FuncDeclList, toks syntax.Tokens, mutates scopes DeclaredScopes)
+	addScope(tree, id: id, endRef: endRef, shown: shown, toks: toks, scopes: scopes)
+	for f in methods 'methods'
+		if not tree.isAbandoned(f.id) then addFunction(tree, f: f, toks: toks, scopes: scopes)
+	end 'methods'
+end 'addHolder'
+
+function addFunction(tree ast.Tree, f ast.FuncDecl, toks syntax.Tokens, mutates scopes DeclaredScopes)
+	if f.testName != "" 'test'
+		addScope(tree, id: f.id, endRef: f.endRef, shown: "test '{f.testName}'", toks: toks, scopes: scopes)
+	end 'test' else 'function'
+		addScope(tree, id: f.id, endRef: f.endRef, shown: f.name, toks: toks, scopes: scopes)
+	end 'function'
+end 'addFunction'
+
+function addScope(tree ast.Tree, id ast.NodeID, endRef ast.NodeID, shown String, toks syntax.Tokens, mutates scopes DeclaredScopes)
+	let start = tree.startOf(id) as Count
+	scopes.push(DeclaredScope.make(start, until: endOf(tree, endRef: endRef, start: start, toks: toks), shown: shown.clone()))
+end 'addScope'
+
+// endOf is where the label of a declaration's `end` ends, past its closing apostrophe. The tree holds no `end` that has no
+// label: that one is the first `end` at the depth the declaration starts at.
+function endOf(tree ast.Tree, endRef ast.NodeID, start Count, toks syntax.Tokens) returns Count
+	if endRef != 0 as ast.NodeID then return (tree.startOf(endRef) as Count) + ast.endLabelName(tree, id: endRef).byteLength() + 1
+	var depth = 0 as Count
+	for t in firstTokenFrom(toks, offset: start) upto toks.count() 'tokens'
+		let tok = toks.get(t)
+		if tok.kind == syntax.TokenKind.indent 'deeper'
+			depth = try depth + 1 otherwise panic("dupescan: more indents than a count holds")
+		end 'deeper' else if tok.kind == syntax.TokenKind.dedent 'shallower'
+			depth = try depth - 1 otherwise panic("dupescan: a declaration's lines end before its end")
+		end 'shallower' else if tok.kind == syntax.TokenKind.kw_end and depth == 0 'end'
+			return (tok.start as Count) + (tok.length as Count)
+		end 'end'
+	end 'tokens'
+	panic("dupescan: a declaration with no end")
+end 'endOf'
+
+// firstTokenFrom is the first token that starts at or after the offset.
+function firstTokenFrom(toks syntax.Tokens, offset Count) returns Count
+	var low = 0 as Count
+	var high = toks.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if ((try toks.get(middle) otherwise panic("dupescan: a search past the tokens")).start as Count) < offset 'before'
+			low = middle + 1
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'search'
+	return low
+end 'firstTokenFrom'
+
+// extensionName is `extension` and the extension's target as written, from the word after its keyword up to its
+// conformances, its constraints or the end of its line, each run of whitespace one space.
+function extensionName(tree ast.Tree, id ast.NodeID, toks syntax.Tokens) returns String
+	var at = firstTokenFrom(toks, offset: tree.startOf(id) as Count)
+	while at < toks.count() and toks.get(at).kind != syntax.TokenKind.kw_extension 'keyword'
+		at = at + 1
+	end 'keyword'
+	if at >= toks.count() then panic("dupescan: an extension with no keyword")
+	var shown = extensionShown
+	var lastEnd = 0 as Count
+	for t in at + 1 upto toks.count() 'target'
+		let tok = toks.get(t)
+		if tok.kind == syntax.TokenKind.kw_implements or tok.kind == syntax.TokenKind.kw_where or tok.kind == syntax.TokenKind.newline then break 'target'
+		let from = tok.start as Count
+		let text = tree.text.sliceBytes(from, endPos: from + (tok.length as Count))
+		if from == lastEnd 'joined'
+			shown = "{shown}{text}"
+		end 'joined' else 'spaced'
+			shown = "{shown} {text}"
+		end 'spaced'
+		lastEnd = from + (tok.length as Count)
+	end 'target'
+	return shown
+end 'extensionName'
 
 // scopeAt is the declarations open at the end of the line of the token, outermost first, which for a place that starts
 // with a declaration's first line is that declaration; empty at the top level of a file.
 export function scopeAt(c Corpus, at Count) returns String
-	let file = c.fileOfToken(at)
-	var until = at
-	while until < file.limit and not c.isNewline(until) 'line'
-		until = until + 1
-	end 'line'
-	var open = Scopes.create(0)
-	for t in file.first upto until 'tokens'
-		let kind = c.kindAt(t) as Count
-		let next = t + 1
-		if next >= file.limit then break 'tokens'
-		if opensNamedBlock(kind) and (c.kindAt(next) as Count) != syntax.TokenKind.lParen.ordinal 'declaration'
-			let name = c.textAt(next)
-			open.push(Scope.make(name.clone(), shown: name))
-		end 'declaration' else if kind == syntax.TokenKind.testName.ordinal and not (t > file.first and (c.kindAt(t - 1) as Count) == syntax.TokenKind.kw_end.ordinal) 'test'
-			let name = unquoted(c.textAt(t))
-			open.push(Scope.make(name.clone(), shown: "test '{name}'"))
-		end 'test' else if kind == syntax.TokenKind.kw_end.ordinal and isEndLabel(c.kindAt(next) as Count) 'end'
-			let count = open.count()
-			if count > 0 and open.get(count - 1).label == unquoted(c.textAt(next)) then _ = try open.pop() otherwise panic("dupescan: a scope past the list")
-		end 'end'
-	end 'tokens'
+	let lineEnd = c.lineEndAt(at)
 	var shown = ""
-	for s in open 'shown'
+	for s in c.fileOfToken(at).scopes 'scopes'
+		if not s.holds(lineEnd) then continue 'scopes'
 		if shown == "" 'first'
 			shown = s.shown.clone()
 		end 'first' else 'inner'
 			shown = "{shown}{scopeSeparator}{s.shown}"
 		end 'inner'
-	end 'shown'
+	end 'scopes'
 	return shown
 end 'scopeAt'
-
-// unquoted is the text of a test's name without the quotes around it, which a label's token does not cover.
-function unquoted(text String) returns String
-	let n = text.byteLength()
-	if n >= 2 and text.byteAt(0) == quoteByte and text.byteAt(n - 1) == quoteByte then return text.sliceBytes(1, endPos: n - 1).clone()
-	return text.clone()
-end 'unquoted'

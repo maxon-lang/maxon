@@ -41,6 +41,8 @@ union Match
 	// prefixed are the paths that begin with one of the prefixes: the paths below a directory, or the files of a name.
 	prefixed(prefixes StringArray)
 	suffixed(suffixes StringArray)
+	// within are the paths that begin with one of the prefixes and end with one of the suffixes: files of a kind below directories.
+	within(prefixes StringArray, suffixes StringArray)
 	// scheduling is a program or a test of the corpus that has one of the words of a program that schedules behaviours.
 	scheduling
 	// skippedOnATarget is a program or a project file of the corpus that lists targets it does not run on, one of which may be
@@ -53,6 +55,7 @@ union Match
 		return match self 'match'
 			prefixed(prefixes) gives startsWithOne(path, prefixes: prefixes)
 			suffixed(suffixes) gives endsWithOne(path, suffixes: suffixes)
+			within(prefixes, suffixes) gives startsWithOne(path, prefixes: prefixes) and endsWithOne(path, suffixes: suffixes)
 			scheduling gives corpusProgramHasOne(path, words: schedulerWords())
 			skippedOnATarget gives corpusProgramHasOne(path, words: oneOf(unsupportedTargetsDirective))
 			generated gives generatorInputs().contains(path) or isGenerated(path)
@@ -189,6 +192,8 @@ function ruleOf(name String) returns Rule
 	if name == "generators' tests" then return Rule.when(generatorChange().plus(Trigger.under("runtime/ maxon-bin/backend/ tests/runtime/")))
 	if name == "benchmarks compile" then return Rule.when(frontEndChange().plus(loweringChange()).plus(Trigger.under("tests/bench/")))
 	if name == suites.hostSkippedStep then return Rule.when(frontEndChange().plus(loweringChange()).plus(Trigger.of("a program of tests/ that lists targets it does not run on", kind: Match.skippedOnATarget)))
+	// The scan reads the Maxon source of its roots, which a .maxonignore below them leaves out of it, and the ledger is tools/dupes/.
+	if name == suites.duplicationLedgerStep then return Rule.when(Trigger.of("a .maxon, .maxtest or .maxonignore file under maxon-bin/, runtime/, stdlib/ or tools/", kind: Match.within(suites.words("maxon-bin/ runtime/ stdlib/ tools/"), suffixes: suites.words(".maxon .maxtest .maxonignore"))).plus(Trigger.under("tools/dupes/")))
 	if name == suites.sitePagesStep then return Rule.when(Trigger.under("docs/ website/ maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv RELEASE_NOTES.md"))
 	if name == "behaviours" then return Rule.when(Trigger.under("runtime/ maxon-bin/backend/ maxon-bin/ir/ maxon-bin/interp/ {programs.envRunnerSource}/").plus(Trigger.of("a program of tests/ that uses the scheduler", kind: Match.scheduling)))
 	// The debug info step proves the code and the frames the back end gives the locals of a program, which an optimization that

@@ -7,24 +7,42 @@ typealias Words = Array with diag.U32
 
 let newlineByte = 10 as Byte
 
-// ScannedFile is a file of the corpus: its text and the places of its tokens, from first up to limit.
+// ScannedFile is a file of the corpus: its path with `/` between its parts on every host, its text, the places of its
+// tokens, from first up to limit, and the declarations its places are in.
 export type ScannedFile
 	export var path as String
 	export var text as String
 	export var first as Count
 	export var limit as Count
+	var scopes as DeclaredScopes
 
-	static function make(consumes path String, consumes text String, first Count, limit Count) returns ScannedFile
-		return ScannedFile{path: path, text: text, first: first, limit: limit}
+	static function make(consumes path String, consumes text String, first Count, limit Count, consumes scopes DeclaredScopes) returns ScannedFile
+		return ScannedFile{path: path, text: text, first: first, limit: limit, scopes: scopes}
 	end 'make'
 end 'ScannedFile'
 
 export typealias ScannedFiles = Array with ScannedFile
 
+// AddedFile is a file added to the corpus and not yet laid out: its tokens wait for the files whose paths sort before it.
+type AddedFile
+	var path as String
+	var text as String
+	var toks as syntax.Tokens
+	var scopes as DeclaredScopes
+
+	static function make(consumes path String, consumes text String, consumes toks syntax.Tokens, consumes scopes DeclaredScopes) returns AddedFile
+		return AddedFile{path: path, text: text, toks: toks, scopes: scopes}
+	end 'make'
+end 'AddedFile'
+
+typealias AddedFiles = Array with AddedFile
+
 // Corpus holds, for each token, its kind, which is all the scan compares, and where it is: its file, its offset and
 // length in that file's text, and its line. A file's end and the module's end are not tokens of the corpus.
 export type Corpus
 	export var files as ScannedFiles
+	var added as AddedFiles
+	var laid as bool
 	var kinds as Kinds
 	var starts as Words
 	var lengths as Words
@@ -36,34 +54,52 @@ export type Corpus
 	export var skipped as diag.ErrorList
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), skipped: diag.ErrorList.create(0)}
 	end 'new'
 
 	export function count() returns Count
 		return kinds.count()
 	end 'count'
 
-	// add lexes the text and lays its tokens after those of the files added before it, or, when it does not lex, records
-	// why in skipped.
+	// add lexes and parses the text, to be laid out by lay, or, when it does not lex, records why in skipped. The path is
+	// kept with `/` for every `\`, so that the files' order and the reports are the same on every host.
 	export function add(mutates self, path String, text String)
+		if laid then panic("dupescan: a file added to a corpus already laid out")
+		let slashed = path.replace("\\", with: "/")
 		var errs = diag.ErrorList.create(0)
 		var toks = syntax.Tokens.create(0)
 		try 'lex'
-			toks = syntax.lexSource(syntax.sourceOf(text.clone(), path: path), errs: errs, lenient: true)
+			toks = syntax.lexSource(syntax.sourceOf(text.clone(), path: slashed), errs: errs, lenient: true)
 		end 'lex' otherwise 'refused'
 			skipped.push(try errs.pop() otherwise panic("dupescan: the lexer failed with no error"))
 			return
 		end 'refused'
+		let scopes = declaredScopes(slashed, text: text, toks: toks)
+		added.push(AddedFile.make(slashed, text: text.clone(), toks: toks, scopes: scopes))
+	end 'add'
+
+	// lay lays out the tokens of the files added, in the order of their paths, each after those of the file before it.
+	function lay(mutates self)
+		laid = true
+		var pending = exchange(added, value: AddedFiles.create(0))
+		pending.sortBy(function(a AddedFile, b AddedFile) gives a.path.compare(b.path))
+		skipped.sortBy(function(a diag.CompileError, b diag.CompileError) gives a.file.compare(b.file))
+		for mutates f in pending 'files'
+			self.layFile(f)
+		end 'files'
+	end 'lay'
+
+	function layFile(mutates self, mutates f AddedFile)
 		let file = try files.count() as diag.U32 otherwise panic("dupescan: more files than a corpus can number")
 		let first = kinds.count()
 		var line = 1 as Count
 		var scanned = 0 as Count
 		var column = 0 as Count
-		for t in toks 'tokens'
+		for t in f.toks 'tokens'
 			if t.kind == syntax.TokenKind.fileEnd or t.kind == syntax.TokenKind.eof then continue 'tokens'
 			let start = t.start as Count
-			while scanned < start and scanned < text.byteLength() 'lines'
-				if text.byteAt(scanned) == newlineByte then line = try line + 1 otherwise panic("dupescan: more lines than a count holds")
+			while scanned < start and scanned < f.text.byteLength() 'lines'
+				if f.text.byteAt(scanned) == newlineByte then line = try line + 1 otherwise panic("dupescan: more lines than a count holds")
 				scanned = scanned + 1
 			end 'lines'
 			kinds.push(try t.kind.ordinal as Byte otherwise panic("dupescan: a token kind past a byte"))
@@ -75,8 +111,19 @@ export type Corpus
 			if t.kind == syntax.TokenKind.newline then column = 0
 			fileOf.push(file)
 		end 'tokens'
-		files.push(ScannedFile.make(path.clone(), text: text.clone(), first: first, limit: kinds.count()))
-	end 'add'
+		files.push(ScannedFile.make(exchange(f.path, value: ""), text: exchange(f.text, value: ""), first: first, limit: kinds.count(), scopes: exchange(f.scopes, value: DeclaredScopes.create(0))))
+	end 'layFile'
+
+	// lineEndAt is the offset in its file's text of the end of the token's line.
+	function lineEndAt(at Count) returns Count
+		let file = self.fileOfToken(at)
+		var until = at
+		while until < file.limit and not self.isNewline(until) 'line'
+			until = until + 1
+		end 'line'
+		if until == file.limit then return file.text.byteLength()
+		return wordOf(starts, at: until) as Count
+	end 'lineEndAt'
 
 	export function kindAt(at Count) returns Byte
 		return try kinds.get(at) otherwise panic("dupescan: a token past the corpus")

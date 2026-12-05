@@ -14,13 +14,52 @@ let fewTokens = 20 as Count
 let alikeEnough = 80 as Count
 
 function scanned(texts StringArray) returns Groups
+	var paths = StringArray.create(0)
+	for i in 0 upto texts.count() 'paths'
+		paths.push("file{i}.maxon")
+	end 'paths'
+	return scannedAt(paths, texts: texts)
+end 'scanned'
+
+function scannedAt(paths StringArray, texts StringArray) returns Groups
 	var c = Corpus.new()
 	for i in 0 upto texts.count() 'texts'
-		c.add("file{i}.maxon", text: texts.get(i))
+		c.add(try paths.get(i) otherwise panic("dupescan: a text with no path"), text: texts.get(i))
 	end 'texts'
 	if c.skipped.count() > 0 then panic("dupescan: a test's file does not lex: {c.skipped.get(0).format()}")
 	return findGroups(c, options: Options.make(fewTokens, similarity: alikeEnough))
-end 'scanned'
+end 'scannedAt'
+
+// requireScopes holds the only group's places to the scopes, in order.
+function requireScopes(groups Groups, scopes StringArray)
+	let g = onlyGroup(groups)
+	if g.places.count() != scopes.count() then panic("dupescan: {g.places.count()} places, not {scopes.count()}")
+	for i in 0 upto scopes.count() 'places'
+		if g.places.get(i).scope != scopes.get(i) then panic("dupescan: place {i} is in '{g.places.get(i).scope}', not '{scopes.get(i)}'")
+	end 'places'
+end 'requireScopes'
+
+// nested is original one tab deeper, as a type or a branch of a directive holds it.
+function nested() returns String
+	return original.replace("function", with: "\tfunction").replace("\n\t", with: "\n\t\t").replace("\nend 'sumPositive'", with: "\n\tend 'sumPositive'")
+end 'nested'
+
+// interfaceFirst declares requirements, which have no body, before a function.
+let interfaceFirst = "interface Summer\n\tfunction sum(values Array with Count) returns Count\n\tfunction count() returns Count\nend 'Summer'\n"
+
+let keywordParameters = "function joined(extension Count, service Count) returns Count\n\treturn 0\nend 'joined'\n"
+
+let characterLiteral = "function newline() returns Character\n\treturn '\\n'\nend 'newline'\n"
+
+let extensionFirst = "extension Array with X\n\tfunction one() returns Count\n\t\treturn 1\n\tend 'one'\nend 'Array'\n"
+
+// broken is a function whose body a syntax error refuses.
+let broken = "function broken() returns Count\n\tlet x = function\n\treturn 1\nend 'broken'\n"
+
+// bodyOfOriginal is original's lines between its first and its last.
+let bodyOfOriginal = "\tvar total = 0 as Count\n\tfor v in values 'each'\n\t\tif v > limit 'big'\n\t\t\tprint(\"skipping \{v\}\\n\")\n\t\t\tcontinue 'each'\n\t\tend 'big'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\t\tprint(\"added \{v\}\\n\")\n\tend 'each'\n\tif total > 1000 'large'\n\t\tprint(\"large total\\n\")\n\tend 'large'\n\treturn total\n"
+
+let testFirst = "test 'codegen'\n\tlet x = 1\nend 'codegen'\n"
 
 function onlyGroup(groups Groups) returns Group
 	if groups.count() != 1 then panic("dupescan: {groups.count()} groups, not one")
@@ -76,11 +115,63 @@ test 'functions alike only in the shape of every function are no group'
 end 'functions alike only in the shape of every function are no group'
 
 test 'a place names the declaration it is in, a method by its type'
-	let typed = "type Totals\n\tvar seen as Count\n\n{original.replace("function", with: "\tfunction").replace("\n\t", with: "\n\t\t").replace("\nend 'sumPositive'", with: "\n\tend 'sumPositive'")}end 'Totals'\n"
+	let typed = "type Totals\n\tvar seen as Count\n\n{nested()}end 'Totals'\n"
 	let g = onlyGroup(scanned([original, typed]))
 	if g.places.get(0).scope != "sumPositive" then panic("dupescan: the first place is in '{g.places.get(0).scope}'")
 	if g.places.get(1).scope != "Totals.sumPositive" then panic("dupescan: the method's place is in '{g.places.get(1).scope}'")
 end 'a place names the declaration it is in, a method by its type'
+
+test 'a function after the requirements of an interface is in no scope of the interface'
+	requireScopes(scanned([original, "{interfaceFirst}\n{original}"]), scopes: ["sumPositive", "sumPositive"])
+end 'a function after the requirements of an interface is in no scope of the interface'
+
+test 'parameters named extension and service open no scope'
+	requireScopes(scanned([original, "{keywordParameters}\n{original}"]), scopes: ["sumPositive", "sumPositive"])
+end 'parameters named extension and service open no scope'
+
+test 'a character literal opens no scope'
+	requireScopes(scanned([original, "{characterLiteral}\n{original}"]), scopes: ["sumPositive", "sumPositive"])
+end 'a character literal opens no scope'
+
+test 'a test named by a label is its scope'
+	requireScopes(scannedAt(["file0.maxon", "file1.maxtest"], texts: [original, "test 'codegen'\n{bodyOfOriginal}end 'codegen'\n"]), scopes: ["sumPositive", "test 'codegen'"])
+end 'a test named by a label is its scope'
+
+test 'an extension is named by its target as written'
+	let extended = "extension Array with X\n{nested()}end 'Array'\n"
+	requireScopes(scanned([original, extended]), scopes: ["sumPositive", "extension Array with X.sumPositive"])
+end 'an extension is named by its target as written'
+
+test 'a function in a branch of a directive and its copy in the other branch are each in their own'
+	let branches = "#if os(Windows)\n{nested()}#else\n{nested()}#endif\n"
+	requireScopes(scanned([original, branches]), scopes: ["sumPositive", "sumPositive", "sumPositive"])
+end 'a function in a branch of a directive and its copy in the other branch are each in their own'
+
+test 'a syntax error in a function leaves its neighbours their scopes'
+	let again = original.replace("sumPositive", with: "again")
+	requireScopes(scanned([original, "{original}\n{broken}\n{again}"]), scopes: ["sumPositive", "sumPositive", "again"])
+end 'a syntax error in a function leaves its neighbours their scopes'
+
+test 'a function an end with no label closes ends at that end'
+	let bare = original.replace("end 'sumPositive'", with: "end")
+	let again = original.replace("sumPositive", with: "again")
+	requireScopes(scanned([original, "{bare}\n{again}"]), scopes: ["sumPositive", "sumPositive", "again"])
+end 'a function an end with no label closes ends at that end'
+
+test 'what comes earlier in a file leaves the scope of a later place as it is'
+	let earlier = [interfaceFirst, keywordParameters, characterLiteral, extensionFirst, testFirst, broken]
+	for e in earlier 'earlier'
+		requireScopes(scannedAt(["file0.maxon", "file1.maxtest"], texts: [original, "{e}\n{original}"]), scopes: ["sumPositive", "sumPositive"])
+	end 'earlier'
+end 'what comes earlier in a file leaves the scope of a later place as it is'
+
+test 'a path is stored with slashes and the files are in the order of those paths'
+	var c = Corpus.new()
+	c.add("dirA.maxon", text: original)
+	c.add("dir\\b.maxon", text: original)
+	_ = findGroups(c, options: Options.make(fewTokens, similarity: alikeEnough))
+	if c.files.get(0).path != "dir/b.maxon" or c.files.get(1).path != "dirA.maxon" then panic("dupescan: the files are {c.files.get(0).path} and {c.files.get(1).path}")
+end 'a path is stored with slashes and the files are in the order of those paths'
 
 test 'groups are ranked by what folding them saves, the most first'
 	let groups = scanned([unlike, original, original, original, renamed.replace("addSmall", with: "other"), "{renamed.replace("addSmall", with: "x")}"])
@@ -95,5 +186,6 @@ test 'a file that does not lex is skipped and named'
 	var c = Corpus.new()
 	c.add("broken.maxon", text: "function f()\n\treturn \"unterminated\nend 'f'\n")
 	c.add("fine.maxon", text: original)
+	_ = findGroups(c, options: Options.make(fewTokens, similarity: alikeEnough))
 	if c.skipped.count() != 1 or c.files.count() != 1 then panic("dupescan: {c.skipped.count()} skipped and {c.files.count()} scanned, not one of each")
 end 'a file that does not lex is skipped and named'

@@ -1,0 +1,481 @@
+// The gate's step "duplication ledger". The ledger is exact both ways: a ceiling is the area's count, neither more nor less, and an
+// audited area has one row for each group and one group for each row, so a fold that is not written down leaves room for no new
+// copy.
+
+// ledgerDirectory holds the ledger files outside tools/gate/, so that a fold's new ceiling neither rebuilds the gate nor makes a
+// landing's tier the full gate.
+let ledgerDirectory = "tools/dupes"
+
+let ledgerExtension = ".txt"
+
+let ceilingPrefix = "ceiling "
+
+let auditedHeader = "audited"
+
+let reasonPrefix = "reason "
+
+let placeSeparator = "\t"
+
+let reasonPlaceholder = "<why the copies stay>"
+
+let crossCompilerArea = "cross-maxon-bin"
+
+let crossTreeArea = "cross-tree"
+
+let compilerRoot = "maxon-bin/"
+
+let areaTableName = "areaTable in tools/gate/dupes/dupes.maxon"
+
+// scannedRoots are scanned from the repository's root, so the report's paths are the repository's, as the area table names them.
+let scannedRoots = "maxon-bin runtime stdlib tools"
+
+let scanCommand = "dupescan"
+
+let jsonFlag = "--json"
+
+// Area is a part of the trees that one ledger file holds: the paths below its prefixes. A cross area has none, and holds the
+// groups whose places are in more than one area.
+type Area
+	var name as String
+	var prefixes as StringArray
+
+	static function of(name String, prefixes String) returns Area
+		var all = StringArray.create(0)
+		if prefixes != "" then all = prefixes.split(" ")
+		return Area{name: name.clone(), prefixes: all}
+	end 'of'
+
+	function holds(file String) returns bool
+		for prefix in prefixes 'prefixes'
+			if file.startsWith(prefix) then return true
+		end 'prefixes'
+		return false
+	end 'holds'
+
+	function inCompiler() returns bool
+		if prefixes.count() == 0 then return false
+		for prefix in prefixes 'prefixes'
+			if not prefix.startsWith(compilerRoot) then return false
+		end 'prefixes'
+		return true
+	end 'inCompiler'
+
+	function ledgerPath() returns String
+		return "{ledgerDirectory}/{name}{ledgerExtension}"
+	end 'ledgerPath'
+end 'Area'
+
+typealias Areas = Array with Area
+
+// areaTable is every area in the order a file is given one: the first whose prefix the file starts with, so an area of a
+// directory comes before the area of the tree that holds it.
+function areaTable() returns Areas
+	var all = Areas.create(0)
+	all.push(Area.of("convert", prefixes: "tools/convert/"))
+	all.push(Area.of("scripts", prefixes: "tools/scripts/ tools/benchrun/ tools/envrun/ tools/fuzzshards/ tools/sampler/"))
+	all.push(Area.of("backend-opt", prefixes: "maxon-bin/backend/ maxon-bin/opt/"))
+	all.push(Area.of("ir-interp", prefixes: "maxon-bin/ir/ maxon-bin/interp/"))
+	all.push(Area.of("check", prefixes: "maxon-bin/check/"))
+	all.push(Area.of("maxon-bin", prefixes: compilerRoot))
+	all.push(Area.of("stdlib", prefixes: "stdlib/"))
+	all.push(Area.of("gen", prefixes: "tools/gen/"))
+	all.push(Area.of("runtime", prefixes: "runtime/"))
+	all.push(Area.of("gate", prefixes: "tools/gate/"))
+	all.push(Area.of(crossCompilerArea, prefixes: ""))
+	all.push(Area.of(crossTreeArea, prefixes: ""))
+	return all
+end 'areaTable'
+
+// Place is one copy of a group: a ledger's row names it by its file and scope, and a failure shows its line too.
+type Place
+	var file as String
+	var scope as String
+	var firstLine as JsonInt
+
+	static function make(file String, scope String, firstLine JsonInt) returns Place
+		return Place{file: file.clone(), scope: scope.clone(), firstLine: firstLine}
+	end 'make'
+
+	function rowLine() returns String
+		return "{file}{placeSeparator}{scope}"
+	end 'rowLine'
+end 'Place'
+
+typealias Places = Array with Place
+
+type Group
+	var places as Places
+
+	static function make(places Places) returns Group
+		return Group{places: places.clone()}
+	end 'make'
+
+	// rowLines are the lines of the row that explains the group, sorted.
+	function rowLines() returns StringArray
+		var lines = StringArray.create(0)
+		for p in places 'places'
+			lines.push(p.rowLine())
+		end 'places'
+		lines.sort()
+		return lines
+	end 'rowLines'
+
+	function shown() returns String
+		var lines = StringArray.create(0)
+		for p in places 'places'
+			lines.push("  {p.file}:{p.firstLine} in {p.scope}")
+		end 'places'
+		return lines.joined(separator: "\n")
+	end 'shown'
+end 'Group'
+
+typealias Groups = Array with Group
+
+typealias AreaGroups = Array with Groups
+
+typealias Indices = Array with Count
+
+// Row is a group that an audited area keeps, the reason it stays, and the line of the ledger file it begins on.
+type Row
+	var reason as String
+	var lines as StringArray
+	var line as Count
+
+	static function make(reason String, lines StringArray, line Count) returns Row
+		return Row{reason: reason.clone(), lines: lines.clone(), line: line}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function rowText(reason String, lines StringArray) returns String
+	return "{reasonPrefix}{reason}\n{lines.joined(separator: "\n")}"
+end 'rowText'
+
+// Header is what a ledger file's first line holds an area to; a malformed one holds it to nothing, its problem being listed.
+union Header
+	ceiling(count Count)
+	audited
+	malformed
+end 'Header'
+
+type Ledger
+	var header as Header
+	var rows as Rows
+
+	static function make(consumes header Header, rows Rows) returns Ledger
+		return Ledger{header: header, rows: rows.clone()}
+	end 'make'
+end 'Ledger'
+
+// LedgerFile is a file of tools/dupes/ by its name and its text.
+type LedgerFile
+	var name as String
+	var text as String
+
+	static function of(name String, text String) returns LedgerFile
+		return LedgerFile{name: name.clone(), text: text.clone()}
+	end 'of'
+end 'LedgerFile'
+
+typealias LedgerFiles = Array with LedgerFile
+
+// check is the step: the scan by the compiler, then the ledger files held to its groups, every problem in one failure.
+export function check(compiler String, env EnvMap) throws sys.Failure
+	let args = "{scanCommand} {jsonFlag} {scannedRoots}".split(" ")
+	let out = try sys.ran("", env: env, name: compiler, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
+	let listing = sys.commandText(compiler, args: "{scanCommand} {scannedRoots}".split(" "))
+	let found = try problems(out.standardOutput, files: try ledgerFiles(), scan: listing)
+	if found.count() == 0 then return
+	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or, where the area is audited, adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
+end 'check'
+
+function ledgerFiles() returns LedgerFiles throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(ledgerDirectory)) otherwise throw sys.fail("cannot list {ledgerDirectory}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	var files = LedgerFiles.create(0)
+	for name in names 'names'
+		files.push(LedgerFile.of(name, text: try sys.readText("{ledgerDirectory}/{name}")))
+	end 'names'
+	return files
+end 'ledgerFiles'
+
+// problems are every way the ledger files and the scanner's report disagree, each with its fix; a report that is not the
+// scanner's throws.
+function problems(report String, files LedgerFiles, scan String) returns StringArray throws sys.Failure
+	var found = StringArray.create(0)
+	let table = areaTable()
+	var byArea = AreaGroups.create(0)
+	for _ in table 'areas'
+		byArea.push(Groups.create(0))
+	end 'areas'
+	for group in try groupsOf(report, problems: found) 'groups'
+		let at = try areaOfGroup(group, table: table, problems: found) otherwise continue 'groups'
+		(try byArea.get(at) otherwise panic("an area out of the table")).push(group.clone())
+	end 'groups'
+	for f in files 'files'
+		if not areaFiled(f.name, table: table) then found.push("{ledgerDirectory}/{f.name} is the ledger of no area of {areaTableName}: rename it to an area's, or delete it")
+	end 'files'
+	for (i, area) in table.enumerated() 'areas'
+		let groups = try byArea.get(i as Count) otherwise panic("an area out of the table")
+		let file = try fileOf(area, files: files) otherwise 'missing'
+			found.push("{area.ledgerPath()} is missing: write it as {ceilingPrefix}{groups.count()}")
+			continue 'areas'
+		end 'missing'
+		let ledger = parsedLedger(area.ledgerPath(), text: file.text, problems: found)
+		checkArea(area, ledger: ledger, groups: groups, scan: scan, problems: found)
+	end 'areas'
+	return found
+end 'problems'
+
+function areaFiled(name String, table Areas) returns bool
+	for area in table 'areas'
+		if name == "{area.name}{ledgerExtension}" then return true
+	end 'areas'
+	return false
+end 'areaFiled'
+
+function fileOf(area Area, files LedgerFiles) returns LedgerFile throws sys.Failure
+	for f in files 'files'
+		if f.name == "{area.name}{ledgerExtension}" then return f.clone()
+	end 'files'
+	throw sys.fail("{area.ledgerPath()} is missing")
+end 'fileOf'
+
+// groupsOf are the groups of the scanner's report; each file it skipped is a problem, since no area holds what was not scanned.
+function groupsOf(report String, mutates problems StringArray) returns Groups throws sys.Failure
+	let doc = try Json.parse(report) otherwise throw sys.fail("the scanner's report is not JSON, as `maxon dupescan --json` writes it")
+	let skipped = try doc.getChild(doc.root, key: "skipped") otherwise throw notReport("skipped")
+	for i in 0 upto try doc.arrayLength(skipped) otherwise throw notReport("skipped") 'skipped'
+		let entry = try doc.arrayAt(skipped, index: i) otherwise throw notReport("skipped")
+		problems.push("the scanner skipped {doc.get(entry).stringValue}: make the file lex, since the ledger holds only what is scanned")
+	end 'skipped'
+	let listed = try doc.getChild(doc.root, key: "groups") otherwise throw notReport("groups")
+	var groups = Groups.create(0)
+	for i in 0 upto try doc.arrayLength(listed) otherwise throw notReport("groups") 'groups'
+		let group = try doc.arrayAt(listed, index: i) otherwise throw notReport("groups")
+		let placed = try doc.getChild(group, key: "places") otherwise throw notReport("places")
+		var places = Places.create(0)
+		for j in 0 upto try doc.arrayLength(placed) otherwise throw notReport("places") 'places'
+			let p = try doc.arrayAt(placed, index: j) otherwise throw notReport("places")
+			let file = try doc.getString(p, key: "file") otherwise throw notReport("file")
+			let scope = try doc.getString(p, key: "scope") otherwise throw notReport("scope")
+			let firstLine = try doc.getInt(p, key: "firstLine") otherwise throw notReport("firstLine")
+			places.push(Place.make(file, scope: scope, firstLine: firstLine))
+		end 'places'
+		groups.push(Group.make(places))
+	end 'groups'
+	return groups
+end 'groupsOf'
+
+function notReport(key String) returns sys.Failure
+	return sys.fail("the scanner's report has no {key} as `maxon dupescan --json` writes it")
+end 'notReport'
+
+// areaOfGroup is the index in the table of the area that holds every place of the group: the one area of them all, or a cross
+// area. A place in no area is a problem, and the group then has none.
+function areaOfGroup(group Group, table Areas, mutates problems StringArray) returns Count throws sys.Failure
+	var areas = Indices.create(0)
+	for p in group.places 'places'
+		let at = try areaOfFile(p.file, table: table) otherwise (error) 'none'
+			let message = "{p.file} is in no area of the duplication ledger: add its directory to {areaTableName}, with its ledger file in {ledgerDirectory}/"
+			if not problems.contains(message) then problems.push(message)
+			throw error
+		end 'none'
+		if not areas.contains(at) then areas.push(at)
+	end 'places'
+	if areas.count() == 1 then return areas.get(0)
+	var compilerOnly = true
+	for at in areas 'areas'
+		if not (try table.get(at) otherwise panic("an area out of the table")).inCompiler() then compilerOnly = false
+	end 'areas'
+	if compilerOnly then return try indexOfArea(crossCompilerArea, table: table)
+	return try indexOfArea(crossTreeArea, table: table)
+end 'areaOfGroup'
+
+function areaOfFile(file String, table Areas) returns Count throws sys.Failure
+	for (i, area) in table.enumerated() 'areas'
+		if area.holds(file) then return i as Count
+	end 'areas'
+	throw sys.fail("{file} is in no area")
+end 'areaOfFile'
+
+function indexOfArea(name String, table Areas) returns Count throws sys.Failure
+	for (i, area) in table.enumerated() 'areas'
+		if area.name == name then return i as Count
+	end 'areas'
+	throw sys.fail("{areaTableName} has no area {name}")
+end 'indexOfArea'
+
+// parsedLedger is the ledger the text writes: its header line, then rows, each after a blank line, each a reason line and the
+// lines of its places, sorted. Every line that breaks the form is a problem.
+function parsedLedger(path String, text String, mutates problems StringArray) returns Ledger
+	let lines = sys.lines(text)
+	let header = headerOf(path, line: try lines.get(0) otherwise "", problems: problems)
+	var rows = Rows.create(0)
+	var i = 1 as Count
+	while i < lines.count() 'rows'
+		let separator = lines.get(i)
+		if separator != "" 'unseparated'
+			problems.push("{path}:{i + 1}: one blank line comes before each row, and \"{separator}\" follows no blank line")
+			return Ledger.make(Header.malformed, rows: rows)
+		end 'unseparated'
+		i = i + 1
+		var block = StringArray.create(0)
+		var numbers = LineNumbers.create(0)
+		while i < lines.count() and lines.get(i) != "" 'block'
+			block.push(lines.get(i).clone())
+			numbers.push(i + 1)
+			i = i + 1
+		end 'block'
+		if block.count() == 0 'empty'
+			problems.push("{path}:{i}: one blank line comes before each row, and this one is followed by no row")
+			return Ledger.make(Header.malformed, rows: rows)
+		end 'empty'
+		let row = try rowOf(path, block: block, numbers: numbers, problems: problems) otherwise return Ledger.make(Header.malformed, rows: rows)
+		rows.push(row)
+	end 'rows'
+	return Ledger.make(header, rows: rows)
+end 'parsedLedger'
+
+// LineNumbers are the numbers of a row's lines in its ledger file, counted from 1.
+typealias LineNumbers = Array with Count
+
+function headerOf(path String, line String, mutates problems StringArray) returns Header
+	if line == auditedHeader then return Header.audited
+	if line.startsWith(ceilingPrefix) 'ceiling'
+		let digits = line.sliceBytes(ceilingPrefix.byteLength(), endPos: line.byteLength()).clone()
+		let n = try Count.fromString(digits) otherwise 0
+		if "{n}" == digits then return Header.ceiling(n)
+	end 'ceiling'
+	problems.push("{path}:1: the first line is `{ceilingPrefix}<count>` or `{auditedHeader}`, not \"{line}\"")
+	return Header.malformed
+end 'headerOf'
+
+// rowOf is the row of the block of lines, or a problem and a throw.
+function rowOf(path String, block StringArray, numbers LineNumbers, mutates problems StringArray) returns Row throws sys.Failure
+	let first = try block.get(0) otherwise panic("a row of no lines")
+	let start = try numbers.get(0) otherwise panic("a row of no lines")
+	let unreasoned = "a row begins `{reasonPrefix}{reasonPlaceholder}`, not \"{first}\""
+	if not first.startsWith(reasonPrefix) then throw malformedLine(path, line: start, text: unreasoned, problems: problems)
+	let reason = first.sliceBytes(reasonPrefix.byteLength(), endPos: first.byteLength()).trim().clone()
+	if reason == "" then throw malformedLine(path, line: start, text: unreasoned, problems: problems)
+	if block.count() == 1 then throw malformedLine(path, line: start, text: "the row names no places: its lines after the reason are `<file><tab><scope>`", problems: problems)
+	var lines = StringArray.create(0)
+	for (j, line) in block.enumerated() 'places'
+		if j == 0 then continue 'places'
+		let fields = line.split(placeSeparator)
+		if fields.count() != 2 or fields.get(0) == "" then throw malformedLine(path, line: try numbers.get(j as Count) otherwise start, text: "a place is `<file><tab><scope>`, not \"{line}\"", problems: problems)
+		lines.push(line.clone())
+	end 'places'
+	var sorted = lines.clone()
+	sorted.sort()
+	if not sameLines(lines, b: sorted) then throw malformedLine(path, line: start, text: "the places of a row are sorted: they read\n{sorted.joined(separator: "\n")}", problems: problems)
+	return Row.make(reason, lines: lines, line: start)
+end 'rowOf'
+
+function malformedLine(path String, line Count, text String, mutates problems StringArray) returns sys.Failure
+	let message = "{path}:{line}: {text}"
+	problems.push(message.clone())
+	return sys.fail(message)
+end 'malformedLine'
+
+// checkArea holds the area's groups to its ledger: a ceiling to their count, an audited area to one row for each group.
+function checkArea(area Area, ledger Ledger, groups Groups, scan String, mutates problems StringArray)
+	match ledger.header 'header'
+		malformed then return
+		ceiling(n) then checkCeiling(area, ceiling: n, count: groups.count(), scan: scan, problems: problems)
+		audited then checkRows(area, rows: ledger.rows, groups: groups, problems: problems)
+	end 'header'
+end 'checkArea'
+
+function checkCeiling(area Area, ceiling Count, count Count, scan String, mutates problems StringArray)
+	if count > ceiling then problems.push("{area.name} has {count} groups, over its ceiling of {ceiling}: fold the copy that the change made (`{scan}` lists the groups), or write `{ceilingPrefix}{count}` in {area.ledgerPath()}")
+	if count < ceiling then problems.push("{area.name} has {count} groups, under its ceiling of {ceiling}: a fold took groups out, so write `{ceilingPrefix}{count}` in {area.ledgerPath()}")
+end 'checkCeiling'
+
+typealias Taken = Array with bool
+
+typealias LineLists = Array with StringArray
+
+// checkRows matches the rows and the groups one to one, a group to a row of the same places. A row left over is stale: it reads
+// as the groups left over that share a place with it, or is deleted; a group left over with no such row needs a row of its own.
+function checkRows(area Area, rows Rows, groups Groups, mutates problems StringArray)
+	var rowLines = LineLists.create(0)
+	var rowTaken = Taken.create(0)
+	for row in rows 'rows'
+		rowLines.push(row.lines.clone())
+		rowTaken.push(false)
+	end 'rows'
+	var groupLines = LineLists.create(0)
+	var groupTaken = Taken.create(0)
+	for group in groups 'groups'
+		let lines = group.rowLines()
+		groupTaken.push(takeFitting(rowLines, taken: rowTaken, lines: lines, fit: Fit.same).count() > 0)
+		groupLines.push(lines)
+	end 'groups'
+	for (r, row) in rows.enumerated() 'stale'
+		if (try rowTaken.get(r as Count) otherwise true) then continue 'stale'
+		var now = StringArray.create(0)
+		for g in takeFitting(groupLines, taken: groupTaken, lines: row.lines, fit: Fit.overlapping) 'groups'
+			now.push(rowText(row.reason, lines: try groupLines.get(g) otherwise panic("a group out of the area")))
+		end 'groups'
+		var fix = "delete it"
+		if now.count() > 0 then fix = "it now reads\n{now.joined(separator: "\n\n")}"
+		problems.push("{area.ledgerPath()}:{row.line}: the row matches no group of {area.name}: {fix}")
+	end 'stale'
+	for (g, group) in groups.enumerated() 'unexplained'
+		if (try groupTaken.get(g as Count) otherwise true) then continue 'unexplained'
+		problems.push("{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}")
+	end 'unexplained'
+end 'checkRows'
+
+// Fit is how a candidate's lines must meet the lines it is matched to.
+union Fit
+	// same is the first candidate of exactly the lines.
+	same
+	// overlapping is every candidate that shares a line with them.
+	overlapping
+
+	function fits(candidate StringArray, lines StringArray) returns bool
+		return match self 'fit'
+			same gives sameLines(candidate, b: lines)
+			overlapping gives sharesALine(candidate, b: lines)
+		end 'fit'
+	end 'fits'
+
+	function takesOne() returns bool
+		return match self 'fit'
+			same gives true
+			overlapping gives false
+		end 'fit'
+	end 'takesOne'
+end 'Fit'
+
+// takeFitting marks the candidates not taken yet that fit the lines as taken, and gives their indices.
+function takeFitting(candidates LineLists, mutates taken Taken, lines StringArray, fit Fit) returns Indices
+	var took = Indices.create(0)
+	for (i, candidate) in candidates.enumerated() 'candidates'
+		if (try taken.get(i as Count) otherwise true) or not fit.fits(candidate, lines: lines) then continue 'candidates'
+		_ = try taken.set(i as Count, value: true) otherwise panic("a candidate out of the list")
+		took.push(i as Count)
+		if fit.takesOne() then break 'candidates'
+	end 'candidates'
+	return took
+end 'takeFitting'
+
+function sameLines(a StringArray, b StringArray) returns bool
+	return a.joined(separator: "\n") == b.joined(separator: "\n")
+end 'sameLines'
+
+function sharesALine(a StringArray, b StringArray) returns bool
+	for line in a 'lines'
+		if b.contains(line) then return true
+	end 'lines'
+	return false
+end 'sharesALine'
