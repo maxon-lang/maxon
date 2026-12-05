@@ -632,6 +632,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 18c67deb | A project file's resolution returns its refusals and lets its caller own the runner's streams | 213505 | 2752 | 2737 | 2711 | 9089909 | 846.0 | 880.1 | desky x64-windows |  | 1848 |
 | 2026-12-05 | 6120cec9 | The gate holds duplicated code to a ledger per area, and dupescan names a place's declaration from the parse | 213644 | 3794 | 3695 | 3685 | 9123253 | 830.6 | 865.1 | eric-pc x64-windows |  | 2472 |
 | 2026-12-05 | 0c4de7b5 | A test's build runner is a script it writes, never a copy of a system binary | 213644 | 2789 | 2945 | 2744 | 9123253 | 842.8 | 876.4 | desky x64-windows |  | 1869 |
+| 2026-12-05 | bef0bde3 | The runtime's entry stubs are one skeleton over the four targets, and their x64 and arm64 halves share their helpers | 213607 | 3703 | 3747 | 3753 | 9122677 | 846.4 | 876.8 | eric-pc x64-windows | C2 +3.7% | 2464 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
