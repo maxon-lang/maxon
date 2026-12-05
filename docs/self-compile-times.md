@@ -626,6 +626,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | dedd755c | A value bound by a conditional try is dropped once when its block throws | 213126 | 2754 | 2735 | 2632 | 9076597 | 842.2 | 873.4 | desky x64-windows |  | 1826 |
 | 2026-12-05 | 4c13d6fd | A source file that cannot be read is refused as an input, with its own code | 213136 | 2753 | 2798 | 2746 | 9076597 | 846.4 | 880.4 | desky x64-windows |  | 1835 |
 | 2026-12-05 | 75146411 | A project of tests with no main checks clean under check --tests and fix | 213144 | 2702 | 2654 | 2676 | 9076853 | 837.7 | 867.1 | desky x64-windows |  | 1818 |
+| 2026-12-05 | 9af47ffd | The repository's tools and scripts live under tools/ | 213144 | 3033 | 2822 | 2746 | 9076853 | 848.3 | 878.9 | desky x64-windows |  | 1824 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
