@@ -365,3 +365,49 @@ test 'the Maxon source of a string drops the capacity of a spawn'
 	let res = sourceConverted(sourceDocument("function main() returns ExitCode\n\tlet h = spawn(capacity: 4) Store.create()\n\treturn 0\nend 'main'\n"))
 	expectHolds(res.text, part: "\tlet h = spawn Store.create()\n", what: "the spawn without its capacity")
 end 'the Maxon source of a string drops the capacity of a spawn'
+
+function expectStableProgram(src String, want String, what String)
+	let res = programConverted(src)
+	expectText(res.text, want: want, what: what)
+	if res.warnings.count() != 0 then panic("{what} warned")
+	expectText(programConverted(res.text).text, want: res.text, what: "second run of {what}")
+end 'expectStableProgram'
+
+test 'freeze, merge and swap stay names where no region operand follows'
+	let src = "type Holder\n\tvar merge as Count\nend 'Holder'\n\nfunction read(merge bool, x bool, a Count, b Count) returns Count\n\tlet both = merge and x\n\tlet picked = a if merge else b\n\treturn picked\nend 'read'\n\nfunction names(merge Count, freeze Count) returns T\n\tlet m = merge as T\n\tlet f = freeze as T\n\tlet diff = merge - 1\n\tlet kept = merge\n\tlet cb = function(merge Count, freeze Count, swap Count) gives merge + freeze + swap\n\tlet calls = freeze(x) + merge(a) + swap(1, right: 2)\n\treturn m\nend 'names'\n"
+	expectStableProgram(src, want: src, what: "region words used as names")
+	var memberToks = Tokens.create(0)
+	for t in lex("x.merge a") 'each'
+		if t.kind != TokKind.space then memberToks.push(t.clone())
+	end 'each'
+	if regionWordAt(memberToks, at: 2) then panic("member x.merge before an identifier was treated as a region operator")
+	try 'unclosed'
+		_ = bracketEnd(lex("(x"), from: 0, open: "(", close: ")")
+		panic("unclosed bracket did not throw")
+	end 'unclosed' otherwise (e) 'caught'
+		match e 'kind'
+			unclosed(open) then expectText(open, want: "(", what: "unclosed opener")
+		end 'kind'
+	end 'caught'
+end 'freeze, merge and swap stay names where no region operand follows'
+
+test 'a discard of a name spelled merge is dropped like any existing value, while a region operator stays'
+	let src = "function main(merge Count) returns ExitCode\n\t_ = merge\n\t_ = freeze x\n\treturn 0\nend 'main'\n"
+	let want = "function main(merge Count) returns ExitCode\n\t_ = freeze(x)\n\treturn 0\nend 'main'\n"
+	expectStableProgram(src, want: want, what: "discards of merge and freeze")
+end 'a discard of a name spelled merge is dropped like any existing value, while a region operator stays'
+
+test 'freeze, merge and swap rewrite when a region operand follows, and a second run changes nothing'
+	let src = "function main() returns ExitCode\n\tlet m = merge a\n\tlet c = f(merge a)\n\tlet fx = freeze x\n\tlet fp = freeze (x)\n\tlet fa = freeze [1, 2]\n\tlet fs = freeze \"abc\".toByteArray()\n\tlet selfFrozen = freeze Self\{n: 1\}\n\tlet old = swap a with b\n\tlet kept = freeze(x) + merge(a) + swap(1, right: 2)\n\treturn 0\nend 'main'\n"
+	let want = "function main() returns ExitCode\n\tlet m = a\n\tlet c = f(a)\n\tlet fx = freeze(x)\n\tlet fp = freeze((x))\n\tlet fa = freeze([1, 2])\n\tlet fs = freeze(\"abc\".toByteArray())\n\tlet selfFrozen = freeze(Self\{n: 1\})\n\tlet old = exchange(a, value: b)\n\tlet kept = freeze(x) + merge(a) + swap(1, right: 2)\n\treturn 0\nend 'main'\n"
+	expectStableProgram(src, want: want, what: "rewritten region expressions")
+end 'freeze, merge and swap rewrite when a region operand follows, and a second run changes nothing'
+
+test 'freeze, merge and swap follow the same rule in a maxtest source literal'
+	let src = "test 'sample'\n\tlet doc = \"function main(merge Count, freeze Count) returns ExitCode\\n\\t_ = merge\\n\\tlet a = merge as ExitCode\\n\\tlet b = freeze as ExitCode\\n\\tlet c = merge x\\n\\tlet d = freeze y\\n\\tlet e = swap p with q\\n\\treturn a\\nend 'main'\\n\"\nend 'sample'\n"
+	var run = Run.create()
+	var one = StringArray.create(0)
+	one.push(src.clone())
+	let res = convertProgram(run, file: "sample.maxtest", src: src, kind: InputKind.sourceFile, names: runNamesOf(one))
+	expectHolds(res.text, part: "\"function main(merge Count, freeze Count) returns ExitCode\\n\\tlet a = merge as ExitCode\\n\\tlet b = freeze as ExitCode\\n\\tlet c = x\\n\\tlet d = freeze(y)\\n\\tlet e = exchange(p, value: q)\\n\\treturn a\\nend 'main'\\n\"", what: "the converted maxtest source literal")
+end 'freeze, merge and swap follow the same rule in a maxtest source literal'

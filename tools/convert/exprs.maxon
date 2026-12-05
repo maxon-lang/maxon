@@ -396,9 +396,52 @@ function rewriteArmThrows(toks Tokens) returns Tokens
 	return out
 end 'rewriteArmThrows'
 
-function isRegionOperandStart(t Token) returns bool
-	return t.kind == TokKind.ident and t.text != "with" and t.text != "then" and t.text != "gives"
-end 'isRegionOperandStart'
+let regionOperandKeywords = ["self", "Self", "try", "true", "false"]
+
+function isRegionKeyword(word String) returns bool
+	return word == "freeze" or word == "merge" or word == "swap"
+end 'isRegionKeyword'
+
+function isRegionOperandKeyword(word String) returns bool
+	for kw in regionOperandKeywords 'each'
+		if word == kw then return true
+	end 'each'
+	return false
+end 'isRegionOperandKeyword'
+
+function inFunctionParamList(toks Tokens, at Count) returns bool
+	if at < 2 then return false
+	var i = 0 as Count
+	while i < at - 1 'scan'
+		if isWordAt(toks, at: i, word: "function") and (i == 0 or textAt(toks, at: i - 1) != ".") and textAt(toks, at: i + 1) == "(" 'closure'
+			let closing = findMatchingParen(toks, openIdx: i + 1)
+			if not closing.found or at < closing.at then return true
+			i = try closing.at + 1 otherwise panic("out of range")
+			continue 'scan'
+		end 'closure'
+		i = i + 1
+	end 'scan'
+	return false
+end 'inFunctionParamList'
+
+// regionWordAt is whether the token at at is the old prefix region operator freeze, merge or swap rather than a name.
+function regionWordAt(toks Tokens, at Count) returns bool
+	if at >= toks.count() then return false
+	let tok = toks.get(at).clone()
+	if tok.kind != TokKind.ident or not isRegionKeyword(tok.text) then return false
+	if at > 0 and textAt(toks, at: at - 1) == "." then return false
+	if inFunctionParamList(toks, at: at) then return false
+	let nextIdx = at + 1
+	if nextIdx >= toks.count() then return false
+	let next = toks.get(nextIdx).clone()
+	if next.kind == TokKind.int or next.kind == TokKind.float or next.kind == TokKind.string or next.kind == TokKind.byteString then return true
+	if next.kind == TokKind.punct 'punct'
+		if next.text == "[" then return true
+		return next.text == "(" and next.start > tok.finish
+	end 'punct'
+	if next.kind != TokKind.ident then return false
+	return not isReservedWord(next.text) or isRegionOperandKeyword(next.text)
+end 'regionWordAt'
 
 // rewriteRegionExprs rewrites old Maxon `freeze expr` as `freeze(expr)` and `swap target with expr` as `exchange(target,
 // value: expr)`, and writes `merge expr` as the value alone: an isolated region is an owned value here, which moves where
@@ -408,10 +451,7 @@ function rewriteRegionExprs(toks Tokens) returns Tokens
 	var i = 0 as Count
 	while i < toks.count() 'each'
 		let t = toks.get(i).clone()
-		let isMember = i > 0 and textAt(toks, at: i - 1) == "."
-		// A freeze also takes a literal, `freeze "abc".toByteArray()`.
-		let operand = i + 1 < toks.count() and (isRegionOperandStart(toks.get(i + 1).clone()) or (t.text == "freeze" and toks.get(i + 1).kind == TokKind.string))
-		if t.kind == TokKind.ident and not isMember and operand 'region'
+		if regionWordAt(toks, at: i) 'region'
 			if t.text == "freeze" 'freeze'
 				let stop = parseUnaryEnd(toks, from: i + 1)
 				out.push(t.clone())
@@ -435,7 +475,7 @@ function rewriteRegionExprs(toks Tokens) returns Tokens
 					i = valEnd
 					continue 'each'
 				end 'with'
-			end 'swap' else if t.text == "merge" 'merge'
+			end 'swap' else 'merge'
 				i = i + 1
 				continue 'each'
 			end 'merge'
@@ -457,8 +497,12 @@ function parseUnaryEnd(toks Tokens, from Count) returns Count
 	return parsePostfixEnd(toks, from: i)
 end 'parseUnaryEnd'
 
-// bracketEnd is past the bracket that opens at i and its match, the open and close given.
-function bracketEnd(toks Tokens, from Count, open String, close String) returns Count
+union UnmatchedBracket implements Error
+	unclosed(open String)
+end 'UnmatchedBracket'
+
+// bracketEnd is past the bracket that opens at from and its match, the open and close given.
+function bracketEnd(toks Tokens, from Count, open String, close String) returns Count throws UnmatchedBracket
 	var i = from
 	var depth = 0 as Count
 	while i < toks.count() 'scan'
@@ -466,22 +510,28 @@ function bracketEnd(toks Tokens, from Count, open String, close String) returns 
 		if text == open 'open'
 			depth = try depth + 1 otherwise panic("out of range")
 		end 'open' else if text == close 'close'
-			if depth > 0 then depth = depth - 1
+			depth = try depth - 1 otherwise panic("bracketEnd: close before open")
 			if depth == 0 then return i + 1
 		end 'close'
 		i = i + 1
 	end 'scan'
-	return i
+	throw UnmatchedBracket.unclosed(open.clone())
 end 'bracketEnd'
+
+function bracketClose(open String) returns String
+	if open == "(" then return ")"
+	if open == "[" then return "]"
+	if open == "\{" then return "\}"
+	panic("bracketClose: unexpected opener '{open}'")
+end 'bracketClose'
 
 function parsePostfixEnd(toks Tokens, from Count) returns Count
 	if from >= toks.count() then return from
 	var i = from
-	if textAt(toks, at: i) == "(" 'paren'
-		let closing = findMatchingParen(toks, openIdx: i)
-		if not closing.found then return toks.count()
-		i = try closing.at + 1 otherwise panic("out of range")
-	end 'paren' else 'one'
+	let head = textAt(toks, at: i)
+	if head == "(" or head == "[" 'grouped'
+		i = try bracketEnd(toks, from: i, open: head, close: bracketClose(head)) otherwise return toks.count()
+	end 'grouped' else 'one'
 		i = i + 1
 	end 'one'
 	while i < toks.count() 'postfix'
@@ -489,13 +539,9 @@ function parsePostfixEnd(toks Tokens, from Count) returns Count
 		if text == "." 'member'
 			if i + 1 >= toks.count() then return i
 			i = i + 2
-		end 'member' else if text == "(" 'call'
-			let closing = findMatchingParen(toks, openIdx: i)
-			if not closing.found then return toks.count()
-			i = try closing.at + 1 otherwise panic("out of range")
-		end 'call' else if text == "\{" 'braces'
-			i = bracketEnd(toks, from: i, open: "\{", close: "\}")
-		end 'braces' else 'other'
+		end 'member' else if text == "(" or text == "\{" 'bracketed'
+			i = try bracketEnd(toks, from: i, open: text, close: bracketClose(text)) otherwise return toks.count()
+		end 'bracketed' else 'other'
 			return i
 		end 'other'
 	end 'postfix'
