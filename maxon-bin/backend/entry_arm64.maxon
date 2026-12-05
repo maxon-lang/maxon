@@ -110,7 +110,7 @@ function arm64BranchOnResult(mutates u CodeUnit, value FullRangeInt, cond MCond,
 	u.asm.arm64BranchIf(cond, label: to)
 end 'arm64BranchOnResult'
 
-// arm64PageBytes, arm64ProtNone, arm64ProtReadWrite and arm64MapFlags are a system's values of mmap and mprotect.
+// arm64PageBytes, arm64ProtNone and arm64ProtReadWrite are a system's values of mmap and mprotect.
 function arm64PageBytes(system ast.TargetSystem) returns FullRangeInt
 	return match system 'system'
 		linux gives linuxPageBytes
@@ -135,14 +135,14 @@ function arm64ProtReadWrite(system ast.TargetSystem) returns FullRangeInt
 	end 'system'
 end 'arm64ProtReadWrite'
 
-// arm64MapFlags are the flags of zeroed pages of no file, which a reserve has the system commit a page at a time.
-function arm64MapFlags(system ast.TargetSystem, reserve bool) returns FullRangeInt
+// mapFlags are the flags of zeroed pages of no file, which a reserve has the system commit a page at a time.
+function mapFlags(system ast.TargetSystem, reserve bool) returns FullRangeInt
 	return match system 'system'
 		linux gives (linuxMapAnonPrivate or linuxMapNoReserve) if reserve else linuxMapAnonPrivate
 		macos gives (macosMapAnonPrivate or macosMapNoReserve) if reserve else macosMapAnonPrivate
-		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+		windows gives panic("backend: Windows maps its pages by VirtualAlloc, which takes no mmap flags")
 	end 'system'
-end 'arm64MapFlags'
+end 'mapFlags'
 
 // emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
 // count and every other register 0.
@@ -204,12 +204,18 @@ end 'emitArm64MainStack'
 function emitArm64Map(mutates u CodeUnit, system ast.TargetSystem, bytes FullRangeInt, reserve bool)
 	u.asm.arm64MovImm(arm64StubArg(0), value: noAddress)
 	u.asm.arm64MovImm(arm64StubArg(1), value: bytes)
+	emitArm64MapRest(u, system: system, reserve: reserve)
+end 'emitArm64Map'
+
+// emitArm64MapRest is what emitArm64Map does after it has put the address and the length in x0 and x1: the protection, the
+// flags, no file and no offset, and the call.
+function emitArm64MapRest(mutates u CodeUnit, system ast.TargetSystem, reserve bool)
 	u.asm.arm64MovImm(arm64StubArg(2), value: arm64ProtReadWrite(system))
-	u.asm.arm64MovImm(arm64StubArg(3), value: arm64MapFlags(system, reserve: reserve))
+	u.asm.arm64MovImm(arm64StubArg(3), value: mapFlags(system, reserve: reserve))
 	u.asm.arm64MovImm(arm64StubArg(4), value: noFile)
 	u.asm.arm64MovImm(arm64StubArg(5), value: noOffset)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubMap)
-end 'emitArm64Map'
+end 'emitArm64MapRest'
 
 // emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine

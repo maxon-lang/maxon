@@ -2,6 +2,14 @@ function mirGpr(mutates fn MirFunction) returns MReg
 	return fn.newVReg(RegClass.gpr)
 end 'mirGpr'
 
+// newTestMir is a function of a target with its first block begun and its frame set up.
+function newTestMir(symbol String, arch ast.TargetArch) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: arch)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	return fn
+end 'newTestMir'
+
 function mirPhys(r X64Register) returns MReg
 	return x64PhysReg(r)
 end 'mirPhys'
@@ -18,17 +26,49 @@ function mirDef(mutates fn MirFunction, form X64Form, b MReg, c MReg, imm FullRa
 	return d
 end 'mirDef'
 
+// mirForm is the form of a target that the emitters below write: x64's or arm64's, as the function's arch says.
+function mirForm(arch ast.TargetArch, x64 X64Form, arm64 Arm64Form) returns FormID
+	return match arch 'arch'
+		x64 gives x64FormID(x64)
+		arm64 gives arm64FormID(arm64)
+	end 'arch'
+end 'mirForm'
+
+// From mirConst to mirSplit the emitters write the forms of fn's own target, so a shape is built once for both.
 function mirConst(mutates fn MirFunction, value FullRangeInt) returns MReg
-	return mirDef(fn, form: chooseMovRegImm(value), b: noMReg, c: noMReg, imm: value)
+	return match fn.arch 'arch'
+		x64 gives mirDef(fn, form: chooseMovRegImm(value), b: noMReg, c: noMReg, imm: value)
+		arm64 gives a64Def(fn, form: Arm64Form.movzRegImm, b: noMReg, c: noMReg, aux: 0, imm: value)
+	end 'arch'
 end 'mirConst'
 
 function mirAdd(mutates fn MirFunction, left MReg, right MReg) returns MReg
-	return mirDef(fn, form: X64Form.addRegReg, b: left, c: right, imm: 0)
+	return match fn.arch 'arch'
+		x64 gives mirDef(fn, form: X64Form.addRegReg, b: left, c: right, imm: 0)
+		arm64 gives a64Def(fn, form: Arm64Form.addRegReg, b: left, c: right, aux: 0, imm: 0)
+	end 'arch'
 end 'mirAdd'
 
 function mirAddImm(mutates fn MirFunction, left MReg, imm Imm32) returns MReg
-	return mirDef(fn, form: chooseAddRegImm(imm), b: left, c: noMReg, imm: imm as FullRangeInt)
+	return match fn.arch 'arch'
+		x64 gives mirDef(fn, form: chooseAddRegImm(imm), b: left, c: noMReg, imm: imm as FullRangeInt)
+		arm64 gives a64Def(fn, form: Arm64Form.addRegImm, b: left, c: noMReg, aux: 0, imm: imm as FullRangeInt)
+	end 'arch'
 end 'mirAddImm'
+
+// mirSum is first and every register of values added to it.
+function mirSum(mutates fn MirFunction, first MReg, values MRegList) returns MReg
+	var total = first
+	for k in 0 upto values.count() 'values'
+		total = mirAdd(fn, left: total, right: values.get(k))
+	end 'values'
+	return total
+end 'mirSum'
+
+// mirCmpImm compares a register with an immediate.
+function mirCmpImm(mutates fn MirFunction, value MReg, imm Imm32)
+	fn.emit(newMachine(mirForm(fn.arch, x64: chooseCmpRegImm(imm), arm64: Arm64Form.cmpRegImm), a: value, b: noMReg, c: noMReg, aux: 0, imm: imm as FullRangeInt))
+end 'mirCmpImm'
 
 function mirCopyOut(mutates fn MirFunction, src X64Register) returns MReg
 	let d = mirGpr(fn)
@@ -40,36 +80,116 @@ function mirCopyIn(mutates fn MirFunction, dst X64Register, src MReg)
 	fn.emit(newCopy(mirPhys(dst), src: src))
 end 'mirCopyIn'
 
+// mirDivide divides a dividend by a divisor with the dividend fixed in rdx:rax, which leaves the quotient in rax and the
+// remainder in rdx.
+function mirDivide(mutates fn MirFunction, dividend MReg, divisor MReg)
+	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
+	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+end 'mirDivide'
+
+// mirShiftByCl is the shift form of a value by a count that is fixed in rcx.
+function mirShiftByCl(mutates fn MirFunction, form X64Form, value MReg, count MReg) returns MReg
+	mirCopyIn(fn, dst: X64Register.rcx, src: count)
+	return mirDef(fn, form: form, b: value, c: noMReg, imm: 0)
+end 'mirShiftByCl'
+
 // mirReturn returns a value in the internal convention's result register.
 function mirReturn(mutates fn MirFunction, value MReg)
-	mirCopyIn(fn, dst: x64InternalResult, src: value)
+	match fn.arch 'arch'
+		x64 then mirCopyIn(fn, dst: x64InternalResult, src: value)
+		arm64 then fn.emit(newCopy(arm64PhysReg(arm64InternalResult), src: value))
+	end 'arch'
 	fn.emit(newFrameTeardown())
-	mirOp(fn, form: X64Form.ret, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.ret, arm64: Arm64Form.ret), a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
 end 'mirReturn'
 
 function mirJump(mutates fn MirFunction, target MBlockID, args MRegList)
 	let edge = fn.addEdge(target, args: args)
-	fn.emit(newReferring(X64Form.jmpRel32, a: noMReg, ref: MRef.edge, aux: edge))
+	fn.emit(newMachineReferring(mirForm(fn.arch, x64: X64Form.jmpRel32, arm64: Arm64Form.b), a: noMReg, ref: MRef.edge, aux: edge))
 end 'mirJump'
+
+// mirContinue goes on to target, which no register goes to, and starts it.
+function mirContinue(mutates fn MirFunction, target MBlockID)
+	mirJump(fn, target: target, args: MRegList.create(0))
+	_ = fn.startBlock()
+end 'mirContinue'
 
 function mirBranch(mutates fn MirFunction, cond MCond, target MBlockID, args MRegList)
 	let edge = fn.addEdge(target, args: args)
-	fn.emit(newConditional(X64Form.jccRel32, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
+	var branch = newMachineReferring(mirForm(fn.arch, x64: X64Form.jccRel32, arm64: Arm64Form.bCond), a: noMReg, ref: MRef.edge, aux: edge)
+	branch.cond = cond
+	fn.emit(branch)
 end 'mirBranch'
 
-function mirArgs2(a MReg, b MReg) returns MRegList
+// mirSplit leaves the block along target where cond holds, with args, and along other, which no register goes to, where
+// it does not, and starts the next block.
+function mirSplit(mutates fn MirFunction, cond MCond, target MBlockID, args MRegList, other MBlockID)
+	mirBranch(fn, cond: cond, target: target, args: args)
+	mirJump(fn, target: other, args: MRegList.create(0))
+	_ = fn.startBlock()
+end 'mirSplit'
+
+// mirBranchOnZero branches to target where the comparison of a register with 0 says cond.
+function mirBranchOnZero(mutates fn MirFunction, value MReg, cond MCond, target MBlockID)
+	mirCmpImm(fn, value: value, imm: 0)
+	mirBranch(fn, cond: cond, target: target, args: MRegList.create(0))
+end 'mirBranchOnZero'
+
+// mirSplitOnImm is mirSplit, with no arguments, on the comparison of a register with imm.
+function mirSplitOnImm(mutates fn MirFunction, value MReg, imm Imm32, cond MCond, target MBlockID, other MBlockID)
+	mirCmpImm(fn, value: value, imm: imm)
+	mirSplit(fn, cond: cond, target: target, args: MRegList.create(0), other: other)
+end 'mirSplitOnImm'
+
+function mirArgs1(a MReg) returns MRegList
 	var list = MRegList.create(0)
 	list.push(a)
+	return list
+end 'mirArgs1'
+
+function mirArgs2(a MReg, b MReg) returns MRegList
+	var list = mirArgs1(a)
 	list.push(b)
 	return list
 end 'mirArgs2'
 
-function mirArgs4(a MReg, b MReg, c MReg, d MReg) returns MRegList
+function mirArgs3(a MReg, b MReg, c MReg) returns MRegList
 	var list = mirArgs2(a, b: b)
 	list.push(c)
+	return list
+end 'mirArgs3'
+
+function mirArgs4(a MReg, b MReg, c MReg, d MReg) returns MRegList
+	var list = mirArgs3(a, b: b, c: c)
 	list.push(d)
 	return list
 end 'mirArgs4'
+
+// mirAt is the register of list at a place.
+function mirAt(list MRegList, at Count) returns MReg
+	return try list.get(at) otherwise panic("list: index out of range")
+end 'mirAt'
+
+// mirListFrom is prefix followed by the registers of rest from the index start on.
+function mirListFrom(prefix MRegList, rest MRegList, start Count) returns MRegList
+	var list = prefix.clone()
+	for k in start upto rest.count() 'rest'
+		list.push(rest.get(k))
+	end 'rest'
+	return list
+end 'mirListFrom'
+
+// mirEnter jumps to target with args, starts it, and gives it a parameter for each of them.
+function mirEnter(mutates fn MirFunction, target MBlockID, args MRegList) returns MRegList
+	mirJump(fn, target: target, args: args)
+	_ = fn.startBlock()
+	var params = MRegList.create(0)
+	for _ in 0 upto args.count() 'params'
+		params.push(fn.addParam(RegClass.gpr))
+	end 'params'
+	return params
+end 'mirEnter'
 
 // mirArithmetic returns 42 by way of a two-address multiply, immediates of both sizes, a copy and xor and or.
 function mirArithmetic(symbol String) returns MirFunction
@@ -92,8 +212,8 @@ end 'mirArithmetic'
 
 // mirLoop sums 0 to 8 in a loop whose header has four parameters, two of which swap on every iteration, and leaves it
 // along a conditional edge with arguments: 36 plus the 100 that nine swaps leave in the fourth, 136.
-function mirLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+function mirLoop(symbol String, arch ast.TargetArch) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: arch)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
@@ -101,16 +221,13 @@ function mirLoop(symbol String) returns MirFunction
 	fn.emit(newFrameSetup())
 	let zero = mirConst(fn, value: 0)
 	let hundred = mirConst(fn, value: 100)
-	mirJump(fn, target: header, args: mirArgs4(zero, b: zero, c: hundred, d: zero))
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let s = fn.addParam(RegClass.gpr)
-	let p = fn.addParam(RegClass.gpr)
-	let q = fn.addParam(RegClass.gpr)
-	fn.emit(newX64Target(chooseCmpRegImm(9), a: i, b: noMReg, c: noMReg, aux: 0, imm: 9))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: mirArgs2(s, b: q))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	let params = mirEnter(fn, target: header, args: mirArgs4(zero, b: zero, c: hundred, d: zero))
+	let i = mirAt(params, at: 0)
+	let s = mirAt(params, at: 1)
+	let p = mirAt(params, at: 2)
+	let q = mirAt(params, at: 3)
+	mirCmpImm(fn, value: i, imm: 9)
+	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: mirArgs2(s, b: q), other: body)
 	let sum = mirAdd(fn, left: s, right: i)
 	let next = mirAddImm(fn, left: i, imm: 1)
 	mirJump(fn, target: header, args: mirArgs4(next, b: sum, c: q, d: p))
@@ -158,9 +275,7 @@ function mirDivision(symbol String) returns MirFunction
 	fn.emit(newFrameSetup())
 	let dividend = mirConst(fn, value: 100)
 	let divisor = mirConst(fn, value: 7)
-	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
-	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
-	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	mirDivide(fn, dividend: dividend, divisor: divisor)
 	let quotient = mirCopyOut(fn, src: X64Register.rax)
 	let remainder = mirCopyOut(fn, src: X64Register.rdx)
 	let three = mirConst(fn, value: 3)
@@ -178,11 +293,9 @@ function mirShift(symbol String) returns MirFunction
 	fn.emit(newFrameSetup())
 	let five = mirConst(fn, value: 5)
 	let three = mirConst(fn, value: 3)
-	mirCopyIn(fn, dst: X64Register.rcx, src: three)
-	let left = mirDef(fn, form: X64Form.shlRegCl, b: five, c: noMReg, imm: 0)
+	let left = mirShiftByCl(fn, form: X64Form.shlRegCl, value: five, count: three)
 	let one = mirConst(fn, value: 1)
-	mirCopyIn(fn, dst: X64Register.rcx, src: one)
-	let right = mirDef(fn, form: X64Form.shrRegCl, b: left, c: noMReg, imm: 0)
+	let right = mirShiftByCl(fn, form: X64Form.shrRegCl, value: left, count: one)
 	let returned = mirAdd(fn, left: left, right: right)
 	mirReturn(fn, value: returned)
 	fn.endBlock()
@@ -202,9 +315,7 @@ function mirConditional(symbol String) returns MirFunction
 	let flag = mirGpr(fn)
 	fn.emit(newConditional(X64Form.setccReg, cond: MCond.less, a: flag, ref: MRef.none, aux: 0))
 	let bit = mirDef(fn, form: X64Form.movzxRegReg8, b: flag, c: noMReg, imm: 0)
-	mirBranch(fn, cond: MCond.less, target: less, args: MRegList.create(0))
-	mirJump(fn, target: other, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplit(fn, cond: MCond.less, target: less, args: MRegList.create(0), other: other)
 	let fortyOne = mirConst(fn, value: 41)
 	let sum = mirAdd(fn, left: fortyOne, right: bit)
 	mirReturn(fn, value: sum)
@@ -248,9 +359,7 @@ function linkAndRun(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID
 	let host = p.target.clone()
 	let runs = host.arch == ast.TargetArch.x64
 	if not runs then p.target = ast.Target.linuxX64()
-	var ready = UnitList.create(0)
-	ready.push(runtimeUnit(p.target, count: false))
-	let linked = linkProgram(p, modules: units, ready: freeze(ready), entry: entry, options: RuntimeOptions.make(false), mapsSymbols: false)
+	let linked = linkProgram(p, modules: units, ready: testReady(p.target, count: false), entry: entry, options: RuntimeOptions.make(false), mapsSymbols: false)
 	p.target = host
 	if runs then runImage(linked.image, name: name, expectedCode: expectedCode, expectedOutput: "")
 end 'linkAndRun'
@@ -293,12 +402,11 @@ end 'testMachineForms'
 
 test 'machine ir'
 	testMachineForms()
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let arithmetic = addFunction(p, name: "main", errTy: ast.noType)
 	runMir(p, fns: oneMir(mirArithmetic(ast.funcLinkName(p, fid: arithmetic))), entry: arithmetic, name: "minimaxon_mir_arithmetic.exe", expectedCode: 42)
 	let loop = addFunction(p, name: "main", errTy: ast.noType)
-	runMir(p, fns: oneMir(mirLoop(ast.funcLinkName(p, fid: loop))), entry: loop, name: "minimaxon_mir_loop.exe", expectedCode: 136)
+	runMir(p, fns: oneMir(mirLoop(ast.funcLinkName(p, fid: loop), arch: ast.TargetArch.x64)), entry: loop, name: "minimaxon_mir_loop.exe", expectedCode: 136)
 	let calling = addFunction(p, name: "main", errTy: ast.noType)
 	var calls = oneMir(mirCalling(ast.funcLinkName(p, fid: calling)))
 	calls.push(mirDouble())

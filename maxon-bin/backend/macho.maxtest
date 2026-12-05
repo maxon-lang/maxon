@@ -109,6 +109,11 @@ function machoRebasedPointers() returns DataPointerList
 	return pointers
 end 'machoRebasedPointers'
 
+// testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose pointers are the data's rebases.
+function testLayout(codeBytes Count, dataBytes Count, consumes pointers DataPointerList) returns ImageLayout
+	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, pointers: pointers)
+end 'testLayout'
+
 function libSystemImports(count Count) returns NameList
 	var names = NameList.create(0)
 	names.push("_exit")
@@ -121,9 +126,9 @@ function machoExitImage() returns ByteArray
 	let imports = libSystemImports(1)
 	// The segments' places depend on the sizes only by whole pages, and the programs are far smaller than one, so a layout
 	// made for one byte of code is the layout the programs are made for.
-	let probe = buildMachOImage(ImageLayout.make(1, constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
+	let probe = buildMachOImage(testLayout(1, dataBytes: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
 	let code = machoExitProgram(probe)
-	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
+	var image = buildMachOImage(testLayout(code.count(), dataBytes: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
 	placeCode(image, at: 0, bytes: code)
 	let file = signedMachO(image, identifier: "minimaxon_macho_exit")
 	checkMachO(file, image: image, code: code, imports: imports, pointers: DataPointerList.create(0), identifier: "minimaxon_macho_exit")
@@ -135,9 +140,9 @@ function machoRebasedImage() returns ByteArray
 	let imports = libSystemImports(2)
 	var data = machoRebasedData()
 	let pointers = machoRebasedPointers()
-	let probe = buildMachOImage(ImageLayout.make(1, constSize: 0, dataSize: data.count(), entryOffset: 0, pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
+	let probe = buildMachOImage(testLayout(1, dataBytes: data.count(), pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
 	let code = machoRebasedProgram(probe)
-	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: data.count(), entryOffset: 0, pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
+	var image = buildMachOImage(testLayout(code.count(), dataBytes: data.count(), pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
 	writePointers(ast.TargetSystem.macos, image: image, data: data, pointers: pointers)
 	placeCode(image, at: 0, bytes: code)
 	placeData(image, at: 0, bytes: data)
@@ -180,7 +185,7 @@ test 'mach o re-signed with get-task-allow'
 	expectValue(sum(readU64(resigned, at: sum(linkedit.start, b: segFileoffField)), b: readU64(resigned, at: sum(linkedit.start, b: segFilesizeField))), expected: resigned.count(), label: "__LINKEDIT's end")
 	for i in 0 upto at 'kept'
 		if i < sum(command.start, b: lcDataSizeField) or i >= sum(command.start, b: 16) 'outsideTheCommand'
-			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue((try resigned.get(i) otherwise panic("resigned: index out of range")) as Count, expected: (try file.get(i) otherwise panic("file: index out of range")) as Count, label: "byte {i}")
+			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(readU8(resigned, at: i), expected: readU8(file, at: i), label: "byte {i}")
 		end 'outsideTheCommand'
 	end 'kept'
 	expectValue(readU32BE(resigned, at: sum(at, b: 8)), expected: 3, label: "blobs")
@@ -191,9 +196,7 @@ test 'mach o re-signed with get-task-allow'
 	for blob in blobs 'blobs'
 		let digest = sha256(blob.bytes)
 		let place = hashes - product(blob.slot, b: csSha256Len)
-		for b in 0 upto csSha256Len 'bytes'
-			expectValue((try resigned.get(sum(place, b: b)) otherwise panic("resigned: index out of range")) as Count, expected: (try digest.get(b) otherwise panic("digest: index out of range")) as Count, label: "slot {blob.slot}'s hash")
-		end 'bytes'
+		expectBytes(resigned, at: place, expected: digest, count: csSha256Len, label: "slot {blob.slot}'s hash")
 	end 'blobs'
 	var again = ByteArray.create(0)
 	match consumes resignedWithGetTaskAllow(resigned) 'again'
@@ -210,6 +213,28 @@ end 'mach o re-signed with get-task-allow'
 function expectValue(got Count, expected Count, label String)
 	if got != expected then panic("{label}: expected {expected}, got {got}")
 end 'expectValue'
+
+function readU8(bytes ByteArray, at Count) returns Count
+	return (try bytes.get(at) otherwise panic("bytes: index out of range")) as Count
+end 'readU8'
+
+// readCString is the text that ends at the first 0 byte from a place.
+function readCString(bytes ByteArray, at Count) returns String
+	var text = ByteArray.create(0)
+	var i = at
+	while readU8(bytes, at: i) != 0 'text'
+		text.push(try bytes.get(i) otherwise panic("bytes: index out of range"))
+		i = sum(i, b: 1)
+	end 'text'
+	return String.from(text)
+end 'readCString'
+
+// expectBytes is that count bytes of got from a place are the first count bytes of expected.
+function expectBytes(got ByteArray, at Count, expected ByteArray, count Count, label String)
+	for i in 0 upto count 'bytes'
+		expectValue(readU8(got, at: sum(at, b: i)), expected: (try expected.get(i) otherwise panic("expected: index out of range")) as Count, label: "{label}, byte {i}")
+	end 'bytes'
+end 'expectBytes'
 
 function readU64BE(bytes ByteArray, at Count) returns Count
 	return sum(shifted(readU32BE(bytes, at: at), by: machoU32Bits), b: readU32BE(bytes, at: sum(at, b: machoU32Bytes)))
@@ -273,16 +298,12 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let codeOffset = readU32(file, at: sum(textSection, b: sectOffsetField))
 	expectValue(codeOffset, expected: image.codeOffset, label: "__text's offset")
 	expectValue(readU64(file, at: sum(textSection, b: sectSizeField)), expected: code.count(), label: "__text's size")
-	for i in 0 upto code.count() 'code'
-		expectValue((try file.get(sum(codeOffset, b: i)) otherwise panic("file: index out of range")) as Count, expected: code.get(i) as Count, label: "code byte {i}")
-	end 'code'
+	expectBytes(file, at: codeOffset, expected: code, count: code.count(), label: "code")
 	let entry = machoCommandOfKind(commands, kind: lcMain)
 	expectValue(readU64(file, at: sum(entry.start, b: lcDataOffsetField)), expected: codeOffset, label: "entry")
 	let uuid = machoCommandOfKind(commands, kind: lcUuid)
 	let digest = sha256(code)
-	for i in 0 upto machoUuidBytes 'uuid'
-		expectValue((try file.get(sum(uuid.start, b: sum(uuidField, b: i))) otherwise panic("file: index out of range")) as Count, expected: (try digest.get(i) otherwise panic("digest: index out of range")) as Count, label: "uuid byte {i}")
-	end 'uuid'
+	expectBytes(file, at: sum(uuid.start, b: uuidField), expected: digest, count: machoUuidBytes, label: "uuid")
 	let dataOffset = readU64(file, at: sum(data.start, b: segFileoffField))
 	expectValue(dataOffset, expected: image.dataRva, label: "__DATA's offset")
 	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: readU64(file, at: sum(data.start, b: segFilesizeField)), image: image, imports: imports, pointers: pointers)
@@ -300,13 +321,7 @@ function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset C
 	for i in 0 upto imports.count() 'imports'
 		let entry = readU32(file, at: sum(importsAt, b: product(i, b: dyldChainedImportBytes)))
 		expectValue(entry and 0xFF, expected: machoLibSystemOrdinal, label: "import {i}'s dylib")
-		var name = ByteArray.create(0)
-		var at = sum(symbolsAt, b: entry shr dyldChainedImportNameShift)
-		while (try file.get(at) otherwise panic("file: index out of range")) != 0 'name'
-			name.push(try file.get(at) otherwise panic("file: index out of range"))
-			at = sum(at, b: 1)
-		end 'name'
-		table.assertEqStr(String.from(name), expected: imports.get(i), label: "import {i}'s name")
+		table.assertEqStr(readCString(file, at: sum(symbolsAt, b: entry shr dyldChainedImportNameShift)), expected: imports.get(i), label: "import {i}'s name")
 	end 'imports'
 	expectValue(readU32(file, at: startsAt), expected: machoSegmentCount, label: "segments with starts")
 	for segment in 0 upto machoSegmentCount 'segments'
@@ -316,7 +331,7 @@ function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset C
 	end 'segments'
 	let seg = sum(startsAt, b: readU32(file, at: sum(startsAt, b: product(sum(machoDataSegmentIndex, b: 1), b: 4))))
 	expectValue(readU32(file, at: sum(seg, b: 4)) and 0xFFFF, expected: machoPageBytes, label: "page size")
-	expectValue((try file.get(sum(seg, b: 6)) otherwise panic("file: index out of range")) as Count, expected: dyldChainedPtr64Offset, label: "pointer format")
+	expectValue(readU8(file, at: sum(seg, b: 6)), expected: dyldChainedPtr64Offset, label: "pointer format")
 	expectValue(readU64(file, at: sum(seg, b: 8)), expected: dataOffset, label: "segment offset")
 	let pages = (readU32(file, at: sum(seg, b: 20)) and 0xFFFF)
 	expectValue(pages, expected: dataSize / machoPageBytes, label: "pages")
@@ -368,26 +383,18 @@ function checkSignature(file ByteArray, commands MachOCommands, identifier Strin
 	expectValue(readU32BE(file, at: sum(cd, b: 12)), expected: csAdhoc or csLinkerSigned, label: "code directory flags")
 	let hashes = sum(cd, b: readU32BE(file, at: sum(cd, b: 16)))
 	let identAt = sum(cd, b: readU32BE(file, at: sum(cd, b: 20)))
-	var ident = ByteArray.create(0)
-	var i = identAt
-	while (try file.get(i) otherwise panic("file: index out of range")) != 0 'ident'
-		ident.push(try file.get(i) otherwise panic("file: index out of range"))
-		i = sum(i, b: 1)
-	end 'ident'
-	table.assertEqStr(String.from(ident), expected: identifier, label: "identifier")
+	table.assertEqStr(readCString(file, at: identAt), expected: identifier, label: "identifier")
 	let slots = readU32BE(file, at: sum(cd, b: 28))
 	expectValue(readU32BE(file, at: sum(cd, b: 32)), expected: at, label: "code limit")
-	expectValue((try file.get(sum(cd, b: 36)) otherwise panic("file: index out of range")) as Count, expected: csSha256Len, label: "hash size")
-	expectValue((try file.get(sum(cd, b: 37)) otherwise panic("file: index out of range")) as Count, expected: csHashTypeSha256, label: "hash type")
-	expectValue((try file.get(sum(cd, b: 39)) otherwise panic("file: index out of range")) as Count, expected: csPageSizeLog2, label: "page size")
+	expectValue(readU8(file, at: sum(cd, b: 36)), expected: csSha256Len, label: "hash size")
+	expectValue(readU8(file, at: sum(cd, b: 37)), expected: csHashTypeSha256, label: "hash type")
+	expectValue(readU8(file, at: sum(cd, b: 39)), expected: csPageSizeLog2, label: "page size")
 	expectValue(readU64BE(file, at: sum(cd, b: 72)), expected: execSegLimit, label: "exec segment limit")
 	expectValue(slots, expected: alignUp(at, alignment: csPageBytes) / csPageBytes, label: "code slots")
 	for slot in 0 upto slots 'pages'
 		let pageStart = product(slot, b: csPageBytes)
 		let pageEnd = sum(pageStart, b: csPageBytes)
 		let digest = rangeDigest(file, start: pageStart, stop: pageEnd if pageEnd < at else at)
-		for b in 0 upto csSha256Len 'bytes'
-			expectValue((try file.get(sum(hashes, b: sum(product(slot, b: csSha256Len), b: b))) otherwise panic("file: index out of range")) as Count, expected: (try digest.get(b) otherwise panic("digest: index out of range")) as Count, label: "page {slot}'s hash")
-		end 'bytes'
+		expectBytes(file, at: sum(hashes, b: product(slot, b: csSha256Len)), expected: digest, count: csSha256Len, label: "page {slot}'s hash")
 	end 'pages'
 end 'checkSignature'

@@ -86,22 +86,17 @@ let colourIterations = 10
 
 // mirCountedLoop sums 0 to 9 in a loop whose counter and sum are its header's parameters: 45.
 function mirCountedLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
 	let zero = mirConst(fn, value: 0)
-	mirJump(fn, target: header, args: mirArgs2(zero, b: zero))
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let s = fn.addParam(RegClass.gpr)
+	let enteredHeader = mirEnter(fn, target: header, args: mirArgs2(zero, b: zero))
+	let i = mirAt(enteredHeader, at: 0)
+	let s = mirAt(enteredHeader, at: 1)
 	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0), other: body)
 	let sum = mirAdd(fn, left: s, right: i)
 	let step = mirAddImm(fn, left: i, imm: 1)
 	mirJump(fn, target: header, args: mirArgs2(step, b: sum))
@@ -118,33 +113,23 @@ let innerCount = 6
 
 // mirNestedLoops adds i + j for i below 4 and j below 6: 96.
 function mirNestedLoops(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let outerHead = 1 as MBlockID
 	let outerBody = 2 as MBlockID
 	let innerHead = 3 as MBlockID
 	let innerBody = 4 as MBlockID
 	let outerNext = 5 as MBlockID
 	let exit = 6 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let zero = mirConst(fn, value: 0)
-	mirJump(fn, target: outerHead, args: mirArgs2(zero, b: zero))
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let acc = fn.addParam(RegClass.gpr)
-	fn.emit(newX64Target(chooseCmpRegImm(outerCount), a: i, b: noMReg, c: noMReg, aux: 0, imm: outerCount as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: outerBody, args: MRegList.create(0))
-	_ = fn.startBlock()
+	let enteredOuterHead = mirEnter(fn, target: outerHead, args: mirArgs2(zero, b: zero))
+	let i = mirAt(enteredOuterHead, at: 0)
+	let acc = mirAt(enteredOuterHead, at: 1)
+	mirSplitOnImm(fn, value: i, imm: outerCount, cond: MCond.greaterEqual, target: exit, other: outerBody)
 	let start = mirConst(fn, value: 0)
-	mirJump(fn, target: innerHead, args: mirArgs2(start, b: acc))
-	_ = fn.startBlock()
-	let j = fn.addParam(RegClass.gpr)
-	let a = fn.addParam(RegClass.gpr)
-	fn.emit(newX64Target(chooseCmpRegImm(innerCount), a: j, b: noMReg, c: noMReg, aux: 0, imm: innerCount as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: outerNext, args: MRegList.create(0))
-	mirJump(fn, target: innerBody, args: MRegList.create(0))
-	_ = fn.startBlock()
+	let enteredInnerHead = mirEnter(fn, target: innerHead, args: mirArgs2(start, b: acc))
+	let j = mirAt(enteredInnerHead, at: 0)
+	let a = mirAt(enteredInnerHead, at: 1)
+	mirSplitOnImm(fn, value: j, imm: innerCount, cond: MCond.greaterEqual, target: outerNext, other: innerBody)
 	let t = mirAdd(fn, left: a, right: j)
 	let u = mirAdd(fn, left: t, right: i)
 	let stepJ = mirAddImm(fn, left: j, imm: 1)
@@ -162,29 +147,18 @@ end 'mirNestedLoops'
 // bound, and live - 2 accumulators, the first adding the call's result and each other one the one before it.
 function mirCallLoop(symbol String, live Count) returns MirFunction
 	let accs = try live - 2 otherwise panic("fewer than two values live across the call")
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
-	var args = MRegList.create(0)
-	args.push(mirConst(fn, value: 0))
-	for j in 0 upto accs 'start'
-		args.push(mirValue(fn, n: accStart(j)))
-	end 'start'
-	mirJump(fn, target: header, args: args)
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	var acc = MRegList.create(0)
-	for j in 0 upto accs 'params'
-		acc.push(fn.addParam(RegClass.gpr))
-	end 'params'
+	let zero = mirConst(fn, value: 0)
+	let args = accStartArgs(fn, first: mirArgs1(zero), count: accs)
+	let entered = mirEnter(fn, target: header, args: args)
+	let i = mirAt(entered, at: 0)
+	let acc = mirListFrom(MRegList.create(0), rest: entered, start: 1)
 	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0), other: body)
 	var back = MRegList.create(0)
 	let doubled = mirCallDouble(fn, value: i)
 	back.push(mirAddImm(fn, left: i, imm: 1))
@@ -195,10 +169,7 @@ function mirCallLoop(symbol String, live Count) returns MirFunction
 	end 'update'
 	mirJump(fn, target: header, args: back)
 	_ = fn.startBlock()
-	var total = i
-	for j in 0 upto accs 'sum'
-		total = mirAdd(fn, left: total, right: try acc.get(j) otherwise panic("acc: index out of range"))
-	end 'sum'
+	let total = mirSum(fn, first: i, values: acc)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
 	return fn
@@ -229,51 +200,42 @@ let branchyEven = 3
 
 let branchyOdd = 4
 
+// mirReturnWeighted returns once + 2 * twice, masked, and ends the function.
+function mirReturnWeighted(mutates fn MirFunction, once MReg, twice MReg)
+	let doubled = mirAdd(fn, left: twice, right: twice)
+	let result = mirAdd(fn, left: once, right: doubled)
+	mirReturnMasked(fn, value: result)
+	fn.endBlock()
+end 'mirReturnWeighted'
+
 // mirBranchyLoop adds the even counters to one sum and the odd ones to another, in arms that rejoin: 20 + 2 * 25.
 function mirBranchyLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let even = branchyEven as MBlockID
 	let odd = branchyOdd as MBlockID
 	let join = 5 as MBlockID
 	let exit = 6 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let zero = mirConst(fn, value: 0)
-	var start = mirArgs2(zero, b: zero)
-	start.push(zero)
-	mirJump(fn, target: header, args: start)
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let s = fn.addParam(RegClass.gpr)
-	let t = fn.addParam(RegClass.gpr)
-	fn.emit(newX64Target(chooseCmpRegImm(colourIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: colourIterations as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	let enteredHeader = mirEnter(fn, target: header, args: mirArgs3(zero, b: zero, c: zero))
+	let i = mirAt(enteredHeader, at: 0)
+	let s = mirAt(enteredHeader, at: 1)
+	let t = mirAt(enteredHeader, at: 2)
+	mirSplitOnImm(fn, value: i, imm: colourIterations, cond: MCond.greaterEqual, target: exit, other: body)
 	let bit = mirDef(fn, form: chooseAndRegImm(1), b: i, c: noMReg, imm: 1)
-	fn.emit(newX64Target(chooseCmpRegImm(0), a: bit, b: noMReg, c: noMReg, aux: 0, imm: 0))
-	mirBranch(fn, cond: MCond.notEqual, target: odd, args: MRegList.create(0))
-	mirJump(fn, target: even, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: odd, other: even)
 	let evenSum = mirAdd(fn, left: s, right: i)
 	mirJump(fn, target: join, args: mirArgs2(evenSum, b: t))
 	_ = fn.startBlock()
 	let oddSum = mirAdd(fn, left: t, right: i)
-	mirJump(fn, target: join, args: mirArgs2(s, b: oddSum))
-	_ = fn.startBlock()
-	let s2 = fn.addParam(RegClass.gpr)
-	let t2 = fn.addParam(RegClass.gpr)
+	let enteredJoin = mirEnter(fn, target: join, args: mirArgs2(s, b: oddSum))
+	let s2 = mirAt(enteredJoin, at: 0)
+	let t2 = mirAt(enteredJoin, at: 1)
 	let step = mirAddImm(fn, left: i, imm: 1)
-	var back = mirArgs2(step, b: s2)
-	back.push(t2)
-	mirJump(fn, target: header, args: back)
+	mirJump(fn, target: header, args: mirArgs3(step, b: s2, c: t2))
 	_ = fn.startBlock()
-	let twice = mirAdd(fn, left: t, right: t)
-	let result = mirAdd(fn, left: s, right: twice)
-	mirReturnMasked(fn, value: result)
-	fn.endBlock()
+	mirReturnWeighted(fn, once: s, twice: t)
 	return fn
 end 'mirBranchyLoop'
 
@@ -285,31 +247,22 @@ let shiftMask = 3
 
 // mirDivShiftLoop divides and shifts by a variable count in a loop, with rax, rdx and rcx fixed.
 function mirDivShiftLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let zero = mirConst(fn, value: 0)
-	mirJump(fn, target: header, args: mirArgs2(zero, b: zero))
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let acc = fn.addParam(RegClass.gpr)
-	fn.emit(newX64Target(chooseCmpRegImm(colourIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: colourIterations as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	let enteredHeader = mirEnter(fn, target: header, args: mirArgs2(zero, b: zero))
+	let i = mirAt(enteredHeader, at: 0)
+	let acc = mirAt(enteredHeader, at: 1)
+	mirSplitOnImm(fn, value: i, imm: colourIterations, cond: MCond.greaterEqual, target: exit, other: body)
 	let divisor = mirAddImm(fn, left: i, imm: 1)
 	let dividend = mirAddImm(fn, left: acc, imm: divisorBase)
-	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
-	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
-	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	mirDivide(fn, dividend: dividend, divisor: divisor)
 	let quotient = mirCopyOut(fn, src: X64Register.rax)
 	let remainder = mirCopyOut(fn, src: X64Register.rdx)
 	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: i, c: noMReg, imm: shiftMask as FullRangeInt)
-	mirCopyIn(fn, dst: X64Register.rcx, src: count)
-	let shifted = mirDef(fn, form: X64Form.shlRegCl, b: quotient, c: noMReg, imm: 0)
+	let shifted = mirShiftByCl(fn, form: X64Form.shlRegCl, value: quotient, count: count)
 	let next = mirAdd(fn, left: shifted, right: remainder)
 	let step = mirAddImm(fn, left: i, imm: 1)
 	mirJump(fn, target: header, args: mirArgs2(step, b: next))
@@ -343,34 +296,23 @@ let swapOther = 100
 
 // mirSwapLoop swaps two parameters around the back edge nine times and gives p + 2q: 100 + 2.
 function mirSwapLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let zero = mirConst(fn, value: 0)
-	var start = mirArgs2(zero, b: mirValue(fn, n: swapStart))
-	start.push(mirValue(fn, n: swapOther))
-	mirJump(fn, target: header, args: start)
-	_ = fn.startBlock()
-	let i = fn.addParam(RegClass.gpr)
-	let p = fn.addParam(RegClass.gpr)
-	let q = fn.addParam(RegClass.gpr)
+	let swapped = mirValue(fn, n: swapStart)
+	let kept = mirValue(fn, n: swapOther)
+	let enteredHeader = mirEnter(fn, target: header, args: mirArgs3(zero, b: swapped, c: kept))
+	let i = mirAt(enteredHeader, at: 0)
+	let p = mirAt(enteredHeader, at: 1)
+	let q = mirAt(enteredHeader, at: 2)
 	let trips = colourIterations - 1
-	fn.emit(newX64Target(chooseCmpRegImm(trips), a: i, b: noMReg, c: noMReg, aux: 0, imm: trips as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplitOnImm(fn, value: i, imm: trips, cond: MCond.greaterEqual, target: exit, other: body)
 	let step = mirAddImm(fn, left: i, imm: 1)
-	var back = mirArgs2(step, b: q)
-	back.push(p)
-	mirJump(fn, target: header, args: back)
+	mirJump(fn, target: header, args: mirArgs3(step, b: q, c: p))
 	_ = fn.startBlock()
-	let twice = mirAdd(fn, left: q, right: q)
-	let result = mirAdd(fn, left: p, right: twice)
-	mirReturnMasked(fn, value: result)
-	fn.endBlock()
+	mirReturnWeighted(fn, once: p, twice: q)
 	return fn
 end 'mirSwapLoop'
 
@@ -383,9 +325,7 @@ let hallConfined = 11
 // values live across a division, which may not be in rax or rdx, find only ten free registers of the twelve they may
 // be in, with w and z in the other two. The repair moves w into rax for the rest of its life.
 function mirHallFixed(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let u0 = mirValue(fn, n: 1)
 	let u1 = mirValue(fn, n: 2)
 	let u2 = mirValue(fn, n: 3)
@@ -399,13 +339,9 @@ function mirHallFixed(symbol String) returns MirFunction
 	end 'confined'
 	let dividend = mirAdd(fn, left: w, right: z)
 	let divisor = mirValue(fn, n: 2)
-	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
-	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
-	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
-	var total = mirCopyOut(fn, src: X64Register.rax)
-	for k in 0 upto hallConfined 'sum'
-		total = mirAdd(fn, left: total, right: try confined.get(k) otherwise panic("confined: index out of range"))
-	end 'sum'
+	mirDivide(fn, dividend: dividend, divisor: divisor)
+	let quotient = mirCopyOut(fn, src: X64Register.rax)
+	let total = mirSum(fn, first: quotient, values: confined)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
 	return fn
@@ -427,9 +363,7 @@ let hallKept = 3
 // once, though no call keeps more than three. The repair moves one of the first three, which no call holds any more,
 // into a caller-saved register.
 function mirHallCalls(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	var xs = MRegList.create(0)
 	for k in 0 upto hallKept 'xs'
 		xs.push(mirValue(fn, n: (k + 1) as FullRangeInt))
@@ -444,10 +378,8 @@ function mirHallCalls(symbol String) returns MirFunction
 	for k in 1 upto hallKept 'sum'
 		sum = mirAdd(fn, left: sum, right: try xs.get(k) otherwise panic("xs: index out of range"))
 	end 'sum'
-	var total = mirCallDouble(fn, value: sum)
-	for k in 0 upto hallKept 'total'
-		total = mirAdd(fn, left: total, right: try ys.get(k) otherwise panic("ys: index out of range"))
-	end 'total'
+	let doubled = mirCallDouble(fn, value: sum)
+	let total = mirSum(fn, first: doubled, values: ys)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
 	return fn
@@ -460,33 +392,32 @@ let hallHeld = 12
 // shiftBy is the count of the across-blocks Hall test's shifts.
 let shiftBy = 1
 
+// mirShlByImm shifts a value left by a count that is set in rcx by an immediate move.
+function mirShlByImm(mutates fn MirFunction, value MReg, by Imm32) returns MReg
+	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(X64Register.rcx), b: noMReg, c: noMReg, imm: by as FullRangeInt)
+	return mirDef(fn, form: X64Form.shlRegCl, b: value, c: noMReg, imm: 0)
+end 'mirShlByImm'
+
 // mirHallAcross fills every register but rcx in its first block with values that live on into its second, a shift by
 // cl, whose count is set in rcx itself, keeping them out of it, and then defines v, which a second shift in the second block keeps out of rcx too: v may
 // be in no free register, and no value that holds one dies in the first block. v is given rcx as its home and moves out
 // of it before the second shift's count is set, once the values it gave way to have died, and back into it before the
 // jump to the third block, which reads it there.
 function mirHallAcross(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let second = 1 as MBlockID
 	let third = 2 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	var held = MRegList.create(0)
 	for k in 0 upto hallHeld 'held'
 		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
 	end 'held'
 	let base = mirValue(fn, n: 3)
-	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(X64Register.rcx), b: noMReg, c: noMReg, imm: shiftBy)
-	let shifted = mirDef(fn, form: X64Form.shlRegCl, b: base, c: noMReg, imm: 0)
+	let shifted = mirShlByImm(fn, value: base, by: shiftBy)
 	let v = mirValue(fn, n: 100)
 	mirJump(fn, target: second, args: MRegList.create(0))
 	_ = fn.startBlock()
-	var sum = shifted
-	for k in 0 upto hallHeld 'sum'
-		sum = mirAdd(fn, left: sum, right: try held.get(k) otherwise panic("held: index out of range"))
-	end 'sum'
-	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(X64Register.rcx), b: noMReg, c: noMReg, imm: shiftBy)
-	let doubled = mirDef(fn, form: X64Form.shlRegCl, b: sum, c: noMReg, imm: 0)
+	let sum = mirSum(fn, first: shifted, values: held)
+	let doubled = mirShlByImm(fn, value: sum, by: shiftBy)
 	mirJump(fn, target: third, args: MRegList.create(0))
 	_ = fn.startBlock()
 	let total = mirAdd(fn, left: doubled, right: v)
@@ -518,9 +449,7 @@ let subSubtrahend = 30
 // and the copy of the minuend into the difference's register comes before the subtraction reads the subtrahend. The
 // difference needs a fifteenth register, and one value is spilled around the subtraction.
 function mirSubLive(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	var held = MRegList.create(0)
 	for k in 0 upto subHeld 'held'
 		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
@@ -528,10 +457,8 @@ function mirSubLive(symbol String) returns MirFunction
 	let minuend = mirValue(fn, n: subMinuend)
 	let subtrahend = mirValue(fn, n: subSubtrahend)
 	let difference = mirDef(fn, form: X64Form.subRegReg, b: minuend, c: subtrahend, imm: 0)
-	var sum = mirAdd(fn, left: difference, right: minuend)
-	for k in 0 upto subHeld 'sum'
-		sum = mirAdd(fn, left: sum, right: try held.get(k) otherwise panic("held: index out of range"))
-	end 'sum'
+	let head = mirAdd(fn, left: difference, right: minuend)
+	let sum = mirSum(fn, first: head, values: held)
 	mirReturnMasked(fn, value: sum)
 	fn.endBlock()
 	return fn
@@ -669,8 +596,7 @@ function hallCallsExpected() returns ExitCode
 end 'hallCallsExpected'
 
 test 'colouring'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	testColourLoops(p)
 	testColourCalls(p)
 	testColourHall(p)

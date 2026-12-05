@@ -38,13 +38,11 @@ let wideLoopRounds = 3 as Imm32
 // mirWideLoop doubles the lanes of a 256-bit vector of 7s in a loop, three times round, which the loop carries as a block parameter,
 // and returns the third lane: 7 * 8 = 56. Its calls are none, so a vzeroupper before its one return is the only one it has.
 function mirWideLoop(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	fn.level = ast.CpuLevel.avx2
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let seven = mirBroadcast(fn, value: 7)
 	let zero = mirConst(fn, value: 0)
 	mirJump(fn, target: header, args: mirArgs2(zero, b: seven))
@@ -52,10 +50,7 @@ function mirWideLoop(symbol String) returns MirFunction
 	let i = fn.addParam(RegClass.gpr)
 	let carried = fn.newWideVReg()
 	fn.addBlockParam(carried)
-	fn.emit(newX64Target(chooseCmpRegImm(wideLoopRounds), a: i, b: noMReg, c: noMReg, aux: 0, imm: wideLoopRounds as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplitOnImm(fn, value: i, imm: wideLoopRounds, cond: MCond.greaterEqual, target: exit, other: body)
 	let doubled = mirWideDef(fn, form: X64Form.vpaddqYmmRegRegReg, b: carried, c: carried, imm: 0)
 	let next = mirAddImm(fn, left: i, imm: 1)
 	mirJump(fn, target: header, args: mirArgs2(next, b: doubled))
@@ -68,10 +63,8 @@ end 'mirWideLoop'
 
 // mirNarrow is a function at level avx2 that holds no 256-bit value: the sum of two 128-bit vectors' lane.
 function mirNarrow(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	fn.level = ast.CpuLevel.avx2
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	let three = mirConst(fn, value: 3)
 	let four = mirConst(fn, value: 4)
 	let x = mirNarrowDef(fn, form: X64Form.vmovqXmmReg, b: three, c: noMReg, imm: 0)
@@ -89,10 +82,8 @@ let wideSpilled = 20 as Count
 // more than the sixteen ymm registers: the sum of the third lane is 1 + 2 + ... + 20 = 210 only where each spilled vector is
 // stored and loaded whole, since the lane is in the high half.
 function mirWideSpills(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	fn.level = ast.CpuLevel.avx2
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	var held = MRegList.create(0)
 	for k in 0 upto wideSpilled 'values'
 		held.push(mirBroadcast(fn, value: (k + 1) as FullRangeInt))
@@ -117,13 +108,11 @@ let rotatedRounds = 5 as Imm32
 // breaks, so it is three exclusive ors of whole ymm registers for a pair. The vector in the first place after the rounds is the
 // sixth made and that in the second the seventh: the third lanes (the high halves) 6 and 7, returned as 6 * 16 + 7 = 103.
 function mirWideRotation(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	fn.level = ast.CpuLevel.avx2
 	let header = 1 as MBlockID
 	let body = 2 as MBlockID
 	let exit = 3 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	var start = MRegList.create(0)
 	start.push(mirConst(fn, value: 0))
 	for k in 0 upto rotatedValues 'made'
@@ -138,16 +127,9 @@ function mirWideRotation(symbol String) returns MirFunction
 		fn.addBlockParam(r)
 		carried.push(r)
 	end 'params'
-	fn.emit(newX64Target(chooseCmpRegImm(rotatedRounds), a: i, b: noMReg, c: noMReg, aux: 0, imm: rotatedRounds as FullRangeInt))
-	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: body, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplitOnImm(fn, value: i, imm: rotatedRounds, cond: MCond.greaterEqual, target: exit, other: body)
 	let next = mirAddImm(fn, left: i, imm: 1)
-	var back = MRegList.create(0)
-	back.push(next)
-	for k in 1 upto rotatedValues 'rotated'
-		back.push(try carried.get(k) otherwise panic("a list of sixteen vectors is shorter"))
-	end 'rotated'
+	var back = mirListFrom(mirArgs1(next), rest: carried, start: 1)
 	back.push(try carried.get(0) otherwise panic("a list of sixteen vectors has no first"))
 	mirJump(fn, target: header, args: back)
 	_ = fn.startBlock()
@@ -164,34 +146,22 @@ end 'mirWideRotation'
 // probe asks it, and 0 where not: cpuid's highest leaf is 7 or more, leaf 1's ecx has OSXSAVE and AVX (bits 27 and 28), xgetbv(0)
 // has the SSE and AVX state (6), which it is asked only after OSXSAVE, and leaf 7's ebx has BMI1, AVX2 and BMI2 (0x128).
 function mirAvx2Probe(symbol String) returns MirFunction
-	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let leaf1 = 1 as MBlockID
 	let state = 2 as MBlockID
 	let leaf7 = 3 as MBlockID
 	let missing = 4 as MBlockID
-	_ = fn.startBlock()
-	fn.emit(newFrameSetup())
 	mirCpuid(fn, leaf: 0)
 	let highest = mirCopyOut(fn, src: X64Register.rax)
-	fn.emit(newX64Target(chooseCmpRegImm(7), a: highest, b: noMReg, c: noMReg, aux: 0, imm: 7))
-	mirBranch(fn, cond: MCond.below, target: missing, args: MRegList.create(0))
-	mirJump(fn, target: leaf1, args: MRegList.create(0))
-	_ = fn.startBlock()
-	mirCpuid(fn, leaf: 1)
-	let features = mirCopyOut(fn, src: X64Register.rcx)
-	mirRequire(fn, value: features, mask: 0x18000000, target: missing)
-	mirJump(fn, target: state, args: MRegList.create(0))
-	_ = fn.startBlock()
+	mirSplitOnImm(fn, value: highest, imm: 7, cond: MCond.below, target: missing, other: leaf1)
+	mirCpuidRequire(fn, leaf: 1, reg: X64Register.rcx, mask: 0x18000000, missing: missing)
+	mirContinue(fn, target: state)
 	let zero = mirConst(fn, value: 0)
 	mirCopyIn(fn, dst: X64Register.rcx, src: zero)
 	mirOp(fn, form: X64Form.xgetbv, a: noMReg, b: noMReg, c: noMReg, imm: 0)
-	let saved = mirCopyOut(fn, src: X64Register.rax)
-	mirRequire(fn, value: saved, mask: 6, target: missing)
-	mirJump(fn, target: leaf7, args: MRegList.create(0))
-	_ = fn.startBlock()
-	mirCpuid(fn, leaf: 7)
-	let extended = mirCopyOut(fn, src: X64Register.rbx)
-	mirRequire(fn, value: extended, mask: 0x128, target: missing)
+	mirRequireReg(fn, reg: X64Register.rax, mask: 6, target: missing)
+	mirContinue(fn, target: leaf7)
+	mirCpuidRequire(fn, leaf: 7, reg: X64Register.rbx, mask: 0x128, missing: missing)
 	let yes = mirConst(fn, value: 1)
 	mirReturn(fn, value: yes)
 	_ = fn.startBlock()
@@ -210,19 +180,30 @@ function mirCpuid(mutates fn MirFunction, leaf FullRangeInt)
 	mirOp(fn, form: X64Form.cpuid, a: noMReg, b: noMReg, c: noMReg, imm: 0)
 end 'mirCpuid'
 
+// mirRequireReg is mirRequire of the value that a register holds.
+function mirRequireReg(mutates fn MirFunction, reg X64Register, mask Imm32, target MBlockID)
+	let value = mirCopyOut(fn, src: reg)
+	mirRequire(fn, value: value, mask: mask, target: target)
+end 'mirRequireReg'
+
+// mirCpuidRequire is cpuid of a leaf, and mirRequireReg of the register that it leaves the feature word in.
+function mirCpuidRequire(mutates fn MirFunction, leaf FullRangeInt, reg X64Register, mask Imm32, missing MBlockID)
+	mirCpuid(fn, leaf: leaf)
+	mirRequireReg(fn, reg: reg, mask: mask, target: missing)
+end 'mirCpuidRequire'
+
 // mirRequire goes to target unless every bit of mask is set in value.
 function mirRequire(mutates fn MirFunction, value MReg, mask Imm32, target MBlockID)
 	let kept = mirDef(fn, form: chooseAndRegImm(mask), b: value, c: noMReg, imm: mask as FullRangeInt)
-	fn.emit(newX64Target(chooseCmpRegImm(mask), a: kept, b: noMReg, c: noMReg, aux: 0, imm: mask as FullRangeInt))
+	mirCmpImm(fn, value: kept, imm: mask)
 	mirBranch(fn, cond: MCond.notEqual, target: target, args: MRegList.create(0))
 end 'mirRequire'
 
 // hostHasAvx2 is whether the host is x64 and its processor and operating system run what a function at level avx2 uses, which a
 // program of the machine IR asks of them (mirAvx2Probe): a host of another architecture, and one whose probe cannot run, say no.
 function hostHasAvx2() returns bool
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	if p.target.arch != ast.TargetArch.x64 then return false
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let id = addFunction(p, name: "main", errTy: ast.noType)
 	var probe = mirAvx2Probe(ast.funcLinkName(p, fid: id))
 	allocateColoured(probe, spilled: false)
@@ -232,12 +213,15 @@ function hostHasAvx2() returns bool
 	u.asm.endLabels()
 	var units = UnitList.create(0)
 	units.push(u)
-	var ready = UnitList.create(0)
-	ready.push(runtimeUnit(p.target, count: false))
-	let linked = linkProgram(p, modules: units, ready: freeze(ready), entry: id, options: RuntimeOptions.make(false), mapsSymbols: false)
+	let linked = linkProgram(p, modules: units, ready: testReady(p.target, count: false), entry: id, options: RuntimeOptions.make(false), mapsSymbols: false)
 	let out = runImageCollected(linked.image, name: "minimaxon_avx2_probe.exe")
 	return out.exitCode() == 1
 end 'hostHasAvx2'
+
+// runWhereAvx2 links and runs a function where the host runs AVX2 code, and does nothing elsewhere.
+function runWhereAvx2(mutates p ast.Project, consumes fn MirFunction, entry ast.FuncID, name String, expectedCode ExitCode)
+	if hostHasAvx2() then linkAndRun(p, fns: oneMir(fn), entry: entry, name: name, expectedCode: expectedCode)
+end 'runWhereAvx2'
 
 // ymmXors is how many times code holds the exclusive or of ymm registers, vxorps with the length bit in the two-byte prefix.
 function ymmXors(code ByteArray) returns Count
@@ -262,8 +246,7 @@ end 'ymmMoves'
 // A function that holds a 256-bit vector writes vzeroupper before its return and none in its loop (it has no call, which would
 // have one before it too), and one at level avx2 that holds none writes none; and the loop runs to the answer where the host runs it.
 test 'vzeroupper is written by the functions that hold a 256-bit vector'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let wideId = addFunction(p, name: "main", errTy: ast.noType)
 	let narrowId = addFunction(p, name: "narrow", errTy: ast.noType)
 	var wide = mirWideLoop(ast.funcLinkName(p, fid: wideId))
@@ -277,35 +260,33 @@ test 'vzeroupper is written by the functions that hold a 256-bit vector'
 	if vzeroupperCount(wideCode) != 1 then panic("a function that holds a 256-bit vector and has one return has {vzeroupperCount(wideCode)} vzeroupper")
 	if vzeroupperCount(narrowCode) != 0 then panic("a function at level avx2 that holds no 256-bit vector has {vzeroupperCount(narrowCode)} vzeroupper")
 	if ymmMoves(wideCode) != 0 then panic("a loop that fits the registers moves a ymm register to or from memory")
-	if hostHasAvx2() then linkAndRun(p, fns: oneMir(wide), entry: wideId, name: "minimaxon_wide_loop.exe", expectedCode: 56)
+	runWhereAvx2(p, fn: wide, entry: wideId, name: "minimaxon_wide_loop.exe", expectedCode: 56)
 end 'vzeroupper is written by the functions that hold a 256-bit vector'
 
 // Twenty 256-bit vectors live at once are spilled whole: stores and loads of 32 bytes by vmovups with the length bit, slots of four
 // words, and (where the host runs it) the answer that only the whole vector gives, where its high half is read.
 test 'a spilled 256-bit vector is stored and loaded whole'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let id = addFunction(p, name: "main", errTy: ast.noType)
 	var fn = mirWideSpills(ast.funcLinkName(p, fid: id))
 	allocateColoured(fn, spilled: false)
 	if fn.spillSlots < wideSlotWords * 4 then panic("twenty 256-bit vectors in sixteen registers were given {fn.spillSlots} slots")
 	let code = codeOfMir(fn)
 	if ymmMoves(code) < 8 then panic("the spills of 256-bit vectors are {ymmMoves(code)} moves of a ymm register, fewer than four stores and four loads")
-	if hostHasAvx2() then linkAndRun(p, fns: oneMir(fn), entry: id, name: "minimaxon_wide_spills.exe", expectedCode: 210)
+	runWhereAvx2(p, fn: fn, entry: id, name: "minimaxon_wide_spills.exe", expectedCode: 210)
 end 'a spilled 256-bit vector is stored and loaded whole'
 
 // A cycle of the parallel copy of a back edge over every register of the class exchanges whole ymm registers: the code holds the
 // exclusive ors of ymm registers, and where the host runs it the vectors come out in their rotated places with their high halves,
 // which an exchange of the xmm registers would leave as they were.
 test 'a cycle of 256-bit vectors is exchanged whole'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let id = addFunction(p, name: "main", errTy: ast.noType)
 	var fn = mirWideRotation(ast.funcLinkName(p, fid: id))
 	allocateColoured(fn, spilled: false)
 	let code = codeOfMir(fn)
 	if ymmXors(code) < 3 then panic("the cycle of sixteen 256-bit vectors is broken with {ymmXors(code)} exclusive ors of ymm registers, fewer than the three of an exchange")
-	if hostHasAvx2() then linkAndRun(p, fns: oneMir(fn), entry: id, name: "minimaxon_wide_rotation.exe", expectedCode: 103)
+	runWhereAvx2(p, fn: fn, entry: id, name: "minimaxon_wide_rotation.exe", expectedCode: 103)
 end 'a cycle of 256-bit vectors is exchanged whole'
 
 // The slot of a wide value is four words from the first even slot, named by its lowest address, and a narrow one's two.
@@ -352,9 +333,8 @@ end 'wideFunction'
 // the twins of the others): vinserti128, vperm2i128 and vpblendd, whose bytes no other form gives at these places, and no
 // vzeroupper but the one before its return.
 test 'a function that holds 256-bit vectors is selected to the forms of AVX2'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.linuxX64()
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let id = addFunction(p, name: "wide", errTy: ast.noType)
 	let code = codeOf(p, f: wideFunction(id))
 	let inserts = vexCount(code, escape: 3, pp: 1, opcode: 0x38)
@@ -396,24 +376,14 @@ function searchFunction(decl ast.FuncID) returns ir.IrFunction
 end 'searchFunction'
 
 // vexLengthCount is how many times code holds an instruction of the map 0F with the mandatory prefix 66 and an opcode in the VEX
-// encoding of a length, 256 bits (long) or 128, in its two-byte prefix (C5) or its three-byte one (C4): the length bit and the
-// prefix are the low three bits of the prefix's last byte.
+// encoding of a length, 256 bits (long) or 128, in its two-byte prefix or its three-byte one.
 function vexLengthCount(code ByteArray, opcode Count, long bool) returns Count
-	let lengthAndPrefix = 5 if long else 1
+	let prefixes = vexPrefixes(code)
 	var found = 0 as Count
-	if code.count() < 4 then return found
-	let last = code.count() - 3
-	for at in 0 upto last 'scan'
-		let nextAt = at + 1
-		let thirdAt = at + 2
-		let fourthAt = at + 3
-		let escape = codeByte(code, at: at)
-		let second = codeByte(code, at: nextAt)
-		let third = codeByte(code, at: thirdAt)
-		let fourth = codeByte(code, at: fourthAt)
-		if escape == 0xC5 and (second and 7) == lengthAndPrefix and third == opcode then found = nextCount(found)
-		if escape == 0xC4 and (second and 0x1F) == 1 and (third and 7) == lengthAndPrefix and fourth == opcode then found = nextCount(found)
-	end 'scan'
+	for i in 0 upto prefixes.count() 'prefixes'
+		let prefix = prefixes.get(i)
+		if prefix.map == 1 and prefix.pp == 1 and prefix.long == long and prefix.opcode == opcode then found = nextCount(found)
+	end 'prefixes'
 	return found
 end 'vexLengthCount'
 
@@ -426,9 +396,8 @@ let pmovmskbOpcode = 0xD7 as Count
 // The search of bytes on 256-bit vectors is selected to the ymm forms of AVX2, one vpcmpeqb for each comparison, one vpor and one
 // vpmovmskb, and to none of their 128-bit forms.
 test 'the search of bytes on 256-bit vectors is selected to vpcmpeqb, vpor and vpmovmskb of ymm registers'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.linuxX64()
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let id = addFunction(p, name: "search", errTy: ast.noType)
 	let code = codeOf(p, f: searchFunction(id))
 	let compares = vexLengthCount(code, opcode: pcmpeqbOpcode, long: true)
@@ -445,9 +414,8 @@ end 'the search of bytes on 256-bit vectors is selected to vpcmpeqb, vpor and vp
 // arm64 has no register for a 256-bit vector: a function that holds one is refused with E5901 where it is compiled for arm64,
 // before any code is selected, and the same function compiled for x64 is not.
 test 'a function that holds a 256-bit vector is refused on arm64'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let id = addFunction(p, name: "wide", errTy: ast.noType)
 	var ms = ast.lendProject(p)
 	var forms = AsWritten.new()

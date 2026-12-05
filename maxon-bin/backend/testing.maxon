@@ -41,9 +41,7 @@ end 'imageTempPath'
 export function runIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, count bool, name String, expectedCode ExitCode, expectedOutput String)
 	var modules = FunctionLists.create(0)
 	modules.push(fns.clone())
-	var ready = UnitList.create(0)
-	ready.push(runtimeUnit(p.target, count: count))
-	let linked = buildProgram(p, modules: modules, ready: freeze(ready), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
+	let linked = buildProgram(p, modules: modules, ready: testReady(p.target, count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
 	runImage(linked.image, name: name, expectedCode: expectedCode, expectedOutput: expectedOutput)
 end 'runIr'
 
@@ -69,6 +67,13 @@ export function runImageCollected(image Image, name String) returns CollectedOut
 	try File.delete(path) otherwise panic("cannot delete {name}")
 	return out
 end 'runImageCollected'
+
+// testReady is the units that a test's functions are linked with: the test runtime of the target.
+export function testReady(target ast.Target, count bool) returns frozen with UnitList
+	var ready = UnitList.create(0)
+	ready.push(runtimeUnit(target, count: count))
+	return freeze(ready)
+end 'testReady'
 
 // runtimeUnit is the entries of the runtime that the test programs and the entry stub call, for the target the programs
 // run on, written in assembly by the internal convention: alloc, free, write, a stand-in for itoa, checkLeaks, which
@@ -100,12 +105,18 @@ function x64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	end 'system'
 end 'x64RuntimeUnit'
 
-// windowsRuntimeUnit is the test runtime of x64 Windows, whose entries call Windows by Win64.
-function windowsRuntimeUnit(count bool) returns CodeUnit
-	let result = x64InternalResult
+// newTestRuntime is the unit of a test runtime that holds the count of live boxes and begins with alloc.
+function newTestRuntime() returns CodeUnit
 	var u = CodeUnit.new()
 	u.defineData(testLiveSymbol, size: wordBytes)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAlloc))
+	return u
+end 'newTestRuntime'
+
+// windowsRuntimeUnit is the test runtime of x64 Windows, whose entries call Windows by Win64.
+function windowsRuntimeUnit(count bool) returns CodeUnit
+	let result = x64InternalResult
+	var u = newTestRuntime()
 	asmPrologue(u)
 	u.asm.mov(r8, src: x64InternalArg(0))
 	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtHeap))
@@ -118,8 +129,7 @@ function windowsRuntimeUnit(count bool) returns CodeUnit
 	asmPrologue(u)
 	let freed = u.asm.newLabel()
 	u.asm.mov(r8, src: x64InternalArg(0))
-	u.asm.test(r8, right: r8)
-	u.asm.jcc(MCond.equal, label: freed)
+	u.asm.jumpIfZero(r8, label: freed)
 	if count then asmCountLive(u, delta: -1)
 	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtHeap))
 	u.asm.bitXor(rdx, src: rdx)
@@ -138,14 +148,13 @@ function windowsRuntimeUnit(count bool) returns CodeUnit
 	u.asm.store(rsp, disp: 32, src: rax)
 	u.asm.callImport("WriteFile")
 	asmEpilogue(u)
-	emitTestItoa(u)
+	emitTestItoa(u, a: ast.TargetArch.x64)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtCheckLeaks))
 	asmPrologue(u)
 	let clean = u.asm.newLabel()
 	u.asm.mov(result, src: x64InternalArg(0))
 	u.asm.loadSymbol(rcx, symbol: testLiveSymbol)
-	u.asm.test(rcx, right: rcx)
-	u.asm.jcc(MCond.equal, label: clean)
+	u.asm.jumpIfZero(rcx, label: clean)
 	u.asm.movImm(rcx, imm: testLeakExitCode)
 	u.asm.callImport("ExitProcess")
 	u.asm.bind(clean)
@@ -161,9 +170,7 @@ end 'windowsRuntimeUnit'
 // own, which free leaves mapped, since a test program is short and only the count of live boxes is checked.
 function linuxRuntimeUnit(count bool) returns CodeUnit
 	let result = x64InternalResult
-	var u = CodeUnit.new()
-	u.defineData(testLiveSymbol, size: wordBytes)
-	u.defineCode(ir.rtSymbol(ir.Rt.rtAlloc))
+	var u = newTestRuntime()
 	u.asm.mov(rsi, src: x64InternalArg(0))
 	u.asm.movImm(rdi, imm: noAddress)
 	u.asm.movImm(rdx, imm: linuxProtReadWrite)
@@ -176,8 +183,7 @@ function linuxRuntimeUnit(count bool) returns CodeUnit
 	u.asm.ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtFree))
 	let freed = u.asm.newLabel()
-	u.asm.test(x64InternalArg(0), right: x64InternalArg(0))
-	u.asm.jcc(MCond.equal, label: freed)
+	u.asm.jumpIfZero(x64InternalArg(0), label: freed)
 	if count then asmCountLive(u, delta: -1)
 	u.asm.bind(freed)
 	u.asm.ret()
@@ -190,13 +196,12 @@ function linuxRuntimeUnit(count bool) returns CodeUnit
 	stubSyscall(u, number: linuxSysWrite)
 	u.asm.addImm(rsp, imm: stubHeldBytes)
 	u.asm.ret()
-	emitTestItoa(u)
+	emitTestItoa(u, a: ast.TargetArch.x64)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtCheckLeaks))
 	let clean = u.asm.newLabel()
 	u.asm.mov(result, src: x64InternalArg(0))
 	u.asm.loadSymbol(rcx, symbol: testLiveSymbol)
-	u.asm.test(rcx, right: rcx)
-	u.asm.jcc(MCond.equal, label: clean)
+	u.asm.jumpIfZero(rcx, label: clean)
 	u.asm.movImm(rdi, imm: testLeakExitCode)
 	stubSyscall(u, number: linuxSysExitGroup)
 	u.asm.bind(clean)
@@ -212,17 +217,11 @@ end 'linuxRuntimeUnit'
 // macOS and system calls on Linux. As on x64 Linux, alloc maps each box on pages of its own, which free leaves mapped.
 function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	let result = arm64InternalResult
-	var u = CodeUnit.new()
-	u.defineData(testLiveSymbol, size: wordBytes)
-	u.defineCode(ir.rtSymbol(ir.Rt.rtAlloc))
+	var u = newTestRuntime()
 	u.asm.arm64Enter()
 	u.asm.arm64Mov(arm64StubArg(1), src: arm64InternalArg(0))
 	u.asm.arm64MovImm(arm64StubArg(0), value: noAddress)
-	u.asm.arm64MovImm(arm64StubArg(2), value: arm64ProtReadWrite(system))
-	u.asm.arm64MovImm(arm64StubArg(3), value: arm64MapFlags(system, reserve: false))
-	u.asm.arm64MovImm(arm64StubArg(4), value: noFile)
-	u.asm.arm64MovImm(arm64StubArg(5), value: noOffset)
-	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubMap)
+	emitArm64MapRest(u, system: system, reserve: false)
 	if count then arm64CountLive(u, delta: 1)
 	u.asm.arm64Mov(result, src: arm64LinuxSyscallResult)
 	u.asm.arm64Leave()
@@ -257,10 +256,7 @@ function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	u.asm.arm64Pop(stubTemp, second: stubSecond)
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
-	u.defineCode(ir.rtSymbol(ir.Rt.rtItoa))
-	u.asm.arm64MovImm(result, value: inlineTextWord(testItoaText, from: 0, count: wordBytes))
-	u.asm.arm64MovImm(arm64InternalSecondResult, value: inlineStringWord(testItoaText))
-	u.asm.arm64Ret()
+	emitTestItoa(u, a: ast.TargetArch.arm64)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtCheckLeaks))
 	let clean = u.asm.newLabel()
 	u.asm.arm64Mov(result, src: arm64InternalArg(0))
@@ -285,11 +281,11 @@ function arm64CountLive(mutates u CodeUnit, delta FullRangeInt)
 end 'arm64CountLive'
 
 // emitTestItoa writes the stand-in for itoa, which gives "?" for every number.
-function emitTestItoa(mutates u CodeUnit)
+function emitTestItoa(mutates u CodeUnit, a ast.TargetArch)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtItoa))
-	u.asm.movImm(x64InternalResult, imm: inlineTextWord(testItoaText, from: 0, count: wordBytes))
-	u.asm.movImm(x64InternalSecondResult, imm: inlineStringWord(testItoaText))
-	u.asm.ret()
+	rMovImm(u, a: a, dst: rResult, imm: inlineTextWord(testItoaText, from: 0, count: wordBytes))
+	rMovImm(u, a: a, dst: rResultWord, imm: inlineStringWord(testItoaText))
+	rRet(u, a: a)
 end 'emitTestItoa'
 
 // testItoaText is what the test runtime's itoa gives for every number, a String that holds its byte in its words.

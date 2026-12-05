@@ -447,8 +447,7 @@ function rawMain(decl ast.FuncID, target ast.Target) returns ir.IrFunction
 end 'rawMain'
 
 test 'codegen'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let mainId = addFunction(p, name: "main", errTy: ast.noType)
 	runIr(p, fns: ir.oneFunction(arithmeticMain(mainId)), entry: mainId, count: false, name: "minimaxon_cg_arithmetic.exe", expectedCode: 42, expectedOutput: "")
 	let sumId = addFunction(p, name: "sum", errTy: ast.noType)
@@ -497,27 +496,14 @@ function fieldReader(decl ast.FuncID, offset Count) returns ir.IrFunction
 	return b.f
 end 'fieldReader'
 
-// codeSize is the bytes of code that f is selected and encoded to.
-function codeSize(mutates p ast.Project, consumes f ir.IrFunction) returns Count
-	var ms = ast.lendProject(p)
-	var forms = AsWritten.new()
-	var clock = EmitClock.off()
-	var errs = diag.ErrorList.create(0)
-	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, clock: clock, errs: errs)
-	ast.giveBack(p, ms: ms)
-	if errs.count() > 0 then panic("backend: a function of a test is refused: {errs.get(0).message}")
-	return unit.asm.code.count()
-end 'codeSize'
-
 // An element at a constant index is read at the access's own displacement: its constant is moved to no register, so the
 // read is as long as the read of a word at that offset of a box.
 test 'an element at a constant index is a displacement'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let element = addFunction(p, name: "element", errTy: ast.noType)
 	let field = addFunction(p, name: "field", errTy: ast.noType)
-	let elementBytes = codeSize(p, f: elementReader(element, index: 5))
-	let fieldBytes = codeSize(p, f: fieldReader(field, offset: 40))
+	let elementBytes = codeOf(p, f: elementReader(element, index: 5)).count()
+	let fieldBytes = codeOf(p, f: fieldReader(field, offset: 40)).count()
 	if elementBytes != fieldBytes then panic("a read of the element at a constant index is {elementBytes} bytes of code, and of the word at its offset {fieldBytes}")
 end 'an element at a constant index is a displacement'
 
@@ -537,26 +523,24 @@ end 'displacedReader'
 // An element read at an index plus a constant is one instruction on x64, whose indexed mode has a displacement: the read is
 // the read at the index with the displacement's one byte more, where an add of the index first would be four.
 test 'an element read at a displaced index is one x64 instruction'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.linuxX64()
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let plain = addFunction(p, name: "plain", errTy: ast.noType)
 	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
-	let plainBytes = codeSize(p, f: displacedReader(plain, disp: ir.noDisplacement))
-	let displacedBytes = codeSize(p, f: displacedReader(displaced, disp: 3))
+	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
+	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: 3)).count()
 	if displacedBytes != plainBytes + 1 then panic("a read at the index plus 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not the one byte of a displacement more")
 end 'an element read at a displaced index is one x64 instruction'
 
 // arm64's register-offset load takes no displacement beside the index, so a read at the index plus a constant is the read at
 // the index and the one add of the constant before it.
 test 'an element read at a displaced index is the read and one add on arm64'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let plain = addFunction(p, name: "plain", errTy: ast.noType)
 	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
-	let plainBytes = codeSize(p, f: displacedReader(plain, disp: ir.noDisplacement))
-	let displacedBytes = codeSize(p, f: displacedReader(displaced, disp: -3))
+	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
+	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: -3)).count()
 	let instructionBytes = 4 as Count
 	if displacedBytes != plainBytes + instructionBytes then panic("a read at the index less 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not one instruction more")
 end 'an element read at a displaced index is the read and one add on arm64'
@@ -584,12 +568,11 @@ end 'swappedReader'
 // The four bytes that a 32-bit load read, swapped as 32 bits, are one swap of the low half and no shift: the code is shorter
 // than that of the swap of the whole word brought down by 32.
 test 'a swap of 32 bits is shorter than a swap of the word and a shift'
-	var p = ast.Project.new("self", home: ast.Home.none())
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	var p = ir.irProject()
 	let half = addFunction(p, name: "half", errTy: ast.noType)
 	let whole = addFunction(p, name: "whole", errTy: ast.noType)
-	let halfBytes = codeSize(p, f: swappedReader(half, width: 32, down: 0))
-	let wholeBytes = codeSize(p, f: swappedReader(whole, width: 64, down: 32))
+	let halfBytes = codeOf(p, f: swappedReader(half, width: 32, down: 0)).count()
+	let wholeBytes = codeOf(p, f: swappedReader(whole, width: 64, down: 32)).count()
 	if halfBytes >= wholeBytes then panic("a swap of 32 bits is {halfBytes} bytes of code, and of the word brought down by 32 {wholeBytes}")
 end 'a swap of 32 bits is shorter than a swap of the word and a shift'
 
@@ -630,7 +613,7 @@ function codeOf(mutates p ast.Project, consumes f ir.IrFunction) returns ByteArr
 	var errs = diag.ErrorList.create(0)
 	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, clock: clock, errs: errs)
 	ast.giveBack(p, ms: ms)
-	if errs.count() > 0 then panic("backend: a function of a test is refused")
+	if errs.count() > 0 then panic("backend: a function of a test is refused: {errs.get(0).message}")
 	return unit.asm.code.clone()
 end 'codeOf'
 
@@ -639,30 +622,59 @@ function codeByte(code ByteArray, at Count) returns Count
 	return (try code.get(at) otherwise panic("backend: an offset past the code")) as Count
 end 'codeByte'
 
+// vexWindow is how many bytes from a place a VEX prefix and its opcode are read from: the longest, three bytes of prefix and
+// the opcode.
+let vexWindow = 4 as Count
+
+// VexPrefix is the fields of a VEX prefix that the tests tell apart: its map (the two-byte form is the map 0F), the mandatory
+// prefix pp, the length bit (256 bits) and the opcode that follows it.
+type VexPrefix
+	var threeByte as bool
+	var map as Count
+	var pp as Count
+	var long as bool
+	var opcode as Count
+
+	static function make(threeByte bool, map Count, pp Count, long bool, opcode Count) returns VexPrefix
+		return VexPrefix{threeByte: threeByte, map: map, pp: pp, long: long, opcode: opcode}
+	end 'make'
+end 'VexPrefix'
+
+typealias VexPrefixList = Array with VexPrefix
+
+// vexPrefixes is every place of code that reads as a VEX prefix and its opcode, from a C5 or a C4 byte that has the window
+// after it.
+function vexPrefixes(code ByteArray) returns VexPrefixList
+	var found = VexPrefixList.create(0)
+	if code.count() < vexWindow then return found
+	let last = code.count() - (vexWindow - 1)
+	for at in 0 upto last 'scan'
+		let first = codeByte(code, at: at)
+		let second = codeByte(code, at: at + 1)
+		let third = codeByte(code, at: at + 2)
+		if first == vexTwoByte then found.push(VexPrefix.make(false, map: 1, pp: second and 3, long: (second and 4) != 0, opcode: third))
+		if first == vexThreeByte then found.push(VexPrefix.make(true, map: second and 0x1F, pp: third and 3, long: (third and 4) != 0, opcode: codeByte(code, at: at + 3)))
+	end 'scan'
+	return found
+end 'vexPrefixes'
+
 // vexCount is how many times code holds a three-byte VEX prefix of the map escape, the prefix pp and the opcode: an
 // instruction of BMI2, whose bytes no other instruction of the baseline's code gives at these places.
 function vexCount(code ByteArray, escape Count, pp Count, opcode Count) returns Count
-	let vexThree = 0xC4 as Count
+	let prefixes = vexPrefixes(code)
 	var found = 0 as Count
-	if code.count() < 4 then return found
-	let last = code.count() - 3
-	for at in 0 upto last 'scan'
-		let first = at + 1
-		let second = at + 2
-		let third = at + 3
-		if codeByte(code, at: at) == vexThree and (codeByte(code, at: first) and 0x1F) == escape and (codeByte(code, at: second) and 3) == pp and codeByte(code, at: third) == opcode 'found'
-			found = try found + 1 otherwise panic("backend: more matches than memory")
-		end 'found'
-	end 'scan'
+	for i in 0 upto prefixes.count() 'prefixes'
+		let prefix = prefixes.get(i)
+		if prefix.threeByte and prefix.map == escape and prefix.pp == pp and prefix.opcode == opcode then found = nextCount(found)
+	end 'prefixes'
 	return found
 end 'vexCount'
 
 // A function at level avx2 turns by rorx, shifts by shlx, shrx and sarx, and clears by andn, where the baseline's turns by rol,
 // shifts by cl and clears by not and and: the same function at the baseline level has none of the five.
 test 'a function at level avx2 takes BMI2 instructions'
-	var p = ast.Project.new("self", home: ast.Home.none())
+	var p = ir.irProject()
 	p.target = ast.Target.linuxX64()
-	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
 	let high = addFunction(p, name: "high", errTy: ast.noType)
 	let low = addFunction(p, name: "low", errTy: ast.noType)
 	let elevated = codeOf(p, f: bmiFunction(high, level: ast.CpuLevel.avx2))
