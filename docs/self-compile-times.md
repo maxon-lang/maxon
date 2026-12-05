@@ -623,6 +623,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | df17bce2 | A temporary path joins its parts through FilePath, so a directory of temporary files named with a trailing separator doubles none | 213114 | 1828 | 1846 | 1795 | 8793604 | 843.9 | — | joyces-macbook-pro.local arm64-macos |  | 1154 |
 | 2026-12-05 | c30b647c | A self-compile timing makes the fewest builds its figures need | 213114 | 2768 | 2772 | 2750 | 9075637 | 843.7 | 875.9 | desky x64-windows | C2 +3.1% | 1835 |
 | 2026-12-05 | c585c584 | A command's walk of a directory leaves out what discovery leaves out of a program | 213126 | 2701 | 2719 | 2722 | 9076789 | 847.2 | 879.1 | desky x64-windows | Cached +5.6% | 1937 |
+| 2026-12-05 | dedd755c | A value bound by a conditional try is dropped once when its block throws | 213126 | 2754 | 2735 | 2632 | 9076597 | 842.2 | 873.4 | desky x64-windows |  | 1826 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
