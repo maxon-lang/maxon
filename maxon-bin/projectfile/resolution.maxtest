@@ -16,27 +16,38 @@ function hostIsWindows() returns bool
 	return ast.Target.host().system == ast.TargetSystem.windows
 end 'hostIsWindows'
 
-function hostShell() returns String
-	if hostIsWindows() then return try Process.environmentVariable("ComSpec") otherwise panic("ComSpec names no shell")
-	return "/bin/sh"
-end 'hostShell'
+let windowsScriptSuffix = ".cmd"
 
-// shellRequest is a run for a build's sources of app.maxproj whose program is the host's shell, copied to the run's runner,
-// running the script that windowsWords or posixWords spell.
-function shellRequest(windowsWords StringArray, posixWords StringArray) returns RunRequest
-	var request = RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
-	request.arguments = windowsWords.clone() if hostIsWindows() else posixWords.clone()
-	let shell = try File.readBinary(pathOf(hostShell())) otherwise panic("the host's shell cannot be read")
-	try File.writeBinary(pathOf(shellRunnerOf(request)), content: shell, mode: FilePermission.executable) otherwise panic("the shell cannot be copied to the runner")
+let windowsScriptHeader = "@echo off\r\n"
+
+let posixScriptHeader = "#!/bin/sh\n"
+
+let windowsLineEnd = "\r\n"
+
+let posixLineEnd = "\n"
+
+// scriptRunnerOf is where the runner of request is, a script the host runs by name: macOS kills a copy of a platform-signed
+// binary at launch, so a runner is never a copy of a system binary.
+function scriptRunnerOf(request RunRequest) returns String
+	return runnerPath(request, extension: windowsScriptSuffix if hostIsWindows() else "")
+end 'scriptRunnerOf'
+
+// scriptRequest is a run for a build's sources of app.maxproj whose runner is a script the test writes to the run's runner
+// path: windowsScript's lines for cmd.exe, posixScript's for /bin/sh.
+function scriptRequest(windowsScript StringArray, posixScript StringArray) returns RunRequest
+	let request = RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+	let windows = hostIsWindows()
+	var script = windowsScriptHeader.clone() if windows else posixScriptHeader.clone()
+	let terminator = windowsLineEnd if windows else posixLineEnd
+	for line in windowsScript.clone() if windows else posixScript.clone() 'lines'
+		script = "{script}{line}{terminator}"
+	end 'lines'
+	try File.writeText(pathOf(scriptRunnerOf(request)), content: script, mode: FilePermission.executable) otherwise panic("the script cannot be written to the runner")
 	return request
-end 'shellRequest'
-
-function shellRunnerOf(request RunRequest) returns String
-	return runnerPath(request, extension: ast.executableSuffix(ast.Target.host().system))
-end 'shellRunnerOf'
+end 'scriptRequest'
 
 function capturedStep(request RunRequest) returns Step
-	return stepAfterRun(request, runner: shellRunnerOf(request), streams: ProgramStreams.captured)
+	return stepAfterRun(request, runner: scriptRunnerOf(request), streams: ProgramStreams.captured)
 end 'capturedStep'
 
 // Refused is a refused step's refusal and what the resolution rested on.
@@ -150,7 +161,7 @@ test 'each project file and each level of a delegation is run from a runner of i
 end 'each project file and each level of a delegation is run from a runner of its own'
 
 test 'a captured run whose runner fails is refused with what the runner wrote on standard error'
-	let refused = refusedOf(capturedStep(shellRequest(["/c", "echo", "oops", "1>&2", "&", "exit", "3"], posixWords: ["-c", "echo oops >&2; exit 3"])))
+	let refused = refusedOf(capturedStep(scriptRequest(["echo oops 1>&2", "exit /b 3"], posixScript: ["echo oops >&2", "exit 3"])))
 	if not refused.refusal.retained.contains("oops") then panic("the refusal does not carry the runner's standard error: '{refused.refusal.retained}'")
 	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited 3 and described no build\n", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: failingRunnerCode)
@@ -159,7 +170,7 @@ test 'a captured run whose runner fails is refused with what the runner wrote on
 end 'a captured run whose runner fails is refused with what the runner wrote on standard error'
 
 test 'a captured run reads its standard input as none'
-	let refused = refusedOf(capturedStep(shellRequest(["/c", "set", "/p", "line=", "||", "exit", "5"], posixWords: ["-c", "read line || exit 5"])))
+	let refused = refusedOf(capturedStep(scriptRequest(["set /p line= || exit /b 5"], posixScript: ["read line || exit 5"])))
 	requireCode(refused.refusal, expected: inputlessRunnerCode)
 end 'a captured run reads its standard input as none'
 
