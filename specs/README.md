@@ -5,7 +5,9 @@ from the maxon specs that `SOURCE` pins (`tree <hash> commit <commit>`: the git 
 was taken at); since then no step of the gate converts or rewrites them. A test is added, changed or skipped in its file (a
 `<!-- skip: reason -->`, `<!-- manual: reason -->` or `<!-- native: reason -->` line after its marker), and a language change
 that makes a listed test wrong edits that test. The runner alone writes `passed.txt`: `.\tools\gate.ps1 specs --record`
-writes it again from a run of every test.
+writes it again from a run of every test, and a record that `--only=<file.md>`, `--filter=` or `--shard=` narrows rewrites the
+rows of the tests it ran, drops those of its tests that their files no longer hold (a deleted file's, named by `--only=`), and
+writes every other row back as it was.
 
 The files keep maxon's format (`docs/SPECS.md` in the maxon repository): front matter, prose, and under `## Tests` each
 test as `<!-- test: name -->`, optional directives, a ```` ```maxon ```` block and the expectation blocks
@@ -74,7 +76,7 @@ parallel driver of Phase 3 makes the full run fast, a test that has passed is no
 `--skip-passed` then writes the list again as the old one plus those tests (`gate specs --record` does this after a regeneration);
 alone it is the full run that writes the list for the first time, and a usage error when the list exists. A regression in a
 listed test therefore shows only once Phase 3 brings the full run back, and plain `spec-test specs` (a full run, which reads
-and writes nothing) is the way to see it before. The table below is the history of full runs; the gate's runs are shorter.
+and writes nothing) is the way to see it before. `gate specs --record` runs every spec test and writes `specs/passed.txt` again; `gate specs --record <file.md>...` runs the tests of the named files alone and rewrites their rows, writing every other row back as it was. A landing records the files its change touches by itself. The table below is the history of full runs; the gate's runs are shorter.
 
 | date | commit | passed | failed | skipped | wall time |
 |---|---|---:|---:|---:|---|

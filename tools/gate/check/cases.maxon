@@ -1,0 +1,114 @@
+// The case steps of the focused gate: each runs the cases of its kind that the change selects (Selection) in one run of the
+// compiler for each target or kind of run, however many there are, and says so when there are none.
+
+export enum CaseStep
+	corpus
+	benchmarks
+	testFiles
+	specs
+
+	function name() returns String
+		return match self 'step'
+			corpus gives "corpus cases"
+			benchmarks gives "benchmark cases"
+			testFiles gives "test files"
+			specs gives "spec cases"
+		end 'step'
+	end 'name'
+
+	// what is what the cases of the step are, for the line of a step that has none.
+	function what() returns String
+		return match self 'step'
+			corpus gives "a program or a project of tests/, or a fix case"
+			benchmarks gives "a program of tests/bench/"
+			testFiles gives "a .maxtest file"
+			specs gives "a spec file or a row of specs/passed.txt"
+		end 'step'
+	end 'what'
+
+	// cases are the step's cases of the selection.
+	function cases(selection Selection) returns StringArray
+		return match self 'step'
+			corpus gives both(selection.corpus, b: selection.otherTargets)
+			benchmarks gives selection.benchmarks.clone()
+			testFiles gives selection.testFiles.clone()
+			specs gives selection.specFiles.clone()
+		end 'step'
+	end 'cases'
+
+	// summary says what the step runs, for the line of the plan.
+	function summary(selection Selection) returns String
+		let all = self.cases(selection)
+		if all.count() == 0 then return "no case, as no changed path is {self.what()}"
+		return summarize(all)
+	end 'summary'
+
+	// failure runs the step's cases and gives what failed, or "".
+	function failure(suite suites.Suite, selection Selection) returns String
+		if self.cases(selection).count() == 0 'none'
+			print("{self.name()}: ran no case, as no changed path is {self.what()}\n")
+			return ""
+		end 'none'
+		try self.run(suite, selection: selection) otherwise (error) 'failed'
+			return error.text()
+		end 'failed'
+		return ""
+	end 'failure'
+
+	function run(suite suites.Suite, selection Selection) throws sys.Failure
+		match self 'step'
+			corpus then try runCorpus(suite, selection: selection)
+			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suites.targets())
+			testFiles then try runTestFiles(suite, files: selection.testFiles)
+			specs then try specs.selected(suite.compiler, files: selection.specFiles)
+		end 'step'
+	end 'run'
+end 'CaseStep'
+
+function both(a StringArray, b StringArray) returns StringArray
+	var all = a.clone()
+	all.append(b.clone())
+	return all
+end 'both'
+
+// runCorpus runs the programs and projects on the host with their IR verified, then under each worker count those the runner finds
+// schedule, and compiles for the other targets those that the host does not run.
+function runCorpus(suite suites.Suite, selection Selection) throws sys.Failure
+	if selection.corpus.count() > 0 'host'
+		try suite.compile(corpusArgs(selection.corpus, flags: suites.words(suites.verifyIrFlag)))
+		var flags = suites.words("--behaviours --worker-counts={suites.behaviourWorkers}")
+		flags.push("--env-runner={try sys.absolute(suites.envRunnerPath())}")
+		try suite.compile(corpusArgs(selection.corpus, flags: flags))
+	end 'host'
+	if selection.otherTargets.count() > 0 then try compileFor(suite, units: selection.otherTargets, targets: targetsBut(suite.host.target))
+end 'runCorpus'
+
+// compileFor compiles the units for each of the targets, running none of them.
+function compileFor(suite suites.Suite, units StringArray, targets StringArray) throws sys.Failure
+	for t in targets 'targets'
+		try suite.compile(corpusArgs(units, flags: suites.words("--compile-only --target={t} {suites.verifyIrFlag}")))
+	end 'targets'
+end 'compileFor'
+
+function targetsBut(host String) returns StringArray
+	var out = StringArray.create(0)
+	for t in suites.targets() 'targets'
+		if t != host then out.push(t.clone())
+	end 'targets'
+	return out
+end 'targetsBut'
+
+function corpusArgs(units StringArray, flags StringArray) returns StringArray
+	var args = suites.words("corpus")
+	args.append(units.clone())
+	args.append(flags.clone())
+	return args
+end 'corpusArgs'
+
+function runTestFiles(suite suites.Suite, files StringArray) throws sys.Failure
+	for file in files 'files'
+		var args = suites.words("test")
+		args.push(file.clone())
+		try suite.compile(args)
+	end 'files'
+end 'runTestFiles'

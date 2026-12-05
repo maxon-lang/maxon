@@ -1,32 +1,28 @@
-function tierOf(own String, over String, checked bool) returns Tier
-	return classify(sys.fields(own), over: sys.fields(over), checked: checked).tier
-end 'tierOf'
-
-function expectTier(own String, over String, checked bool, want Tier)
-	let got = classify(sys.fields(own), over: sys.fields(over), checked: checked)
-	if got.tier != want then panic("{own} over {over}: tier {got.tier.name()} ({got.why}), want {want.name()}")
+function expectTier(over String, want Tier)
+	let got = classify(sys.fields(over))
+	if got.tier != want then panic("over {over}: tier {got.tier.name()} ({got.why}), want {want.name()}")
 end 'expectTier'
 
-test 'the tier is chosen by the files of the two sides'
-	expectTier("maxon-bin/check/a.maxon", over: "docs/self-compile-times.md", checked: false, want: Tier.none)
-	expectTier("docs/a.md", over: "docs/b.md", checked: false, want: Tier.library)
-	expectTier("maxon-bin/check/a.maxon", over: "runtime/b.maxon", checked: false, want: Tier.compiler)
-	expectTier("stdlib/a.maxon", over: "maxon-bin/ir/b.maxon", checked: true, want: Tier.compiler)
-	expectTier("maxon-bin/ir/ops_gen.maxon maxon-bin/a.maxon", over: "maxon-bin/ir/ops_gen.maxon", checked: false, want: Tier.regenerated)
-	expectTier("specs/passed.txt", over: "specs/passed.txt", checked: false, want: Tier.regenerated)
-	expectTier("specs/ints.md", over: "specs/ints.md", checked: false, want: Tier.full)
-	expectTier("maxon-bin/a.maxon", over: "maxon-bin/a.maxon", checked: false, want: Tier.full)
-	expectTier("README.md docs/a.md", over: "README.md", checked: false, want: Tier.library)
-	expectTier("tools/gate/land/land.maxon", over: "docs/b.md", checked: false, want: Tier.full)
-	expectTier("tools/gate/land/land.maxon", over: "docs/b.md", checked: true, want: Tier.library)
-	expectTier("docs/a.md", over: "tools/convert/a.maxon", checked: true, want: Tier.full)
-	expectTier("maxon-bin/a.maxon docs/self-compile-times.md", over: "docs/self-compile-times.md maxon-bin/b.maxon", checked: false, want: Tier.compiler)
-end 'the tier is chosen by the files of the two sides'
+// Main gained only rows of the self compile times, or anything else, which the focused gate checks again on the rebased tip.
+test 'the tier is none or rebased'
+	expectTier("docs/self-compile-times.md", want: Tier.none)
+	for over in ["docs/b.md", "maxon-bin/a.maxon", "runtime/b.maxon docs/self-compile-times.md", "maxon-bin/ir/ops_gen.maxon", "specs/passed.txt", "tools/gate/land/land.maxon", "README.md"] 'rebased'
+		expectTier(over, want: Tier.rebased)
+	end 'rebased'
+	if Tier.none.name() != "none" or Tier.rebased.name() != "rebased" then panic("the tiers are named {Tier.none.name()} and {Tier.rebased.name()}")
+end 'the tier is none or rebased'
 
-test 'the tiers below the full gate run their steps'
-	if Tier.library.stepNames().joined(separator: ", ") != "compiler from the seed, stdlib" then panic("tier i runs {Tier.library.stepNames().joined(separator: ", ")}")
-	if Tier.compiler.stepNames().count() != 4 or Tier.regenerated.stepNames().count() != 6 then panic("the tiers ii run other steps")
-end 'the tiers below the full gate run their steps'
+function expectRegenerates(own String, over String, resolved String, want bool)
+	if regenerates(sys.fields(own), over: sys.fields(over), resolved: sys.fields(resolved)) != want then panic("{own} over {over}, resolved {resolved}: want regenerating {want}")
+end 'expectRegenerates'
+
+// A rebase writes the generated files again when it resolved a conflict by tool or either side changed what a generator reads.
+test 'a rebase regenerates when a side changed a generator or its input'
+	expectRegenerates("maxon-bin/a.maxon", over: "maxon-bin/diag/codes.tsv", resolved: "", want: true)
+	expectRegenerates("tools/gen/main.maxon", over: "docs/a.md", resolved: "", want: true)
+	expectRegenerates("docs/a.md", over: "docs/b.md", resolved: "specs/passed.txt", want: true)
+	expectRegenerates("maxon-bin/a.maxon", over: "runtime/b.maxon", resolved: "", want: false)
+end 'a rebase regenerates when a side changed a generator or its input'
 
 test 'a file that a tool merges or a generator writes is resolved by it, any other by hand'
 	if resolutionOf("specs/passed.txt") != Resolution.rowsSorted then panic("the list of passes")

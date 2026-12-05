@@ -435,11 +435,16 @@ function collectPrograms(dir String, modulesRoot String, benchRoot String, mutat
 			if full != modulesRoot and full != benchRoot and not project.isLeftOutDirectory(full) 'program'
 				collectPrograms(full, modulesRoot: modulesRoot, benchRoot: benchRoot, files: files)
 			end 'program'
-		end 'directory' else if project.endsWithMaxon(full) or full.endsWith(fixCaseExtension) 'source'
+		end 'directory' else if isCorpusProgram(full) 'source'
 			files.push(full)
 		end 'source'
 	end 'entries'
 end 'collectPrograms'
+
+// isCorpusProgram is whether the file is one that the corpus runs as a program of its own: a source file or a case of fix.
+function isCorpusProgram(file String) returns bool
+	return project.endsWithMaxon(file) or file.endsWith(fixCaseExtension)
+end 'isCorpusProgram'
 
 // collectProjects adds the directories of modulesRoot that are not left out below a walked root, each a project.
 function collectProjects(modulesRoot String, mutates files ast.StringList)
@@ -506,8 +511,8 @@ type CorpusOptions
 	end 'new'
 end 'CorpusOptions'
 
-// testCommand is `test [dir|file.md] [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
-// [--compile-only] [--manual] [--slowest=N] [--interpret] [--skip-passed] [--require-passed] [--record-passed] [--record-only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]`: the corpus is the given directory of programs, or the spec files at the given path, or
+// testCommand is `corpus [path...]` or `spec-test [dir|file.md]`, with [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
+// [--compile-only] [--manual] [--slowest=N] [--interpret] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
 // else the nearest tests directory from the executable's upward. With --update-positions a test whose expect-error got its
 // code at another place has the directive rewritten to that place, as after a change that only moves code, such as renaming
 // a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
@@ -525,8 +530,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var resultsFlagged = false
 	var resultsPathless = false
 	var executables = 0 as Count
-	var path = ""
-	var hasPath = false
+	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if hasPrefix(rest.get(i), prefix: commandline.executablesFlag) 'executables'
 			executables = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.executablesFlag)) 'cap'
@@ -591,9 +595,9 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpusFlags = true
 		end 'repeat' else if rest.get(i) == commandline.recordPassedFlag 'record'
 			options.record = true
-		end 'record' else if hasPrefix(rest.get(i), prefix: commandline.recordOnlyFlag) 'recordOnly'
-			options.recordOnly.push(afterPrefix(rest.get(i), prefix: commandline.recordOnlyFlag).clone())
-		end 'recordOnly' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
+		end 'record' else if hasPrefix(rest.get(i), prefix: commandline.onlyFlag) 'only'
+			options.only.push(afterPrefix(rest.get(i), prefix: commandline.onlyFlag).clone())
+		end 'only' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
 			options.onlyScopedElsewhere = true
 		end 'scopedElsewhere' else if rest.get(i) == commandline.noSharedLibraryFlag 'unshared'
 			options.unshared = true
@@ -624,49 +628,45 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag))
 			end 'part'
 		end 'shard' else 'positional'
-			if hasPath then return refusedExtraArgument(rest.get(i), usage: corpusUsageLine if mode == TestMode.corpus else specTestUsageLine)
-			path = rest.get(i).clone()
-			hasPath = true
+			if mode == TestMode.specs and paths.count() > 0 then return refusedExtraArgument(rest.get(i), usage: specTestUsageLine)
+			paths.push(rest.get(i).clone())
 		end 'positional'
 	end 'arguments'
-	if mode == TestMode.specs and not hasPath 'nearest'
+	if mode == TestMode.specs and paths.count() == 0 'nearest'
 		let nearest = given.home.specs.clone()
 		if not nearest.isSome() 'none'
 			printError("{commandline.specTestCommandName}: no directory of spec tests: name one, or run the compiler from a checkout that has specs\n")
 			return usageExitCode
 		end 'none'
-		path = nearest.unwrap()
-		hasPath = true
+		paths.push(nearest.unwrap())
 	end 'nearest'
-	if hasPath and testPathMissing(path) 'missing'
-		let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
-		printError("{command}: no such file or directory: {path}\n")
-		return usageExitCode
-	end 'missing'
-	if mode == TestMode.specs and not isSpecPath(path) 'notSpecs'
-		printError("{commandline.specTestCommandName}: {path} is neither a spec file (.md) nor a directory of them\n")
-		return usageExitCode
-	end 'notSpecs'
-	if mode == TestMode.corpus and hasPath and isSpecPath(path) 'specs'
-		printError("{commandline.corpusCommandName}: {path} holds spec tests, which {commandline.specTestCommandName} runs\n")
-		return usageExitCode
-	end 'specs'
-	if (options.needsList() or options.changesCompiles() or resultsFlagged) and not (hasPath and isSpecPath(path)) 'listFlags'
-		printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag} and {commandline.onlyErrorsFlag} are for the spec files: name the specs directory\n")
+	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
+	for path in paths 'paths'
+		if testPathMissing(path) 'missing'
+			printError("{command}: no such file or directory: {path}\n")
+			return usageExitCode
+		end 'missing'
+		if mode == TestMode.specs and not isSpecPath(path) 'notSpecs'
+			printError("{command}: {path} is neither a spec file (.md) nor a directory of them\n")
+			return usageExitCode
+		end 'notSpecs'
+		if mode == TestMode.corpus and isSpecPath(path) 'specs'
+			printError("{command}: {path} holds spec tests, which {commandline.specTestCommandName} runs\n")
+			return usageExitCode
+		end 'specs'
+	end 'paths'
+	if mode == TestMode.corpus and (options.needsList() or options.changesCompiles() or options.selects() or resultsFlagged) 'listFlags'
+		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
 		return usageExitCode
 	end 'listFlags'
-	if options.recordOnly.count() > 0 and not options.record 'recordOnly'
-		printError("test: {commandline.recordOnlyFlag} narrows what {commandline.recordPassedFlag} adds: give {commandline.recordPassedFlag} too\n")
-		return usageExitCode
-	end 'recordOnly'
-	if resultsFlagged and (options.skipPassed or options.onlyErrors or resultsPathless) 'results'
-		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take the file of the results of every test: give it a path, and not {commandline.skipPassedFlag} or {commandline.onlyErrorsFlag}\n")
+	if resultsFlagged and (options.skipPassed or options.onlyErrors or options.selects() or resultsPathless) 'results'
+		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take the file of the results of every test: give it a path, and not {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} or {commandline.shardFlag}\n")
 		return usageExitCode
 	end 'results'
 	let width = RunWidth.of(runWorkers(), executables: executables)
 	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's.
 	let runner = runnerFor(given.target)
-	if hasPath and isSpecPath(path) 'specs'
+	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
 			return usageExitCode
@@ -688,7 +688,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		corpus.target = given.target.clone()
 		corpus.verifiesIr = given.verifyIr
 		corpus.preemptsFast = given.preemptsFast
-		return runSpecs(path, options: options, compiling: corpus, width: width)
+		return runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
 	end 'specs'
 	if corpus.interprets 'interpretCorpus'
 		printError("test: {commandline.interpretFlag} is for the spec files, and the corpus always runs under the interpreter: name the specs directory\n")
@@ -708,24 +708,21 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	end 'noRunner'
 	// A compile-only run starts no executable, so a target that nothing here runs may be compiled for.
 	if runner.isSome() then corpus.runner = runner.unwrap()
-	if hasPath then return runTests(path, options: corpus, width: width)
-	return match consumes given.home.tests.clone() 'nearest'
-		some(dir) gives runTests(dir, options: corpus, width: width)
-		none gives usageError()
+	if paths.count() == 0 'nearest'
+		let nearest = given.home.tests.clone()
+		if not nearest.isSome() 'none'
+			printError("{command}: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
+			return usageExitCode
+		end 'none'
+		paths.push(nearest.unwrap())
 	end 'nearest'
+	return runTests(paths, options: corpus, width: width)
 end 'testCommand'
 
-function usageError() returns ExitCode
-	printError("test: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
-	return usageExitCode
-end 'usageError'
-
-// The usage lines of the commands of tests, which a refusal of their words ends with.
-let corpusUsageLine = "maxon corpus [<directory> | <file.maxon>] [options]"
-
+// The usage line of spec-test, which a refusal of its words ends with.
 let specTestUsageLine = "maxon spec-test [<directory> | <file.md>] [options]"
 
-// refusedExtraArgument refuses a word past the one place of tests that test, corpus and spec-test each run, with the command's usage.
+// refusedExtraArgument refuses a word past the one place of tests that test and spec-test each run, with the command's usage.
 function refusedExtraArgument(extra String, usage String) returns ExitCode
 	printError("error: unexpected extra argument: {extra}\nUsage: {usage}\n")
 	return usageExitCode
@@ -793,67 +790,152 @@ function corpusRootAtOrAbove(start String) returns Option with String
 	return Option.none
 end 'corpusRootAtOrAbove'
 
-// runTests runs every program and project of the corpus in dir, on the lanes of a run (runJobs), which print a line for each in
-// the order of the files and the failures and the counts at the end, and give the code the process exits with. A path of one
-// program runs it alone, in the corpus that holds it, a program that is run by hand (runsManualDirective) included; a
-// directory leaves such programs out, unless it is given commandline.manualFlag, and the summary names them.
-function runTests(dir String, options CorpusOptions, width RunWidth) returns ExitCode
-	let given = project.absolutePath(dir)
-	var root = given.clone()
-	var files = ast.StringList.create(0)
-	let single = not project.isDirectoryPath(given) and project.endsWithMaxon(given)
-	if single 'single'
-		let holder = corpusRootOf(given)
-		if not holder.isSome() 'none'
-			printError("test: {given} is under no directory called {project.testsDirName}\n")
-			return usageExitCode
-		end 'none'
-		root = holder.unwrap()
-		files.push(given.clone())
-	end 'single' else 'directory'
-		if not project.isDirectoryPath(given) then panic("test: cannot read {given}")
-		root = corpusRootOfDirectory(given)
-	end 'directory'
-	let modulesRoot = project.joinPath(root, name: modulesDir)
-	if not single 'collect'
-		collectPrograms(root, modulesRoot: modulesRoot, benchRoot: project.joinPath(root, name: benchDir), files: files)
-		collectProjects(modulesRoot, files: files)
-		files.sort()
-		files = filesWithin(files, dir: given)
-	end 'collect'
-	let checkOnlyPrefix = project.joinPath(project.joinPath(root, name: checkOnlyDir), name: "")
-	let runtimeTierPrefix = project.joinPath(project.joinPath(root, name: runtimeTierDir), name: "")
-	let libraryTierPrefix = project.joinPath(project.joinPath(root, name: libraryTierDir), name: "")
-	let irTierPrefix = project.joinPath(project.joinPath(root, name: irTierDir), name: "")
+// CorpusEntry is a program or project of a run of the corpus: its path, its name in the run (its path below root, the directory
+// of tests that holds it, whose tiers it is in), and whether the run was given its path, which runs it even when it is run by
+// hand.
+type CorpusEntry
+	var file as String
+	var name as String
+	var root as String
+	var named as bool
+
+	static function make(consumes file String, consumes root String, named bool) returns CorpusEntry
+		let name = file.sliceBytes(offsetBy(root.byteLength(), by: 1), endPos: file.byteLength()).clone()
+		return CorpusEntry{file: file, name: name, root: root, named: named}
+	end 'make'
+end 'CorpusEntry'
+
+typealias CorpusEntries = Array with CorpusEntry
+
+union CorpusEntriesRead
+	entries(value CorpusEntries)
+	refused(reason String)
+end 'CorpusEntriesRead'
+
+typealias FileLists = Array with ast.StringList
+
+// CorpusRoots are the roots of the files of a run, by file.
+typealias CorpusRoots = table.StringMap with String
+
+// CorpusCollection is what a run of the corpus takes: the files it took, each once, with the root of each and whether the run was
+// given its path, and the programs and projects of the corpus at each root its paths reached, collected once a root.
+type CorpusCollection
+	var taken as ast.StringList
+	var rootOf as CorpusRoots
+	var named as TestSet
+	var roots as ast.StringList
+	var files as FileLists
+
+	static function new() returns CorpusCollection
+		return CorpusCollection{taken: ast.StringList.create(0), rootOf: CorpusRoots.new(), named: TestSet.new(), roots: ast.StringList.create(0), files: FileLists.create(0)}
+	end 'new'
+
+	// within is the files of the corpus at root that are within the directory dir, in their order.
+	function within(mutates self, root String, dir String) returns ast.StringList
+		for i in 0 upto roots.count() 'known'
+			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir)
+		end 'known'
+		var collected = ast.StringList.create(0)
+		let modulesRoot = project.joinPath(root, name: modulesDir)
+		collectPrograms(root, modulesRoot: modulesRoot, benchRoot: project.joinPath(root, name: benchDir), files: collected)
+		collectProjects(modulesRoot, files: collected)
+		collected.sort()
+		let kept = filesWithin(collected, dir: dir)
+		roots.push(root.clone())
+		files.push(collected)
+		return kept
+	end 'within'
+
+	// take has the run take the file of the corpus at root, once however many of its paths reach it.
+	function take(mutates self, file String, root String, isNamed bool)
+		if not rootOf.has(file) 'first'
+			rootOf.insert(file.clone(), value: root.clone())
+			taken.push(file.clone())
+		end 'first'
+		if isNamed then named.insert(file.clone(), value: setMember)
+	end 'take'
+
+	// entries are the files the run took, sorted by path.
+	function entries() returns CorpusEntries
+		var order = taken.clone()
+		order.sort()
+		var entries = CorpusEntries.create(0)
+		for file in order 'files'
+			entries.push(CorpusEntry.make(file.clone(), root: (try rootOf.get(file) otherwise panic("corpus: {file} was taken with no root")).clone(), named: named.has(file)))
+		end 'files'
+		return entries
+	end 'entries'
+end 'CorpusCollection'
+
+// corpusEntriesOf is the programs and projects that a run of the paths takes, each once and sorted by path: a program's path
+// takes it, in the corpus that holds it, and a directory's every program and project within it.
+function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
+	var collection = CorpusCollection.new()
+	for path in paths 'paths'
+		let given = project.absolutePath(path)
+		if project.isDirectoryPath(given) 'directory'
+			let root = corpusRootOfDirectory(given)
+			for file in collection.within(root, dir: given) 'files'
+				collection.take(file, root: root, isNamed: file == given)
+			end 'files'
+		end 'directory' else if isCorpusProgram(given) 'program'
+			let holder = corpusRootOf(given)
+			if not holder.isSome() then return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
+			collection.take(given, root: holder.unwrap(), isNamed: true)
+		end 'program' else 'other'
+			return CorpusEntriesRead.refused("{given} is neither a program of the corpus (.maxon, .fix) nor a directory of them")
+		end 'other'
+	end 'paths'
+	return CorpusEntriesRead.entries(collection.entries())
+end 'corpusEntriesOf'
+
+// runTests runs every program and project that the paths take (corpusEntriesOf), on the lanes of a run (runJobs), which print a
+// line for each in the order of the files and the failures and the counts at the end, and give the code the process exits with.
+// A program that is run by hand (runsManualDirective) runs when its own path is given, or with commandline.manualFlag; a run
+// leaves any other out, and the summary names it.
+function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode
+	var taken as CorpusEntries
+	match consumes corpusEntriesOf(paths) 'read'
+		entries(value) then taken = value
+		refused(reason) then return refusedCorpus(reason)
+	end 'read'
 	var jobs = Jobs.create(0)
-	for i in 0 upto files.count() 'tests'
-		let file = files.get(i).clone()
-		let nameStart = root.byteLength() + 1
-		let name = file.sliceBytes(nameStart, endPos: file.byteLength()).clone()
+	for entry in taken 'tests'
+		let file = entry.file.clone()
 		var expect = readExpectation(file)
-		expect.checkOnly = options.compilesOnly or hasPrefix(file, prefix: checkOnlyPrefix)
-		if hasPrefix(file, prefix: runtimeTierPrefix) 'runtimeTier'
+		expect.checkOnly = options.compilesOnly or hasPrefix(file, prefix: tierPrefix(entry.root, tier: checkOnlyDir))
+		if hasPrefix(file, prefix: tierPrefix(entry.root, tier: runtimeTierDir)) 'runtimeTier'
 			expect.runtimeTier = true
 			expect.nativeOnly = true
 		end 'runtimeTier'
-		expect.libraryTier = hasPrefix(file, prefix: libraryTierPrefix)
-		expect.irTier = hasPrefix(file, prefix: irTierPrefix)
+		expect.libraryTier = hasPrefix(file, prefix: tierPrefix(entry.root, tier: libraryTierDir))
+		expect.irTier = hasPrefix(file, prefix: tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
 		// A program that is run by hand is still compiled by a run that runs none (compileOnly), since that holds no time.
-		let byHand = expect.manual and not (single or options.includesManual or options.compilesOnly)
+		let byHand = expect.manual and not (entry.named or options.includesManual or options.compilesOnly)
 		// With --repeat=N a program is N jobs, `name#1` to `name#N`, of which the first compiles and the others run its executable
 		// (Copies). A program that the run leaves out is left out once.
 		var copies = 1 as Count
 		if not (leftOut or byHand) then copies = options.copies
 		let first = jobs.count()
 		for copy in 1 upto offsetBy(copies, by: 1) 'copies'
-			let copyName = "{name}#{copy}" if copies > 1 else name.clone()
+			let copyName = "{entry.name}#{copy}" if copies > 1 else entry.name.clone()
 			jobs.push(Job.corpus(CorpusJob.make(file.clone(), name: copyName, expect: expect.clone(), leftOut: leftOut, byHand: byHand, copying: Copies.of(copy, copies: copies, first: first))))
 		end 'copies'
 	end 'tests'
 	let tests = jobs.count()
 	return runJobs(prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, home: options.home), host: SharedRuntime.none(), jobs: jobs, files: SpecFiles.create(0), corpus: options.clone(), verbose: options.verbose, scratch: Scratch.make("test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(CorpusTally.make(tests, slowest: options.slowest, copies: options.copies)))
 end 'runTests'
+
+function refusedCorpus(reason String) returns ExitCode
+	printError("{commandline.corpusCommandName}: {reason}\n")
+	return usageExitCode
+end 'refusedCorpus'
+
+// tierPrefix is the start of the path of every program of the tier's directory of the corpus at root.
+function tierPrefix(root String, tier String) returns String
+	return project.joinPath(project.joinPath(root, name: tier), name: "")
+end 'tierPrefix'
 
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
 // once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.

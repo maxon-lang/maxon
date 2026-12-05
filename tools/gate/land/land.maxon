@@ -1,10 +1,10 @@
 // `gate land` (docs/COMPILER.md "Tests", .claude/skills/land) is the landing of a branch on main for agents on several machines that push
-// there: the focused gate on the branch as it is, then rounds. A round rebases onto origin/main and repeats as much of the gate as
-// what main gained meanwhile calls for (tier.maxon) without the landing lock (lock.maxon), then takes the lock, and pushes
-// fast-forward when main is where the round rebased onto. Where main moved meanwhile, a change that calls for no more than tier i is
-// checked under the lock and pushed, and a bigger one ends the round, which the next one repeats against the new main; the last
-// round takes the lock first and holds it through its checks, so that a landing always finishes. A failing step releases the lock
-// and ends the command with the step named, and nothing is pushed after it.
+// there: the focused gate on the branch as it is, then rounds. A round rebases onto origin/main and, when main gained more than rows of
+// the self compile times, runs the focused gate again on the rebased tip (tier.maxon) without the landing lock (lock.maxon), then
+// takes the lock, and pushes fast-forward when main is where the round rebased onto. Where main moved meanwhile by more than such
+// rows, the round ends, and the next one rechecks against the new main; the last round takes the lock first and holds it through
+// its checks, so that a landing always finishes. A failing step releases the lock and ends the command with the step named, and
+// nothing is pushed after it.
 
 let whoFlag = "--who="
 
@@ -98,7 +98,7 @@ export function durationSeconds(text String) returns Count throws sys.Failure
 end 'durationSeconds'
 
 // Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
-// logic, which passes every check but the one it names (focused, tier <name>, regenerate) and runs no compiler.
+// logic, which passes every check but the one it names (focused, rebased <the landing's paths>, regenerate) and runs no compiler.
 export union Checks
 	gate
 	scripted(failing String)
@@ -154,9 +154,6 @@ export type Landing
 	var landed as StringArray
 	// tier is the highest tier that a rebase called for.
 	var tier as Tier
-	// checked is whether a recheck has passed: the checks of its tier ran on the landing's commits rebased onto a main, which is
-	// where the merge base of the next one is, so that a round after it classifies the commits that main gained since.
-	var checked as bool
 	var clock as WorkClock
 	var began as WorkMark
 	var times as suites.Times
@@ -168,7 +165,7 @@ export type Landing
 	export static function make(repo Repo, opts Options, consumes checks Checks, timing Timing) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, checked: false, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), ran: StringArray.create(0)}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), ran: StringArray.create(0)}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
@@ -187,7 +184,7 @@ export type Landing
 			print("The focused gate is not run again: {tipName}, the tip, was gated by the caller\n")
 		end 'gated' else 'gate'
 			print("Running the focused gate on {tipName}, as it is, without the lock\n")
-			try self.focused() otherwise (error) 'failed'
+			try self.focused("focused") otherwise (error) 'failed'
 				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
 			end 'failed'
 			// The gate writes the generated files again, which go into the tip's commit as they do after
@@ -255,7 +252,7 @@ export type Landing
 	end 'round'
 
 	function roundSteps(mutates self, mutates r Round, last bool, subject String) returns Result throws sys.Failure
-		if not last then _ = try self.recheck(r, underLock: false, fetched: false, limit: Tier.full)
+		if not last then _ = try self.recheck(r, underLock: false, fetched: false, limit: Tier.rebased)
 		try self.takeLock(r, subject: subject)
 		if last then return try self.rebaseAndPush(r, subject: subject)
 		return try self.pushUnderLock(r, subject: subject)
@@ -317,8 +314,7 @@ export type Landing
 	end 'noteRecheck'
 
 	// pushUnderLock is the part of a round that holds the lock when its checks ran without it: the push when main is where they left
-	// it. When main moved again, a change that calls for no more than tier i is checked under the lock and pushed, and a bigger one
-	// ends the round. A push that main refuses ends it too.
+	// it. When main moved again by more than rows of the self compile times, the round ends; a push that main refuses ends it too.
 	function pushUnderLock(mutates self, mutates r Round, subject String) returns Result throws sys.Failure
 		try repo.fetchMain() otherwise (error) 'unfetched'
 			throw sys.fail("landing stopped at fetching main: {error.text()}")
@@ -326,7 +322,7 @@ export type Landing
 		let upToDate = try repo.mainInHead()
 		if not upToDate 'moved'
 			print("Main moved while the checks ran without the lock\n")
-			let beyond = try self.recheck(r, underLock: true, fetched: true, limit: Tier.library)
+			let beyond = try self.recheck(r, underLock: true, fetched: true, limit: Tier.none)
 			if beyond.isSome() 'bigger'
 				let c = beyond.unwrap()
 				print("What main gained calls for tier {c.tier.name()} ({c.why}), more than the lock is held for: the lock is let go, and the next round checks it without\n")
@@ -358,7 +354,7 @@ export type Landing
 		// The push that main refuses fetches it, which the next attempt does not do again.
 		var fetched = false
 		for attempt in 1 upto 3 'attempts'
-			_ = try self.recheck(r, underLock: true, fetched: fetched, limit: Tier.full)
+			_ = try self.recheck(r, underLock: true, fetched: fetched, limit: Tier.rebased)
 			let dry = try self.readyToPush(subject)
 			if dry 'dry'
 				r.ended = "dry run"
@@ -442,10 +438,10 @@ export type Landing
 		print("Squashed the branch's commits since {check.shortRevision(base)} into one\n")
 	end 'squash'
 
-	// rebaseAndCheck rebases the branch onto main as it is now and repeats the part of the gate that what main gained calls for, and
-	// gives the tier it ran. A tier above the limit is left undone and set in beyond. The commits that main gained are the ones since
-	// the branch's merge base with it, which the last rebase made main's tip as it was: after a recheck that passed they are the ones
-	// since that recheck's main, and classified as such (checked).
+	// rebaseAndCheck rebases the branch onto main as it is now and, when main gained more than rows of the self compile times, runs the
+	// focused gate on the rebased tip over the landing's own paths, and gives the tier it ran. A tier above the limit is left undone
+	// and set in beyond. The commits that main gained are the ones since the branch's merge base with it, which the last rebase made
+	// main's tip as it was.
 	function rebaseAndCheck(mutates self, fetched bool, limit Tier, mutates beyond Option with Classified) returns Tier throws sys.Failure
 		if not fetched 'fetch'
 			try repo.fetchMain() otherwise (error) 'unfetched'
@@ -458,44 +454,39 @@ export type Landing
 			return Tier.none
 		end 'upToDate'
 		let base = try repo.mergeBase()
-		let own = try repo.changedPaths(base, to: "HEAD")
 		let over = try repo.changedPaths(base, to: main)
-		let c = classify(own, over: over, checked: checked)
+		let c = classify(over)
 		if c.tier.rank() > limit.rank() 'beyond'
 			beyond = Option.some(c.clone())
 			return Tier.none
 		end 'beyond'
+		let own = try repo.changedPaths(base, to: "HEAD")
 		let resolved = try self.rebase()
 		print("Rebased onto {main}, over {over.count()} changed files of main; tier {c.tier.name()}: {c.why}\n")
 		for path in resolved 'resolved'
 			print("The rebase conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
 		end 'resolved'
-		if c.tier == Tier.none 'none'
-			// What main gained is no change to anything a gate checks (the rows of the self compile times): what was checked still holds.
-			try self.requireClean("the rebase")
-			return c.tier
-		end 'none'
-		if c.tier == Tier.regenerated or resolved.count() > 0 'regenerate'
+		match c.tier 'tier'
+			none then try self.requireClean("the rebase")
+			rebased then try self.recheckRebased(own, over: over, resolved: resolved)
+		end 'tier'
+		return c.tier
+	end 'rebaseAndCheck'
+
+	// recheckRebased writes the generated files again where the rebase calls for it and puts them into the tip, then runs the focused
+	// gate on the rebased tip, whose own paths are the landing's, and puts what that wrote again into the tip too.
+	function recheckRebased(mutates self, own StringArray, over StringArray, resolved StringArray) throws sys.Failure
+		if regenerates(own, over: over, resolved: resolved) 'regenerate'
 			try self.regenerate() otherwise (error) 'unwritten'
 				throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
 			end 'unwritten'
+			try self.commitRegenerated("the regeneration after the rebase")
 		end 'regenerate'
-		var changed = own.clone()
-		changed.append(over)
-		if c.tier == Tier.full 'full'
-			try self.focused() otherwise (error) 'failed'
-				throw sys.fail("landing stopped at the tier {c.tier.name()} checks of the rebased tip: {error.text()}")
-			end 'failed'
-		end 'full' else 'tier'
-			try self.tiered(c.tier, changed: changed) otherwise (error) 'failed'
-				throw sys.fail("landing stopped at the tier {c.tier.name()} checks of the rebased tip: {error.text()}")
-			end 'failed'
-		end 'tier'
-		checked = true
-		// Whatever tier ran, the files that a step wrote again go into the tip, and any other tracked file that differs stops the landing.
-		try self.commitRegenerated("the tier {c.tier.name()} checks")
-		return c.tier
-	end 'rebaseAndCheck'
+		try self.focused("rebased {(try repo.changedPaths(main, to: "HEAD")).joined(separator: " ")}") otherwise (error) 'failed'
+			throw sys.fail("landing stopped at the focused gate on the rebased tip: {error.text()}")
+		end 'failed'
+		try self.commitRegenerated("the focused gate on the rebased tip")
+	end 'recheckRebased'
 
 	// rebase rebases the branch onto main, and leaves it as it was when that conflicts in a file that no tool merges. It gives the files
 	// whose conflicts a tool resolved.
@@ -522,12 +513,12 @@ export type Landing
 		return held
 	end 'underMachine'
 
-	// focused runs the full focused gate on the checkout: the note of main's CI, the steps that the paths changed since the merge base
-	// with origin/main call for, each timed.
-	function focused(mutates self) throws sys.Failure
+	// focused runs the focused gate on the checkout: the note of main's CI, the steps that the paths changed since the merge base
+	// with origin/main call for, each timed; a scripted landing notes it as named.
+	function focused(mutates self, named String) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
-			scripted(failing) then try self.scripted("focused", failing: failing)
+			scripted(failing) then try self.scripted(named, failing: failing)
 			gate then try self.focusedGate()
 		end 'checks'
 	end 'focused'
@@ -546,30 +537,6 @@ export type Landing
 		if failure != "" then throw sys.fail(failure)
 	end 'focusedGate'
 
-	// tiered runs the steps of a tier below the full gate, those of the tier's names.
-	function tiered(mutates self, level Tier, changed StringArray) throws sys.Failure
-		let chosen = checks.clone()
-		match chosen 'checks'
-			scripted(failing) then try self.scripted("tier {level.name()}", failing: failing)
-			gate then try self.tieredGate(level, changed: changed)
-		end 'checks'
-	end 'tiered'
-
-	function tieredGate(mutates self, level Tier, changed StringArray) throws sys.Failure
-		let held = try self.underMachine()
-		let run = try check.Focused.make(changed.clone()) otherwise (error) 'unmade'
-			sys.releaseMachineLock(held)
-			throw error
-		end 'unmade'
-		let steps = try run.tier(level.stepNames()) otherwise (error) 'unnamed'
-			sys.releaseMachineLock(held)
-			throw error
-		end 'unnamed'
-		let failure = self.ranSteps(run, steps: steps)
-		sys.releaseMachineLock(held)
-		if failure != "" then throw sys.fail(failure)
-	end 'tieredGate'
-
 	// ranSteps runs the steps, each timed, refreshing the lock between them, and gives what failed, or "".
 	function ranSteps(mutates self, run check.Focused, steps check.Candidates) returns String
 		let started = sys.now()
@@ -587,8 +554,8 @@ export type Landing
 		return ""
 	end 'ranSteps'
 
-	// regenerate writes the generated files again, which the tiers that regenerate (and a rebase whose conflicts a tool resolved) do
-	// first: the generators of tools/gen/, built by the seed, since the compiler of the sources is built from what they write.
+	// regenerate writes the generated files again, as a rebase that calls for it does before its recheck (regenerates): the generators
+	// of tools/gen/, built by the seed, since the compiler of the sources is built from what they write.
 	function regenerate(mutates self) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'

@@ -137,6 +137,8 @@ test 'a malformed scope, or one that names a target that does not record, refuse
 	requireRefused("a.md: one @ x64-windows\n", mentions: "no target that records")
 	requireRefused("a.md: ok\nb.md: two @x64-linux,macos\n", mentions: "line 2")
 	requireRefused(" @x64-windows\n", mentions: "no test before")
+	requireRefused("a.md test\n", mentions: "names no spec file")
+	requireRefused("test @x64-windows\n", mentions: "names no spec file")
 end 'a malformed scope, or one that names a target that does not record, refuses the list loudly'
 
 test 'a host holds the rows that are unscoped or name it, and a scoped row is lost only inside its scope'
@@ -198,3 +200,55 @@ test 'a scope drops when it covers every recording host that runs the test'
 	passes(short, key: "a.md: scoped", test: notOn("x64-windows"))
 	requireText(passedListText(short), want: "a.md: scoped @x64-windows,x64-linux\n", what: "the list when a host it names is left out")
 end 'a scope drops when it covers every recording host that runs the test'
+
+// requireSelectedRecord holds a run on x64-windows over the list that requires it and records, narrowed as options say, in which
+// the test passing passes and the tests failing fail, to the list it writes and the rows it lost.
+function requireSelectedRecord(options SpecOptions, list String, passing String, failing ast.StringList, want String, lost Count, what String)
+	var recording = options.clone()
+	recording.record = true
+	recording.requirePassed = true
+	var run = SpecRun.make(recording, before: rowsOf(list), listPath: "", includesManual: false, slowest: 0, host: "x64-windows")
+	passes(run, key: passing, test: everywhere())
+	for key in failing 'failing'
+		fails(run, key: key)
+	end 'failing'
+	requireText(passedListText(run), want: want, what: "the list {what} writes")
+	requireText("{run.lost}", want: "{lost}", what: "the rows {what} lost")
+end 'requireSelectedRecord'
+
+test 'a record that a filter narrows writes every row outside the filter back as it was, scope included'
+	var options = SpecOptions.new()
+	options.filters.push("a/")
+	let list = "a.md: one @x64-linux\na.md: gone\na.md: two @x64-windows,arm64-macos\nb.md: three @x64-linux\nb.md: four\nc.md: five @arm64-macos\n"
+	let want = "a.md: one @x64-windows,x64-linux\na.md: two @x64-windows,arm64-macos\nb.md: four\nb.md: three @x64-linux\nc.md: five @arm64-macos\n"
+	requireSelectedRecord(options, list: list, passing: "a.md: one", failing: ["a.md: two"], want: want, lost: 1, what: "a filtered record")
+end 'a record that a filter narrows writes every row outside the filter back as it was, scope included'
+
+// shardStem is the first of the stems that the part of the run holds, or does not hold.
+function shardStem(options SpecOptions, held bool) returns String
+	for stem in ["abs", "arrays", "command-line-args", "hasher", "stdlib-loading", "subprocess"] 'stems'
+		if options.selectsFile("{stem}.md") == held then return stem.clone()
+	end 'stems'
+	panic("passedlist: no stem is {held} in the part")
+end 'shardStem'
+
+test 'a record of one shard writes the rows of the spec files of the other shards back as they were'
+	var options = SpecOptions.new()
+	options.shard = parseShard("1/2").unwrap()
+	let inside = shardStem(options, held: true)
+	let outside = shardStem(options, held: false)
+	var rows = ast.StringList.create(0)
+	rows.push("{inside}.md: one @x64-windows,x64-linux")
+	rows.push("{outside}.md: two @arm64-macos")
+	rows.sort()
+	let list = "{inside}.md: gone\n{inside}.md: one @x64-linux\n{outside}.md: two @arm64-macos\n"
+	requireSelectedRecord(options, list: list, passing: "{inside}.md: one", failing: ast.StringList.create(0), want: "{joinLines(rows)}\n", lost: 0, what: "a record of one shard")
+end 'a record of one shard writes the rows of the spec files of the other shards back as they were'
+
+test 'a record of the spec files that --only names drops the rows of a deleted one and keeps every other row'
+	var options = SpecOptions.new()
+	options.only.push("gone.md")
+	options.only.push("a.md")
+	let list = "a.md: one\na.md: gone @x64-windows\ngone.md: x @x64-linux\ngone.md: y\nz.md: kept @arm64-macos\n"
+	requireSelectedRecord(options, list: list, passing: "a.md: one", failing: ast.StringList.create(0), want: "a.md: one\nz.md: kept @arm64-macos\n", lost: 0, what: "a record of named files")
+end 'a record of the spec files that --only names drops the rows of a deleted one and keeps every other row'

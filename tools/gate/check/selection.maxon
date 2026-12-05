@@ -1,0 +1,239 @@
+// The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
+// what it selects, each kind in one run however many cases it has. Nothing is inferred from a source file to the tests that
+// mention it: the build and the chain hold a change of the compiler, its runtime or its library.
+
+let corpusDirectory = "tests/"
+
+let modulesDirectory = "tests/modules/"
+
+let benchDirectory = "tests/bench/"
+
+let debugInfoPrefix = "tests/check/debug-info-"
+
+let debugInfoStepSource = "tools/gate/suites/debuginfo.maxon"
+
+let gateDirectory = "tools/gate/"
+
+let specsPrefix = "specs/"
+
+let passedListPath = "specs/passed.txt"
+
+let specExtension = ".md"
+
+let testFileExtension = ".maxtest"
+
+let fixExtension = ".fix"
+
+let fixedExtension = ".fixed"
+
+// PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
+// members.
+export enum PathKind
+	// debugInfo is a program of the debug info step, or the step itself: the step runs, and a program is a case of the corpus too.
+	debugInfo
+	project
+	testFile
+	benchmark
+	// program is any other program of the corpus, or a fix case, whose .fix file is the case.
+	program
+	// passedRows is the list of passes, whose changed rows select their spec files.
+	passedRows
+	// specFile is a spec file, a deleted one included, whose rows a recording run then drops.
+	specFile
+	gateSource
+	// noCase is a deleted case of any other kind, and any other path: the compiler's, the runtime's and the library's sources
+	// among them.
+	noCase
+end 'PathKind'
+
+// classify is the kind of the path, from the repository's root with slashes.
+export function classify(path String) returns PathKind
+	if path.startsWith(debugInfoPrefix) or path == debugInfoStepSource then return PathKind.debugInfo
+	if path.startsWith(modulesDirectory) 'project'
+		if present(projectOf(path)) then return PathKind.project
+		return PathKind.noCase
+	end 'project'
+	if path.endsWith(testFileExtension) 'testFile'
+		if present(path) then return PathKind.testFile
+		return PathKind.noCase
+	end 'testFile'
+	if path.startsWith(benchDirectory) and path.endsWith(programExtension) 'benchmark'
+		if present(path) then return PathKind.benchmark
+		return PathKind.noCase
+	end 'benchmark'
+	if path.startsWith(corpusDirectory) and (path.endsWith(programExtension) or path.endsWith(fixExtension) or path.endsWith(fixedExtension)) 'program'
+		if present(programCase(path)) then return PathKind.program
+		return PathKind.noCase
+	end 'program'
+	if path == passedListPath then return PathKind.passedRows
+	if path.startsWith(specsPrefix) and path.endsWith(specExtension) and not path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()).contains("/") then return PathKind.specFile
+	if path.startsWith(gateDirectory) then return PathKind.gateSource
+	return PathKind.noCase
+end 'classify'
+
+function present(path String) returns bool
+	let p = try sys.pathOf(path) otherwise return false
+	return File.exists(p) or Directory.isDirectory(p)
+end 'present'
+
+// projectOf is the project of tests/modules/ that a path below it belongs to.
+function projectOf(path String) returns String
+	return "{corpusDirectory}{suites.corpusUnit(path.sliceBytes(corpusDirectory.byteLength(), endPos: path.byteLength()))}"
+end 'projectOf'
+
+// programCase is the file the corpus runs for a program's path: a fix case by its .fix file.
+function programCase(path String) returns String
+	if path.endsWith(fixedExtension) then return "{path.sliceBytes(0, endPos: try path.byteLength() - fixedExtension.byteLength() otherwise panic("gate: a path shorter than its extension"))}{fixExtension}"
+	return path.clone()
+end 'programCase'
+
+// Selection is the cases of a change, each list in the order of the changed paths, each case once.
+export type Selection
+	// corpus are the programs and projects run on the host, each run again under each worker count when the runner finds it schedules.
+	export var corpus as StringArray
+	// otherTargets are the programs and projects that name the host among the targets they do not run on, compiled for the others.
+	export var otherTargets as StringArray
+	export var benchmarks as StringArray
+	export var testFiles as StringArray
+	// specFiles are names of files of specs/.
+	export var specFiles as StringArray
+	export var host as String
+
+	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
+	// give the rows that changed, read only when the list is a changed path.
+	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
+		var s = Selection{corpus: StringArray.create(0), otherTargets: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone()}
+		for path in changed 'paths'
+			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
+		end 'paths'
+		return s
+	end 'of'
+
+	// make is the selection of the paths changed since the revision, on the host.
+	export static function make(changed StringArray, since String) returns Selection throws sys.Failure
+		var before = ""
+		var after = ""
+		if changed.contains(passedListPath) 'rows'
+			before = try listAt(since)
+			after = try sys.readText(passedListPath) otherwise ""
+		end 'rows'
+		return try Selection.of(changed, host: hosts.target(), passedBefore: before, passedAfter: after)
+	end 'make'
+
+	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
+		match classify(path) 'kind'
+			debugInfo then try self.addDebugInfo(path)
+			project then try self.addProgram(projectOf(path))
+			program then try self.addProgram(programCase(path))
+			benchmark then once(benchmarks, path: path)
+			testFile then once(testFiles, path: path)
+			specFile then once(specFiles, path: path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()))
+			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
+			gateSource or
+			noCase then return
+		end 'kind'
+	end 'add'
+
+	// addDebugInfo adds a program of the debug info step as a case of the corpus too, since the corpus holds it to compiling clean.
+	function addDebugInfo(mutates self, path String) throws sys.Failure
+		if path.startsWith(debugInfoPrefix) and path.endsWith(programExtension) and present(path) then try self.addProgram(path)
+	end 'addDebugInfo'
+
+	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
+	// does not run on.
+	function addProgram(mutates self, unit String) throws sys.Failure
+		let text = try unitText(unit)
+		if suites.unsupportedOn(text, target: host) 'elsewhere'
+			once(otherTargets, path: unit)
+			return
+		end 'elsewhere'
+		once(corpus, path: unit)
+	end 'addProgram'
+
+	// lines are the cases, each its kind and its path.
+	export function lines() returns StringArray
+		var out = StringArray.create(0)
+		addLines(out, kind: "corpus", paths: corpus)
+		addLines(out, kind: "other targets", paths: otherTargets)
+		addLines(out, kind: "benchmark", paths: benchmarks)
+		addLines(out, kind: "test", paths: testFiles)
+		addLines(out, kind: "spec", paths: specFiles)
+		return out
+	end 'lines'
+end 'Selection'
+
+function addLines(mutates out StringArray, kind String, paths StringArray)
+	for path in paths 'paths'
+		out.push("{kind} {path}")
+	end 'paths'
+end 'addLines'
+
+function once(mutates list StringArray, path String)
+	if not list.contains(path) then list.push(path.clone())
+end 'once'
+
+// unitText is the text of a program, or of every source file of a project, which says where it runs.
+function unitText(unit String) returns String throws sys.Failure
+	if not Directory.isDirectory(try sys.pathOf(unit)) then return try sys.readText(unit)
+	var texts = StringArray.create(0)
+	try addSources(unit, texts: texts)
+	return texts.joined(separator: "\n")
+end 'unitText'
+
+function addSources(dir String, mutates texts StringArray) throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise throw sys.fail("cannot list {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		let path = sys.joined(dir, rel: name)
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if not sys.isLeftOutDirectoryName(name) then try addSources(path, texts: texts)
+		end 'directory' else if name.endsWith(programExtension) 'source'
+			texts.push(try sys.readText(path))
+		end 'source'
+	end 'names'
+end 'addSources'
+
+// changedRowFiles are the spec files of the rows that one side of the list has and the other has not, or has with another scope,
+// sorted, but those already in selected.
+function changedRowFiles(before String, after String, selected StringArray) returns StringArray throws sys.Failure
+	let was = rowTexts(try passedrows.parseRows(before))
+	let now = rowTexts(try passedrows.parseRows(after))
+	var files = StringArray.create(0)
+	try addUnmatched(was, other: now, files: files)
+	try addUnmatched(now, other: was, files: files)
+	files.sort()
+	var out = StringArray.create(0)
+	for file in files 'files'
+		if not selected.contains(file) then out.push(file.clone())
+	end 'files'
+	return out
+end 'changedRowFiles'
+
+function addUnmatched(side RowTexts, other RowTexts, mutates files StringArray) throws sys.Failure
+	for (row, _) in side 'rows'
+		if not other.contains(row) then once(files, path: try specs.fileOfRow(row))
+	end 'rows'
+end 'addUnmatched'
+
+typealias RowTexts = Map with String, Count
+
+function rowTexts(rows passedrows.Rows) returns RowTexts
+	var out = RowTexts.create()
+	for row in rows 'rows'
+		out.upsert(row.text(), value: 1)
+	end 'rows'
+	return out
+end 'rowTexts'
+
+// listAt is the list of passes at the revision, "" where it has none.
+function listAt(revision String) returns String throws sys.Failure
+	var args = suites.words("show")
+	args.push("{revision}:{passedListPath}")
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
+	if not out.succeeded then return ""
+	return out.standardOutput.clone()
+end 'listAt'

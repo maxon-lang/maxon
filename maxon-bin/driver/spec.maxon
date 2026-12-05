@@ -155,7 +155,8 @@ type SpecOptions
 	var requirePassed as bool
 	var savePath as String
 	var replayPath as String
-	var recordOnly as ast.StringList
+	// only names the spec files of the directory the run takes, and every file when it is empty (commandline.onlyFlag).
+	var only as ast.StringList
 	// onlyScopedElsewhere runs only the tests of the rows that the list holds under a scope that leaves the run's target out
 	// (commandline.onlyScopedElsewhereFlag).
 	var onlyScopedElsewhere as bool
@@ -172,7 +173,7 @@ type SpecOptions
 
 	// new is a run that does what a bare `spec-test` does.
 	static function new() returns SpecOptions
-		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", recordOnly: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole()}
+		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole()}
 	end 'new'
 
 	// sharesLibraryFor is whether a run of that many tests compiles the standard library once for all of them: the one place
@@ -206,15 +207,28 @@ type SpecOptions
 		return record or skipPassed or requirePassed or onlyScopedElsewhere
 	end 'needsList'
 
-	// adds is whether a run that records adds a test of the key that the list does not have: any, unless the run names the
-	// files whose tests it adds (commandline.recordOnlyFlag), and then those of the named files alone.
-	function adds(key String) returns bool
-		if recordOnly.count() == 0 then return true
-		for file in recordOnly 'files'
-			if hasPrefix(key, prefix: "{file}: ") then return true
-		end 'files'
-		return false
-	end 'adds'
+	// selects is whether the run takes a part of the spec files rather than all of them. Such a run writes every row of the
+	// list outside its part back as it was (SpecRun.unselected), and keeps no results, which are of every test.
+	function selects() returns bool
+		return only.count() > 0 or filters.count() > 0 or shard.count > 1
+	end 'selects'
+
+	// namesFile is whether the spec file of that name is one the run names: any, when it names none. The filters are judged
+	// against the named files before the shard cuts them (commandline.shardFlag).
+	function namesFile(name String) returns bool
+		return only.count() == 0 or listsText(only, text: name)
+	end 'namesFile'
+
+	// selectsFile is whether the run takes the spec file of that name, whether or not the directory still holds it.
+	function selectsFile(name String) returns bool
+		return self.namesFile(name) and shard.holds(fileStem(name))
+	end 'selectsFile'
+
+	// selectsTest is whether the run takes the test of the spec file of that name: the one place that decides it, for the tests
+	// the run finds and for the rows of the list.
+	function selectsTest(name String, test String) returns bool
+		return self.selectsFile(name) and chosenByFilters(filters, stem: fileStem(name), test: test)
+	end 'selectsTest'
 
 	// reportsNew is whether the run says which tests pass that the list does not have.
 	function reportsNew() returns bool
@@ -1117,6 +1131,9 @@ end 'maxCount'
 // SpecRun is the tally of a run over spec files, and what it knows of the list of the tests that passed before.
 type SpecRun
 	var options as SpecOptions
+	// unselected are the rows of the list outside the part of the spec files the run takes (SpecOptions.selectsTest): never run,
+	// never lost, and written back as they were.
+	var unselected as ast.StringList
 	var passed as Count
 	var failed as Count
 	var skipped as Count
@@ -1134,8 +1151,8 @@ type SpecRun
 	// scopes are the scopes of the rows that the next list holds as scoped, by key: those of the list that was read, which a pass
 	// of this host adds it to, and those of the new passes that no scope of this host's alone could cover.
 	var scopes as ScopeIndex
-	// keptKeys are the tests that the next list holds: those that passed, and those of the list that the run did not find
-	// passing for any reason but the conversion's skip.
+	// keptKeys are the tests of the run's part that the next list holds: those that passed, and those of the list that the run
+	// did not find passing for any reason but the conversion's skip. A row of the part whose test the run did not find is dropped.
 	var keptKeys as ast.StringList
 	// lost counts the tests of the list that a run requiring it found failing or skipped.
 	var lost as Count
@@ -1156,13 +1173,15 @@ type SpecRun
 		var listed = TestSet.new()
 		var held = TestSet.new()
 		var scopes = ScopeIndex.new()
+		var unselected = ast.StringList.create(0)
 		for row in before 'rows'
 			listed.insert(row.key.clone(), value: setMember)
 			if holdsRow(row.scope, target: host) then held.insert(row.key.clone(), value: setMember)
 			if row.scope != "" then scopes.insert(row.key.clone(), value: row.scope.clone())
+			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0)}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0)}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1236,10 +1255,8 @@ type SpecRun
 	// to yet: one that is not listed, or, on a host that records, one under a scope that leaves it out.
 	function notePass(mutates self, job SpecJob)
 		passed = offsetBy(passed, by: 1)
-		if listed.has(job.key) or options.adds(job.key) 'kept'
-			keptKeys.push(job.key.clone())
-			if options.record then self.recordScope(job)
-		end 'kept'
+		keptKeys.push(job.key.clone())
+		if options.record then self.recordScope(job)
 		if options.reportsNew() and not held.has(job.key) and (recordsHere or not listed.has(job.key)) 'fresh'
 			print("{newPrefix} {job.key}\n")
 		end 'fresh'
@@ -1467,10 +1484,11 @@ end 'restoreAccess'
 // How long the tool that restores access may run, in milliseconds.
 let restoreAccessDeadlineMs = 30000 as Count
 
-// passedListText is the list of the next run, sorted by test: the tests this run found passing, and the listed ones that it
-// keeps, each with the scope it has in the list (passedlist.maxon).
+// passedListText is the list of the next run, sorted by test: the tests this run found passing, the listed ones that it keeps
+// and the rows outside its part, each with the scope it has in the list (passedlist.maxon).
 function passedListText(tally SpecRun) returns String
 	var keys = tally.keptKeys.clone()
+	keys.append(tally.unselected.clone())
 	keys.sort()
 	var rows = ast.StringList.create(0)
 	for key in keys 'keys'
@@ -1572,7 +1590,9 @@ end 'refusedList'
 // runSpecs runs the tests of the spec files at path on the lanes of a run (runJobs), which report the failures in the order
 // of the tests as they go and the counts at the end, and gives the code the process exits with. A run that skips the passed tests
 // leaves out those the list has; one that requires them fails when one of them does not pass; one that records writes the
-// list again, with the tests that passed in this run, and starts it when there is none. compiling says the target the tests
+// list again, with the tests that passed in this run, and starts it when there is none. A run that selects a part of the spec
+// files (SpecOptions.selects) holds the host to the rows of that part alone and writes every other row back. A run that leaves no
+// test to compile compiles nothing, not even the runtime. compiling says the target the tests
 // are compiled for and whether they are only compiled; a run that runs them is for the host.
 function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode
 	let root = project.absolutePath(path)
@@ -1583,6 +1603,12 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({joinWith(recordingHosts(), separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {passedListName} and records none\n")
 		return usageExitCode
 	end 'unrecording'
+	let paths = specFiles(root)
+	let onlyFault = onlyNameFault(options, root: root, paths: paths)
+	if onlyFault.isSome() 'only'
+		printError("{commandline.specTestCommandName}: {onlyFault.unwrap()}\n")
+		return usageExitCode
+	end 'only'
 	if options.needsList() 'list'
 		if not project.isDirectoryPath(root) 'file'
 			printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag} and {commandline.requirePassedFlag} take the directory of the specs, which holds {passedListName}\n")
@@ -1613,20 +1639,23 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'replay'
 	var files = SpecFiles.create(0)
 	var jobs = Jobs.create(0)
-	let paths = specFiles(root)
-	let unmatched = unmatchedFilters(paths, filters: options.filters)
+	var named = ast.StringList.create(0)
+	for specPath in paths 'named'
+		if options.namesFile(project.lastComponent(specPath)) then named.push(specPath.clone())
+	end 'named'
+	let unmatched = unmatchedFilters(named, filters: options.filters)
 	if unmatched.count() > 0 'unmatched'
 		printError("{commandline.specTestCommandName}: no test matched {joinWith(unmatched, separator: ", ")}\n")
 		return usageExitCode
 	end 'unmatched'
-	for specPath in paths 'files'
-		if options.shard.holds(fileStem(specPath)) then addSpecJobs(specPath, file: files.count(), tally: tally, kept: kept, filters: options.filters, jobs: jobs, files: files)
+	for specPath in named 'files'
+		if options.selectsFile(project.lastComponent(specPath)) then addSpecJobs(specPath, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
 	end 'files'
 	if options.replays() 'replayed'
 		let refusal = replayRefusal(jobs, kept: kept)
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
-		if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
 	end 'replayed'
+	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
 	let directory = specRunDirectory(root)
 	let made = try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path")
 	removeTree(directory)
@@ -1645,6 +1674,39 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
 	return runJobs(prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, home: corpus.home), host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: Scratch.make("spec", suffix: executableExtension(target)), width: width, tally: Tally.spec(tally))
 end 'runSpecs'
+
+// onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
+// are paths, or nothing when they are: each is the name of a spec file that the directory holds, or, in a run that records, of
+// one it no longer holds, whose rows the record drops.
+function onlyNameFault(options SpecOptions, root String, paths ast.StringList) returns Option with String
+	if options.only.count() == 0 then return Option.none
+	if not project.isDirectoryPath(root) then return Option.some("{commandline.onlyFlag} names spec files of a directory: name the directory, not {root}")
+	for name in options.only 'names'
+		if not isFileName(name) or not endsWith(name, suffix: specExtension) or name == specExtension 'notAName'
+			return Option.some("{commandline.onlyFlag}{name} names no spec file: give the name of one in {root}, as `strings.md`")
+		end 'notAName'
+		if not options.record and not holdsSpecFile(paths, name: name) 'missing'
+			return Option.some("{root} holds no spec file {name}: only {commandline.recordPassedFlag} names one that is deleted, to drop its rows")
+		end 'missing'
+	end 'names'
+	return Option.none
+end 'onlyNameFault'
+
+// isFileName is whether the text names a file and no directory: it holds no separator of any host.
+function isFileName(text String) returns bool
+	for i in 0 upto text.byteLength() 'bytes'
+		if project.isSeparator(text.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'isFileName'
+
+// holdsSpecFile is whether one of the paths is of the spec file of that name.
+function holdsSpecFile(paths ast.StringList, name String) returns bool
+	for path in paths 'paths'
+		if project.lastComponent(path) == name then return true
+	end 'paths'
+	return false
+end 'holdsSpecFile'
 
 // sharedLibraryFromTests is how many tests a run names from which it compiles the standard library once for all of them
 // (SharedRuntime): that compile takes about half a second, which a test that is compiled on it saves some fifteen milliseconds
@@ -1686,16 +1748,34 @@ function specJobKey(job Job) returns String
 	end 'job'
 end 'specJobKey'
 
-// addSpecJobs reads the spec file at path, which is the run's file numbered file, and adds it to files and its tests to jobs. A
-// run that takes the passes from kept results gives each test its result from them (replayedResult).
-function addSpecJobs(path String, file Count, tally SpecRun, kept ReplayedResults, filters ast.StringList, mutates jobs Jobs, mutates files SpecFiles)
+// keySeparator stands between the spec file and the test in the key of a test, `file.md: test`, which a row of the list is.
+let keySeparator = ": "
+
+// keySeparatorAt is where the separator of the key is: a row of the list is read only when it has one (parsePassedRow).
+function keySeparatorAt(key String) returns Count
+	let at = findText(key, needle: keySeparator)
+	if not at.isSome() then panic("spec: the key {key} names no spec file")
+	return at.unwrap()
+end 'keySeparatorAt'
+
+// keyFile is the name of the spec file of the key, and keyTest its test.
+function keyFile(key String) returns String
+	return key.sliceBytes(0, endPos: keySeparatorAt(key)).clone()
+end 'keyFile'
+
+function keyTest(key String) returns String
+	return key.sliceBytes(offsetBy(keySeparatorAt(key), by: keySeparator.byteLength()), endPos: key.byteLength()).clone()
+end 'keyTest'
+
+// addSpecJobs reads the spec file at path, which is the run's file numbered file, and adds it to files and the tests the run
+// selects of it to jobs. A run that takes the passes from kept results gives each test its result from them (replayedResult).
+function addSpecJobs(path String, file Count, tally SpecRun, kept ReplayedResults, mutates jobs Jobs, mutates files SpecFiles)
 	let text = readText(path)
 	let display = project.lastComponent(path)
-	let stem = fileStem(path)
 	let tests = parseSpec(text)
 	for i in 0 upto tests.count() 'tests'
-		if not chosenByFilters(filters, stem: stem, test: tests.get(i).name) then continue 'tests'
-		let key = "{display}: {tests.get(i).name}"
+		if not tally.options.selectsTest(display, test: tests.get(i).name) then continue 'tests'
+		let key = "{display}{keySeparator}{tests.get(i).name}"
 		let listed = tally.leavesOutByList(key) or tally.leavesOutNoError(tests.get(i))
 		let replayed = replayedResult(kept, at: jobs.count(), key: key, reruns: tally.rerunsUnlessPassed(key))
 		jobs.push(Job.spec(SpecJob.make(file, key: key, test: tests.get(i).clone(), listed: listed, byHand: tally.leavesOut(tests.get(i)), replayed: replayed)))

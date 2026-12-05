@@ -548,6 +548,9 @@ case runs in a process of its own.
 
 # Only the tests that specs/passed.txt does not list, and record the new passes
 ./maxon-bin/.maxon/maxon.exe spec-test --skip-passed --record-passed
+
+# Only two spec files, held to their rows of specs/passed.txt; the record rewrites their rows and writes every other row back
+./maxon-bin/.maxon/maxon.exe spec-test specs --only=strings.md --only=arrays.md --require-passed --record-passed
 ```
 
 #### Adding Tests

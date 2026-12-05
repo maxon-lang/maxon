@@ -91,7 +91,8 @@ skill and never this one.
     scope or another task's area, a ruling that would contradict a recorded one, or an action a rule
     reserves for the user. A worker that cannot dispatch a planner sends a `QUESTION`.
 - **Land as few times as the task allows.** Until a landing, run only the cases your change wrote or
-  touched, `--filter`ed; the focused gate runs once per landing. A task that is a series batches its
+  touched, `--filter`ed; the focused gate runs once per landing, over those cases alone (the `land` skill), so a compiler change that
+  fixes spec tests in files it did not touch records them itself (`gate specs --record <file.md>`). A task that is a series batches its
   work into a few large landings, each still one coherent change that its self-compile row can name.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**

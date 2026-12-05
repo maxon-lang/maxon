@@ -32,11 +32,79 @@ test 'a path of tests that names nothing is refused as a usage error'
 	if testCommand(tests, given: Options.new(ast.Home.none()), mode: TestMode.projectTests) != usageExitCode then panic("test: a missing file of tests is not a usage error")
 end 'a path of tests that names nothing is refused as a usage error'
 
-test 'a second place of tests is refused by corpus and spec-test, as by test'
-	var corpus = StringArray.create(0)
-	corpus.append([commandline.corpusCommandName, "a", "b"])
-	if testCommand(corpus, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: a second path is not refused")
+test 'a second place of tests is refused by spec-test, as by test'
 	var specs = StringArray.create(0)
 	specs.append([commandline.specTestCommandName, "a.md", "b.md"])
 	if testCommand(specs, given: Options.new(ast.Home.none()), mode: TestMode.specs) != usageExitCode then panic("spec-test: a second path is not refused")
-end 'a second place of tests is refused by corpus and spec-test, as by test'
+end 'a second place of tests is refused by spec-test, as by test'
+
+// corpusTree is a directory of tests, made empty, that holds the programs named, each in the directories of its name.
+function corpusTree(test String, programs Array with String) returns String
+	let tests = project.joinPath(emptyTemporaryDirectory("corpus-paths", of: test).toString(), name: project.testsDirName)
+	for name in programs 'programs'
+		let file = project.joinPath(tests, name: name)
+		if not makeDirectories(project.parentDir(file)) then panic("corpus: the directory of {file} cannot be made")
+		writeFixed(file, text: "function main()\nend 'main'\n")
+	end 'programs'
+	return tests
+end 'corpusTree'
+
+function requireCorpusNames(paths ast.StringList, want ast.StringList)
+	let entries = match consumes corpusEntriesOf(paths) 'read'
+		entries(value) gives value
+		refused(reason) panic("corpus: {paths.joined(separator: ", ")} is refused: {reason}")
+	end 'read'
+	var names = ast.StringList.create(0)
+	for entry in entries 'each'
+		names.push(entry.name.clone())
+	end 'each'
+	if names.joined(separator: ", ") != want.joined(separator: ", ") then panic("corpus: the run of {paths.joined(separator: ", ")} takes {names.joined(separator: ", ")}, not {want.joined(separator: ", ")}")
+end 'requireCorpusNames'
+
+test 'corpus runs the union of the paths it is given, each program once'
+	let tests = corpusTree("union", programs: [project.joinPath("run", name: "a.maxon"), project.joinPath("run", name: "b.maxon"), project.joinPath("check", name: "c.maxon")])
+	let run = project.joinPath(tests, name: "run")
+	var paths = ast.StringList.create(0)
+	paths.push(project.joinPath(tests, name: "check"))
+	paths.push(project.joinPath(run, name: "a.maxon"))
+	var want = ast.StringList.create(0)
+	want.push(project.joinPath("check", name: "c.maxon"))
+	want.push(project.joinPath("run", name: "a.maxon"))
+	requireCorpusNames(paths, want: want)
+	paths.push(run.clone())
+	want.push(project.joinPath("run", name: "b.maxon"))
+	requireCorpusNames(paths, want: want)
+end 'corpus runs the union of the paths it is given, each program once'
+
+test 'corpus refuses --filter= and --shard=, which select spec tests'
+	let tests = corpusTree("selection", programs: [project.joinPath("run", name: "a.maxon")])
+	for flag in ["{commandline.filterFlag}a", "{commandline.shardFlag}1/2"] 'flags'
+		var words = StringArray.create(0)
+		words.append([commandline.corpusCommandName, tests.clone(), flag.clone()])
+		if testCommand(words, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: {flag} is not refused")
+	end 'flags'
+end 'corpus refuses --filter= and --shard=, which select spec tests'
+
+// onlyRun is the exit code of a run of spec-test over the directory specs with the words after it.
+function onlyRun(specs String, words Array with String) returns ExitCode
+	var line = StringArray.create(0)
+	line.append([commandline.specTestCommandName, specs.clone()])
+	line.append(words.clone())
+	return testCommand(line, given: Options.new(ast.Home.none()), mode: TestMode.specs)
+end 'onlyRun'
+
+test 'spec-test refuses an --only= name that its directory does not hold, unless the run records and so drops its rows'
+	let specs = emptyTemporaryDirectory("spec-only", of: "missing").toString()
+	writeFixed(project.joinPath(specs, name: "a.md"), text: "# a\n")
+	let list = project.joinPath(specs, name: passedListName)
+	writeFixed(list, text: "a.md: one\ngone.md: x @x64-linux\ngone.md: y\n")
+	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md"]) != usageExitCode then panic("spec-test: a missing --only= file is not refused")
+	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", commandline.requirePassedFlag]) != usageExitCode then panic("spec-test: a missing --only= file is not refused when the run requires the list")
+	for path in ["sub/a.md", "sub\\a.md", "a", ".md"] 'notNames'
+		if onlyRun(specs, words: ["{commandline.onlyFlag}{path}", commandline.recordPassedFlag]) != usageExitCode then panic("spec-test: --only={path} is not refused")
+	end 'notNames'
+	if not recordsList(hostTarget().name()) then return
+	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", commandline.recordPassedFlag]) != 0 then panic("spec-test: a record of a deleted --only= file fails")
+	let written = project.readTextFile(list)
+	if not written.isSome() or written.unwrap() != "a.md: one\n" then panic("spec-test: a record of a deleted --only= file does not drop its rows alone")
+end 'spec-test refuses an --only= name that its directory does not hold, unless the run records and so drops its rows'

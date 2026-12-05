@@ -64,7 +64,54 @@ let recordFlag = "--record"
 
 let namesScopedFlag = "--names-scoped"
 
-let specsUsage = "usage: gate specs --record"
+let specsUsage = "usage: gate specs --record [<file.md>...]"
+
+// onlyFlag names a spec file that a run takes its tests from, one for each (onlyFlag in maxon-bin/commandline/flags.maxon).
+let onlyFlag = "--only="
+
+let noSharedLibraryFlag = "--no-shared-library"
+
+// SpecSet is what a run takes its tests from: every spec file, or the named ones, which a run neither keeps nor replays.
+union SpecSet
+	every
+	only(files StringArray)
+
+	// flags are the runner's flags that name the files.
+	function flags() returns StringArray
+		var out = StringArray.create(0)
+		match self 'set'
+			every then return out
+			only(files) then out.append(onlyFlags(files))
+		end 'set'
+		return out
+	end 'flags'
+
+	// holdsRow is whether the row's test is of a file of the set.
+	function holdsRow(key String) returns bool throws sys.Failure
+		return match self 'set'
+			every gives true
+			only(files) gives files.contains(try fileOfRow(key))
+		end 'set'
+	end 'holdsRow'
+end 'SpecSet'
+
+// rowFileMarker ends a row's spec file in specs/passed.txt: `file.md: test`.
+let rowFileMarker = ": "
+
+// fileOfRow is the spec file of a row of the list of passes.
+export function fileOfRow(key String) returns String throws sys.Failure
+	let parts = key.split(rowFileMarker)
+	if parts.count() < 2 or not parts.get(0).endsWith(".md") then throw sys.fail("{passedName}: \"{key}\" names no spec file before \"{rowFileMarker}\"")
+	return parts.get(0).clone()
+end 'fileOfRow'
+
+function onlyFlags(files StringArray) returns StringArray
+	var out = StringArray.create(0)
+	for file in files 'files'
+		out.push("{onlyFlag}{file}")
+	end 'files'
+	return out
+end 'onlyFlags'
 
 let stepUsage = "usage: gate specstep [--record] [--interpret] [--names-scoped] <compiler>"
 
@@ -89,9 +136,21 @@ export function runSpecs(args StringArray) returns ExitCode
 	return 0
 end 'runSpecs'
 
+// specsCommand records the whole list, or the rows of the named spec files alone: those of an author whose change fixes tests in
+// files that its diff does not touch.
 function specsCommand(args StringArray) throws sys.Failure
-	if args.count() != 1 or args.get(0) != recordFlag then throw sys.fail("specs: the spec files are edited by hand, and the command records the list of the tests that pass\n{specsUsage}")
-	try record()
+	if args.count() == 0 or args.get(0) != recordFlag then throw sys.fail("specs: the spec files are edited by hand, and the command records the list of the tests that pass\n{specsUsage}")
+	if args.count() == 1 'whole'
+		try record(SpecSet.every)
+		return
+	end 'whole'
+	var files = StringArray.create(0)
+	for (i, arg) in args.enumerated() 'files'
+		if i == 0 then continue 'files'
+		if not arg.endsWith(".md") or arg.contains("/") or arg.contains("\\") then throw sys.fail("specs: \"{arg}\" is no spec file's name, as specs/ holds it (abs.md)\n{specsUsage}")
+		files.push(arg.clone())
+	end 'files'
+	try record(SpecSet.only(files))
 end 'specsCommand'
 
 // runStep is `gate specstep`.
@@ -390,14 +449,14 @@ export function required(compiler String, recording bool, interpret bool, namesS
 	flags.push(requireFlag.clone())
 	if recording then flags.push(recordPassedFlag.clone())
 	let run = try specRun(compiler, interpret: interpret, classifying: flags)
-	try requiredOf(run, compiler: compiler, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
+	try requiredOf(run, compiler: compiler, set: SpecSet.every, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
 		if run.replayed != "" then print("{run.replayed}\n")
 		throw error
 	end 'failed'
 	if run.replayed != "" then print("{run.replayed}\n")
 end 'required'
 
-function requiredOf(run SpecRun, compiler String, recording bool, namesScoped bool) throws sys.Failure
+function requiredOf(run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()
 	let tools = toolsLine(out)
 	if tools != "" then print("{tools}\n")
@@ -405,7 +464,7 @@ function requiredOf(run SpecRun, compiler String, recording bool, namesScoped bo
 	if counts == "" then throw noCount(run.ran)
 	if not run.ran.succeeded then throw sys.fail("{lostLines(out).joined(separator: "\n")}\nspecs: {counts}")
 	let news = linesStarting(out, prefix: "NEW ").count()
-	if recording then try recordOnLinux(compiler)
+	if recording then try recordOnLinux(compiler, set: set)
 	let rows = try passedrows.read(passedPath())
 	let scoped = passedrows.scopedCount(rows)
 	if recording 'recording'
@@ -422,20 +481,53 @@ function runFailure(out sys.Ran) returns sys.Failure
 	return sys.fail("spec-test: {out.ending}")
 end 'runFailure'
 
-// record writes specs/passed.txt again from a run of every spec test as specs/ are (`gate specs --record`), under the pins
-// of the hash's seed and tier and with the interpreter, so that what it records is what the gate's spec step requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and
-// records what passes under the processor's own hash tier.
-function record() throws sys.Failure
+// selected is the focused gate's spec step: the tests of the named spec files, each compiled as a user's program is, held to the
+// rows of the list that are unscoped or name the host, and recorded, a file that is gone having its rows dropped. Every other row
+// of the list is the runner's to write back as it was.
+export function selected(compiler String, files StringArray) throws sys.Failure
+	let set = SpecSet.only(files.clone())
+	var flags = StringArray.create(0)
+	flags.append([requireFlag, recordPassedFlag, noSharedLibraryFlag])
+	let run = try setRun(compiler, set: set, interpret: true, classifying: flags)
+	try requiredOf(run, compiler: compiler, set: set, recording: true, namesScoped: false)
+end 'selected'
+
+// setRun runs the tests of the set: every test, replayed when it can be (specRun), or the named files' alone, run afresh.
+function setRun(compiler String, set SpecSet, interpret bool, classifying StringArray) returns SpecRun throws sys.Failure
+	match set 'set'
+		every then return try specRun(compiler, interpret: interpret, classifying: classifying)
+		only then return SpecRun.make(try selectedRun(compiler, set: set, interpret: interpret, classifying: classifying), replayed: "")
+	end 'set'
+end 'setRun'
+
+function selectedRun(compiler String, set SpecSet, interpret bool, classifying StringArray) returns sys.Ran throws sys.Failure
+	let env = environment()
+	let runner = try envRunner(compiler)
+	var args = StringArray.create(0)
+	args.push("spec-test")
+	args.push(try sys.absolute(specsDirectory))
+	if interpret then args.push(interpretFlag.clone())
+	args.append(classifying.clone())
+	args.append(set.flags())
+	args.push("{envRunnerFlag}{runner}")
+	return try inScratch(compiler, args: args, env: env)
+end 'selectedRun'
+
+// record writes specs/passed.txt again from a run of the spec tests of the set as specs/ are (`gate specs --record [<file.md>...]`),
+// under the pins of the hash's seed and tier and with the interpreter, so that what it records is what the gate's spec step
+// requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and records what passes under the
+// processor's own hash tier.
+function record(set SpecSet) throws sys.Failure
 	let compiler = try compilers.Builder.make().current()
 	var flags = StringArray.create(0)
 	flags.push(recordPassedFlag.clone())
-	let run = try specRun(compiler, interpret: true, classifying: flags)
+	let run = try setRun(compiler, set: set, interpret: true, classifying: flags)
 	if run.replayed != "" then print("{run.replayed}\n")
 	if not run.ran.succeeded 'failed'
 		print(run.ran.output)
 		throw runFailure(run.ran)
 	end 'failed'
-	try recordOnLinux(compiler)
+	try recordOnLinux(compiler, set: set)
 	let out = run.ran.output.clone()
 	print("specs: {countsOf(out)}; {linesStarting(out, prefix: "NEW ").count()} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
 end 'record'
@@ -450,17 +542,26 @@ export function assertWsl() throws sys.Failure
 	if not out.succeeded then throw sys.fail("the Linux corpus runs under WSL, and its default distribution cannot run a program: install one (wsl --install -d Ubuntu) and start it once")
 end 'assertWsl'
 
+function rowsOf(set SpecSet, rows passedrows.Rows) returns passedrows.Rows throws sys.Failure
+	var out = passedrows.Rows.create(0)
+	for row in rows 'rows'
+		let holds = try set.holdsRow(row.key)
+		if holds then out.push(row.clone())
+	end 'rows'
+	return out
+end 'rowsOf'
+
 // recordOnLinux is the step that runs, on a Windows host that has WSL, the spec tests of the rows scoped without x64-linux for
 // x64-linux under WSL, and records each pass in specs/passed.txt. The Windows gate holds the spec tests to the host's own target,
 // so a row that another host recorded under a scope that leaves x64-linux out would never gain it but from the Linux gate's own
 // run; this step adds x64-linux to the scope of each that passes, and never adds a row or touches one that every target holds
 // (docs/COMPILER.md, "Tests", scoped rows). Linux and the Mac run every spec test for their own target, and a Windows host without WSL says
-// so in one line and goes on: a recording that is only a later gate's to make is no failure.
-function recordOnLinux(compiler String) throws sys.Failure
+// so in one line and goes on: a recording that is only a later gate's to make is no failure. A run of named files takes theirs alone.
+function recordOnLinux(compiler String, set SpecSet) throws sys.Failure
 	if hosts.target() != "x64-windows" then return
 	let start = sys.now()
 	let before = try passedrows.read(passedPath())
-	let lacking = passedrows.scopedWithout(before, target: linuxTarget)
+	let lacking = try rowsOf(set, rows: passedrows.scopedWithout(before, target: linuxTarget))
 	if lacking.count() == 0 'none'
 		print("{linuxStep}: no row of {passedName} is scoped without {linuxTarget}\n")
 		return
@@ -475,6 +576,7 @@ function recordOnLinux(compiler String) throws sys.Failure
 	args.push("spec-test")
 	args.push(try sys.absolute(specsDirectory))
 	args.append(["--target={linuxTarget}", recordPassedFlag, onlyScopedElsewhereFlag])
+	args.append(set.flags())
 	args.push("{envRunnerFlag}{runner}")
 	let out = try inScratch(compiler, args: args, env: env)
 	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")

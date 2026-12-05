@@ -20,7 +20,7 @@ end 'targets'
 
 // behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
-let behaviourWorkers = "1,2,4"
+export let behaviourWorkers = "1,2,4"
 
 // hashSeedPin and hashTierPin are the hash seed and tier of every program a test runner starts, as maxon's harness hands the
 // programs of a run its own: a program whose output follows a hash, such as a map's order, then prints the same natively,
@@ -84,7 +84,7 @@ let realGitTests = "tools/gate/land/landing.manual.maxtest"
 // verifyIrFlag is what every corpus of every target, the host's included, is compiled with: it holds the selection and the
 // allocation of every function to their invariants, which a target's native run of a program does not (x64's allocation of
 // stdlib.crypto.chacha::chaChaBlock broke one that no run could show).
-let verifyIrFlag = "--verify-ir"
+export let verifyIrFlag = "--verify-ir"
 
 export let partMain = "main"
 
@@ -237,7 +237,6 @@ union Work
 	fuzzServices
 	fuzzConcurrent
 	benchmarksCompile
-	hostSkipped
 	sitePages
 	selfForArm64
 	cache
@@ -274,17 +273,13 @@ export type Suite
 	export var host as Host
 	export var compiler as String
 	export var testArgs as StringArray
-	// onlyHostTarget has the checks of the runtime and the library run for the host's target alone, and the spec step leave out
-	// the names of the list's scoped rows (a focused gate's: the other targets' are CI's); plainSpecs has the spec step run without
-	// the interpreter; everySpecUnshared has the unshared spec step run every test (specsUnsharedStep).
-	export var onlyHostTarget as bool
-	export var plainSpecs as bool
-	export var everySpecUnshared as bool
+	// samples are the documents whose samples the step `samples` checks.
+	export var samples as Documents
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
 
 	export static function make(consumes host Host, compiler String) returns Suite
-		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), onlyHostTarget: false, plainSpecs: false, everySpecUnshared: false, env: pinnedEnvironment()}
+		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, env: pinnedEnvironment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -332,7 +327,6 @@ export type Suite
 		// interpreter and natively, the outputs must agree.
 		all.push(Step.make("fuzz concurrent", lane: fuzzLane, work: Work.fuzzConcurrent))
 		all.push(Step.make("benchmarks compile", lane: buildsLane, work: Work.benchmarksCompile))
-		all.push(Step.make(hostSkippedStep, lane: focusedLane, work: Work.hostSkipped))
 		all.push(Step.make(sitePagesStep, lane: focusedLane, work: Work.sitePages))
 		all.push(Step.make("self compiles for arm64", lane: buildsLane, work: Work.selfForArm64))
 		all.push(Step.make("cache", lane: buildsLane, work: Work.cache))
@@ -405,7 +399,7 @@ export type Suite
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.compile(words("fmt --check maxon-bin runtime tests stdlib docs {programs.converterSource} {programs.generatorsSource} {gateSource} {programs.envRunnerSource} {programs.fuzzShardsSource} {samplerSource} {programs.benchRunnerSource}"))
-			samples then try checkSamples(compiler, env: env)
+			samples then try checkSamples(compiler, env: env, documents: samples)
 			singleLineIfs then try self.singleLineIfsAreWritten()
 			duplicationLedger then try dupes.check(compiler, env: env)
 			fuzz then try self.compile(words("fuzz"))
@@ -413,12 +407,11 @@ export type Suite
 			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
 			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
 			benchmarksCompile then try self.benchmarksCompile()
-			hostSkipped then try compileHostSkipped(self)
 			sitePages then try checkSitePages(websiteDirectory, node: nodeProgram)
 			selfForArm64 then try self.selfCompilesForArm64()
 			cache then try cachetest.run(compiler)
 			debugInfo then try checkDebugInfo(self)
-			specs then try specs.required(compiler, recording: false, interpret: not plainSpecs, namesScoped: not onlyHostTarget)
+			specs then try specs.required(compiler, recording: false, interpret: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
 			corpus then try self.compile(self.withTestArgs(words("corpus {verifyIrFlag}")))
 			behaviours then try self.behaviours("")
@@ -445,7 +438,7 @@ export type Suite
 	end 'quiet'
 
 	// compile runs the compiler as quiet does.
-	function compile(args StringArray) throws sys.Failure
+	export function compile(args StringArray) throws sys.Failure
 		try self.quiet(compiler, args: args)
 	end 'compile'
 
@@ -478,13 +471,8 @@ export type Suite
 		try self.compile(words("test {realGitTests}"))
 	end 'realGitTests'
 
-	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library the run checks:
-	// the host's alone in a focused gate.
+	// eachCheckedTarget runs the compiler's command for each target, whose branches of the runtime and the library differ.
 	function eachCheckedTarget(command String) throws sys.Failure
-		if onlyHostTarget 'host'
-			try self.compile(words("{command} --target={host.target}"))
-			return
-		end 'host'
 		for t in targets() 'targets'
 			try self.compile(words("{command} --target={t}"))
 		end 'targets'
@@ -596,7 +584,7 @@ export type Suite
 
 	// specsUnshared is the step that holds the spec tests to the reach that a user's program gets: the runner gives each test its
 	// own library and holds the listed tests to pass, for the tests that expect a compile error, where a module the reach lacks
-	// shows as an error that is missing or changed, and for every test when everySpecUnshared. Its results are not kept.
+	// shows as an error that is missing or changed. Its results are not kept.
 	function specsUnshared() throws sys.Failure
 		try self.buildEnvRunner()
 		var args = StringArray.create(0)
@@ -604,7 +592,7 @@ export type Suite
 		args.push(try sys.absolute("specs"))
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
-		if not everySpecUnshared then args.push("--only-errors")
+		args.push("--only-errors")
 		let dir = try sys.scratchDirectory("minimaxon-specs-")
 		let out = try sys.ran(dir, env: env, name: compiler, args: args) otherwise (error) 'unstarted'
 			sys.removeTree(dir)

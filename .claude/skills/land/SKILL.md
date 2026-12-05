@@ -25,8 +25,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    that is in progress.
 3. **Rebase onto `origin/main`** and resolve your own conflicts. A generated file in conflict is regenerated, never
    merged by hand.
-4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again after the
-   rebase as far as what main gained meanwhile calls for). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
+4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again on the rebased
+   tip when main gained more than rows of the self compile times). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
    main; run it yourself only for what CI cannot see.
 5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
 6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
@@ -44,38 +44,30 @@ Run it in the worktree of the branch to land, with the work committed (a changed
    tip). A branch cut before the last change to `tools/gate/` runs its own,
    older `tools/gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
-   (and the checks of any tier below) writes again, which a generator writes (`*_gen.*`), are amended into your commit and printed, as after a rebase; any other tracked file they
-   change stops the landing;
+   writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
+   printed, as after a rebase; any other tracked file it changes stops the landing;
 2. at most `--rounds` rounds (default 3: two that check without the lock, and the last). A round:
    1. fetches and rebases onto `origin/main`, **without the lock**. A conflict in a file that no tool merges aborts the
-      rebase and exits 1, naming the files. If main moved since the tip was checked, it chooses what to repeat by the files
-      of your commits and of the commits you were rebased over (**after a round's recheck passed, only of the commits main
-      gained since the main that recheck ran on**: your changes to `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/` are the full gate
-      once and are not again a reason for it when later commits touch none of them, so the last round, which holds the lock,
-      rarely needs the full gate; a hand-written file your commits share with the new ones still is), prints the **tier** and why, and repeats it: **i**, no
-      common file and neither side touches `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/`: `check stdlib` on the
-      merged compiler; **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
-      the corpus; **ii+regenerated**, the only files in common are ones that a generator writes or a tool merges
-      (`*_gen.*`, `specs/passed.txt`, `maxon-bin/driver/skips.tsv`): tier ii with them written again from the merged inputs
-      (`gate generate`) and the spec steps with the listed passes required, and what the regeneration changed goes into your
-      commit; a spec file (`specs/*.md`) is hand-written, as any test; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
-      `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/`: the full focused gate, whose generators write
-      those files again too: what they changed (`*_gen.*`) is amended into your commit and printed, and any other tracked file the checks changed stops the
-      landing. A rebase conflict in those written-again files is
-      resolved by tool (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that a side deleted, the scopes of a row both
-      sides hold united; the others:
-      regenerated) and the landing regenerates;
+      rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
+      was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip has the
+      generated files written again (`gate generate`) and amended into your commit when the rebase resolved a conflict by
+      tool or either side changed a generator, a file one reads or a `*_gen.*` file, and then the focused gate runs on it over
+      your own paths (the merge base of the rebased tip is main), whose written-again files are amended in as in 1. A rebase
+      conflict in a file a tool merges is resolved by it (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that
+      a side deleted, the scopes of a row both sides hold united; the self compile times: the rows of both sides; a
+      `*_gen.*` file: main's copy, written again);
    2. takes the **landing lock**, the branch `land-lock` of origin, whose commit says `<machine> <branch> <UTC time>`. A lock
       held by another is waited for (the holder is printed every 15 s, for at most `--wait`, 20 minutes, then it exits 1);
       one older than 15 minutes is stale and is broken, saying whose it was. If origin refuses to create the branch (the
       cloud agent may push only its own), it says so and lands without the lock;
-   3. fetches. If main is where 2.1 rebased onto, `git push origin HEAD:main`, fast-forward only. If main moved again, the
-      new commits alone are classified: a change that calls for no more than tier i is rebased over, checked under the lock
-      and pushed; a bigger one, or a push that main refuses, lets the lock go and starts the next round;
+   3. fetches. If main is where 2.1 rebased onto, or gained only rows of the self compile times since, it rebases over them
+      and pushes, `git push origin HEAD:main`, fast-forward only. If main gained anything else, or main refuses the push, it
+      lets the lock go and starts the next round;
 3. **the last round takes the lock first** and holds it through its rebase, checks and push (a refused push is tried once
    more, a second refusal exits 1), so a landing always finishes. `--rounds=1` is the last round alone, the whole recheck
-   under the lock. The lock is therefore held for a fetch, a short check and the push in the common case, and a whole
-   recheck only when main moved twice by more than tier i.
+   under the lock. The lock is therefore held for a fetch and the push in the common case, and a recheck only when main
+   moved twice.
+
 
 Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t> without the lock and <t> under it; lock held <t>;
 <how it ended>`, and just before the `Landed:` line `Landing time: <work> working, <machine wait> waiting for this machine's lock,
@@ -94,7 +86,7 @@ session:
 Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main)
 ```
 
-(`tier <x>` is the highest tier of any round.) The push is made when `Landing time:` is printed; the `Landed:` line follows the timing
+(`tier <x>` is `none` or `rebased`, the highest of any round.) The push is made when `Landing time:` is printed; the `Landed:` line follows the timing
 of the build (`Timing the build of maxon-bin/ ...`), which can wait for the machine's lock, so wait for the command to end and do not report
 the landing from the lines before it.
 
@@ -134,33 +126,53 @@ One command, the same on every machine and from every script (`gate land`, the M
 (`.\tools\gate.ps1 check --focused` and `./tools/gate.sh check --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
 the paths that count are those changed since it plus the working tree.
 It is built from the gate's own step list (`tools/gate/check`), each step having a rule by its name (`ruleOf` in `tools/gate/check/focused.maxon`), so
-a step added to the gate is either left out of the landing or given its rule there, never listed a second time.
+a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
+change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward.
 
-Always, on the rebased tip: build from the seed, `fmt --check maxon-bin runtime tests stdlib docs`, the samples of `docs/*.md`,
-`check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib` (the host's target), `selftest`, the host corpus
-as the gate runs it, the spec step (`spec-test specs --require-passed`) and the chain (C2 identical to C3).
+**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the four case steps below and the chain
+(C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor: C2 is built by
+the changed back end, linked with the changed runtime, and builds a byte-identical C3. No test is inferred from a source file.
 
-By the paths changed: `tools/gen/`, a generator's input (`codes.tsv`, `messages.tsv`, `skips.tsv`, `Maxon.g4`,
-`runtime/hashfold.maxon`, `runtime/textops.maxon`) or a `*_gen.*` file adds the generators, which fail on a stale generated file; `runtime/`, `maxon-bin/backend/`, `maxon-bin/ir/`, `maxon-bin/interp/` or a test program that uses the scheduler adds the
-behaviours (`--worker-counts=1,2,4`); `specs/`, `stdlib/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
-step; `stdlib/crypto/` or `tools/gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
-again and compared); `maxon-bin/opt/`, `maxon-bin/ir/`,
-`maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
-`maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
-targets, `check stdlib --codegen --verify-ir`); `docs/`, `website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or
-`RELEASE_NOTES.md` adds `site pages` (`node scripts/sync-docs.mjs --check` in `website/`: a generated page of the site that differs from what its
-source generates fails the step, which prints the page and its source; regenerate with `node website/scripts/sync-docs.mjs` and commit the pages.
-It needs `node` on `PATH` and `npm ci` run in `website/`, and fails naming the missing one, so install them before a landing that touches those paths). The run prints which steps it chose and the paths that
-called for them, then each step's time, then `gate time: total X min; slowest: ...`. Not in it, and named in one line:
-the cross-target lanes and compiles, fuzz and the cache. CI runs them. The
-self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end,
-the IR or the runtime moved.
+**The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
+
+| Changed path | Runs |
+|---|---|
+| `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
+| `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
+| a `.maxtest` file anywhere, `.manual.maxtest` included | `maxon test <that file>` (`test files`) |
+| `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
+| any other `tests/**/*.maxon`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
+| `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
+| `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources |
+| a deleted case of any other kind; any other path | no case |
+
+`corpus cases` is one `corpus <cases> --verify-ir` on the host, one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
+runner takes those that schedule), and, for a program that names the host in `// unsupported-targets:`, one compile for each
+other target instead of a run. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+--interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
+of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
+file; every other row is written back as it was. A case step that selects nothing prints `ran no case` and why.
+
+**By the paths changed** (the landing commits their output, or they test the gate): `tools/gen/`, a generator's input or a
+`*_gen.*` file adds `generators`, which fail on a stale generated file, and `generators' tests` (also `runtime/`,
+`maxon-bin/backend/`, `tests/runtime/`); `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or
+`.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; `docs/`,
+`website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` adds `site pages` (`node
+scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs
+`node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
+
+**Left to CI**, named in one line: `selftest`, the corpus, both spec steps, the behaviours, `benchmarks compile`, the debug
+info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, the converter, the fuzz, bench and nightly
+runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for <target>`, and every
+cross and other-target lane. A change whose break only those show is fixed forward. The run prints which steps it chose and the
+paths or cases that called for them, then each step's time, then `gate time: total X min; slowest: ...`. The self-build
+comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end, the IR or
+the runtime moved.
 Main's last decided CI run (the newest of ci.yml's runs of main that succeeded or failed: a cancelled run was replaced by a newer push and says nothing) is printed as a NOTE when it is red, which does not stop the landing.
 
-**One spec run per landing.** The regeneration runs every spec test and saves the results, and the spec step then replays
-them with `--require-passed` instead of running every test again (record mode does not fail a listed test that stopped
-passing; the replay prints `LOST` and fails). The gate does this by itself, by the stamp of what the results depend on.
-The files the regeneration changed in `specs/` are named in the output: they are part of the landing.
+**A compiler change that fixes tests in spec files the diff does not touch** records them with
+`.\tools\gate.ps1 specs --record <file.md>...` (the rows of those files alone, every other row as it was) and commits the list;
+`.\tools\gate.ps1 specs --record` with no file records the whole directory.
 
 **When the full gate is required:** code whose effect only another lane shows and CI has no job for. Otherwise push
 the branch as `cloud/<name>` or `eric-pc/<name>`, which CI runs on every job, and land when the job that matters is
@@ -214,7 +226,8 @@ green: a Mac change to the Windows timed wait is the example.
   says how many listed rows are scoped, and the full gate names them; a rebase conflict in the list is merged by tool, uniting
   the scopes of a row both sides hold, and a list that holds one test in two lines (a clean git merge can leave it) is read as
   one row with the scopes united, an unscoped line winning, and written back as one line. A row the parser refuses (a typo in a
-  target, a target that does not record, targets out of order) stops the gate and the landing, naming the line.
+  target, a target that does not record, targets out of order) stops the gate and the landing, naming the line. A record of named files (the landing's `spec cases`, `gate specs --record <file.md>...`) rewrites
+  the rows of the tests it ran and drops those of a deleted file; every other row, scope included, is written back byte for byte.
 
 ## The landing report
 
@@ -223,7 +236,7 @@ the other agents that a landing is on its way, so there is no "landing in 1 minu
 
 - the commits and what each does, in a line;
 - the gate's **total and its slowest steps**, and the step list when it changed;
-- the counts: corpus, behaviours, specs passed, lost and new;
+- the counts of the case steps: corpus, specs passed, lost and new;
 - the state of main's last finished CI run, and when it is red, what is red and who is fixing it;
 - anything that failed once, anything left open.
 

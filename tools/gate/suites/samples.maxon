@@ -134,18 +134,35 @@ function addBlocksOf(document String, text String, mutates found Found) throws s
 	end 'lines'
 end 'addBlocksOf'
 
-// documentSamples are the samples of docs/*.md, the documents in the order of their names.
-function documentSamples() returns Found throws sys.Failure
+// Documents are the documents whose samples a run checks: every document of docs/*.md, or the ones a focused gate's change touched.
+export union Documents
+	every
+	only(paths StringArray)
+
+	// paths are the documents' paths from the repository's root, in the order of their names.
+	export function paths() returns StringArray throws sys.Failure
+		return match self 'documents'
+			every gives try everyDocument()
+			only(paths) gives paths.clone()
+		end 'documents'
+	end 'paths'
+end 'Documents'
+
+function everyDocument() returns StringArray throws sys.Failure
 	let listed = try Directory.list(try sys.pathOf(samplesDirectory)) otherwise throw sys.fail("cannot list {samplesDirectory}")
-	var names = StringArray.create(0)
+	var paths = StringArray.create(0)
 	for entry in listed 'entries'
 		let name = entry.filename()
-		if name.endsWith(markdownExtension) then names.push(name.clone())
+		if name.endsWith(markdownExtension) then paths.push("{samplesDirectory}/{name}")
 	end 'entries'
-	names.sort()
+	paths.sort()
+	return paths
+end 'everyDocument'
+
+// documentSamples are the samples of the documents.
+function documentSamples(documents Documents) returns Found throws sys.Failure
 	var found = Found.create()
-	for name in names 'documents'
-		let path = "{samplesDirectory}/{name}"
+	for path in try documents.paths() 'documents'
 		try addBlocksOf(path, text: try sys.readText(path), found: found)
 	end 'documents'
 	return found
@@ -192,8 +209,8 @@ function outcomeOf(s Sample, number Count, compiler String, env EnvMap, scratch 
 end 'outcomeOf'
 
 // checkSamples checks every sample of the documents with the compiler, and fails naming each one it refused.
-export function checkSamples(compiler String, env EnvMap) throws sys.Failure
-	let found = try documentSamples()
+export function checkSamples(compiler String, env EnvMap, documents Documents) throws sys.Failure
+	let found = try documentSamples(documents)
 	let scratch = try sys.scratchDirectory("samples-")
 	// Each sample is a compile of its own, so they run at once, each writing what it failed with into its own element.
 	var outcomes = StringArray.filled(found.samples.count(), value: "")

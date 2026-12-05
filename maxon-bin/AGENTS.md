@@ -108,11 +108,13 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   arm64 Linux runner, the `arm64-linux` lanes (`./tools/gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
   WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`, as two jobs at once, `--part=main,fuzz` and `--part=cross`).
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
-  a rebase and as much of the gate again as what main gained calls for, without the landing lock, then the lock on origin (the branch
-  `land-lock`, so that agents on several machines push one at a time) and a fast-forward push, the last round holding the lock through
-  its checks. Never push to `main` around it.
-- **Before a commit, `.\tools\gate.ps1 check` (or `./tools/gate.sh check`) passes.** Nothing else is required: no test written first, no test per change, no
-  timing.
+  a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, without the
+  landing lock, then the lock on origin (the branch `land-lock`, so that agents on several machines push one at a time) and a
+  fast-forward push, the last round holding the lock through its checks. Never push to `main` around it.
+- **Before a landing, the focused gate passes, through `gate land`.** It is the build from the seed, the chain, the layout and the
+  change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
+  held by the build and the chain, and the full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed
+  forward. Nothing else is required: no test written first, no test per change, no timing.
 - **A new seed is published only when `maxon-bin/`, `runtime/` or `tools/gate/` is to use a language feature, a built-in or a
   macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature.
@@ -123,9 +125,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   `// expect-error: CODE [at L:C]`), programs that must only compile clean (`tests/check/`), claims about the optimized IR
   of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call
   <symbol>`, names only, docs/COMPILER.md "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
-  may only go up. The gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
-  `specs/passed.txt` lists does not pass, so a regression in one stops the commit that makes it; a test that passes and
-  is not listed is counted as new. `gate specs --record` writes the list again (`--record-passed`): it adds the new passes, each scoped
+  may only go up. The full gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
+  `specs/passed.txt` lists does not pass; a test that passes and is not listed is counted as new. A landing runs the tests of
+  the spec files its change touches, or whose rows of the list it changes (`spec-test specs --only=<file.md>... --require-passed
+  --record-passed`), and records them. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
+  file or of the named ones, every other row as it was: it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
   drops a listed test only where its spec file now skips it, and keeps one that fails. A host is held only to the rows that
   are unscoped or name it, and scopes are written by the runner, never by hand. The spec files are edited by hand, as any

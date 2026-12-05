@@ -150,8 +150,8 @@ When every stage is ticked or `deferred`:
    sources the plan's surfaces own are updated, regenerate the site, and gather every `## Unreleased`
    entry the stages recorded.
 6. **Mark the plan's "Done" cell in `plans/README.md`.** The plan file stays.
-7. **the `land` skill's gates once**, over the whole plan: the first run wider than a stage's own cases. A
-   plan changes far more than one stage did: run the whole `tests/ir` corpus, not a filter, when any stage
+7. **the `land` skill's gate once**, over the whole plan: the focused gate runs the cases of every stage together. A
+   plan changes far more than one stage did, and the gate infers no test from a source file: run the whole `tests/ir` corpus yourself when any stage
    touched code generation. A red here is fixed in the squashed tree and the gate re-taken.
 8. **the `land` skill:** one commit whose message carries each stage's paragraph in order, landed through the
    door. It ends `Fixes #<class issue>` when no stage is `deferred`; with one deferred it names the
