@@ -309,14 +309,14 @@ function visitIfTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let join = l.b.newBlock()
 	_ = enterTry(l, target: failed, binding: tryBindingSlot(l, p: p, node: call))
 	pushScope(l, block: false)
-	let v = lowerExpr(l, p: p, ms: ms, e: call)
 	if ast.ifTryStmtName(p.moduleAt(l.mi).tree, id: s) != "" 'bind'
 		let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
+		storeConverted(l, p: p, ms: ms, slot: slotOf(sym), e: call, target: sym.ty)
 		leaveTry(l)
 		pushScope(l, block: true)
 		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
 	end 'bind' else 'bare'
+		_ = lowerExpr(l, p: p, ms: ms, e: call)
 		leaveTry(l)
 		pushScope(l, block: true)
 	end 'bare'
@@ -386,10 +386,12 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	let typ = exprType(p, module: l.module, node: e)
 	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
 	var holder = noSlot
+	var holderTy = ast.noType
 	let fallbackNode = ast.tryFallback(p.moduleAt(l.mi).tree, e: e)
 	if p.typingAt(l.mi).nodeLocals.has(fallbackNode as Count) 'held'
 		let loc = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: fallbackNode))
 		holder = indexOf(slotOf(loc))
+		holderTy = loc.ty
 		ownLocal(l, p: p, ms: ms, slot: slotOf(loc), t: loc.ty)
 	end 'held'
 	let other = l.b.newBlock()
@@ -403,15 +405,13 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	goTo(l, target: join)
 	l.cur = other
 	pushScope(l, block: false)
-	let inFlight = l.pending.count()
-	let fallback = lowerExpr(l, p: p, ms: ms, e: fallbackNode)
 	if holder != noSlot 'own'
-		emit(l, i: newStoreSlot(slotIndex(holder), src: fallback, borrow: false))
-		popPending(l, n: inFlight)
+		storeConverted(l, p: p, ms: ms, slot: slotIndex(holder), e: fallbackNode, target: holderTy)
 		let held = newReg(l, kind: slotKind(l, slot: slotIndex(holder)))
 		emit(l, i: newLoadSlot(held, slot: slotIndex(holder)))
 		emit(l, i: newStoreSlot(result, src: held, borrow: true))
 	end 'own' else 'borrowed'
+		let fallback = lowerExpr(l, p: p, ms: ms, e: fallbackNode)
 		emit(l, i: newStoreSlot(result, src: fallback, borrow: true))
 	end 'borrowed'
 	popScope(l, p: p, ms: ms)

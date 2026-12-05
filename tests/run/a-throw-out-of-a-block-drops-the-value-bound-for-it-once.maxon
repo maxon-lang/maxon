@@ -1,0 +1,136 @@
+// A value bound for a block is the block's alone once it is bound: a throw out of the block drops it once, with the block,
+// and a throw out of the else block of a failed conditional try drops nothing of a call that gave no value. Each form that
+// binds a value for a block is here, its block throwing: a second drop freed the String the value holds twice.
+//> conditional try: held one
+//> conditional try var: held two again
+//> conditional try in a try: held three
+//> else of a conditional try: no value
+//> nested conditional try: held one held five
+//> moved out: held six
+//> match consumes: held seven
+//> drained: held eight
+union Fault implements Error
+	broke
+
+	public function displayReason() returns String
+		return "broke"
+	end 'displayReason'
+end 'Fault'
+
+type Held
+	var name as String
+
+	static function of(name String) returns Held
+		return Held{name: name.clone()}
+	end 'of'
+end 'Held'
+
+typealias Helds = Array with Held
+
+union Boxed
+	vacant
+	holding(held Held)
+end 'Boxed'
+
+function made(name String) returns Held throws Fault
+	return Held.of("held {name}")
+end 'made'
+
+function refused(name String) returns Held throws Fault
+	if name != "" then throw Fault.broke
+	return Held.of(name)
+end 'refused'
+
+function check(fine bool) throws Fault
+	if not fine then throw Fault.broke
+end 'check'
+
+function keep(consumes held Held) returns Count
+	return held.name.count()
+end 'keep'
+
+function conditional(nests bool) throws Fault
+	if let outer = try made("one") 'outer'
+		if nests 'nests'
+			if let inner = try made("five") 'inner'
+				print("nested conditional try: {outer.name} {inner.name}\n")
+				try check(inner.name.isEmpty())
+			end 'inner'
+		end 'nests'
+		print("conditional try: {outer.name}\n")
+		try check(outer.name.isEmpty())
+	end 'outer' else (e) 'failed'
+		panic("made failed")
+	end 'failed'
+end 'conditional'
+
+function conditionalVar() throws Fault
+	if var held = try made("two") 'got'
+		held.name = "{held.name} again"
+		print("conditional try var: {held.name}\n")
+		try check(held.name.isEmpty())
+	end 'got' else 'failed'
+		panic("made failed")
+	end 'failed'
+end 'conditionalVar'
+
+function inTry() returns Count
+	var seen = 0 as Count
+	try 'body'
+		if let held = try made("three") 'got'
+			print("conditional try in a try: {held.name}\n")
+			seen = held.name.count()
+			try check(false)
+		end 'got'
+	end 'body' otherwise 'caught'
+		seen = seen + 1
+	end 'caught'
+	return seen
+end 'inTry'
+
+function elseThrows() throws Fault
+	if let held = try refused("x") 'got'
+		print("unreachable {held.name}\n")
+	end 'got' else 'failed'
+		print("else of a conditional try: no value\n")
+		try check(false)
+	end 'failed'
+end 'elseThrows'
+
+function movedOut() throws Fault
+	if let held = try made("six") 'got'
+		print("moved out: {held.name}\n")
+		let n = keep(held)
+		try check(n == 0)
+	end 'got'
+end 'movedOut'
+
+function matched(consumes b Boxed) throws Fault
+	match consumes b 'b'
+		vacant then return
+		holding(held) then try check(keep(held) == 0)
+	end 'b'
+end 'matched'
+
+function drained() throws Fault
+	var helds = Helds.create(0)
+	helds.push(Held.of("held eight"))
+	helds.push(Held.of("held nine"))
+	for held in helds.drain() 'each'
+		print("drained: {held.name}\n")
+		try check(held.name.isEmpty())
+	end 'each'
+end 'drained'
+
+function main() returns ExitCode
+	try conditional(false) otherwise ignore
+	try conditionalVar() otherwise ignore
+	if inTry() != 11 then panic("the try's handler did not run after the block")
+	try elseThrows() otherwise ignore
+	try conditional(true) otherwise ignore
+	try movedOut() otherwise ignore
+	print("match consumes: held seven\n")
+	try matched(Boxed.holding(Held.of("held seven"))) otherwise ignore
+	try drained() otherwise ignore
+	return 0
+end 'main'
