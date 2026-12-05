@@ -59,6 +59,10 @@ skill and never this one.
 - **Your scope is fixed at `ASSIGN`.** Work that a `RULING` or your own finding adds is a `FOUND` (or a
   `QUESTION`), not part of your task, unless your red set cannot go green without it; say which in the
   message. You hold one task: while it is held you wait, and you take no second one.
+- **A second landing inside your task is made in your own checkout.** When part of the task lands first
+  (a converter fix, a defect found on the way), commit the work in progress to a `wip/<task>` branch,
+  make the landing from `main`, then rebase the branch over it and carry on. No second worktree: a
+  session may be refused one, and a second tree needs its own build of the compiler.
 - **Split your task, and pick each piece's model.** Break the `/land` into implementer pieces, and
   dispatch each on the model it needs, in place of the implementer's default:
   - `haiku` for an extremely simple, mechanical job, such as a comment, a rename or a doc line;
