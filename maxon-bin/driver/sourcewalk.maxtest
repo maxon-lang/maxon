@@ -1,7 +1,11 @@
-// The walk of the commands that are given a directory (fmt, fix, rewrite, dupescan) leaves out the directories discovery
-// leaves out of a program, and walks whatever path it is given.
+// The walks of the commands that are given a directory (fmt, fix, rewrite, dupescan, corpus) leave out the directories
+// discovery leaves out of a program, and walk whatever path they are given.
 
 let walkedSource = "let one = 1\n"
+
+function makeWalkedDirectory(dir String)
+	if not Directory.create(try FilePath.from(dir) otherwise panic("{dir} is not a path")) then panic("the directory {dir} cannot be made")
+end 'makeWalkedDirectory'
 
 // walkedTree is a directory of the temporary files, made empty, whose name is the process's and the test's, holding a source
 // file, and one more in each directory named, which it makes.
@@ -10,28 +14,96 @@ function walkedTree(test String, dirs Array with String) returns String
 	writeFixed(project.joinPath(root, name: "kept.maxon"), text: walkedSource)
 	for name in dirs 'dirs'
 		let dir = project.joinPath(root, name: name)
-		if not Directory.create(try FilePath.from(dir) otherwise panic("{dir} is not a path")) then panic("the directory {dir} cannot be made")
+		makeWalkedDirectory(dir)
 		writeFixed(project.joinPath(dir, name: "inside.maxon"), text: walkedSource)
 	end 'dirs'
 	return root
 end 'walkedTree'
 
+function expectWalkedFiles(mutates found ast.StringList, root String, keptDir String, label String)
+	found.sort()
+	if found.count() != 2 then panic("{label} found {found.count()} files, not kept.maxon and {keptDir}'s: {found.joined(separator: ", ")}")
+	if found.get(0) != project.joinPath(root, name: "kept.maxon") then panic("{label} found {found.get(0)}")
+	if found.get(1) != project.joinPath(project.joinPath(root, name: keptDir), name: "inside.maxon") then panic("{label} found {found.get(1)}")
+end 'expectWalkedFiles'
+
 test 'a walk leaves out the directories below its path that discovery leaves out'
 	let root = walkedTree("below", dirs: [".maxon", ".claude", "bin", "obj", "module"])
 	var files = ast.StringList.create(0)
 	collectSourceFiles(root, files: files)
-	files.sort()
-	if files.count() != 2 then panic("the walk found {files.count()} files, not kept.maxon and module's: {files.joined(separator: ", ")}")
-	if files.get(0) != project.joinPath(root, name: "kept.maxon") then panic("the walk found {files.get(0)}")
-	if files.get(1) != project.joinPath(project.joinPath(root, name: "module"), name: "inside.maxon") then panic("the walk found {files.get(1)}")
+	expectWalkedFiles(files, root: root, keptDir: "module", label: "the walk")
 	removeTree(root)
 end 'a walk leaves out the directories below its path that discovery leaves out'
+
+function expectSingleWalked(found ast.StringList, expected String, label String)
+	if found.count() != 1 or found.get(0) != expected then panic("{label} found {found.count()} entries, not {expected}: {found.joined(separator: ", ")}")
+end 'expectSingleWalked'
 
 test 'a walk reads the directory it is given whatever its name'
 	let root = walkedTree("named", dirs: [".maxon"])
 	let named = project.joinPath(root, name: ".maxon")
 	var files = ast.StringList.create(0)
 	collectSourceFiles(named, files: files)
-	if files.count() != 1 or files.get(0) != project.joinPath(named, name: "inside.maxon") then panic("the walk of a named directory found {files.count()} files")
+	expectSingleWalked(files, expected: project.joinPath(named, name: "inside.maxon"), label: "the walk of a named directory")
 	removeTree(root)
 end 'a walk reads the directory it is given whatever its name'
+
+test 'a corpus walk leaves out left-out directories below its root and under modules'
+	let root = walkedTree("corpus", dirs: [".maxon", "bin", "obj", "ignored", "sub"])
+	writeFixed(project.joinPath(project.joinPath(root, name: "ignored"), name: project.ignoreMarkerName), text: "")
+	let modulesRoot = project.joinPath(root, name: modulesDir)
+	makeWalkedDirectory(modulesRoot)
+	for name in ["kept", ".hidden", "ignored"] 'projects'
+		let dir = project.joinPath(modulesRoot, name: name)
+		makeWalkedDirectory(dir)
+		writeFixed(project.joinPath(dir, name: "main.maxon"), text: walkedSource)
+	end 'projects'
+	writeFixed(project.joinPath(project.joinPath(modulesRoot, name: "ignored"), name: project.ignoreMarkerName), text: "")
+	var programs = ast.StringList.create(0)
+	collectPrograms(root, modulesRoot: modulesRoot, benchRoot: project.joinPath(root, name: benchDir), files: programs)
+	expectWalkedFiles(programs, root: root, keptDir: "sub", label: "the corpus walk")
+	var projects = ast.StringList.create(0)
+	collectProjects(modulesRoot, files: projects)
+	projects.sort()
+	expectSingleWalked(projects, expected: project.joinPath(modulesRoot, name: "kept"), label: "the corpus walk")
+	let named = project.joinPath(root, name: ".maxon")
+	var namedPrograms = ast.StringList.create(0)
+	collectPrograms(named, modulesRoot: project.joinPath(named, name: modulesDir), benchRoot: project.joinPath(named, name: benchDir), files: namedPrograms)
+	expectSingleWalked(namedPrograms, expected: project.joinPath(named, name: "inside.maxon"), label: "the corpus walk of a named directory")
+	let testsRoot = project.joinPath(root, name: project.testsDirName)
+	makeWalkedDirectory(testsRoot)
+	let testsDot = project.joinPath(testsRoot, name: ".maxon")
+	makeWalkedDirectory(testsDot)
+	let testsDotNested = project.joinPath(testsDot, name: "nested")
+	makeWalkedDirectory(testsDotNested)
+	let testsIgnored = project.joinPath(testsRoot, name: "ignored")
+	makeWalkedDirectory(testsIgnored)
+	writeFixed(project.joinPath(testsIgnored, name: project.ignoreMarkerName), text: "")
+	let testsIgnoredNested = project.joinPath(testsIgnored, name: "nested")
+	makeWalkedDirectory(testsIgnoredNested)
+	let testsSub = project.joinPath(testsRoot, name: "sub")
+	makeWalkedDirectory(testsSub)
+	for ownRoot in [testsDot, testsDotNested, testsIgnored, testsIgnoredNested] 'ownRoots'
+		if corpusRootOfDirectory(ownRoot) != ownRoot then panic("corpusRootOfDirectory did not keep {ownRoot} as its own root")
+	end 'ownRoots'
+	if corpusRootOfDirectory(testsSub) != testsRoot then panic("corpusRootOfDirectory did not keep {testsRoot} for {testsSub}")
+	removeTree(root)
+end 'a corpus walk leaves out left-out directories below its root and under modules'
+
+test 'copySourceTree skips left-out directory names and keeps ignore markers'
+	let root = walkedTree("tier-copy", dirs: [".maxon", "bin", "obj", "sub"])
+	let marker = project.joinPath(project.joinPath(root, name: "sub"), name: project.ignoreMarkerName)
+	writeFixed(marker, text: "")
+	let copy = emptyTemporaryDirectory("source-walk", of: "tier-copy-out").toString()
+	removeTree(copy)
+	copySourceTree(root, to: copy)
+	for omitted in [".maxon", "bin", "obj"] 'omitted'
+		if project.isDirectoryPath(project.joinPath(copy, name: omitted)) then panic("copySourceTree copied {omitted}")
+	end 'omitted'
+	let copiedMarker = project.joinPath(project.joinPath(copy, name: "sub"), name: project.ignoreMarkerName)
+	if not File.exists(try FilePath.from(copiedMarker) otherwise panic("not a path")) then panic("copySourceTree dropped {project.ignoreMarkerName}")
+	let copiedSource = project.joinPath(project.joinPath(copy, name: "sub"), name: "inside.maxon")
+	if not File.exists(try FilePath.from(copiedSource) otherwise panic("not a path")) then panic("copySourceTree dropped sub/inside.maxon")
+	removeTree(root)
+	removeTree(copy)
+end 'copySourceTree skips left-out directory names and keeps ignore markers'

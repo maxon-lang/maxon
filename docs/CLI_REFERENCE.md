@@ -412,7 +412,7 @@ that holds a `.maxonignore` file, with everything beneath it. The file is a flag
 The marker means "do not sweep me into somebody else's program", not "this may not be compiled":
 **it excludes a directory the walk discovers, and never a path you named**. `maxon build
 fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` where `fixtures/` holds the marker itself. Only a
-marker *below* the path you named can exclude anything. `maxon fmt`, `maxon fix`, `maxon rewrite` and `maxon dupescan` walk a directory they are given by the same rule: they skip these
+marker *below* the path you named can exclude anything. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks) and `maxon dupescan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 
