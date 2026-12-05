@@ -8,10 +8,12 @@
 // names none answers -1; Windows refuses a signal that is not the kill with -4, and the process it was asked of runs on; and the
 // host's most protected process (the system process on Windows, launchd and init elsewhere) opens, and refuses the signal to the
 // user (-2), where the user is not the one it belongs to (a Linux or macOS user that is root, or that init or launchd belongs to, is
-// let signal it, which SIGCONT does nothing to, and is held to the delivery; any other user is held to the -2 of the signal itself,
-// so the run of the Windows gate under WSL, which is no root, proves it). The refusal of the signal itself (EPERM, or
-// ACCESS_DENIED, answered -2) is what init and launchd give, where any process whose identity reads can be opened, and the system
-// process on Windows.
+// let signal it and is held to the delivery; any other user is held to the -2 of the signal itself, so the run of the Windows gate
+// under WSL, which is no root, proves it). The refusal of the signal itself (EPERM, or ACCESS_DENIED, answered -2) is what init and
+// launchd give, where any process whose identity reads can be opened, and the system process on Windows. The signal is the kill on
+// every host, which does init and launchd no harm where it is let (Linux drops it at an init, macOS refuses it to launchd even from
+// root) and which no host lets past its rule of users: SIGCONT is, to any process of the sender's session (POSIX), and macOS 15
+// delivered it to launchd from a GitHub runner, whose processes are in launchd's session.
 // native-only
 //> a signal that the host has none for is refused, and the process runs on: true
 //> a signal is delivered: true
@@ -43,7 +45,7 @@ let noProcess = 2147483644 as FullRangeInt
 
 // The kill's number and the code it gives a parent (a signal that ended a POSIX child is 128 plus its number, the kill of a Windows
 // process 1); then the number that a host ends a process by at its default and the code that it gives for it, a signal that Windows
-// has no number for, and the id of the host's most protected process with a signal that does it no harm where it is let.
+// has no number for, and the id of the host's most protected process.
 let killNumber = 9 as Count
 
 #if os(Windows)
@@ -56,8 +58,6 @@ let killNumber = 9 as Count
 	let otherNumber = 2 as Count
 
 	let protectedId = 4 as Count
-
-	let protectedNumber = 9 as Count
 #endif
 
 #if os(Linux)
@@ -70,8 +70,6 @@ let killNumber = 9 as Count
 	let otherNumber = 12 as Count
 
 	let protectedId = 1 as Count
-
-	let protectedNumber = 18 as Count
 #endif
 
 #if os(macOS)
@@ -84,8 +82,6 @@ let killNumber = 9 as Count
 	let otherNumber = 31 as Count
 
 	let protectedId = 1 as Count
-
-	let protectedNumber = 19 as Count
 #endif
 
 function appendToken(mutates out Blob, token String)
@@ -191,7 +187,7 @@ end 'openMayRefuse'
 function protectedRefuses() returns bool
 	let word = __Builtins.processOpen(protectedId, 0, 0)
 	if word < 0 then return openMayRefuse()
-	let answer = __Builtins.processSignal(word, protectedNumber)
+	let answer = __Builtins.processSignal(word, killNumber)
 	__Builtins.processClose(word)
 	if deliveryIsAllowed() then return answer == signalRefused or answer == signalDelivered
 	return answer == signalRefused
