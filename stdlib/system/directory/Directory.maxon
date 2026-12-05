@@ -1,8 +1,27 @@
-typealias BusyPauseMs = int(1 to 100)
-
 let FirstBusyPauseMs = 1
 
 let LongestBusyPauseMs = 100
+
+let PauseGrowth = 2
+
+public type DoublingPause
+	let longestMs as clock.DurationMs
+	var nextMs as clock.DurationMs
+
+	public static function from(firstMs clock.DurationMs, longestMs clock.DurationMs) returns DoublingPause
+		return Self{longestMs: longestMs, nextMs: firstMs if firstMs < longestMs else longestMs}
+	end 'from'
+
+	public function take(mutates self) returns clock.DurationMs
+		let pauseMs = self.nextMs
+		if pauseMs < self.longestMs / PauseGrowth 'grows'
+			self.nextMs = pauseMs * PauseGrowth
+		end 'grows' else 'capped'
+			self.nextMs = self.longestMs
+		end 'capped'
+		return pauseMs
+	end 'take'
+end 'DoublingPause'
 
 /// Why `Directory.temporary` names no directory: `unnamed` is a system that gives none.
 public enum TemporaryDirectoryError implements Error
@@ -68,7 +87,7 @@ extension Directory
 	static function removeWaitingForBusy(path FilePath, scope RemovalScope, deadlineMs Count) returns FilePathArray
 		let started = Clock.nowMs()
 		var unremoved = Directory.removeOnce(path, scope: scope)
-		var pauseMs = FirstBusyPauseMs as BusyPauseMs
+		var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
 		while not unremoved.isEmpty() 'waiting'
 			let answer = Directory.reaskStuck(unremoved)
 			if answer == StuckAnswer.stuckOtherwise then return unremoved
@@ -77,7 +96,7 @@ extension Directory
 			if answer == StuckAnswer.gone then unremoved = Directory.removeOnce(path, scope: scope)
 			let remainingMs = Clock.remainingMs(started, deadlineMs: deadlineMs as clock.DurationMs)
 			if unremoved.isEmpty() or remainingMs == 0 then return unremoved
-			pauseMs = Directory.pauseForBusyFiles(pauseMs, remainingMs: remainingMs)
+			Directory.pauseForBusyFiles(pause.take(), remainingMs: remainingMs)
 		end 'waiting'
 		return unremoved
 	end 'removeWaitingForBusy'
@@ -112,10 +131,8 @@ extension Directory
 		return StuckAnswer.gone
 	end 'reaskEntry'
 
-	static function pauseForBusyFiles(pauseMs BusyPauseMs, remainingMs clock.DurationMs) returns BusyPauseMs
-		let fullPauseMs = pauseMs as clock.DurationMs
-		sleep.sleep((fullPauseMs if fullPauseMs < remainingMs else remainingMs) as sleep.Milliseconds)
-		return pauseMs * 2 if pauseMs < LongestBusyPauseMs / 2 else LongestBusyPauseMs
+	static function pauseForBusyFiles(pauseMs clock.DurationMs, remainingMs clock.DurationMs)
+		sleep.sleep((pauseMs if pauseMs < remainingMs else remainingMs) as sleep.Milliseconds)
 	end 'pauseForBusyFiles'
 
 	static function removeEntriesOf(directory FilePath, mutates unremoved FilePathArray)

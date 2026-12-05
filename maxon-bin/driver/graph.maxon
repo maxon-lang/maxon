@@ -132,8 +132,8 @@ type TaskGraph
 
 	// addModuleTasks adds a stage of each module of order, in that order: each waits for its module's task of the stage added
 	// before, or for the task of the project that stage is, and, where the stage reads what the modules it names (deps) made
-	// of it, for their tasks of this stage, which come first in order.
-	function addModuleTasks(mutates self, stage Stage, order check.ModuleOrder, deps ModuleDeps, first Count)
+	// of it, for their tasks of this stage, which come first in order, of those the compile has tasks of (tasked, by module).
+	function addModuleTasks(mutates self, stage Stage, order check.ModuleOrder, deps ModuleDeps, tasked Placed)
 		var added = TaskIDs.create(0)
 		for i in 0 upto order.count() 'modules'
 			let m = ast.modIndex(order.get(i))
@@ -146,7 +146,7 @@ type TaskGraph
 			end 'project'
 			if readsNamedModules(stage) 'named'
 				for d in (try deps.get(m) otherwise panic("deps: index out of range")) 'deps'
-					if d >= first then inputs.push(namedTask(stage, module: d, by: m))
+					if (try tasked.get(d) otherwise panic("tasked: index out of range")) then inputs.push(namedTask(stage, module: d, by: m))
 				end 'deps'
 			end 'named'
 			let inputCount = inputs.count() - firstInput
@@ -439,7 +439,7 @@ type Run
 			end 'kept' else if not makesCode(compile.goal) 'lowered'
 				modules.push(exchange(work.get(slot).lowered, value: ir.IrFunctionList.create(0)))
 			end 'lowered' else 'compiled'
-				return Generated.linkedOnly(drivesOtherProcesses)
+				return Generated.linkedOnly(drivesOtherProcesses, irText: exchange(irText, value: ""))
 			end 'compiled'
 		end 'modules'
 		var lowered = Generated.make(checked.entry, modules: modules, scheduled: scheduled, irText: exchange(irText, value: ""))
@@ -464,29 +464,45 @@ function lowersOrFinds(goal Goal) returns bool
 	end 'g'
 end 'lowersOrFinds'
 
-// compileOf is the compile of the modules of p from the one at index first on, from the stage from (parse, or resolve for
-// modules parsed already) as far as goal, which it seals what ran before (ast.sealProject).
-function compileOf(mutates p ast.Project, from Stage, first Count, goal Goal, makesProgram bool, output String, options Options) returns Compile
-	ast.sealProject(p, first: first)
+// compileOf is the compile of the modules of p that compiled holds, from the stage from (parse, or resolve for
+// modules parsed already) as far as goal, which it seals what ran before (ast.sealProject), and, for a check of the store, gives
+// the tasks of the kept modules that recheck holds what they found before.
+function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes recheck Option with Recheck) returns Compile
+	ast.sealProject(p, compiled: compiled)
 	var begun = 0 as Count
 	if from == Stage.resolve 'parsed'
 		begun = ast.Phase.resolve.ordinal
 	end 'parsed' else if from != Stage.parse 'from'
 		panic("driver: a compile starts at parse or resolve, not at {from}")
 	end 'from'
-	let modules = try p.modules.count() - first otherwise panic("driver: a compile from past the modules")
-	let libraryLater = libraryLaterOf(p, first: first)
-	let cache = cacheSetupOf(p, first: first, options: options)
+	let tasked = taskedOf(compiled, recheck: recheck)
+	let libraryLater = libraryLaterOf(p, tasked: tasked)
+	let cache = cacheSetupOf(p, compiled: compiled, options: options)
+	// A stopped compile skips tasks whose products a cache would keep as whole.
+	if recheck.isSome() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
 	var heads = project.LibraryHeads.none()
 	var indexSetup = IndexSetup.off()
 	var index = LibraryIndex.absent()
 	if from == Stage.parse 'parsing'
-		if libraryLater.contains(true) then heads = project.LibraryHeads.of(p, first: first)
-		indexSetup = indexSetupOf(p, libraryLater: libraryLater, first: first, options: options, cache: cache)
+		if libraryLater.contains(true) then heads = project.LibraryHeads.of(p, compiled: compiled)
+		indexSetup = indexSetupOf(p, libraryLater: libraryLater, compiled: compiled, options: options, cache: cache)
 		index = readIndex(indexSetup)
 	end 'parsing'
-	return Compile.make(goal, first: first, modules: modules, begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.baseOf(p, first: first)), cache: cache, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index)
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.baseOf(p, compiled: compiled)), cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index)
 end 'compileOf'
+
+// taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks recheck holds.
+function taskedOf(compiled ast.CompiledSet, recheck Option with Recheck) returns Placed
+	var tasked = Placed.create(0)
+	for m in 0 upto compiled.moduleCount() 'modules'
+		let kept = match recheck 'r'
+			some(asked) gives asked.kept.holds(m)
+			none gives false
+		end 'r'
+		tasked.push(compiled.compiles(m) or kept)
+	end 'modules'
+	return tasked
+end 'taskedOf'
 
 // startGraph adds the tasks of the compile c up to the order, from the stage from: those that every compile has, before it
 // knows what the modules name.
@@ -494,28 +510,19 @@ function startGraph(mutates graph TaskGraph, c Compile, from Stage)
 	let modules = independentOrder(c)
 	let none = ModuleDeps.create(0)
 	if from == Stage.parse 'parse'
-		graph.addParseTasks(modulesOf(c, order: modules, library: false), library: modulesOf(c, order: modules, library: true), core: c.heads.coreModule())
+		graph.addParseTasks(modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true), core: c.heads.coreModule())
 		graph.addProjectTask(Stage.parsed, also: TaskIDs.create(0))
 	end 'parse'
-	graph.addResolveTasks(modulesOf(c, order: modules, library: false), library: modulesOf(c, order: modules, library: true))
+	graph.addResolveTasks(modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true))
 	graph.addProjectTask(Stage.order, also: TaskIDs.create(0))
 end 'startGraph'
 
-// modulesOf are the modules of order whose resolve waits for the program's (Compile.libraryLater), or the others.
-function modulesOf(c Compile, order check.ModuleOrder, library bool) returns check.ModuleOrder
-	var kept = check.ModuleOrder.create(0)
-	for i in 0 upto order.count() 'modules'
-		if c.libraryLaterAt(c.slotOf(ast.modIndex(order.get(i)))) == library then kept.push(order.get(i))
-	end 'modules'
-	return kept
-end 'modulesOf'
-
-// runStages compiles the modules of p from the one at index first on, from the stage from (parse, or resolve for modules
+// runStages compiles the modules of p that compiled holds, from the stage from (parse, or resolve for modules
 // parsed already) as far as goal, one task after another (execute). memory holds the files that parse reads from memory
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start.
-function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, goal Goal, makesProgram bool, output String, options Options, ready frozen with backend.UnitList, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, first: first, goal: goal, makesProgram: makesProgram, output: output, options: options), modules: p.modules.count())
+function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with backend.UnitList, mutates errs diag.ErrorList) returns Run
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none), modules: p.modules.count())
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
@@ -523,7 +530,7 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	startGraph(run.graph, c: run.compile, from: from)
 	execute(run, p: p, memory: memory, ready: ready, errs: errs)
 	putHomes(run, p: p)
-	if run.timings.enabled then reportTimings(run.timings, p: p, goal: goal, first: first)
+	if run.timings.enabled then reportTimings(run.timings, p: p, goal: goal, compiled: compiled)
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, errs: errs)
 	endUnchecked(run, p: p)
 	endCheck(run)
@@ -534,8 +541,8 @@ end 'runStages'
 // a task reads another module only in the products of its stages.
 function takeHomes(mutates run Run, mutates p ast.Project)
 	if run.homesOut then panic("driver: the modules' homes are taken twice")
-	for slot in 0 upto run.compile.modules 'modules'
-		let home = ast.takeHome(p, module: run.compile.idOf(slot))
+	for slot in 0 upto run.compile.compiled.count() 'modules'
+		let home = ast.takeHome(p, module: run.compile.compiled.idAt(slot))
 		if slot < run.work.count() 'again'
 			run.work.get(slot).home = home
 		end 'again' else 'first'
@@ -557,8 +564,8 @@ function putHomes(mutates run Run, mutates p ast.Project)
 end 'putHomes'
 
 // reportTimings prints the compile's timings on standard error.
-function reportTimings(timings Timings, p ast.Project, goal Goal, first Count)
-	printError(timings.report("compile timings, goal {goal}", names: timingNames(p), first: first))
+function reportTimings(timings Timings, p ast.Project, goal Goal, compiled ast.CompiledSet)
+	printError(timings.report("compile timings, goal {goal}", names: timingNames(p), compiled: compiled))
 end 'reportTimings'
 
 // chargeTask adds what a task of stage of module took, nanos and what it timed besides (timing), to timings.
@@ -615,37 +622,60 @@ end 'outcomeBefore'
 function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with backend.UnitList, mutates errs diag.ErrorList)
 	let stage = run.graph.taskAt(task).stage
 	let m = run.graph.taskAt(task).module
+	if isModuleStage(stage) and not run.compile.compiled.compiles(m) then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
 	if isModuleStage(stage) 'ofModule'
-		let slot = run.compile.slotOf(m)
+		let slot = run.compile.compiled.slotOf(m)
 		try outcome.known.set(slot, value: moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: memory, timing: timing, errs: errs)) otherwise panic("Outcome.known: an index past the end")
 		return
 	end 'ofModule'
-	match stage 's'
-		scan then panic("driver: the scan is a stage of a module")
-		parse then panic("driver: the parse is a stage of a module")
+	match projectStageOf(stage) 's'
 		parsed then parsedTask(run.compile, known: outcome.known, errs: errs)
-		resolve then panic("driver: the resolve is a stage of a module")
-		order then orderModules(run, known: outcome.known, errs: errs)
-		aliases then panic("driver: the aliases are a stage of a module")
-		declare then panic("driver: the declare is a stage of a module")
+		order then orderModules(run, known: outcome.known, refused: outcome.recovered, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
-		constantOrder then panic("driver: the order of constants is a stage of a module")
-		constants then panic("driver: the constants are a stage of a module")
-		bodies then panic("driver: the bodies are a stage of a module")
-		verify then panic("driver: the verify is a stage of a module")
 		endCheck then run.generates = true
-		lower then panic("driver: the lower is a stage of a module")
-		inline then panic("driver: the inline is a stage of a module")
 		program then programTask(run, p: p, known: outcome.known, errs: errs)
-		emit then panic("driver: the emit is a stage of a module")
 		link then linkTask(run, p: p, known: outcome.known, ready: ready)
 	end 's'
 end 'runTask'
 
+// ProjectStage is a stage of the project as a whole, the task of which a run and an executor of behaviours each run.
+enum ProjectStage
+	parsed
+	order
+	entry
+	endCheck
+	program
+	link
+end 'ProjectStage'
+
+function projectStageOf(stage Stage) returns ProjectStage
+	return match stage 's'
+		scan or
+		parse or
+		resolve or
+		aliases or
+		declare or
+		constantOrder or
+		constants or
+		bodies or
+		verify or
+		lower or
+		inline or
+		emit panic("driver: a stage of a module has no task of the project")
+		parsed gives ProjectStage.parsed
+		order gives ProjectStage.order
+		entry gives ProjectStage.entry
+		endCheck gives ProjectStage.endCheck
+		program gives ProjectStage.program
+		link gives ProjectStage.link
+	end 's'
+end 'projectStageOf'
+
 // orderModules orders the modules (orderTask) and, unless a cycle stopped the compile, starts each module's check as the
-// order decided and adds the tasks of the check and of what the goal makes after it.
-function orderModules(mutates run Run, known Known, mutates errs diag.ErrorList)
-	match consumes orderTask(run.compile, known: known, errs: errs) 'ordered'
+// order decided and adds the tasks of the check and of what the goal makes after it. A run asks no recheck, so no module is
+// kept with its tasks and none has an order part to change.
+function orderModules(mutates run Run, known Known, refused bool, mutates errs diag.ErrorList)
+	match consumes orderTask(run.compile, known: known, refused: refused, errs: errs) 'ordered'
 		some(ordered) then startChecks(run, ordered: ordered)
 		none then return
 	end 'ordered'
@@ -653,9 +683,10 @@ end 'orderModules'
 
 function startChecks(mutates run Run, consumes ordered Ordered)
 	var held = ordered
+	if not held.checks() then panic("driver: a compile of one thread keeps a module whose order part changed")
 	run.entryPlan = held.plan.clone()
 	for slot in 0 upto run.work.count() 'modules'
-		let start = exchange(held.startAt(slot), value: CheckStart.make(ast.SlotList.create(0), role: check.EntryRole.none, reach: Reach.whole))
+		let start = exchange(held.startAt(slot), value: CheckStart.none())
 		run.work.get(slot).startCheck(start)
 	end 'modules'
 	run.checksStarted = true
@@ -686,14 +717,16 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 	run.drivesOtherProcesses = facts.drivesOtherProcesses
 end 'linkTask'
 
-// endCheck takes in, in module order, what each module's check made, which the generate stage reads.
+// endCheck takes in, in module order, what each compiled module's check made, which the generate stage reads; a kept
+// module's is none.
 function endCheck(mutates run Run)
 	run.checked = check.Checked.none()
-	for _ in 0 upto run.compile.first 'earlier'
-		run.checked.add(check.ModuleChecked.none())
-	end 'earlier'
-	for slot in 0 upto run.work.count() 'modules'
-		run.checked.add(exchange(run.work.get(slot).checked, value: check.ModuleChecked.none()))
+	for m in 0 upto run.compile.compiled.moduleCount() 'modules'
+		if run.compile.compiled.compiles(m) 'compiled'
+			run.checked.add(exchange((try run.work.get(run.compile.compiled.slotOf(m)) otherwise panic("driver: a compiled module with no work")).checked, value: check.ModuleChecked.none()))
+		end 'compiled' else 'kept'
+			run.checked.add(check.ModuleChecked.none())
+		end 'kept'
 	end 'modules'
 end 'endCheck'
 
@@ -704,7 +737,7 @@ function endUnchecked(mutates run Run, mutates p ast.Project)
 	for slot in 0 upto run.work.count() 'modules'
 		if not run.work.get(slot).checkEnded 'unended'
 			let typing = run.work.get(slot).endCheck(p, keepsTests: run.compile.options.runsTests)
-			try p.typings.set(run.compile.moduleOf(slot), value: freeze(typing)) otherwise panic("Project.typings: an index past the end")
+			try p.typings.set(run.compile.compiled.moduleAt(slot), value: freeze(typing)) otherwise panic("Project.typings: an index past the end")
 		end 'unended'
 	end 'modules'
 end 'endUnchecked'

@@ -1,0 +1,175 @@
+export enum MethodKind
+	request
+	notification
+end 'MethodKind'
+
+export union Capability
+	unadvertised
+	flag(key String)
+	options(key String, json String)
+end 'Capability'
+
+export type Call
+	export var method as String
+	export var id as RequestId
+	export var doc as JsonDoc
+	export var params as JsonNodeId
+
+	static function make(consumes method String, consumes id RequestId, consumes doc JsonDoc, params JsonNodeId) returns Call
+		return Self{method: method, id: id, doc: doc, params: params}
+	end 'make'
+end 'Call'
+
+export union Reply
+	answered(doc JsonDoc, result JsonNodeId)
+	failed(failure Failure)
+
+	export static function nothing() returns Reply
+		var doc = JsonDoc.create()
+		let result = doc.add(JsonNode.nullNode())
+		return Reply.answered(doc, result: result)
+	end 'nothing'
+
+	export static function invalidParams(call Call) returns Reply
+		return Reply.failed(Failure.of(ErrorCode.invalidParams, text: "Invalid params - {call.method}"))
+	end 'invalidParams'
+
+	export static function refused(code ErrorCode, text String) returns Reply
+		return Reply.failed(Failure.of(code, text: text))
+	end 'refused'
+end 'Reply'
+
+export union Handled
+	reply(text String)
+	silent
+	peerResponse(doc JsonDoc, message Message)
+end 'Handled'
+
+export type Method uses S
+	export typealias RequestHandler = function(mutates S, Call) returns Reply
+	export typealias NotificationHandler = function(mutates S, Call)
+	typealias RequestSlot = Option with RequestHandler
+	typealias NotificationSlot = Option with NotificationHandler
+	export var name as String
+	export var capability as Capability
+	var onRequest as RequestSlot
+	var onNotification as NotificationSlot
+
+	export static function request(consumes name String, consumes capability Capability, consumes handler RequestHandler) returns Self
+		return Self{name: name, capability: capability, onRequest: RequestSlot.some(handler), onNotification: NotificationSlot.none}
+	end 'request'
+
+	export static function notification(consumes name String, consumes capability Capability, consumes handler NotificationHandler) returns Self
+		return Self{name: name, capability: capability, onRequest: RequestSlot.none, onNotification: NotificationSlot.some(handler)}
+	end 'notification'
+
+	export function kind() returns MethodKind
+		if self.onRequest.isSome() then return MethodKind.request
+		return MethodKind.notification
+	end 'kind'
+
+	function respond(mutates state S, call Call) returns String
+		match self.onRequest 'slot'
+			some(handler) then return replyText(call.id, reply: handler(state, call))
+			none then return notFoundText(call)
+		end 'slot'
+	end 'respond'
+
+	function notify(mutates state S, call Call)
+		match self.onNotification 'slot'
+			some(handler) then handler(state, call)
+			none then return
+		end 'slot'
+	end 'notify'
+end 'Method'
+
+export type Registry uses S
+	export typealias Entry = Method with S
+	export typealias Entries = Array with Entry
+	export var methods as Entries
+
+	export static function create() returns Self
+		return Self{methods: Entries.create(0)}
+	end 'create'
+
+	export function add(mutates self, consumes method Entry)
+		if self.has(method.name) then panic("jsonrpc: the method '{method.name}' is registered twice")
+		self.methods.push(method)
+	end 'add'
+
+	export function has(name String) returns bool
+		for method in self.methods 'methods'
+			if method.name == name then return true
+		end 'methods'
+		return false
+	end 'has'
+
+	export function names() returns StringArray
+		var out = StringArray.create(0)
+		for method in self.methods 'methods'
+			out.push(method.name.clone())
+		end 'methods'
+		return out
+	end 'names'
+
+	export function capabilities(mutates doc JsonDoc) returns JsonNodeId
+		var object = ObjectBuilder.create()
+		for method in self.methods 'methods'
+			match method.capability 'capability'
+				unadvertised then continue 'methods'
+				flag(key) then object.putBool(doc, key: key, flag: true)
+				options(key, json) then object.putNode(key, node: optionsNode(json, into: doc))
+			end 'capability'
+		end 'methods'
+		return object.finish(doc)
+	end 'capabilities'
+
+	export function handle(mutates state S, text String) returns Handled
+		match consumes parse(text) 'parsed'
+			refused(refusal) then return Handled.reply(refusal.responseText())
+			accepted(doc, message) then return self.dispatch(state, doc: doc, message: message)
+		end 'parsed'
+	end 'handle'
+
+	export function dispatch(mutates state S, consumes doc JsonDoc, consumes message Message) returns Handled
+		match consumes message 'message'
+			request(id, method, params) then return self.answer(state, call: Call.make(method, id: id, doc: doc, params: params))
+			notification(method, params) then return self.deliver(state, call: Call.make(method, id: RequestId.unaddressed, doc: doc, params: params))
+			result(id, value) then return Handled.peerResponse(doc, message: Message.result(id, value: value))
+			failure(id, failure) then return Handled.peerResponse(doc, message: Message.failure(id, failure: failure))
+		end 'message'
+	end 'dispatch'
+
+	function answer(mutates state S, call Call) returns Handled
+		for method in self.methods 'methods'
+			if method.name == call.method then return Handled.reply(method.respond(state, call: call))
+		end 'methods'
+		return Handled.reply(notFoundText(call))
+	end 'answer'
+
+	function deliver(mutates state S, call Call) returns Handled
+		for method in self.methods 'methods'
+			if method.name == call.method 'named'
+				method.notify(state, call: call)
+				return Handled.silent
+			end 'named'
+		end 'methods'
+		return Handled.silent
+	end 'deliver'
+end 'Registry'
+
+function notFoundText(call Call) returns String
+	return errorResponseText(call.id, failure: Failure.of(ErrorCode.methodNotFound, text: "Method not found - {call.method}"))
+end 'notFoundText'
+
+function replyText(id RequestId, consumes reply Reply) returns String
+	match consumes reply 'reply'
+		answered(doc, result) then return resultResponseText(id, doc: doc, result: result)
+		failed(failure) then return errorResponseText(id, failure: failure)
+	end 'reply'
+end 'replyText'
+
+function optionsNode(json String, mutates into JsonDoc) returns JsonNodeId
+	let parsed = try Json.parse(json) otherwise panic("jsonrpc: a capability's options are not JSON: {json}")
+	return copyNode(parsed, node: parsed.root, into: into)
+end 'optionsNode'

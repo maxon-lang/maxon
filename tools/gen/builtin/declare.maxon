@@ -345,7 +345,7 @@ function declareText(t Types, built Built) returns String throws EmitError
 	end 'aliases'
 	sb = "{sb}end 'declareStdAliases'\n\n"
 	sb = "{sb}function declareBuiltinTable(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap, mutates funcMap FuncIDMap)\n"
-	sb = "{sb}\tdeclareBuiltinTypes(tt, reads: reads, std: std, b: b, typeMap: typeMap)\n"
+	sb = "{sb}\tdeclareBuiltinTypes(tt, reads: reads, std: std, b: b, typeMap: typeMap)\n\tdeclareBuiltinViews(b)\n"
 	for g in groups 'calls'
 		sb = "{sb}\t{groupFunction(g)}(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap)\n"
 	end 'calls'
@@ -635,14 +635,19 @@ function rawSurfaceText(t Types, built Built) returns String
 		if f.row.raw and f.row.rawHidden then sb = "{sb}\tif owner == {maxonOwner(t, key: f.row.owner)} and name == {output.quoted(f.row.name)} then return true\n"
 	end 'hidden'
 	sb = "{sb}\treturn false\nend 'rawMemberHidden'\n\n"
-	sb = "{sb}// BuiltinView is a member of a built-in generic type that is the same value seen as an instance of another type of the\n// table, at the same type arguments, and the door of the raw surface that reading it is.\n"
-	sb = "{sb}export type BuiltinView\n\texport var origin as TypeID\n\texport var surface as RawSurface\n\n"
-	sb = "{sb}\tstatic function make(origin TypeID, consumes surface RawSurface) returns BuiltinView\n\t\treturn BuiltinView\{origin: origin, surface: surface\}\n\tend 'make'\nend 'BuiltinView'\n\n"
-	sb = "{sb}// builtinView is the view of that name of a built-in generic type, or none.\n"
-	sb = "{sb}export function builtinView(b Builtins, owner TypeID, name String) returns Option with BuiltinView\n"
+	sb = "{sb}// ViewRead is what reading a built-in view gives: the value of its owner seen as an instance of another type at the same\n// type arguments (asType), or the handle of the green thread that a promise holds, a prim of the table (promiseHandle).\nexport enum ViewRead\n"
+	for read in viewReads 'reads'
+		sb = "{sb}\t{read}\n"
+	end 'reads'
+	sb = "{sb}end 'ViewRead'\n\n"
+	sb = "{sb}// BuiltinView is a member of a built-in generic type, its owner, read without parentheses, as its read says: the owner's\n// value as an instance of its origin at the owner's type arguments, or a value of the type its origin names. Its surface is the\n// door of the raw surface that reading it is.\n"
+	sb = "{sb}export type BuiltinView\n\texport var owner as TypeID\n\texport var name as String\n\texport var read as ViewRead\n\texport var origin as TypeID\n\texport var surface as RawSurface\n\n"
+	sb = "{sb}\tstatic function make(owner TypeID, consumes name String, read ViewRead, origin TypeID, consumes surface RawSurface) returns BuiltinView\n\t\treturn BuiltinView\{owner: owner, name: name, read: read, origin: origin, surface: surface\}\n\tend 'make'\nend 'BuiltinView'\n\n"
+	sb = "{sb}export typealias BuiltinViews = Array with BuiltinView\n\n"
+	sb = "{sb}// declareBuiltinViews lists the views of the table in b.{viewsField}, once the types they join are registered.\n"
+	sb = "{sb}function declareBuiltinViews(mutates b Builtins)\n"
 	for v in t.views 'views'
-		let label = "{output.lowerFirst(v.owner)}{output.upperFirst(v.name)}"
-		sb = "{sb}\tif owner == {maxonOwner(t, key: v.owner)} and name == {output.quoted(v.name)} '{label}'\n\t\treturn Option.some(BuiltinView.make({maxonOwner(t, key: v.ty)}, surface: RawSurface.make({output.quoted(v.raw.what)}, instead: {output.quoted(v.raw.instead)})))\n\tend '{label}'\n"
+		sb = "{sb}\tb.{viewsField}.push(BuiltinView.make({maxonOwner(t, key: v.owner)}, name: {output.quoted(v.name)}, read: ViewRead.{v.read}, origin: {maxonOwner(t, key: v.ty)}, surface: RawSurface.make({output.quoted(v.raw.what)}, instead: {output.quoted(v.raw.instead)})))\n"
 	end 'views'
-	return "{sb}\treturn Option.none\nend 'builtinView'\n\n"
+	return "{sb}end 'declareBuiltinViews'\n\n"
 end 'rawSurfaceText'

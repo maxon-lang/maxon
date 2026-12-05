@@ -108,8 +108,7 @@ export typealias Params = Array with Param
 // EntriesError is a row of the table of the runtime's entries that it cannot read, at its line, or that a check refuses.
 export union EntriesError implements Error
 	unreadable
-	kind(line Count, kind String)
-	columns(line Count, kind String, want Count, found Count)
+	shape(error tsv.ShapeError)
 	typeCell(error TypeError)
 	unit(name String, unit String)
 	role(name String, role String)
@@ -125,8 +124,7 @@ export union EntriesError implements Error
 	export function text() returns String
 		return match self 'error'
 			unreadable gives "{entriesPath} cannot be read"
-			kind(line, kind) gives "{entriesPath}:{line}: {output.quoted(kind)} is no kind of row"
-			columns(line, kind, want, found) gives "{entriesPath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			shape(error) gives "{entriesPath}:{error.text()}"
 			typeCell(error) gives error.text()
 			unit(name, unit) gives "entry {name} is in unit {unit}, which the table does not have"
 			role(name, role) gives "entry {name} has the role {output.quoted(role)}"
@@ -142,21 +140,14 @@ export union EntriesError implements Error
 	end 'text'
 end 'EntriesError'
 
-// entryColumnsOf is how many columns a row of a kind has, 0 for a kind the table does not have.
-function entryColumnsOf(kind String) returns Count
-	if kind == unitKind or kind == functionKind then return 3
-	if kind == entryKind then return 7
-	return 0
-end 'entryColumnsOf'
-
 // parseEntries reads the table's text.
 export function parseEntries(src String) returns RuntimeTable throws EntriesError
 	var t = RuntimeTable.empty()
+	let shapes = [tsv.Shape.make(unitKind, columns: 3), tsv.Shape.make(entryKind, columns: 7), tsv.Shape.make(functionKind, columns: 3)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
-		let want = entryColumnsOf(kind)
-		if want == 0 then throw EntriesError.kind(row.line, kind: kind)
-		if row.count() != want then throw EntriesError.columns(row.line, kind: kind, want: want, found: row.count())
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw EntriesError.shape(error)
+		end 'shape'
 		if kind == unitKind then t.units.push(Unit.fromRow(row))
 		if kind == entryKind then t.entries.push(Entry.fromRow(row))
 		if kind == functionKind then t.functions.push(RuntimeFunction.fromRow(row))

@@ -5105,11 +5105,10 @@ The projects sit side by side: a `.maxproj` file inside another project's tree i
 [Build System](#build-system) and [Project Structure](CLI_REFERENCE.md#project-structure) for what a
 project directory contains.
 
-**The language server checks open files.** It checks a document together with the standard library, and
-reads the rest of the project to learn which names its other files declare, so it reports what the build
-reports about the names a buffer uses. A diagnostic that only the merged program raises is the build's to
-report, and while a buffer is unsaved the name-dependent diagnostics are withheld until it matches disk
-again. The build remains the authority.
+**The language server checks the project of an open file.** `maxon lsp` compiles the project a document belongs to
+as `maxon check` does, with the texts of the open documents in place of their files on disk, so it reports what
+`maxon check` reports for the same texts, and does so while a buffer is unsaved. See
+[The language server](CLI_REFERENCE.md#the-language-server) for how it finds a document's project.
 
 ---
 

@@ -47,6 +47,15 @@ test 'bodies'
 	expectCheckError("tests/errors/generic-bound-is-not-an-interface.maxon", code: "E3907", line: 51, col: 59)
 end 'bodies'
 
+let emptyMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// heldMain is the files of a project held whole in memory whose one file of source is main.maxon, of the text main.
+function heldMain(main String) returns project.SourceFiles
+	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
+	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "main.maxon"), text: main.clone()))
+	return files
+end 'heldMain'
+
 // loadTestFiles is the project of the files, which are given as a path and its text, held in memory in one directory.
 function loadTestFiles(files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project
 	var p = ast.Project.new("<project>", home: ast.Home.none())
@@ -55,9 +64,8 @@ function loadTestFiles(files project.SourceFiles, mutates errs diag.ErrorList) r
 end 'loadTestFiles'
 
 test 'files of tests'
-	var files = project.SourceFiles.create(0)
-	files.push(project.SourceFile.make(project.joinPath("<project>", name: "main.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
-	files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n"))
+	var files = heldMain(emptyMain)
+	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n"))
 	var errs = diag.ErrorList.create(0)
 	var p = loadTestFiles(files, errs: errs)
 	let checked = frontEnd(p, makesProgram: false, errs: errs)
@@ -72,9 +80,8 @@ test 'files of tests'
 			end 'test'
 		end 'functions'
 	end 'modules'
-	var clash = project.SourceFiles.create(0)
-	clash.push(project.SourceFile.make(project.joinPath("<project>", name: "main.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
-	clash.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "test 'adds two'\n\tlet x = 1\nend 'adds two'\n\ntest 'adds-two'\n\tlet y = 1\nend 'adds-two'\n"))
+	var clash = heldMain(emptyMain)
+	clash.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "test 'adds two'\n\tlet x = 1\nend 'adds two'\n\ntest 'adds-two'\n\tlet y = 1\nend 'adds-two'\n"))
 	var clashErrs = diag.ErrorList.create(0)
 	var q = loadTestFiles(clash, errs: clashErrs)
 	_ = frontEnd(q, makesProgram: false, errs: clashErrs)
@@ -82,8 +89,7 @@ test 'files of tests'
 	if clashErrs.count() == 0 or clashErrs.get(0).code != "E3107" 'clash'
 		panic("two tests that compile to one symbol are not refused")
 	end 'clash'
-	var outside = project.SourceFiles.create(0)
-	outside.push(project.SourceFile.make(project.joinPath("<project>", name: "main.maxon"), text: "test 'a test'\n\tlet x = 1\nend 'a test'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"))
+	let outside = heldMain("test 'a test'\n\tlet x = 1\nend 'a test'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
 	var outsideErrs = diag.ErrorList.create(0)
 	var r = loadTestFiles(outside, errs: outsideErrs)
 	ast.locateAllErrors(r.modules, errs: outsideErrs)

@@ -215,8 +215,7 @@ end 'Table'
 
 // TableError is a row of the table that it cannot read, at its line.
 export union TableError implements Error
-	kind(line Count, kind String)
-	columns(line Count, kind String, want Count, found Count)
+	shape(error tsv.ShapeError)
 	word(line Count, word String, want String)
 	number(line Count, text String)
 	twice(line Count, name String)
@@ -224,8 +223,7 @@ export union TableError implements Error
 
 	export function text() returns String
 		return match self 'error'
-			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row: write const, arm64, entry or import"
-			columns(line, kind, want, found) gives "{tablePath}:{line}: {article(kind)} {kind} row has {want} tab-separated columns, found {found}"
+			shape(error) gives "{tablePath}:{error.text()}"
 			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
 			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
 			twice(line, name) gives "{tablePath}:{line}: {name} is declared twice"
@@ -233,14 +231,6 @@ export union TableError implements Error
 		end 'error'
 	end 'text'
 end 'TableError'
-
-// article is the indefinite article of a word, by its first letter.
-function article(word String) returns String
-	for vowel in ["a", "e", "i", "o", "u"] 'vowels'
-		if word.startsWith(vowel) then return "an"
-	end 'vowels'
-	return "a"
-end 'article'
 
 // choice is whether a cell is the first of two words rather than the second.
 function choice(row tsv.Row, at Count, first String, second String) returns bool throws TableError
@@ -257,11 +247,6 @@ function number(row tsv.Row, at Count) returns Count throws TableError
 	return try value as Count otherwise throw TableError.number(row.line, text: text)
 end 'number'
 
-// expectColumns refuses a row of a kind that does not have its columns.
-function expectColumns(row tsv.Row, kind String, want Count) throws TableError
-	if row.count() != want then throw TableError.columns(row.line, kind: kind.clone(), want: want, found: row.count())
-end 'expectColumns'
-
 // parseTable reads the table's text. A name is declared once among the const, arm64 and entry rows, which are all
 // constants of the runtime's file, and once among the import rows.
 function parseTable(src String) returns Table throws TableError
@@ -270,29 +255,26 @@ function parseTable(src String) returns Table throws TableError
 	var entry = EntryRows.create(0)
 	var imports = Imports.create(0)
 	var names = NameSet.create()
+	let shapes = [tsv.Shape.make(constKind, columns: constColumns), tsv.Shape.make(arm64Kind, columns: arm64Columns), tsv.Shape.make(entryKind, columns: entryColumns), tsv.Shape.make(importKind, columns: importColumns)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw TableError.shape(error)
+		end 'shape'
 		if kind == constKind 'const'
-			try expectColumns(row, kind: kind, want: constColumns)
 			let c = try Const.fromRow(row)
 			try declare(names, name: c.name, line: row.line)
 			consts.push(c)
 		end 'const' else if kind == arm64Kind 'arm64'
-			try expectColumns(row, kind: kind, want: arm64Columns)
 			let c = try Const.fromArm64Row(row)
 			try declare(names, name: c.name, line: row.line)
 			arm64Only.push(c)
 		end 'arm64' else if kind == entryKind 'entry'
-			try expectColumns(row, kind: kind, want: entryColumns)
 			let e = try EntryRow.fromRow(row)
 			try declare(names, name: e.name, line: row.line)
 			entry.push(e)
-		end 'entry' else if kind == importKind 'import'
-			try expectColumns(row, kind: kind, want: importColumns)
+		end 'entry' else 'import'
 			imports.push(try Import.fromRow(row))
-		end 'import' else 'unknown'
-			throw TableError.kind(row.line, kind: kind.clone())
-		end 'unknown'
+		end 'import'
 	end 'rows'
 	var wordBytes = 0 as Count
 	for c in consts 'word'

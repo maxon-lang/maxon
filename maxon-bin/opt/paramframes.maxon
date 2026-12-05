@@ -53,9 +53,8 @@ export type ParamFrames
 	end 'new'
 
 	// findFramed finds the parameters of the module's functions fns, of the slot of own, that leave an array where it is, and
-	// keeps them in own, by the facts of its own functions and of the modules of leaves that it may read (reads, by the
-	// module's index from first). The types are read through tt and types, the entries through ft and funcReads.
-	export function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, leaves LeavesList, reads Array with bool, first Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable)
+	// keeps them in own, by the facts of its own functions and of the named modules it may read. The types are read through tt and types, the entries through ft and funcReads.
+	export function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable)
 		var candidates as Array with Count
 		candidates = Array.create(0)
 		var places as Array with Count
@@ -83,7 +82,7 @@ export type ParamFrames
 				let decl = functionAt(fns, i: i).decl
 				let known = own.framedOf(decl)
 				if known == wanted then continue 'functions'
-				let proven = self.framedParams(functionAt(fns, i: i), candidates: wanted, places: countAt(places, i: i), views: countAt(views, i: i), own: own, leaves: leaves, reads: reads, first: first) or known
+				let proven = self.framedParams(functionAt(fns, i: i), candidates: wanted, places: countAt(places, i: i), views: countAt(views, i: i), own: own, named: named) or known
 				if proven != known 'more'
 					own.setFramed(decl, mask: proven)
 					changed = true
@@ -94,7 +93,7 @@ export type ParamFrames
 
 	// framedParams is which of the candidates, a mask of f's IR parameters (places those of them that are the address of the
 	// caller's place, views those that are a view's words), leave the array where it is, by the facts own and leaves hold now.
-	function framedParams(mutates self, f ir.IrFunction, candidates Count, places Count, views Count, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns Count
+	function framedParams(mutates self, f ir.IrFunction, candidates Count, places Count, views Count, own Leaves, named NamedModules) returns Count
 		ir.resetCounts(origin, n: f.regs.count())
 		ir.resetFlags(isArea, n: f.regs.count())
 		role.clear()
@@ -121,7 +120,7 @@ export type ParamFrames
 				continue 'uses'
 			end 'field'
 			if x.op == ir.Opcode.opCall 'call'
-				refused = refused or self.refusedArgs(f, x: x, own: own, leaves: leaves, reads: reads, first: first)
+				refused = refused or self.refusedArgs(f, x: x, own: own, named: named)
 				continue 'uses'
 			end 'call'
 			scratch.clear()
@@ -222,14 +221,14 @@ export type ParamFrames
 
 	// refusedArgs is the mask of the candidates whose register the call x passes where its callee's parameter does not
 	// leave the array where it is.
-	function refusedArgs(f ir.IrFunction, x ir.Instr, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns Count
+	function refusedArgs(f ir.IrFunction, x ir.Instr, own Leaves, named NamedModules) returns Count
 		let callee = ir.callCallee(f, x: x)
 		let start = ir.callArgsStart(x)
 		var refused = 0 as Count
 		for j in 0 upto ir.callArgsCount(x) 'args'
 			let o = countAt(origin, i: regIndex(regAt(f.args, i: try start + j otherwise panic("opt: an argument past memory"))))
 			if o == noOrigin then continue 'args'
-			if not framedAt(callee, param: j, own: own, leaves: leaves, reads: reads, first: first) then refused = refused or bitOf(o - 1)
+			if not framedAt(callee, param: j, own: own, named: named) then refused = refused or bitOf(o - 1)
 		end 'args'
 		return refused
 	end 'refusedArgs'
@@ -267,16 +266,12 @@ function hasBit(mask Count, at Count) returns bool
 end 'hasBit'
 
 // framedAt is whether the parameter at place of the function callee leaves an array where it is: by own, the facts of the
-// module's own functions, or by those of the module of leaves (reads, by the module's index from first) that holds it.
-export function framedAt(callee ast.FuncID, param Count, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns bool
-	let slot = ast.funcSlotOf(callee)
-	if slot == own.slot then return hasBit(own.framedOf(callee), at: param)
-	if not ast.isModuleSlot(slot) then return false
-	let module = ast.slotModuleIndex(slot)
-	if module < first then return false
-	let at = module - first
-	if at >= reads.count() or not boolAt(reads, i: at) then return false
-	return hasBit((try leaves.get(at) otherwise panic("opt: a module past the lowered ones")).framedOf(callee), at: param)
+// module's own functions, or by those of the named module that holds it.
+export function framedAt(callee ast.FuncID, param Count, own Leaves, named NamedModules) returns bool
+	if ast.funcSlotOf(callee) == own.slot then return hasBit(own.framedOf(callee), at: param)
+	var at as Count
+	if not named.readsAt(callee, at: at) then return false
+	return hasBit(named.leavesAt(at).framedOf(callee), at: param)
 end 'framedAt'
 
 // candidateParams is the mask of the parameters of f, a function of the module of the slot slot, that may leave an array

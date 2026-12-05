@@ -1,0 +1,58 @@
+// position-edges.maxtest — the document shapes and boundary positions an editor actually sends, asked
+// as real requests.
+//
+// ⭐⭐ **A CARET SITS ONE PAST THE LAST CHARACTER, SO EVERY ONE OF THESE IS A NORMAL KEYSTROKE.** An
+// editor asks about a position past the end of a line, about a stale line number while a document is
+// being replaced, and about an empty buffer the moment a new file is opened — none of them is a
+// malformed request, and a server that threw or answered arbitrarily on any of them would be wrong at
+// the moment a user is typing fastest.
+//
+// The session, the release discipline and the entry points are `definition-probe.maxtest`'s.
+
+function lfDocument() returns String
+	return String.from(b"typealias EdgeProbeCount = int(0 to 300)\n\nfunction main() returns ExitCode\n\tlet alpha = 7 as EdgeProbeCount\n\tlet beta = alpha\n\treturn beta as ExitCode\nend 'main'\n")
+end 'lfDocument'
+
+// Line 4 is `let beta = alpha` after one tab, and the line has nothing after `alpha`.
+let AlphaUseLine = 4
+
+// Line 3 is `let alpha = 7 as EdgeProbeCount` after one tab, and `alpha` is five characters from 5.
+let AlphaDeclLine = 3
+
+let AlphaDeclStart = 5
+
+let AlphaDeclEnd = 10
+
+// Far past the end of any line and of any document here. An editor sends a position past the end when a
+// pending edit has already shortened the buffer it is describing.
+let PastEveryLine = 999
+
+test 'a character past the end of a line clamps to the end of that line'
+	// A server that clamped to the end of the DOCUMENT instead would answer about `end 'main'`.
+	let document = lfDocument()
+	expectDefinitionRangeAt(document, line: AlphaUseLine, character: PastEveryLine, startLine: AlphaDeclLine, startCharacter: AlphaDeclStart, endCharacter: AlphaDeclEnd, note: "a character past the end of a line did not clamp onto the name that ends it.")
+end 'a character past the end of a line clamps to the end of that line'
+
+// The same document with one more declaration, whose last line ends with a NAME, `EdgeProbeCount`, followed
+// by the document's final newline: the end of the buffer is the start of the empty line after it, where no name is.
+function trailingNameDocument() returns String
+	return String.from(b"typealias EdgeProbeCount = int(0 to 300)
+
+function main() returns ExitCode
+	let alpha = 7 as EdgeProbeCount
+	let beta = alpha
+	return beta as ExitCode
+end 'main'
+
+let EdgeProbeLimit = 100 as EdgeProbeCount\n")
+end 'trailingNameDocument'
+
+test 'a line past the end of the buffer clamps to the buffer end, after the final newline'
+	expectNoDefinitionAt(trailingNameDocument(), line: PastEveryLine, character: 0)
+end 'a line past the end of the buffer clamps to the buffer end, after the final newline'
+
+test 'an empty document answers absence rather than failing'
+	// A document with no bytes still has ONE line an editor can put a cursor in, and the answer there is
+	// "nothing is defined here" — not a refusal, and not a crash on an index into an empty buffer.
+	expectNoDefinitionAt("", line: 0, character: 0)
+end 'an empty document answers absence rather than failing'

@@ -22,6 +22,86 @@ end 'Row'
 
 export typealias Rows = Array with Row
 
+// Shape is a kind of row of a table and the columns each of its rows has.
+export type Shape
+	export var kind as String
+	export var columns as Count
+
+	export static function make(kind String, columns Count) returns Shape
+		return Shape{kind: kind.clone(), columns: columns}
+	end 'make'
+end 'Shape'
+
+export typealias Shapes = Array with Shape
+
+// ShapeError is a row of no kind of its table, or of a kind whose columns it does not have, at its line.
+export union ShapeError implements Error
+	kind(line Count, kind String, kinds StringArray)
+	columns(line Count, kind String, want Count, found Count)
+
+	export function text() returns String
+		return "{line()}: {what()}"
+	end 'text'
+
+	export function line() returns Count
+		return match self 'error'
+			kind(line, kind, kinds) gives line
+			columns(line, kind, want, found) gives line
+		end 'error'
+	end 'line'
+
+	export function what() returns String
+		return match self 'error'
+			kind(line, kind, kinds) gives "{output.quoted(kind)} is no kind of row: write {alternatives(kinds)}"
+			columns(line, kind, want, found) gives "{article(kind)} {kind} row has {want} tab-separated columns, found {found}"
+		end 'error'
+	end 'what'
+end 'ShapeError'
+
+// kindOf is the kind of a row, refusing one whose kind no shape has and one without its shape's columns.
+export function kindOf(row Row, shapes Shapes) returns String throws ShapeError
+	let kind = row.column(0)
+	for s in shapes 'shapes'
+		if s.kind != kind then continue 'shapes'
+		if row.count() != s.columns then throw ShapeError.columns(row.line, kind: kind, want: s.columns, found: row.count())
+		return kind
+	end 'shapes'
+	var kinds = StringArray.create(0)
+	for s in shapes 'kinds'
+		kinds.push(s.kind.clone())
+	end 'kinds'
+	throw ShapeError.kind(row.line, kind: kind, kinds: kinds)
+end 'kindOf'
+
+let lastAlternative = " or "
+
+let alternativeSeparator = ", "
+
+// alternatives are words as a list to choose from: "a, b or c".
+function alternatives(words StringArray) returns String
+	var out = ""
+	for (i, w) in words.enumerated() 'words'
+		let next = try i + 1 otherwise panic("tsv: more words than a Count")
+		if i > 0 and next == words.count() 'last'
+			out = "{out}{lastAlternative}"
+		end 'last' else if i > 0 'middle'
+			out = "{out}{alternativeSeparator}"
+		end 'middle'
+		out = "{out}{w}"
+	end 'words'
+	return out
+end 'alternatives'
+
+let vowels = ["a", "e", "i", "o", "u"]
+
+// article is the indefinite article of a word, by its first letter.
+function article(word String) returns String
+	for vowel in vowels 'vowels'
+		if word.startsWith(vowel) then return "an"
+	end 'vowels'
+	return "a"
+end 'article'
+
 let commentStart = "#"
 
 let carriageReturn = "\r"

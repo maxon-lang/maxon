@@ -1,0 +1,100 @@
+// Snapshot is the checked state of one version of the texts, as a check of the project left it: the project, with each
+// module's tree, resolution and typing, the diagnostics, which are what `maxon check` prints for the same texts and options,
+// placed and in its order, and the modules that the check compiled again, in module order, which the others it kept from the
+// check before. A snapshot is frozen once made, so a request answered from it reads one version whatever check runs next.
+export type Snapshot
+	export var version as Count
+	export var project as frozen with ast.Project
+	export var errors as diag.ErrorList
+	export var rechecked as ast.SlotList
+
+	export static function make(version Count, consumes project frozen with ast.Project, consumes errors diag.ErrorList, consumes rechecked ast.SlotList) returns Snapshot
+		return Snapshot{version: version, project: project, errors: errors, rechecked: rechecked}
+	end 'make'
+end 'Snapshot'
+
+// CheckAnswer is what a check gives: the snapshot of the version it checked, or nothing, where it was stopped before it ended
+// whole.
+export union CheckAnswer
+	checked(snapshot frozen with Snapshot)
+	stopped
+end 'CheckAnswer'
+
+// Checker is what the server asks of the compiler: check the project with files lying over the disk, as of version, unless
+// stop is ended first, and say whether a file the last whole check read from disk has moved or gone since.
+export interface Checker
+	function check(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns CheckAnswer
+	function readFilesMoved() returns bool
+end 'Checker'
+
+// ProjectRoot is what a check reads: the production selection of a directory, as `maxon check <directory>` reads it, the
+// selection with its files of tests, as `maxon check --tests <directory>` reads it, or one file that is a program of its own,
+// as `maxon check <file>` reads it.
+export union ProjectRoot
+	directory(path String)
+	withTests(path String)
+	single(path String)
+
+	export function path() returns String
+		return match self 'root'
+			directory(path) gives path.clone()
+			withTests(path) gives path.clone()
+			single(path) gives path.clone()
+		end 'root'
+	end 'path'
+
+	export function isSingleFile() returns bool
+		return match self 'root'
+			directory or
+			withTests gives false
+			single gives true
+		end 'root'
+	end 'isSingleFile'
+
+	// readsTests is whether the selection holds the files of tests of its modules.
+	export function readsTests() returns bool
+		return match self 'root'
+			withTests gives true
+			directory or
+			single gives false
+		end 'root'
+	end 'readsTests'
+
+	export function sameAs(other ProjectRoot) returns bool
+		return self.isSingleFile() == other.isSingleFile() and self.readsTests() == other.readsTests() and project.samePath(self.path(), b: other.path())
+	end 'sameAs'
+
+	// reads is whether a check of this root reads the documents of other: its own, and, for the selection with tests, those of
+	// the production selection of its directory, whose source files it holds too.
+	export function reads(other ProjectRoot) returns bool
+		if self.sameAs(other) then return true
+		return self.readsTests() and not other.isSingleFile() and not other.readsTests() and project.samePath(self.path(), b: other.path())
+	end 'reads'
+end 'ProjectRoot'
+
+// IrAnswer is the IR of a program, as `build --emit-ir` writes it, or the diagnostics that stopped its compile.
+export union IrAnswer
+	generated(text String)
+	refused(errors diag.ErrorList)
+end 'IrAnswer'
+
+// Resolution is what the run of a project file's target gave the server: the one source root its build describes, or the
+// refusal, each with what it rested on.
+export union Resolution
+	described(source String, basis projectfile.Basis)
+	refused(refusal projectfile.Refusal, basis projectfile.Basis)
+end 'Resolution'
+
+// Resolver resolves the sources that the target of a project file describes, as `maxon test` resolves them, its program's
+// streams captured and the program ended once stop is.
+export interface Resolver
+	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns Resolution
+end 'Resolver'
+
+// Compiler is the compiler the server runs in: a checker of each project it holds, the IR of a program, and a resolver of the
+// project files it runs, each run beside the session.
+export interface Compiler
+	function checkerOf(root ProjectRoot) returns Checker
+	function generateIr(path String, text String) returns IrAnswer
+	function resolver() returns Resolver
+end 'Compiler'

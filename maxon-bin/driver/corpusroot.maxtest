@@ -19,23 +19,164 @@ test 'a directory of the corpus is a part of the corpus'
 	if filesWithin(files, dir: ofCase).count() != 1 then panic("corpus: a directory is within itself, and a directory that starts with its name is not within it")
 end 'a directory of the corpus is a part of the corpus'
 
+function roleScratch(test String) returns String
+	let base = emptyTemporaryDirectory("corpus-role", of: test).toString()
+	let tests = project.joinPath(base, name: project.testsDirName)
+	makeTestDirectory(tests)
+	return tests
+end 'roleScratch'
+
+function makeTestDirectory(path String)
+	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
+	if not Directory.create(at) then panic("the directory {path} cannot be made")
+end 'makeTestDirectory'
+
+function writeEmptyTestFile(path String)
+	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
+	try File.writeText(at, content: "") otherwise panic("{path} cannot be written")
+end 'writeEmptyTestFile'
+
+function roleDirectory(tests String, below StringArray) returns String
+	var at = tests.clone()
+	for name in below 'below'
+		at = project.joinPath(at, name: name)
+		if not project.isDirectoryPath(at) then makeTestDirectory(at)
+	end 'below'
+	return at
+end 'roleDirectory'
+
+// roleDirectoryHolding is the directory below tests that roleDirectory makes, with an empty file called file in it.
+function roleDirectoryHolding(tests String, below StringArray, file String) returns String
+	let at = roleDirectory(tests, below: below)
+	writeEmptyTestFile(project.joinPath(at, name: file))
+	return at
+end 'roleDirectoryHolding'
+
+function expectRole(tests String, dir String, role DirectoryRole, what String)
+	if directoryRole(dir, root: tests) != role then panic("role: {what}")
+end 'expectRole'
+
+// expectUsageError fails unless the command line words, run as mode, is refused as a usage error; what says what they hold.
+function expectUsageError(words StringArray, mode TestMode, what String)
+	var rest = StringArray.create(0)
+	rest.append(words.clone())
+	if testCommand(rest, given: Options.new(ast.Home.none()), mode: mode) != usageExitCode then panic("{what} is not a usage error")
+end 'expectUsageError'
+
+// expectOneServiceProgram fails unless serviceProgramsOf(dir) is accepted and lists the one program only.
+function expectOneServiceProgram(dir String, only String, what String)
+	var found = ast.StringList.create(0)
+	if not serviceProgramsOf(dir, programs: found) then panic("service: {what} is refused")
+	if found.count() != 1 or not listsFile(found, file: only) then panic("service: {what} is not walked as the one program {only}")
+end 'expectOneServiceProgram'
+
+test 'a directory of the corpus has the role of the directory of the corpus root that holds it'
+	let tests = roleScratch("roles")
+	let run = roleDirectory(tests, below: ["run"])
+	let sub = roleDirectory(tests, below: ["run", "sub"])
+	let modules = roleDirectory(tests, below: [modulesDir])
+	let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: "app.maxproj")
+	let bench = roleDirectory(tests, below: [benchDir])
+	let ofBench = roleDirectory(tests, below: [benchDir, "a-program"])
+	let hidden = roleDirectory(tests, below: [".maxon"])
+	let inHidden = roleDirectory(tests, below: [".maxon", "staged"])
+	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
+	let inOwn = roleDirectory(tests, below: ["lsp", ".maxon", "staged"])
+	let ownBelow = roleDirectoryHolding(tests, below: ["run", "own"], file: "own.maxproj")
+	let nestedModules = roleDirectory(tests, below: ["run", modulesDir])
+	expectRole(tests, dir: tests, role: DirectoryRole.programs, what: "the root is not programs")
+	expectRole(tests, dir: run, role: DirectoryRole.programs, what: "tests/run is not programs")
+	expectRole(tests, dir: sub, role: DirectoryRole.programs, what: "a directory of tests/run is not programs")
+	expectRole(tests, dir: nestedModules, role: DirectoryRole.programs, what: "a modules directory below the top is not programs")
+	expectRole(tests, dir: modules, role: DirectoryRole.projects, what: "tests/modules is not projects")
+	expectRole(tests, dir: ofCase, role: DirectoryRole.projects, what: "a case that holds a project file is not projects")
+	expectRole(tests, dir: bench, role: DirectoryRole.benchmarks, what: "tests/bench is not benchmarks")
+	expectRole(tests, dir: ofBench, role: DirectoryRole.benchmarks, what: "a program of tests/bench is not benchmarks")
+	expectRole(tests, dir: hidden, role: DirectoryRole.leftOut, what: "a directory named for a dot is not left out")
+	expectRole(tests, dir: inHidden, role: DirectoryRole.leftOut, what: "a directory in a left-out one is not left out")
+	expectRole(tests, dir: own, role: DirectoryRole.ownProject, what: "a directory that holds a project file is not an own project")
+	expectRole(tests, dir: inOwn, role: DirectoryRole.ownProject, what: "a directory in an own project is not an own project")
+	expectRole(tests, dir: ownBelow, role: DirectoryRole.ownProject, what: "a project below the top is not an own project")
+	removeTree(project.parentDir(tests))
+end 'a directory of the corpus has the role of the directory of the corpus root that holds it'
+
+test 'the walk collects the programs and the projects of the corpus and no file of the others'
+	let tests = roleScratch("walk")
+	let run = roleDirectoryHolding(tests, below: ["run"], file: "a.maxon")
+	let sub = roleDirectoryHolding(tests, below: ["run", "sub"], file: "b.maxon")
+	let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: "main.maxon")
+	let bench = roleDirectoryHolding(tests, below: [benchDir], file: "c.maxon")
+	_ = roleDirectoryHolding(tests, below: [".maxon"], file: "d.maxon")
+	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
+	writeEmptyTestFile(project.joinPath(own, name: "e.maxon"))
+	var files = ast.StringList.create(0)
+	collectPrograms(tests, root: tests, includesBenchmarks: false, files: files)
+	files.sort()
+	var expected = ast.StringList.create(0)
+	expected.push(ofCase.clone())
+	expected.push(project.joinPath(run, name: "a.maxon"))
+	expected.push(project.joinPath(sub, name: "b.maxon"))
+	expected.sort()
+	if files.count() != expected.count() then panic("walk: {files.count()} paths are collected, not {expected.count()}")
+	for i in 0 upto expected.count() 'each'
+		if files.get(i) != expected.get(i) then panic("walk: {files.get(i)} is collected, not {expected.get(i)}")
+	end 'each'
+	var withBenchmarks = ast.StringList.create(0)
+	collectPrograms(tests, root: tests, includesBenchmarks: true, files: withBenchmarks)
+	if withBenchmarks.count() != expected.count() + 1 then panic("walk: {withBenchmarks.count()} paths are collected with the benchmarks")
+	if not listsFile(withBenchmarks, file: project.joinPath(bench, name: "c.maxon")) then panic("walk: a benchmark is left out of a walk that includes them")
+	removeTree(project.parentDir(tests))
+end 'the walk collects the programs and the projects of the corpus and no file of the others'
+
+test 'a directory of an own project is refused by corpus, and one of programs or a left-out one named as its own root is not'
+	let tests = roleScratch("refusal")
+	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
+	let hidden = roleDirectory(tests, below: [".maxon"])
+	let run = roleDirectory(tests, below: ["run"])
+	let bench = roleDirectory(tests, below: [benchDir])
+	if not refusalOfRole(own, role: directoryRole(own, root: tests)).isSome() then panic("corpus: a directory of an own project is run")
+	if corpusRootOfDirectory(hidden) != hidden then panic("corpus: a left-out directory is not its own root")
+	if refusalOfRole(hidden, role: directoryRole(hidden, root: tests)).isSome() then panic("corpus: a named left-out directory is refused")
+	if refusalOfRole(run, role: directoryRole(run, root: tests)).isSome() then panic("corpus: a directory of programs is refused")
+	if refusalOfRole(bench, role: directoryRole(bench, root: tests)).isSome() then panic("corpus: the benchmarks are refused")
+	expectUsageError([commandline.corpusCommandName, own.clone()], mode: TestMode.corpus, what: "corpus: a directory of an own project")
+	let ownProgram = project.joinPath(own, name: "e.maxon")
+	writeEmptyTestFile(ownProgram)
+	expectUsageError([commandline.corpusCommandName, run.clone(), ownProgram.clone()], mode: TestMode.corpus, what: "corpus: a program of an own project after a directory of programs")
+	removeTree(project.parentDir(tests))
+end 'a directory of an own project is refused by corpus, and one of programs or a left-out one named as its own root is not'
+
+test 'the programs of a service rewrite are those of the role of each directory it is given'
+	let tests = roleScratch("service")
+	let run = roleDirectoryHolding(tests, below: ["run"], file: "a.maxon")
+	writeEmptyTestFile(project.joinPath(run, name: "a.fix"))
+	let bench = roleDirectoryHolding(tests, below: [benchDir], file: "c.maxon")
+	let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: "app.maxproj")
+	let hidden = roleDirectoryHolding(tests, below: [".maxon"], file: "d.maxon")
+	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
+	writeEmptyTestFile(project.joinPath(own, name: "e.maxon"))
+	var all = ast.StringList.create(0)
+	if not serviceProgramsOf(tests, programs: all) then panic("service: the corpus is refused")
+	if all.count() != 3 then panic("service: {all.count()} programs of the corpus, not its program, benchmark and project")
+	if not listsFile(all, file: project.joinPath(run, name: "a.maxon")) then panic("service: a program is left out")
+	if not listsFile(all, file: project.joinPath(bench, name: "c.maxon")) then panic("service: a benchmark is left out")
+	if not listsFile(all, file: ofCase) then panic("service: a project of tests/modules is left out")
+	expectOneServiceProgram(project.joinPath(tests, name: modulesDir), only: ofCase, what: "tests/modules")
+	expectOneServiceProgram(ofCase, only: ofCase, what: "a case of tests/modules")
+	expectOneServiceProgram(own, only: own, what: "an own project")
+	expectOneServiceProgram(hidden, only: project.joinPath(hidden, name: "d.maxon"), what: "a named left-out directory")
+	removeTree(project.parentDir(tests))
+end 'the programs of a service rewrite are those of the role of each directory it is given'
+
 test 'a path of tests that names nothing is refused as a usage error'
 	let missing = project.joinPath("no-such-checkout", name: project.testsDirName)
-	var corpus = StringArray.create(0)
-	corpus.append([commandline.corpusCommandName, missing.clone()])
-	if testCommand(corpus, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: a missing directory is not a usage error")
-	var specs = StringArray.create(0)
-	specs.append([commandline.specTestCommandName, project.joinPath(missing, name: "a.md")])
-	if testCommand(specs, given: Options.new(ast.Home.none()), mode: TestMode.specs) != usageExitCode then panic("spec-test: a missing spec file is not a usage error")
-	var tests = StringArray.create(0)
-	tests.append([commandline.testCommandName, project.joinPath(missing, name: "a.maxtest")])
-	if testCommand(tests, given: Options.new(ast.Home.none()), mode: TestMode.projectTests) != usageExitCode then panic("test: a missing file of tests is not a usage error")
+	expectUsageError([commandline.corpusCommandName, missing.clone()], mode: TestMode.corpus, what: "corpus: a missing directory")
+	expectUsageError([commandline.specTestCommandName, project.joinPath(missing, name: "a.md")], mode: TestMode.specs, what: "spec-test: a missing spec file")
+	expectUsageError([commandline.testCommandName, project.joinPath(missing, name: "a.maxtest")], mode: TestMode.projectTests, what: "test: a missing file of tests")
 end 'a path of tests that names nothing is refused as a usage error'
 
 test 'a second place of tests is refused by spec-test, as by test'
-	var specs = StringArray.create(0)
-	specs.append([commandline.specTestCommandName, "a.md", "b.md"])
-	if testCommand(specs, given: Options.new(ast.Home.none()), mode: TestMode.specs) != usageExitCode then panic("spec-test: a second path is not refused")
+	expectUsageError([commandline.specTestCommandName, "a.md", "b.md"], mode: TestMode.specs, what: "spec-test: a second path")
 end 'a second place of tests is refused by spec-test, as by test'
 
 // corpusTree is a directory of tests, made empty, that holds the programs named, each in the directories of its name.
@@ -79,9 +220,7 @@ end 'corpus runs the union of the paths it is given, each program once'
 test 'corpus refuses --filter= and --shard=, which select spec tests'
 	let tests = corpusTree("selection", programs: [project.joinPath("run", name: "a.maxon")])
 	for flag in ["{commandline.filterFlag}a", "{commandline.shardFlag}1/2"] 'flags'
-		var words = StringArray.create(0)
-		words.append([commandline.corpusCommandName, tests.clone(), flag.clone()])
-		if testCommand(words, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: {flag} is not refused")
+		expectUsageError([commandline.corpusCommandName, tests.clone(), flag.clone()], mode: TestMode.corpus, what: "corpus: {flag}")
 	end 'flags'
 end 'corpus refuses --filter= and --shard=, which select spec tests'
 

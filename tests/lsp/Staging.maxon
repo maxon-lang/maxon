@@ -1,0 +1,380 @@
+public let StoredFixtureSuffix = ".fixture"
+
+public let StoredDotPrefix = "dot-"
+
+public let PortablePathSeparator = "/"
+
+public let WindowsPathSeparator = "\\"
+
+public let SupportFixturesDirName = "tests/support/fixtures"
+
+public function listing(dir FilePath) returns FilePathArray
+	return try Directory.list(dir) otherwise panic("the gate could not run — could not list {dir}")
+end 'listing'
+
+public function fixtureDir(spelled String) returns FilePath
+	let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
+	if not Directory.isDirectory(path) 'notThere'
+		panic("the gate could not run — there is no directory at '{spelled}'. Every path a corpus names is relative to the CHECKOUT ROOT, which is the working directory a test binary inherits from `maxon test`; a run started anywhere else finds nothing.")
+	end 'notThere'
+	return path
+end 'fixtureDir'
+
+public function stagingDir(spelled String) returns FilePath
+	let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
+	if not Directory.create(path) 'couldNotCreate'
+		panic("the gate could not run — could not create '{spelled}'. It is where a case's runnable copy is built; nothing can be staged without it.")
+	end 'couldNotCreate'
+	return path.resolve(Directory.currentPath())
+end 'stagingDir'
+
+// The directories go too: a case asserting a directory is absent holds only if no earlier run left
+// one standing.
+public function clearStagedTree(dir FilePath)
+	requireNothingStays(stagedRemoval(dir, reach: StagedReach.contents), what: "the staged tree {dir}")
+end 'clearStagedTree'
+
+public function discardStagedDir(dir FilePath)
+	requireNothingStays(stagedRemoval(dir, reach: StagedReach.tree), what: "the staged directory {dir}")
+end 'discardStagedDir'
+
+public let StagedRemovalBoundMs = 10000
+
+public let WaitedForVerdict = "; waited for "
+
+public let NotWaitedForVerdict = "; not waited for"
+
+public enum StagedReach
+	tree
+	contents
+end 'StagedReach'
+
+public enum StagedRemovalError implements Error
+	nothingStayed
+end 'StagedRemovalError'
+
+public type StuckReport
+	export let text as String
+	export let elapsedMs as DurationMs
+	export let boundMs as DurationMs
+
+	static function of(text String, elapsedMs DurationMs, boundMs Count) returns StuckReport
+		return Self{text: text.clone(), elapsedMs: elapsedMs, boundMs: boundMs as DurationMs}
+	end 'of'
+end 'StuckReport'
+
+public union StagedRemoval
+	nothingStays
+	entriesStay(report StuckReport)
+
+	export function stuckReport() returns StuckReport throws StagedRemovalError
+		match self 'removal'
+			entriesStay(report) then return report.clone()
+			nothingStays then throw StagedRemovalError.nothingStayed
+		end 'removal'
+	end 'stuckReport'
+end 'StagedRemoval'
+
+public function stagedRemoval(dir FilePath, reach StagedReach, boundMs Count = StagedRemovalBoundMs) returns StagedRemoval
+	let waitForBusy = WaitDeadline.within(boundMs)
+	let started = Clock.nowMs()
+	let unremoved = match reach 'reach'
+		tree gives Directory.removeTree(dir, waitForBusy: waitForBusy)
+		contents gives Directory.removeContents(dir, waitForBusy: waitForBusy)
+	end 'reach'
+	let elapsedMs = Clock.elapsedMs(started)
+	if unremoved.isEmpty() then return StagedRemoval.nothingStays
+	let spent = "{elapsedMs} {boundWording(boundMs)}"
+	return StagedRemoval.entriesStay(StuckReport.of(stuckEntriesReport(unremoved, spent: spent), elapsedMs: elapsedMs, boundMs: boundMs))
+end 'stagedRemoval'
+
+public function lastAskRefusalOf(entry FilePath, refusal String) returns String
+	return "{entry}: {refusal} {OnTheLastAskWording}"
+end 'lastAskRefusalOf'
+
+public function boundWording(boundMs Count) returns String
+	return "ms of the {boundMs} ms bound"
+end 'boundWording'
+
+let OnTheLastAskWording = "on the last ask"
+
+let NotWaitableReason = "only a file refused as busy is waited for"
+
+let WaitEndedByAnotherReason = "another entry's refusal of another class ended the wait"
+
+public let HolderProbeHeading = "holders, as the probe found them"
+
+let RefusalWithNoClassMeaning = "a refusal the standard library names no class for"
+
+let EntryInsideStaysMeaning = "an entry inside it stays"
+
+let DirectoryRefusalUnclassedMeaning = "the standard library does not say whether a sharing violation or a denial refused a directory"
+
+let NothingFoundIsNoRefusalReason = "a delete that found nothing at the path is no refusal of it"
+
+#if os(Windows)
+	let AccessDeniedMeaning = "the image is still mapped, or a delete is pending"
+
+	let BusyMeaning = "a sharing violation: a process holds it open without sharing delete"
+
+	let HolderProbeFixtureName = "holders"
+
+	let HolderProbeScriptName = "holders.ps1"
+
+	let HolderProbeDeadlineMs = 30000 as Count
+
+	let ProbeDetailIndent = "  "
+
+	let ProbeNotRunWording = "the probe could not run"
+
+	let ProbeStderrPrefix = "stderr: "
+
+	let UnmarkedProbeLinePrefix = ""
+#else
+	let AccessDeniedMeaning = "the host refused the unlink, which the permissions of the directory holding it decide"
+
+	let BusyMeaning = "the host reported it in use"
+#endif
+
+function requireNothingStays(removal StagedRemoval, what String)
+	match removal 'removal'
+		nothingStays then return
+		entriesStay(report) then panic("the gate could not run — could not remove {what}:{report.text}")
+	end 'removal'
+end 'requireNothingStays'
+
+// Every entry gets its last ask before the probe runs: a holder may last only a fraction of a
+// second, and a probe between asks would let it go before a later entry is asked.
+function stuckEntriesReport(unremoved FilePathArray, spent String) returns String
+	let removalReturned = Clock.nowMs()
+	var asked = StuckEntryArray.create(unremoved.count(), zeroed: false)
+	for entry in unremoved 'eachStuck'
+		asked.push(StuckEntry.askedAgain(entry, removalReturned: removalReturned))
+	end 'eachStuck'
+	let waitEnded = waitEndedByAnEntry(asked)
+	var lines = StringArray.create(asked.count(), zeroed: false)
+	for stuck in asked 'eachAsked'
+		lines.push(stuck.line(spent, waitEnded: waitEnded))
+	end 'eachAsked'
+	#if os(Windows)
+		let stillThere = entriesStillThere(asked)
+		if not stillThere.isEmpty() then probeHolders(stillThere, lines: lines)
+	#endif
+	return listedLines(lines)
+end 'stuckEntriesReport'
+
+union LastAsk
+	refused(refusal String, meaning String, waitable bool)
+	removed
+	gone
+
+	function endsTheWait() returns bool
+		return match self 'ask'
+			refused(_, _, waitable) gives not waitable
+			removed or
+			gone gives false
+		end 'ask'
+	end 'endsTheWait'
+end 'LastAsk'
+
+typealias StuckEntryArray = Array with StuckEntry
+
+type StuckEntry
+	let entry as FilePath
+	let ask as LastAsk
+	let afterMs as DurationMs
+
+	static function askedAgain(entry FilePath, removalReturned InstantMs) returns StuckEntry
+		let ask = lastAskOf(entry)
+		return Self{entry: entry.clone(), ask: ask, afterMs: Clock.elapsedMs(removalReturned)}
+	end 'askedAgain'
+
+	function line(spent String, waitEnded bool) returns String
+		let after = "{afterMs} ms after the removal returned"
+		return match ask 'ask'
+			refused(refusal, meaning, waitable) gives "{lastAskRefusalOf(entry, refusal: refusal)}, {after}: {meaning}{waitVerdict(waitable, waitEnded: waitEnded, spent: spent)}"
+			removed gives "{entry}: stayed past the waiting removal and was removed {OnTheLastAskWording}, {after}; {removalReturnedAfter(spent)}"
+			gone gives "{entry}: stayed past the waiting removal and was gone at the last ask, {after}: something else removed it; {removalReturnedAfter(spent)}"
+		end 'ask'
+	end 'line'
+end 'StuckEntry'
+
+function waitVerdict(waitable bool, waitEnded bool, spent String) returns String
+	if waitable and not waitEnded then return "{WaitedForVerdict}{spent}"
+	let reason = WaitEndedByAnotherReason if waitable else NotWaitableReason
+	return "{NotWaitedForVerdict}: {reason}; {removalReturnedAfter(spent)}"
+end 'waitVerdict'
+
+function removalReturnedAfter(spent String) returns String
+	return "the removal returned after {spent}"
+end 'removalReturnedAfter'
+
+function waitEndedByAnEntry(asked StuckEntryArray) returns bool
+	for stuck in asked 'eachAsked'
+		if stuck.ask.endsTheWait() then return true
+	end 'eachAsked'
+	return false
+end 'waitEndedByAnEntry'
+
+function lastAskOf(entry FilePath) returns LastAsk
+	if Directory.isDirectory(entry) then return lastAskOfADirectory(entry)
+	return lastAskOfAFile(entry)
+end 'lastAskOf'
+
+// `waitable` restates the class `Directory.removeTree` waits for, which it does not report: the
+// report's waited-for verdict turns false the day the two differ.
+function lastAskOfAFile(entry FilePath) returns LastAsk
+	try File.delete(entry) otherwise (refusal) 'refused'
+		if refusal == FileDeleteError.notFound then return LastAsk.gone
+		return LastAsk.refused(refusal.name, meaning: fileRefusalMeaning(refusal), waitable: refusal == FileDeleteError.busy)
+	end 'refused'
+	return LastAsk.removed
+end 'lastAskOfAFile'
+
+function lastAskOfADirectory(entry FilePath) returns LastAsk
+	try Directory.delete(entry) otherwise (refusal) 'refused'
+		if refusal == DirectoryDeleteError.notFound then return LastAsk.gone
+		return LastAsk.refused(refusal.name, meaning: directoryRefusalMeaning(refusal), waitable: false)
+	end 'refused'
+	return LastAsk.removed
+end 'lastAskOfADirectory'
+
+function fileRefusalMeaning(refusal FileDeleteError) returns String
+	return match refusal 'meaning'
+		accessDenied gives AccessDeniedMeaning
+		busy gives BusyMeaning
+		failed gives RefusalWithNoClassMeaning
+		notFound panic("{NothingFoundIsNoRefusalReason}")
+	end 'meaning'
+end 'fileRefusalMeaning'
+
+function directoryRefusalMeaning(refusal DirectoryDeleteError) returns String
+	return match refusal 'meaning'
+		notEmpty gives EntryInsideStaysMeaning
+		deleteFailed gives DirectoryRefusalUnclassedMeaning
+		notFound panic("{NothingFoundIsNoRefusalReason}")
+	end 'meaning'
+end 'directoryRefusalMeaning'
+
+#if os(Windows)
+	function entriesStillThere(asked StuckEntryArray) returns FilePathArray
+		var stillThere = FilePathArray.create(0)
+		for stuck in asked 'eachAsked'
+			match stuck.ask 'ask'
+				refused then stillThere.push(stuck.entry.clone())
+				removed or
+				gone then continue
+			end 'ask'
+		end 'eachAsked'
+		return stillThere
+	end 'entriesStillThere'
+
+	// A probe that cannot run becomes a line of the report, never a panic that would replace it: hence
+	// `runIn` with a deadline over `runSystemTool`, and a missing script left to the probe's own exit.
+	function probeHolders(stillThere FilePathArray, mutates lines StringArray)
+		let checkout = Directory.currentPath()
+		let script = supportFixtureScript(HolderProbeFixtureName, script: HolderProbeScriptName)
+		var arguments = windowsScriptArguments(script)
+		for entry in stillThere 'eachEntry'
+			arguments.push("{entry.resolve(checkout)}")
+		end 'eachEntry'
+		lines.push("{HolderProbeHeading} ({script}):")
+		let ran = try runIn(MxExecutable.name(WindowsShellName), arguments: arguments, staged: checkout, deadline: MxWaitDeadline.within(HolderProbeDeadlineMs as WaitDeadlineMs)) otherwise (failure) 'probeFailed'
+			lines.push(probeNotRun(failure.displayReason()))
+			pushProbeOutputOf(failure, lines: lines)
+			return
+		end 'probeFailed'
+		if not ran.succeeded() then lines.push(probeNotRun("it exited {ran.exitCode()}"))
+		pushProbeLines(ran.stdout, stderr: ran.stderr, lines: lines)
+	end 'probeHolders'
+
+	function probeNotRun(reason String) returns String
+		return "{ProbeDetailIndent}{ProbeNotRunWording}: {reason}"
+	end 'probeNotRun'
+
+	function pushProbeOutputOf(failure MxSubprocessError, mutates lines StringArray)
+		match failure 'output'
+			timeout(_, stdout, stderr) then pushProbeLines(stdout, stderr: stderr, lines: lines)
+			treeNotEnded(_, stdout, stderr, _) then pushProbeLines(stdout, stderr: stderr, lines: lines)
+			statusLost(stdout, stderr) then pushProbeLines(stdout, stderr: stderr, lines: lines)
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge then break
+		end 'output'
+	end 'pushProbeOutputOf'
+
+	function pushProbeLines(stdout String, stderr String, mutates lines StringArray)
+		pushIndentedProbeLines(stdout, prefix: UnmarkedProbeLinePrefix, lines: lines)
+		pushIndentedProbeLines(stderr, prefix: ProbeStderrPrefix, lines: lines)
+	end 'pushProbeLines'
+
+	function pushIndentedProbeLines(text String, prefix String, mutates lines StringArray)
+		for line in outputLines(text) 'eachLine'
+			if not line.isEmpty() then lines.push("{ProbeDetailIndent}{prefix}{line}")
+		end 'eachLine'
+	end 'pushIndentedProbeLines'
+#endif
+
+// ⚠ `tests/fmt/generate-expectations.py`'s `stored_to_real` spells this mapping again, and the two
+// stage the same trees: a disagreement mints expectations for a tree no case stages.
+public function storedNameUnwrapped(name String) returns String
+	var real = name.clone()
+	if real.endsWith(StoredFixtureSuffix) 'inertSource'
+		let suffixStart = try real.findLast(StoredFixtureSuffix) otherwise panic("the gate could not run — '{real}' ends with {StoredFixtureSuffix} and yet does not contain it.")
+		real = real.slice(real.startIndex(), endIndex: suffixStart).clone()
+	end 'inertSource'
+	if real.startsWith(StoredDotPrefix) then real = ".{real.replaceFirst(StoredDotPrefix, with: "")}"
+	return real
+end 'storedNameUnwrapped'
+
+public function stageStoredTree(stored FilePath, into FilePath)
+	for entry in listing(stored) 'eachEntry'
+		let target = into.join(storedNameUnwrapped(entry.filename()))
+		if Directory.isDirectory(entry) 'aDirectory'
+			if not Directory.create(target) 'couldNotCreate'
+				panic("the gate could not run — could not create the staging directory {target}.")
+			end 'couldNotCreate'
+			stageStoredTree(entry, into: target)
+			continue
+		end 'aDirectory'
+		let body = try File.readText(entry) otherwise panic("the gate could not run — could not read the stored fixture file {entry}.")
+		try File.writeText(target, content: body) otherwise panic("the gate could not run — could not stage {target}.")
+	end 'eachEntry'
+end 'stageStoredTree'
+
+public function writeStagedFile(path FilePath, content String)
+	try File.writeText(path, content: content) otherwise panic("the gate could not run — could not write {path}")
+end 'writeStagedFile'
+
+function writeCorpusFile(directory FilePath, fileName String, content String)
+	let file = directory.join(fileName)
+	let parent = try file.parent() otherwise panic("definition corpus: the test could not run — {file} has no parent directory")
+	if not Directory.create(parent) then panic("definition corpus: the test could not run — could not create {parent}")
+	try File.writeText(file, content: content) otherwise panic("definition corpus: the test could not run — could not write {file}")
+end 'writeCorpusFile'
+
+public function filesUnder(dir FilePath) returns FilePathArray
+	var found = FilePathArray.create(0)
+	if not Directory.isDirectory(dir) then return found
+	for entry in listing(dir) 'eachEntry'
+		if Directory.isDirectory(entry) 'aDirectory'
+			for nested in filesUnder(entry) 'eachNested'
+				found.push(nested.clone())
+			end 'eachNested'
+			continue
+		end 'aDirectory'
+		found.push(entry.clone())
+	end 'eachEntry'
+	return found
+end 'filesUnder'
+
+public function filesUnderEndingWith(dir FilePath, suffix String) returns FilePathArray
+	var found = FilePathArray.create(0)
+	for file in filesUnder(dir) 'eachFile'
+		if file.filename().endsWith(suffix) then found.push(file.clone())
+	end 'eachFile'
+	return found
+end 'filesUnderEndingWith'

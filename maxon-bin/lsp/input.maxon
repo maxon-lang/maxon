@@ -1,0 +1,28 @@
+// ClientInput reads the client's frames from standard input on a green thread of its own. A read of standard input blocks
+// the thread that makes it, so the session's own strand, whose coroutines read the children's pipes and run the checks,
+// never reads it: it asks for the next frame and awaits the reply.
+service ClientInput
+	var reader as StdinReader
+
+	static function create() returns Self
+		return Self{reader: Console.stdin()}
+	end 'create'
+
+	export function next(mutates self) returns FrameRead
+		let body = try reader.readContentLengthFrame() otherwise (failure) 'unframed'
+			return FrameRead.of(failure)
+		end 'unframed'
+		return FrameRead.framed(body)
+	end 'next'
+end 'ClientInput'
+
+// nextFrame is the client's next frame, which input reads.
+function nextFrame(input ClientInput.handle) returns FrameRead
+	return await (try input.next() otherwise panic("ClientInput: the service that reads the client ended before the session"))
+end 'nextFrame'
+
+// endInput ends the service that reads the client, which no read is asked of any more.
+function endInput(consumes input ClientInput.owner)
+	input.handle.shutdown()
+	input.wait()
+end 'endInput'

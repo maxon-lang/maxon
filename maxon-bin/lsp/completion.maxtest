@@ -1,0 +1,31 @@
+function speculated(text String, at Count) returns String
+	return match consumes speculativeTextOf(text, at: at) 'text'
+		some(found) gives found
+		none gives "<none>"
+	end 'text'
+end 'speculated'
+
+function expectSpeculated(text String, at Count, expected String, what String)
+	let actual = speculated(text, at: at)
+	if actual != expected then panic("{what}: expected {expected}, got {actual}")
+end 'expectSpeculated'
+
+test 'a bare dot puts the placeholder read of its receiver in place of the line'
+	expectSpeculated("function f()\n\tlet x = box.\nend 'f'\n", at: 26, expected: "function f()\n\t_ = box.__maxonComplete\nend 'f'\n", what: "a bare dot")
+end 'a bare dot puts the placeholder read of its receiver in place of the line'
+
+test 'a member name being written reads the receiver before its dot'
+	expectSpeculated("\treturn p.x\n", at: 10, expected: "\t_ = p.__maxonComplete\n", what: "the cursor after the dot")
+	expectSpeculated("\treturn p.xy\n", at: 11, expected: "\t_ = p.__maxonComplete\n", what: "the cursor in the name")
+end 'a member name being written reads the receiver before its dot'
+
+test 'a chained receiver is read whole, its calls and indexes balanced'
+	expectSpeculated("\tlet n = p.toString().\n", at: 22, expected: "\t_ = p.toString().__maxonComplete\n", what: "a chained call")
+	expectSpeculated("\tlet n = f(a, items[0].\n", at: 23, expected: "\t_ = items[0].__maxonComplete\n", what: "an index inside an open call")
+end 'a chained receiver is read whole, its calls and indexes balanced'
+
+test 'no dot, or nothing before it on the line, offers nothing'
+	expectSpeculated("\tlet s = p.toString()\n\n", at: 22, expected: "<none>", what: "a blank line below a member read")
+	expectSpeculated("\tprint(p.toString(), \n", at: 21, expected: "<none>", what: "an argument position")
+	expectSpeculated("\tlet x = 1\n\t.\n", at: 13, expected: "<none>", what: "a dot that opens its line")
+end 'no dot, or nothing before it on the line, offers nothing'

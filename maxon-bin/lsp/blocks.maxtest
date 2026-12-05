@@ -1,0 +1,25 @@
+function blockNamed(blocks Blocks, name String) returns Block
+	for block in blocks 'blocks'
+		if block.name == name then return block.clone()
+	end 'blocks'
+	panic("blocksOf: no block named {name}")
+end 'blockNamed'
+
+test 'the blocks of a document come from a parse of its own text, its end labels closing them'
+	let text = "type Point\n\tvar x as Count\n\n\tfunction moved() returns Count\n\t\treturn self.x\n\tend 'moved'\nend 'Point'\n"
+	let blocks = blocksOf(Document.opened("untitled:blocks", text: text.clone(), version: 1))
+	let point = blockNamed(blocks, name: "Point")
+	if not point.topLevel or point.nameAt != 5 then panic("blocksOf: the type opens at its name")
+	let closer = match point.closer 'closer'
+		some(at) gives at
+		none panic("blocksOf: the type is closed")
+	end 'closer'
+	if text.sliceBytes(closer, endPos: closer + 5) != "Point" then panic("blocksOf: the end label of the type closes it")
+	if blockNamed(blocks, name: "moved").topLevel then panic("blocksOf: a method is no top-level block")
+end 'the blocks of a document come from a parse of its own text, its end labels closing them'
+
+test 'a block that the document leaves open leaves the blocks before it closed'
+	let text = "function done() returns Count\n\treturn 0\nend 'done'\n\nfunction pending() returns Count\n\treturn 0\n"
+	let blocks = blocksOf(Document.opened("untitled:open", text: text, version: 1))
+	if not blockNamed(blocks, name: "done").closer.isSome() then panic("blocksOf: a closed block before an open one")
+end 'a block that the document leaves open leaves the blocks before it closed'

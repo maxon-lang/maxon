@@ -1,0 +1,1529 @@
+// The language server: one session over standard input and output, answering from the compiler's checked state. Every open
+// document belongs to one project (placementOf), and each project has one checker, which a check of the project takes for as long
+// as it runs. A check runs as a coroutine of the session's strand, beside its frames and the checks of other projects, and a
+// change to a project while its check runs supersedes that check: what it found is dropped, and the project is checked again.
+
+let CleanExitCode = 0 as ExitCode
+
+let AbnormalExitCode = 1 as ExitCode
+
+let FullTextDocumentSync = "1"
+
+let ServerName = "maxon"
+
+let MethodDidSave = "textDocument/didSave"
+
+let MethodListProjects = "maxon/listProjects"
+
+let MethodGenerateIr = "maxon/generateIR"
+
+let MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+let MethodProjectLoading = "maxon/projectLoading"
+
+let MethodFormatting = "textDocument/formatting"
+
+let ServerInfoKey = "serverInfo"
+
+let NameKey = "name"
+
+let TextDocumentSyncKey = "textDocumentSync"
+
+let WorkspaceCapability = "\{\"workspaceFolders\":\{\"supported\":true,\"changeNotifications\":true\}\}"
+
+let EventKey = "event"
+
+let AddedKey = "added"
+
+let RemovedKey = "removed"
+
+let TrustedKey = "trusted"
+
+let DiagnosticsKey = "diagnostics"
+
+let ProjectsKey = "projects"
+
+let RootPathKey = "rootPath"
+
+let IsSingleFileKey = "isSingleFile"
+
+let FileCountKey = "fileCount"
+
+let LoadingKey = "loading"
+
+let FilenameKey = "filename"
+
+let IrKey = "ir"
+
+let ErrorsKey = "errors"
+
+let ColumnKey = "column"
+
+let NewTextKey = "newText"
+
+let ProjectCheckLead = "maxon: project check"
+
+let OutcomePublished = "published"
+
+let OutcomeAbandoned = "abandoned"
+
+let OutcomeUnloadable = "unloadable"
+
+// serve runs a session of the language server over standard input and output until the client ends it, and is the exit code
+// the protocol asks for: 0 after `shutdown` then `exit`, and 1 otherwise. A relayed session (the child a relay spawns) answers
+// for itself; any other decides on `initialize` whether to relay to the compiler its client's checkout builds (relayRouteOf).
+export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
+	let methods = sessionMethods()
+	var session = Session.make(compiler, capabilities: capabilitiesText(methods))
+	let input = spawn ClientInput.create()
+	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
+	endInput(input)
+	return code
+end 'serve'
+
+// served answers the client that input reads until it ends the session, and is the exit code the session ended with.
+function served(mutates session Session, methods SessionMethods, input ClientInput.handle, relayed bool) returns ExitCode
+	if not relayed 'routed'
+		var first = ""
+		match consumes nextFrame(input) 'first'
+			framed(body) then first = body
+			ended then return AbnormalExitCode
+			broken(detail) then return brokenBy(detail)
+		end 'first'
+		match relayRouteOfFrame(first) 'route'
+			slot(path) then return relayedSession(input, slot: path, initializeBody: first, inProcessAnswer: answerFrame(session, methods: methods, body: first))
+			stay then receiveFrame(session, methods: methods, body: first)
+		end 'route'
+	end 'routed'
+	session.listen(input)
+	while not session.exited 'events'
+		var ending = Option.none as Option with ExitCode
+		match consumes session.nextEvent() 'event'
+			client(read) then ending = readArrived(session, read: read, methods: methods, input: input)
+			checkEnded(ident, ending) then session.checkFinished(ident, ending: ending)
+			resolved(ident, projectFile, outcomes, stopped) then session.runEnded(ident, projectFile: projectFile, outcomes: outcomes, stopped: stopped)
+		end 'event'
+		if ending.isSome() 'ending'
+			session.stopChecks()
+			return ending.unwrap()
+		end 'ending'
+		if not session.exited then session.startDue()
+	end 'events'
+	session.stopChecks()
+	return exitCodeOf(session.shutdownRequested)
+end 'served'
+
+// readArrived handles what a read of the client gave: a frame, after which the next is asked for unless the frame ended the
+// session, or the end of the client's stream, which ends the session with its exit code.
+function readArrived(mutates session Session, consumes read FrameRead, methods SessionMethods, input ClientInput.handle) returns Option with ExitCode
+	match consumes read 'read'
+		framed(body) then receiveFrame(session, methods: methods, body: body)
+		ended then return Option.some(exitCodeOf(session.shutdownRequested))
+		broken(detail) then return Option.some(brokenBy(detail))
+	end 'read'
+	if not session.exited then session.listen(input)
+	return Option.none
+end 'readArrived'
+
+function exitCodeOf(shutdownRequested bool) returns ExitCode
+	if shutdownRequested then return CleanExitCode
+	return AbnormalExitCode
+end 'exitCodeOf'
+
+function brokenBy(detail String) returns ExitCode
+	printError("{commandline.programName} {commandline.lspCommandName}: {detail}\n")
+	return AbnormalExitCode
+end 'brokenBy'
+
+// relayRouteOfFrame is where the session whose first frame is body is answered: in this process, unless it is an `initialize`
+// whose client's checkout builds another compiler.
+function relayRouteOfFrame(body String) returns RelayRoute
+	match consumes jsonrpc.parse(body) 'parsed'
+		accepted(doc, message) then return routeOfFirst(doc, message: message)
+		refused then return RelayRoute.stay
+	end 'parsed'
+end 'relayRouteOfFrame'
+
+function routeOfFirst(doc JsonDoc, consumes message jsonrpc.Message) returns RelayRoute
+	match consumes message 'message'
+		request(_, method, _) then return relayRouteOf(doc) if method == MethodInitialize else RelayRoute.stay
+		notification or
+		result or
+		failure then return RelayRoute.stay
+	end 'message'
+end 'routeOfFirst'
+
+function relayedSession(input ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String) returns ExitCode
+	let childArguments = [commandline.lspCommandName, commandline.relayedFlag]
+	match consumes relaySession(input, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
+		ended(shutdownRequested) then return exitCodeOf(shutdownRequested)
+		broken(detail) then printError("{commandline.programName} {commandline.lspCommandName}: {detail}\n")
+	end 'end'
+	return AbnormalExitCode
+end 'relayedSession'
+
+typealias SessionMethods = jsonrpc.Registry with Session
+
+typealias SessionMethod = jsonrpc.Method with Session
+
+// sessionMethods is the one roster of the methods the session serves: what `initialize` advertises and what the dispatch
+// answers are both read from it.
+function sessionMethods() returns SessionMethods
+	var methods = SessionMethods.create()
+	methods.add(SessionMethod.request(MethodInitialize, capability: jsonrpc.Capability.unadvertised, handler: answerInitialize))
+	methods.add(SessionMethod.notification(MethodInitialized, capability: jsonrpc.Capability.unadvertised, handler: noticeIgnored))
+	methods.add(SessionMethod.request(MethodShutdown, capability: jsonrpc.Capability.unadvertised, handler: answerShutdown))
+	methods.add(SessionMethod.notification(MethodExit, capability: jsonrpc.Capability.unadvertised, handler: noticeExit))
+	methods.add(SessionMethod.notification(MethodDidOpen, capability: jsonrpc.Capability.options(TextDocumentSyncKey, json: FullTextDocumentSync), handler: noticeOpened))
+	methods.add(SessionMethod.notification(MethodDidChange, capability: jsonrpc.Capability.unadvertised, handler: noticeChanged))
+	methods.add(SessionMethod.notification(MethodDidClose, capability: jsonrpc.Capability.unadvertised, handler: noticeClosed))
+	methods.add(SessionMethod.notification(MethodDidSave, capability: jsonrpc.Capability.unadvertised, handler: noticeIgnored))
+	methods.add(SessionMethod.notification(MethodDidChangeWorkspaceFolders, capability: jsonrpc.Capability.options(WorkspaceKey, json: WorkspaceCapability), handler: noticeFoldersChanged))
+	methods.add(SessionMethod.notification(MethodWatchedFilesChanged, capability: jsonrpc.Capability.unadvertised, handler: noticeFilesChanged))
+	methods.add(SessionMethod.notification(MethodWorkspaceTrust, capability: jsonrpc.Capability.unadvertised, handler: noticeTrust))
+	methods.add(SessionMethod.request(MethodListProjects, capability: jsonrpc.Capability.unadvertised, handler: answerListProjects))
+	methods.add(SessionMethod.request(MethodGenerateIr, capability: jsonrpc.Capability.unadvertised, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr)))
+	methods.add(SessionMethod.request(MethodFormatting, capability: jsonrpc.Capability.flag("documentFormattingProvider"), handler: answerFormatting))
+	addLanguageMethods(methods)
+	return methods
+end 'sessionMethods'
+
+function capabilitiesText(methods SessionMethods) returns String
+	var doc = JsonDoc.create()
+	let root = methods.capabilities(doc)
+	doc.root = root
+	return Json.stringify(doc)
+end 'capabilitiesText'
+
+// ProjectIdent tells apart every project the session has held, including the projects it forgot, so that a check of a
+// project it no longer holds finds no project to report to.
+typealias ProjectIdent = int(0 to u64.max)
+
+typealias HeldChecker = Option with Checker
+
+// FirstLoad is where the first check of a project stands, which the client is told of for a project of a directory
+// (Session.announceLoads): around the first check, whether or not a change supersedes it.
+enum FirstLoad
+	notBegun
+	running
+	ended
+end 'FirstLoad'
+
+// ProjectEntry is a project the session holds: its checker, which a running check holds instead, beside the request that
+// stops that check, the snapshot of its last check that was not superseded, whether a document of it changed since its last
+// check began, and its first load.
+type ProjectEntry
+	var ident as ProjectIdent
+	var root as ProjectRoot
+	var checker as HeldChecker
+	var stop as Option with projectfile.StopRequest.handle
+	var snapshot as Option with frozen with Snapshot
+	var due as bool
+	var version as Count
+	var load as FirstLoad
+	// outside are the files, none of them open, that the last publish of its snapshot published diagnostics on.
+	var outside as Folders
+
+	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: Folders.create(0)}
+	end 'make'
+
+	function checking() returns bool
+		return not checker.isSome()
+	end 'checking'
+
+	// loads is whether the project's first check is due or running, for a project of a directory.
+	function loads() returns bool
+		if root.isSingleFile() then return false
+		return match load 'load'
+			notBegun gives due
+			running gives true
+			ended gives false
+		end 'load'
+	end 'loads'
+
+	// supersede marks the project due, and asks its running check to stop: what that check finds is of texts no longer current.
+	function supersede(mutates self)
+		due = true
+		match stop 'stop'
+			some(request) then request.shutdown()
+			none then return
+		end 'stop'
+	end 'supersede'
+
+	// readFilesMoved is whether a file the last check read from disk has moved or gone since (Checker.readFilesMoved), which
+	// no notification need say: a request then finds the project due.
+	function readFilesMoved() returns bool
+		return match checker 'held'
+			some(held) gives held.readFilesMoved()
+			none panic("ProjectEntry.readFilesMoved: a running check holds the checker")
+		end 'held'
+	end 'readFilesMoved'
+
+	// begin takes the checker for a check of the files, the project's texts as they are now.
+	function begin(mutates self, consumes files project.SourceFiles) returns PendingCheck
+		version = try version + 1 otherwise panic("ProjectEntry: more checks than a count holds")
+		due = false
+		if load == FirstLoad.notBegun then load = FirstLoad.running
+		let taken = match consumes exchange(checker, value: HeldChecker.none) 'held'
+			some(held) gives held
+			none panic("ProjectEntry.begin: a check began while another holds the checker")
+		end 'held'
+		let request = spawn projectfile.StopRequest.create()
+		stop = Option.some(request.handle)
+		return PendingCheck.make(ident, checker: taken, files: files, version: version, stop: request)
+	end 'begin'
+
+	// ended takes the checker back from a check, and is whether what it found is of the texts as they are: no change since
+	// it began superseded it.
+	function ended(mutates self, consumes held Checker) returns bool
+		checker = Option.some(held)
+		stop = Option.none
+		if load == FirstLoad.running then load = FirstLoad.ended
+		return not due
+	end 'ended'
+end 'ProjectEntry'
+
+typealias ProjectEntries = Array with ProjectEntry
+
+typealias ProjectRoots = Array with ProjectRoot
+
+// PendingCheck is a check of a project, begun: the checker it took, the texts and the version it checks, and the request
+// that stops it.
+type PendingCheck
+	var ident as ProjectIdent
+	var checker as Checker
+	var files as project.SourceFiles
+	var version as Count
+	var stop as projectfile.StopRequest.owner
+
+	static function make(ident ProjectIdent, consumes checker Checker, consumes files project.SourceFiles, version Count, consumes stop projectfile.StopRequest.owner) returns PendingCheck
+		return PendingCheck{ident: ident, checker: checker, files: files, version: version, stop: stop}
+	end 'make'
+end 'PendingCheck'
+
+// TargetOutcome is what the run of one target of a project file gave: the byte of the target's name in the project file, and
+// its resolution.
+type TargetOutcome
+	var at as Count
+	var resolution as Resolution
+
+	static function make(at Count, consumes resolution Resolution) returns TargetOutcome
+		return TargetOutcome{at: at, resolution: resolution}
+	end 'make'
+end 'TargetOutcome'
+
+typealias TargetOutcomes = Array with TargetOutcome
+
+// PendingRun is a run of a project file's targets, begun: the targets in the roster's order, the resolver that runs them, and
+// the request that stops it.
+type PendingRun
+	var ident as ProjectIdent
+	var path as String
+	var targets as projectfile.DeclaredTargets
+	var resolver as Resolver
+	var stop as projectfile.StopRequest.owner
+
+	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes stop projectfile.StopRequest.owner) returns PendingRun
+		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, stop: stop}
+	end 'make'
+end 'PendingRun'
+
+// CheckEnd is how a check of a project ended: with the checker it took and the snapshot it made, or stopped, with the checker
+// it took.
+union CheckEnd
+	checked(checker Checker, snapshot frozen with Snapshot)
+	stopped(checker Checker)
+end 'CheckEnd'
+
+// SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
+// of the run ident of a project file, with what each target it ran gave and whether it was stopped.
+union SessionEvent
+	client(read FrameRead)
+	checkEnded(ident ProjectIdent, ending CheckEnd)
+	resolved(ident ProjectIdent, projectFile String, outcomes TargetOutcomes, stopped bool)
+end 'SessionEvent'
+
+// EventSource is what an event awaited comes from, by the place of its promise among the session's events.
+union EventSource
+	client
+	check(ident ProjectIdent)
+	run(ident ProjectIdent)
+
+	function isOf(ident ProjectIdent) returns bool
+		return match self 'source'
+			client gives false
+			check(of) gives of == ident
+			run(of) gives of == ident
+		end 'source'
+	end 'isOf'
+end 'EventSource'
+
+// resolvedEvent runs each target of the project file in the roster's order, beside the session, until one is stopped.
+function resolvedEvent(consumes pending PendingRun) returns SessionEvent
+	var held = pending
+	var outcomes = TargetOutcomes.create(0)
+	for target in held.targets 'targets'
+		if projectfile.isRequested(held.stop.handle) then break 'targets'
+		outcomes.push(TargetOutcome.make(target.offset, resolution: held.resolver.resolve(held.path, target: target.name, stop: held.stop.handle)))
+	end 'targets'
+	let stopped = projectfile.isRequested(held.stop.handle)
+	held.stop.handle.shutdown()
+	held.stop.wait()
+	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), outcomes: outcomes, stopped: stopped)
+end 'resolvedEvent'
+
+typealias SessionEvents = Array with Promise with SessionEvent
+
+typealias EventSources = Array with EventSource
+
+function clientEvent(consumes reply Promise with FrameRead) returns SessionEvent
+	return SessionEvent.client(await reply)
+end 'clientEvent'
+
+// checkedEvent runs the check beside the session, which waits for the compile's services, so that the session's other
+// coroutines run meanwhile.
+function checkedEvent(consumes pending PendingCheck) returns SessionEvent
+	let ident = pending.ident
+	return SessionEvent.checkEnded(ident, ending: checkEndOf(pending))
+end 'checkedEvent'
+
+function checkEndOf(consumes pending PendingCheck) returns CheckEnd
+	var held = pending
+	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop.handle)
+	// The compile's watches of the request hold the project's service until the request ends, so it ends with its check.
+	held.stop.handle.shutdown()
+	held.stop.wait()
+	match consumes answer 'answer'
+		checked(snapshot) then return CheckEnd.checked(held.checker, snapshot: snapshot)
+		stopped then return CheckEnd.stopped(held.checker)
+	end 'answer'
+end 'checkEndOf'
+
+export type Session
+	var compiler as Compiler
+	var capabilities as String
+	export var documents as Documents
+	var projects as ProjectEntries
+	var nextIdent as ProjectIdent
+	export var folders as Folders
+	var events as SessionEvents
+	var sources as EventSources
+	var shutdownRequested as bool
+	var exited as bool
+	var trusted as bool
+	var projectFiles as ProjectFiles
+	var loads as Loads
+
+	static function make(consumes compiler Compiler, consumes capabilities String) returns Session
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none()}
+	end 'make'
+
+	function newIdent(mutates self) returns ProjectIdent
+		let ident = nextIdent
+		nextIdent = try nextIdent + 1 otherwise panic("Session.newIdent: more projects and runs than a count holds")
+		return ident
+	end 'newIdent'
+
+	function placementAt(i Count) returns Placement
+		return placementOf(try documents.get(i) otherwise panic("Session.placementAt: no document is at the place"), folders: folders, files: projectFiles, trusted: trusted)
+	end 'placementAt'
+
+	// rootIn is the root of the project the document is checked in, where it is checked in one.
+	function rootIn(document Document) returns Option with ProjectRoot
+		return placementOf(document, folders: folders, files: projectFiles, trusted: trusted).root()
+	end 'rootIn'
+
+	function isIn(document Document, root ProjectRoot) returns bool
+		return match rootIn(document) 'root'
+			some(held) gives held.sameAs(root)
+			none gives false
+		end 'root'
+	end 'isIn'
+
+	// ensureRunOf runs the project file the document lies under, or is, where the workspace is trusted and it has not run.
+	function ensureRunOf(mutates self, i Count)
+		if not trusted then return
+		let document = try documents.get(i) otherwise panic("Session.ensureRunOf: no document is at the place")
+		if not document.isFile then return
+		match consumes climbOf(document, folders: folders) 'climb'
+			projectFile(_, path) then self.ensureRun(path)
+			tier or
+			unrooted then return
+		end 'climb'
+	end 'ensureRunOf'
+
+	function ensureRun(mutates self, path String)
+		match projectFileAt(projectFiles, path: path) 'held'
+			some(_) then return
+			none then break 'held'
+		end 'held'
+		projectFiles.push(ProjectFileEntry.unrun(path))
+		self.startRun(projectFiles.count() - 1)
+	end 'ensureRun'
+
+	// startRun runs the project file at `at` again: its roster read anew, and each of its targets run beside the session, with the
+	// stamps of what its last resolution rested on taken first, so that an edit during the run is seen after it. A project file
+	// whose targets cannot be read settles at once on that refusal; one that declares none settles on nothing.
+	function startRun(mutates self, at Count)
+		if at >= projectFiles.count() then panic("Session.startRun: no project file is at the place")
+		// Two runs of one project file would compile its runner to one path, which the first one's program holds.
+		if projectFiles.get(at).run.isSome() then panic("Session.startRun: a project file runs once at a time")
+		let path = projectFiles.get(at).path.clone()
+		let roster = projectfile.rosterOf(path)
+		// The roster is held before the check, so that a first run's project file is not published until the run settles
+		// (awaitsRun).
+		projectFiles.get(at).roster = roster.clone()
+		// The store's check of the project file runs first, so that a project file whose code is refused is not built to run
+		// its targets: the build would refuse it again, as a refusal the check's diagnostics already show.
+		let built = not runsTargets(roster) or self.checksClean(path)
+		let ident = self.newIdent()
+		if at >= projectFiles.count() then panic("Session.startRun: a check dropped a project file")
+		match consumes roster 'roster'
+			refused(refusal) then self.settleRefused(at, refusal: Option.some(refusal))
+			noProjectFile panic("Session.startRun: rosterOf refuses a project file it cannot read")
+			declared(_, targets) then self.beginRun(at, targets: targets, ident: ident, built: built)
+		end 'roster'
+	end 'startRun'
+
+	// checksClean is whether the store's check of the project file at path finds no error.
+	function checksClean(mutates self, path String) returns bool
+		let at = self.projectAtRoot(ProjectRoot.single(path.clone()))
+		self.settle(at)
+		let entry = try projects.get(at) otherwise panic("Session.checksClean: the project was just settled")
+		return match entry.snapshot 'snapshot'
+			some(snapshot) gives snapshot.errors.isEmpty()
+			none panic("Session.checksClean: the project was just checked")
+		end 'snapshot'
+	end 'checksClean'
+
+	// settleRefused settles the project file at `at` on a resolution of no root: the refusal of its roster, or none where its
+	// code is refused, whose errors the store's check shows.
+	function settleRefused(mutates self, at Count, consumes refusal Option with projectfile.Refusal)
+		if at >= projectFiles.count() then panic("Session.settleRefused: no project file is at the place")
+		let path = projectFiles.get(at).path.clone()
+		var refusals = PlacedRefusals.create(0)
+		match consumes refusal 'refusal'
+			some(held) then refusals.push(PlacedRefusal.make(0, refusal: held))
+			none then break 'refusal'
+		end 'refusal'
+		var stamps = InputStamps.create(0)
+		stamps.push(InputStamp.now(path))
+		projectFiles.get(at).settled = Option.some(Settlement.make(Folders.create(0), refusals: refusals, stamps: stamps))
+		self.projectFileSettled(path)
+	end 'settleRefused'
+
+	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool)
+		if at >= projectFiles.count() then panic("Session.beginRun: no project file is at the place")
+		let path = projectFiles.get(at).path.clone()
+		if targets.isEmpty() 'none'
+			projectFiles.get(at).settled = Option.none
+			self.projectFileSettled(path)
+			return
+		end 'none'
+		if not built 'unbuilt'
+			self.settleRefused(at, refusal: Option.none)
+			return
+		end 'unbuilt'
+		let baseline = baselineOf(path, settled: projectFiles.get(at).settled)
+		let request = spawn projectfile.StopRequest.create()
+		projectFiles.get(at).run = Option.some(ProjectFileRun.make(ident as Count, stop: request.handle, baseline: baseline))
+		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), stop: request)))
+		sources.push(EventSource.run(ident))
+		self.announceLoads()
+	end 'beginRun'
+
+	// runEnded settles the project file whose run ident ended, and runs it again where what it rested on moved during the run:
+	// nothing is published from that resolution, whose source list the build may no longer use. A run the session no longer
+	// awaits, or one that was stopped, settles nothing.
+	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes outcomes TargetOutcomes, stopped bool)
+		var at = 0 as Count
+		match projectFileAt(projectFiles, path: projectFile) 'held'
+			some(found) then at = found
+			none then return
+		end 'held'
+		if at >= projectFiles.count() then panic("Session.runEnded: the project file was just found")
+		if not projectFiles.get(at).runs(ident as Count) then return
+		let ran = exchange(projectFiles.get(at).run, value: Option.none as Option with ProjectFileRun)
+		if stopped then return
+		let baseline = match ran 'ran'
+			some(held) gives held.baseline.clone()
+			none panic("Session.runEnded: the project file was found by its run")
+		end 'ran'
+		let path = projectFiles.get(at).path.clone()
+		var roots = Folders.create(0)
+		var refusals = PlacedRefusals.create(0)
+		var stamps = InputStamps.create(0)
+		addStampsOf(stamps, paths: [path.clone()], baseline: baseline.stamps)
+		for outcome in outcomes 'outcomes'
+			addOutcome(outcome, roots: roots, refusals: refusals, stamps: stamps, baseline: baseline.stamps)
+		end 'outcomes'
+		let moved = anyMoved(stamps) or baseline.learnedMoved(stamps)
+		projectFiles.get(at).settled = Option.some(Settlement.make(roots, refusals: refusals, stamps: stamps))
+		if moved 'again'
+			self.startRun(at)
+			return
+		end 'again'
+		self.projectFileSettled(path)
+	end 'runEnded'
+
+	// projectFileSettled places again every open document under the project file, or that is it: one now in a project is checked
+	// there, and one in none has its diagnostics cleared. The project file, where it is not open, is published its refusals.
+	function projectFileSettled(mutates self, path String)
+		if not projectFileAt(projectFiles, path: path).isSome() then panic("Session.projectFileSettled: the session holds no such project file")
+		var open = false
+		for i in 0 upto documents.count() 'documents'
+			if not self.liesUnder(i, projectFile: path) then continue 'documents'
+			if project.samePath((try documents.get(i) otherwise panic("Session.projectFileSettled: no document is at the place")).path, b: path) then open = true
+			self.arrived(i)
+		end 'documents'
+		// Announced once the documents are placed again, so that the first check of the project the run described keeps the run's
+		// load open.
+		self.announceLoads()
+		if not open then self.publishProjectFileAlone(path)
+	end 'projectFileSettled'
+
+	// liesUnder is whether the document at i is the project file, or one whose climb ends at it.
+	function liesUnder(i Count, projectFile String) returns bool
+		let document = try documents.get(i) otherwise panic("Session.liesUnder: no document is at the place")
+		if not document.isFile then return false
+		return match consumes climbOf(document, folders: folders) 'climb'
+			projectFile(_, found) gives project.samePath(found, b: projectFile)
+			tier or
+			unrooted gives false
+		end 'climb'
+	end 'liesUnder'
+
+	function clearDocument(mutates self, i Count)
+		if i >= documents.count() then panic("Session.clearDocument: no document is at the place")
+		publishCleared(documents.get(i).uri)
+		documents.get(i).published = Option.none
+	end 'clearDocument'
+
+	// publishProjectFileAlone publishes, on a project file no document holds, what the server's runs of it found.
+	function publishProjectFileAlone(path String)
+		let text = match consumes project.readTextFile(path) 'read'
+			some(read) gives read
+			none gives ""
+		end 'read'
+		let document = Document.opened(uriOfPath(path), text: text, version: 0)
+		var findings = self.storeFindingsOf(document)
+		self.addRunFindings(findings, document: document)
+		publishFindings(document.uri, findings: findings, lines: document.lines())
+	end 'publishProjectFileAlone'
+
+	// storeFindingsOf are the findings of the store's last check of the project file document, which no document holds.
+	function storeFindingsOf(document Document) returns Findings
+		let root = ProjectRoot.single(document.path.clone())
+		for entry in projects 'projects'
+			if not entry.root.sameAs(root) then continue 'projects'
+			return match entry.snapshot 'snapshot'
+				some(held) gives findingsOf(held, document: document)
+				none gives Findings.create(0)
+			end 'snapshot'
+		end 'projects'
+		return Findings.create(0)
+	end 'storeFindingsOf'
+
+	function refusalsOf(path String) returns PlacedRefusals
+		var at = 0 as Count
+		match projectFileAt(projectFiles, path: path) 'held'
+			some(found) then at = found
+			none then return PlacedRefusals.create(0)
+		end 'held'
+		if at >= projectFiles.count() then panic("Session.refusalsOf: the project file was just found")
+		return match projectFiles.get(at).settled 'settled'
+			some(settled) gives settled.refusals.clone()
+			none gives PlacedRefusals.create(0)
+		end 'settled'
+	end 'refusalsOf'
+
+	// findingsFor are the findings published on the document: its snapshot's, and, on a project file, what the server's runs of
+	// it found (addRunFindings).
+	function findingsFor(snapshot Snapshot, document Document) returns Findings
+		var findings = findingsOf(snapshot, document: document)
+		if document.isFile and project.isProjectFilePath(document.path) then self.addRunFindings(findings, document: document)
+		return findings
+	end 'findingsFor'
+
+	// addRunFindings adds, on the project file document, the refusals of the server's runs of it, or, where the workspace is
+	// untrusted, the note that its source list waits for trust.
+	function addRunFindings(mutates findings Findings, document Document)
+		let untrustedRunner = not trusted and runsTargets(projectfile.rosterOf(document.path))
+		let refusals = self.refusalsOf(document.path) if trusted else PlacedRefusals.create(0)
+		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, document: document)
+	end 'addRunFindings'
+
+	// refreshProjectFiles runs again each settled project file that something its resolution rested on moved under.
+	function refreshProjectFiles(mutates self)
+		for at in 0 upto projectFiles.count() 'files'
+			if at >= projectFiles.count() then panic("Session.refreshProjectFiles: a run dropped a project file")
+			if projectFiles.get(at).run.isSome() then continue 'files'
+			let moved = match projectFiles.get(at).settled 'settled'
+				some(settled) gives anyMoved(settled.stamps)
+				none gives false
+			end 'settled'
+			if moved then self.startRun(at)
+		end 'files'
+	end 'refreshProjectFiles'
+
+	// awaitPlaced is the root the document at i is checked in for a request: a document waiting for its project file's first run
+	// waits for it, and one in no project is a program of its own.
+	function awaitPlaced(mutates self, i Count) returns ProjectRoot
+		// Only a run's or a check's end is taken in while the document waits, and neither opens or closes a document.
+		let path = (try documents.get(i) otherwise panic("Session.awaitPlaced: no document is at the place")).path.clone()
+		while true 'placed'
+			match consumes self.placementAt(i) 'placement'
+				checked(root) then return root
+				projectFile(projectFile, _) then return ProjectRoot.single(projectFile)
+				cleared then return ProjectRoot.single(path.clone())
+				waiting(projectFile) then self.awaitProjectFile(projectFile)
+			end 'placement'
+		end 'placed'
+		panic("Session.awaitPlaced: the wait ended without a placement")
+	end 'awaitPlaced'
+
+	// awaitProject is the project the document at i belongs to, where it belongs to one: the first run of the project file that
+	// decides it is waited for.
+	function awaitProject(mutates self, i Count) returns Option with ProjectRoot
+		while true 'placed'
+			let placement = self.placementAt(i)
+			match placement.awaited() 'awaited'
+				some(projectFile) then self.awaitProjectFile(projectFile)
+				none then return placement.project()
+			end 'awaited'
+		end 'placed'
+		panic("Session.awaitProject: the wait ended without a placement")
+	end 'awaitProject'
+
+	function awaitProjectFile(mutates self, path String)
+		match projectFileAt(projectFiles, path: path) 'held'
+			some(at) then self.awaitRunAt(at)
+			none then self.ensureRun(path)
+		end 'held'
+	end 'awaitProjectFile'
+
+	function awaitRunAt(mutates self, at Count)
+		let entry = try projectFiles.get(at) otherwise panic("Session.awaitRunAt: no project file is at the place")
+		let ident = match entry.run 'run'
+			some(run) gives run.ident
+			none panic("Session.awaitRunAt: a project file that waits has no run")
+		end 'run'
+		self.awaitEventOf(ident as ProjectIdent)
+	end 'awaitRunAt'
+
+	// dropProjectFiles stops each run of a project file and takes in its end, and forgets every project file.
+	function dropProjectFiles(mutates self)
+		var runs = Array.create(0) as Array with Count
+		for entry in projectFiles 'files'
+			match entry.run 'run'
+				some(run) then askToStop(run, runs: runs)
+				none then continue 'files'
+			end 'run'
+		end 'files'
+		for ident in runs 'runs'
+			self.awaitEventOf(ident as ProjectIdent)
+		end 'runs'
+		projectFiles = ProjectFiles.create(0)
+	end 'dropProjectFiles'
+
+	// listen asks input for the client's next frame.
+	function listen(mutates self, input ClientInput.handle)
+		events.push(async clientEvent(try input.next() otherwise panic("Session.listen: the service that reads the client ended before the session")))
+		sources.push(EventSource.client)
+	end 'listen'
+
+	// nextEvent is the first event of those the session waits for to come.
+	function nextEvent(mutates self) returns SessionEvent
+		return self.takeEvent(events.awaitAny() as Count)
+	end 'nextEvent'
+
+	function takeEvent(mutates self, at Count) returns SessionEvent
+		_ = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
+		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
+		return await pending
+	end 'takeEvent'
+
+	// startDue begins a check of every project a document of which changed since its last check began, beside the session,
+	// where no check of it runs: a running one is superseded, and the project is checked again once it has ended.
+	function startDue(mutates self)
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.startDue: a check's start dropped a project")
+			if not projects.get(at).due or projects.get(at).checking() then continue 'projects'
+			let ident = projects.get(at).ident
+			let pending = self.beginCheck(at)
+			events.push(async checkedEvent(pending))
+			sources.push(EventSource.check(ident))
+		end 'projects'
+	end 'startDue'
+
+	// beginCheck begins a check of the project at `at`, of its documents' texts as they are now.
+	function beginCheck(mutates self, at Count) returns PendingCheck
+		if at >= projects.count() then panic("Session.beginCheck: no project is at the place")
+		let files = project.SourceFiles.overDisk(buffersOf(projects.get(at).root))
+		let pending = projects.get(at).begin(files)
+		self.announceLoadOf(at)
+		return pending
+	end 'beginCheck'
+
+	// endCheck gives the project ident back the checker of its check that ended, and is the project's place where what that
+	// check found is of the texts as they are; a project the session no longer holds drops the checker.
+	function endCheck(mutates self, ident ProjectIdent, consumes checker Checker) returns Option with Count
+		var at = 0 as Count
+		match self.placeOf(SessionKey.project(ProjectKey.ident(ident))) 'held'
+			some(found) then at = found
+			none then return Option.none
+		end 'held'
+		if at >= projects.count() then panic("Session.endCheck: no project is at the place")
+		let current = projects.get(at).ended(checker)
+		self.announceLoadOf(at)
+		if not current then return Option.none
+		return Option.some(at)
+	end 'endCheck'
+
+	// announceLoadOf announces the loads after a check of the project at `at` began or ended. A check of a single file is no
+	// load, and announcing nothing around it keeps a project file's re-run inside one bracket: the store's check of the project
+	// file runs between the run that ended and the next.
+	function announceLoadOf(mutates self, at Count)
+		if at >= projects.count() then panic("Session.announceLoadOf: no project is at the place")
+		if not projects.get(at).root.isSingleFile() then self.announceLoads()
+	end 'announceLoadOf'
+
+	// announceLoads tells the client which projects load now (Loads): a project file's directory from the start of its run until
+	// the first check of the project its resolution describes has ended, and any other project of a directory around its first
+	// check.
+	function announceLoads(mutates self)
+		var loading = Folders.create(0)
+		for entry in projectFiles 'files'
+			if entry.run.isSome() then addRoot(loading, root: project.parentDir(entry.path))
+		end 'files'
+		for entry in projects 'projects'
+			if entry.loads() then addRoot(loading, root: self.loadPathOf(entry.root))
+		end 'projects'
+		loads.announce(loading)
+	end 'announceLoads'
+
+	// loadPathOf is the path the load of the project of root is announced at: the directory of the project file whose resolution
+	// describes it, so that its run and its first check are one load, or its own.
+	function loadPathOf(root ProjectRoot) returns String
+		let path = root.path()
+		for entry in projectFiles 'files'
+			if entry.describes(path) then return project.parentDir(entry.path)
+		end 'files'
+		return path
+	end 'loadPathOf'
+
+	// checkEnded takes back the checker of the project ident from a check that ended, and publishes the snapshot it made
+	// unless a change superseded it; a project the session no longer holds drops both.
+	function checkEnded(mutates self, ident ProjectIdent, consumes checker Checker, snapshot frozen with Snapshot)
+		var at = 0 as Count
+		match self.endCheck(ident, checker: checker) 'current'
+			some(found) then at = found
+			none then return
+		end 'current'
+		if at >= projects.count() then panic("Session.checkEnded: no project is at the place")
+		projects.get(at).snapshot = Option.some(share(snapshot))
+		let root = projects.get(at).root.clone()
+		var shown = Array.create(0) as Array with Option with Findings
+		for (i, document) in documents.enumerated() 'shown'
+			shown.push(Option.some(self.findingsFor(snapshot, document: document)) if self.isIn(document, root: root) and not self.awaitsRun(i as Count) else Option.none)
+		end 'shown'
+		let unloadable = isUnloadable(snapshot)
+		var n = 0 as Count
+		for mutates document in documents 'published'
+			match try shown.get(n) otherwise panic("Session.checkEnded: a document came while its findings were placed") 'shown'
+				some(findings) then publish(document, findings: findings, unloadable: unloadable, reports: not root.isSingleFile())
+				none then break 'shown'
+			end 'shown'
+			n = try n + 1 otherwise panic("Session.checkEnded: more documents than a count holds")
+		end 'published'
+		self.publishOutside(at, snapshot: snapshot)
+	end 'checkEnded'
+
+	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, and clears those of
+	// the files its last publish reached that they no longer lie in.
+	function publishOutside(mutates self, at Count, snapshot Snapshot)
+		if at >= projects.count() then panic("Session.publishOutside: no project is at the place")
+		let outside = outsideFilesOf(snapshot, documents: documents)
+		for path in outside 'outside'
+			let text = match consumes project.readTextFile(path) 'read'
+				some(read) gives read
+				none gives ""
+			end 'read'
+			let document = Document.opened(uriOfPath(path), text: text, version: 0)
+			publishFindings(document.uri, findings: self.findingsFor(snapshot, document: document), lines: document.lines())
+		end 'outside'
+		for path in projects.get(at).outside 'previous'
+			if not holdsPath(outside, path: path) and not self.holdsOpenPath(path) then publishCleared(uriOfPath(path))
+		end 'previous'
+		projects.get(at).outside = outside
+	end 'publishOutside'
+
+	// awaitsRun is whether the document at i is, or lies under, a project file whose run is in progress or whose first run has
+	// not settled: it is checked and published once the run settles, since a check before would read a source list the run may
+	// change. A request on it is answered meanwhile from the last resolution (awaitPlaced).
+	function awaitsRun(i Count) returns bool
+		for entry in projectFiles 'files'
+			let awaited = entry.run.isSome() or (not entry.settled.isSome() and runsTargets(entry.roster))
+			if awaited and self.liesUnder(i, projectFile: entry.path) then return true
+		end 'files'
+		return false
+	end 'awaitsRun'
+
+	function holdsOpenPath(path String) returns bool
+		for document in documents 'documents'
+			if project.samePath(document.path, b: path) then return true
+		end 'documents'
+		return false
+	end 'holdsOpenPath'
+
+	// checkStopped takes back the checker of the project ident from a check that was stopped, which only a change, leaving the
+	// project due, or the end of its project or of the session asks for.
+	function checkStopped(mutates self, ident ProjectIdent, consumes checker Checker)
+		if self.endCheck(ident, checker: checker).isSome() then panic("Session.checkStopped: a check was stopped that nothing superseded")
+	end 'checkStopped'
+
+	function placeOf(key SessionKey) returns Option with Count
+		let count = match key 'key'
+			project(_) gives projects.count()
+			document(_) gives documents.count()
+			event(_) gives sources.count()
+		end 'key'
+		for at in 0 upto count 'elements'
+			if self.keyIs(key, at: at) then return Option.some(at)
+		end 'elements'
+		return Option.none
+	end 'placeOf'
+
+	function keyIs(key SessionKey, at Count) returns bool
+		return match key 'key'
+			project(names) gives names.names(try projects.get(at) otherwise panic("Session.keyIs: a project past the end"))
+			document(uri) gives (try documents.get(at) otherwise panic("Session.keyIs: a document past the end")).uri == uri
+			event(ident) gives (try sources.get(at) otherwise panic("Session.keyIs: an event past the end")).isOf(ident)
+		end 'key'
+	end 'keyIs'
+
+	// settle makes the snapshot of the project at `at` that of its documents' texts as they are: it waits for the check that
+	// runs, and checks the project where a change came since.
+	function settle(mutates self, at Count)
+		if at >= projects.count() then panic("Session.settle: no project is at the place")
+		let ident = projects.get(at).ident
+		if projects.get(at).checking() then self.awaitEventOf(ident)
+		if at >= projects.count() then panic("Session.settle: no project is at the place")
+		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved() then return
+		self.checkFinished(ident, ending: checkEndOf(self.beginCheck(at)))
+	end 'settle'
+
+	// checkFinished takes in the end of the check of the project ident.
+	function checkFinished(mutates self, ident ProjectIdent, consumes ending CheckEnd)
+		match consumes ending 'ending'
+			checked(checker, snapshot) then self.checkEnded(ident, checker: checker, snapshot: snapshot)
+			stopped(checker) then self.checkStopped(ident, checker: checker)
+		end 'ending'
+	end 'checkFinished'
+
+	// awaitEventOf waits for the check or the run ident, which the session awaits, and takes in its end.
+	function awaitEventOf(mutates self, ident ProjectIdent)
+		var at = 0 as Count
+		match self.placeOf(SessionKey.event(ident)) 'found'
+			some(held) then at = held
+			none panic("Session.awaitEventOf: a check or run the session does not await")
+		end 'found'
+		self.takeIn(self.takeEvent(at))
+	end 'awaitEventOf'
+
+	// takeIn takes in the event a check or a run ended with.
+	function takeIn(mutates self, consumes event SessionEvent)
+		match consumes event 'event'
+			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
+			resolved(ident, projectFile, outcomes, stopped) then self.runEnded(ident, projectFile: projectFile, outcomes: outcomes, stopped: stopped)
+			client panic("Session.takeIn: only a check or a run is taken in")
+		end 'event'
+	end 'takeIn'
+
+	// stopChecks asks every running check and run of a project file to stop, and takes in the end of each: the session ends
+	// with no check running and no project file's program alive.
+	function stopChecks(mutates self)
+		self.dropProjectFiles()
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.stopChecks: a check's end dropped a project")
+			if not projects.get(at).checking() then continue 'projects'
+			projects.get(at).supersede()
+			let ident = projects.get(at).ident
+			self.awaitEventOf(ident)
+		end 'projects'
+	end 'stopChecks'
+
+	// projectOf is the place of the project the document at i belongs to, held from now on where it was not.
+	function projectOf(mutates self, i Count) returns Count
+		if i >= documents.count() then panic("Session.projectOf: no document is at the place")
+		self.ensureRunOf(i)
+		let root = self.awaitPlaced(i)
+		return self.projectAtRoot(root)
+	end 'projectOf'
+
+	// projectAtRoot is the place of the project of root, held from now on where it was not.
+	function projectAtRoot(mutates self, root ProjectRoot) returns Count
+		match self.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
+			some(at) then return at
+			none then break 'held'
+		end 'held'
+		let ident = self.newIdent()
+		projects.push(ProjectEntry.make(ident, root: root, checker: compiler.checkerOf(root)))
+		return projects.count() - 1
+	end 'projectAtRoot'
+
+	// arrived records a new text of the document at i: every project that reads it is checked again, and a check of one that
+	// runs is stopped. A document that waits for its project file's first run is checked by none, and one in no project has its
+	// diagnostics cleared. A project file is checked as a program of its own and loads the project it describes. A project file
+	// whose resolution rested on a file that moved runs again first, as no notification need say that an input moved.
+	function arrived(mutates self, i Count)
+		self.refreshProjectFiles()
+		self.ensureRunOf(i)
+		if self.awaitsRun(i) then return
+		match consumes self.placementAt(i) 'placement'
+			checked(root) then self.supersedeAt(root)
+			projectFile(path, described) then self.projectFileArrived(path, described: described)
+			waiting then return
+			cleared then self.clearDocument(i)
+		end 'placement'
+	end 'arrived'
+
+	function projectFileArrived(mutates self, path String, consumes described Option with ProjectRoot)
+		self.supersedeAt(ProjectRoot.single(path.clone()))
+		match consumes described 'described'
+			some(root) then self.loadProject(root)
+			none then return
+		end 'described'
+	end 'projectFileArrived'
+
+	function supersedeAt(mutates self, root ProjectRoot)
+		_ = self.projectAtRoot(root)
+		self.supersedeReaders(root)
+	end 'supersedeAt'
+
+	// loadProject holds the project of root and checks it where it was never checked; a later text of a project file, which no
+	// check of the project it describes reads, checks it not again.
+	function loadProject(mutates self, root ProjectRoot)
+		let at = self.projectAtRoot(root)
+		if at >= projects.count() then panic("Session.loadProject: the project was just held")
+		if projects.get(at).load == FirstLoad.notBegun then projects.get(at).supersede()
+	end 'loadProject'
+
+	// supersedeReaders supersedes every project that reads the documents of root (ProjectRoot.reads).
+	function supersedeReaders(mutates self, root ProjectRoot)
+		for at in 0 upto projects.count() 'projects'
+			if projects.get(at).root.reads(root) then projects.get(at).supersede()
+		end 'projects'
+	end 'supersedeReaders'
+
+	// settleAll settles every project the session holds.
+	function settleAll(mutates self)
+		for at in 0 upto projects.count() 'projects'
+			self.settle(at)
+		end 'projects'
+	end 'settleAll'
+
+	// buffersOf are the texts of the open documents of the project at root, which a check reads in place of their files.
+	function buffersOf(root ProjectRoot) returns project.SourceFileList
+		var files = project.SourceFileList.create(0)
+		for document in documents 'buffers'
+			let read = match rootIn(document) 'root'
+				some(held) gives root.reads(held)
+				none gives false
+			end 'root'
+			if read then files.push(project.SourceFile.make(document.path.clone(), text: document.text.clone()))
+		end 'buffers'
+		return files
+	end 'buffersOf'
+
+	// snapshotOf is the snapshot of the project of the document at i, as of its current text.
+	function snapshotOf(mutates self, i Count) returns frozen with Snapshot
+		self.refreshProjectFiles()
+		let at = projectOf(i)
+		self.settle(at)
+		if at >= projects.count() then panic("Session.snapshotOf: no project is at the place")
+		return match projects.get(at).snapshot 'snapshot'
+			some(snapshot) gives share(snapshot)
+			none panic("Session.snapshotOf: the project was just checked")
+		end 'snapshot'
+	end 'snapshotOf'
+
+	function close(mutates self, uri String)
+		var i = 0 as Count
+		match self.placeOf(SessionKey.document(uri.clone())) 'open'
+			some(at) then i = at
+			none then return
+		end 'open'
+		let placement = self.placementAt(i)
+		let removed = try documents.remove(i) otherwise panic("Session.close: the document was just found")
+		publishCleared(removed.uri)
+		self.closedIn(placement.root())
+		self.closedIn(placement.project())
+		self.announceLoads()
+	end 'close'
+
+	// closedIn drops the project of root where no open document is in it now, and checks again every project that reads it.
+	function closedIn(mutates self, consumes placed Option with ProjectRoot)
+		var root as ProjectRoot
+		match consumes placed 'placed'
+			some(held) then root = held
+			none then return
+		end 'placed'
+		match self.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
+			some(at) then self.dropUnheld(at)
+			none then break 'held'
+		end 'held'
+		self.supersedeReaders(root)
+	end 'closedIn'
+
+	function dropUnheld(mutates self, at Count)
+		if at >= projects.count() then panic("Session.dropUnheld: no project is at the place")
+		if holdsDocumentOf(projects.get(at).root) then return
+		projects.get(at).supersede()
+		_ = projects.remove(at)
+	end 'dropUnheld'
+
+	// forgetProjects drops every project and every project file's resolution, which a change of the workspace's trust reads
+	// anew, and checks each open document again in the project it now belongs to.
+	function forgetProjects(mutates self)
+		self.dropProjects()
+		self.dropProjectFiles()
+		for i in 0 upto documents.count() 'documents'
+			self.arrived(i)
+		end 'documents'
+		self.announceLoads()
+	end 'forgetProjects'
+
+	// dropProjects drops every project the session holds, and stops each running check, whose end then finds no project. A
+	// document's last publish was its dropped project's, so the first check of the project that holds it next publishes it
+	// even where the findings are the same.
+	function dropProjects(mutates self)
+		for mutates entry in projects 'projects'
+			entry.supersede()
+		end 'projects'
+		projects = ProjectEntries.create(0)
+		for mutates document in documents 'documents'
+			document.published = Option.none
+		end 'documents'
+	end 'dropProjects'
+
+	// holdsDocumentOf is whether an open document is checked in the project at root or belongs to it.
+	function holdsDocumentOf(root ProjectRoot) returns bool
+		for document in documents 'documents'
+			if placementOf(document, folders: folders, files: projectFiles, trusted: trusted).holds(root) then return true
+		end 'documents'
+		return false
+	end 'holdsDocumentOf'
+
+	// requestedDocument is the place of the open document a request's `textDocument` names.
+	function requestedDocument(call jsonrpc.Call) returns Option with Count
+		let named = try namedDocumentOf(call.doc, params: call.params) otherwise return Option.none
+		return self.placeOf(SessionKey.document(named.uri.clone()))
+	end 'requestedDocument'
+end 'Session'
+
+// addOutcome adds what the run of one target gave to its project file's settlement: the root it describes, once, or its
+// refusal, and the stamps of what it rested on.
+function addOutcome(outcome TargetOutcome, mutates roots Folders, mutates refusals PlacedRefusals, mutates stamps InputStamps, baseline InputStamps)
+	let basis = match outcome.resolution 'basis'
+		described(_, rested) gives rested.clone()
+		refused(_, rested) gives rested.clone()
+	end 'basis'
+	addStampsOf(stamps, paths: basis.projectFiles, baseline: baseline)
+	addStampsOf(stamps, paths: basis.inputs, baseline: baseline)
+	match outcome.resolution 'resolution'
+		described(source, _) then addRoot(roots, root: source)
+		refused(refusal, _) then refusals.push(PlacedRefusal.make(outcome.at, refusal: refusal.clone()))
+	end 'resolution'
+end 'addOutcome'
+
+// baselineOf is the baseline, taken now, of a run about to begin of the project file at path: the moment, then the stamps of
+// the project file and of what its last resolution rested on. The moment is taken first, so that a file modified while the
+// stamps are taken is read as moved.
+function baselineOf(path String, settled Option with Settlement) returns RunBaseline
+	let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
+	var stamps = InputStamps.create(0)
+	stamps.push(InputStamp.now(path))
+	let rested = match settled 'settled'
+		some(held) gives held.stamps.clone()
+		none gives InputStamps.create(0)
+	end 'settled'
+	for stamp in rested 'stamps'
+		if not project.samePath(stamp.path, b: path) then stamps.push(InputStamp.now(stamp.path))
+	end 'stamps'
+	return RunBaseline.make(began, stamps: stamps)
+end 'baselineOf'
+
+// askToStop asks the run to stop, and adds its ident to runs, whose ends the session then takes in.
+function askToStop(run ProjectFileRun, mutates runs Array with Count)
+	run.stop.shutdown()
+	runs.push(run.ident)
+end 'askToStop'
+
+// addRoot adds root to roots, once: targets that describe one root share one project.
+function addRoot(mutates roots Folders, root String)
+	if not holdsPath(roots, path: root) then roots.push(root.clone())
+end 'addRoot'
+
+// addStampsOf adds the stamp of each of paths that stamps does not hold: the one taken before the run where the baseline holds
+// it, and its stamp now otherwise.
+function addStampsOf(mutates stamps InputStamps, paths ast.StringList, baseline InputStamps)
+	for path in paths 'paths'
+		if not holdsStampOf(stamps, path: path) then stamps.push(stampOfPath(baseline, path: path))
+	end 'paths'
+end 'addStampsOf'
+
+// publishFindings sends the findings as the diagnostics of the file uri names, which no open document need hold.
+function publishFindings(uri String, findings Findings, lines LineIndex)
+	var doc = JsonDoc.create()
+	var params = jsonrpc.ObjectBuilder.create()
+	params.putText(doc, key: UriKey, text: uri)
+	params.putNode(DiagnosticsKey, node: diagnosticsNode(findings, lines: lines, doc: doc))
+	let node = params.finish(doc)
+	writeContentLengthFrame(jsonrpc.notificationText(MethodPublishDiagnostics, doc: doc, params: node))
+end 'publishFindings'
+
+// receiveFrame handles one frame of the client's, writing what it answers.
+function receiveFrame(mutates session Session, methods SessionMethods, body String)
+	match consumes methods.handle(session, text: body) 'handled'
+		reply(text) then writeContentLengthFrame(text)
+		silent or
+		peerResponse then return
+	end 'handled'
+end 'receiveFrame'
+
+// answerFrame is what the session answers the frame body with, which is a request.
+function answerFrame(mutates session Session, methods SessionMethods, body String) returns String
+	match consumes methods.handle(session, text: body) 'handled'
+		reply(text) then return text
+		silent or
+		peerResponse panic("answerFrame: only a request is answered, and the frame routed is an initialize request")
+	end 'handled'
+end 'answerFrame'
+
+// publish sends the diagnostics of the document where its version or what they say changed since its last publish, and
+// reports the outcome of each version the check covers.
+function publish(mutates document Document, findings Findings, unloadable bool, reports bool)
+	var doc = JsonDoc.create()
+	let node = diagnosticsNode(findings, lines: document.lines(), doc: doc)
+	let rendered = Json.stringifyPrettyNode(doc, root: node)
+	let unchanged = match document.published 'published'
+		some(text) gives text == rendered and document.checkedVersion == document.version
+		none gives false
+	end 'published'
+	if not unchanged 'changed'
+		var params = jsonrpc.ObjectBuilder.create()
+		params.putText(doc, key: UriKey, text: document.uri)
+		params.putNumber(doc, key: VersionKey, number: document.version)
+		params.putNode(DiagnosticsKey, node: node)
+		let paramsNode = params.finish(doc)
+		writeContentLengthFrame(jsonrpc.notificationText(MethodPublishDiagnostics, doc: doc, params: paramsNode))
+	end 'changed'
+	if reports then reportOutcomes(document, unloadable: unloadable)
+	document.published = Option.some(rendered)
+	document.checkedVersion = document.version
+	document.unchecked = Versions.create(0)
+end 'publish'
+
+// reportOutcomes reports each version of the document the check covers: the last is published, or unloadable where its check
+// found a source it cannot read, and every earlier one was abandoned.
+function reportOutcomes(document Document, unloadable bool)
+	if document.unchecked.isEmpty() then return
+	let last = document.unchecked.count() - 1
+	let checked = OutcomeUnloadable if unloadable else OutcomePublished
+	for (n, version) in document.unchecked.enumerated() 'versions'
+		let outcome = checked.clone() if (n as Count) == last else OutcomeAbandoned
+		writeContentLengthFrame(logMessageText("{ProjectCheckLead} {document.uri} {VersionKey} {version} {outcome}"))
+	end 'versions'
+end 'reportOutcomes'
+
+function notifyLoading(rootPath String, loading bool)
+	var doc = JsonDoc.create()
+	var params = jsonrpc.ObjectBuilder.create()
+	params.putText(doc, key: RootPathKey, text: rootPath)
+	params.putBool(doc, key: LoadingKey, flag: loading)
+	let node = params.finish(doc)
+	writeContentLengthFrame(jsonrpc.notificationText(MethodProjectLoading, doc: doc, params: node))
+end 'notifyLoading'
+
+function publishCleared(uri String)
+	publishFindings(uri, findings: Findings.create(0), lines: LineIndex.of(""))
+end 'publishCleared'
+
+function noticeIgnored(mutates session Session, call jsonrpc.Call)
+	return
+end 'noticeIgnored'
+
+function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	session.folders = foldersOf(clientRootUris(call.doc, params: call.params))
+	session.trusted = isTrusted(call.doc)
+	var doc = JsonDoc.create()
+	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
+	let capabilities = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)
+	var info = jsonrpc.ObjectBuilder.create()
+	info.putText(doc, key: NameKey, text: ServerName)
+	info.putText(doc, key: VersionKey, text: commandline.versionLine(ast.Target.host().name()))
+	let infoNode = info.finish(doc)
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode(CapabilitiesKey, node: capabilities)
+	result.putNode(ServerInfoKey, node: infoNode)
+	let resultNode = result.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: resultNode)
+end 'answerInitialize'
+
+function foldersOf(uris StringArray) returns Folders
+	var folders = Folders.create(0)
+	for uri in uris 'folders'
+		match consumes folderPathOf(uri) 'folder'
+			some(path) then folders.push(path)
+			none then continue 'folders'
+		end 'folder'
+	end 'folders'
+	return folders
+end 'foldersOf'
+
+function answerShutdown(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	session.shutdownRequested = true
+	return jsonrpc.Reply.nothing()
+end 'answerShutdown'
+
+function noticeExit(mutates session Session, call jsonrpc.Call)
+	session.exited = true
+end 'noticeExit'
+
+function noticeOpened(mutates session Session, call jsonrpc.Call)
+	let named = try namedDocumentOf(call.doc, params: call.params) otherwise return
+	let item = named.item
+	let uri = named.uri.clone()
+	let text = try call.doc.getString(item, key: TextKey) otherwise return
+	let version = try call.doc.getInt(item, key: VersionKey) otherwise 0
+	match session.placeOf(SessionKey.document(uri.clone())) 'open'
+		some(at) then _ = try session.documents.remove(at) otherwise panic("noticeOpened: the document was just found")
+		none then break 'open'
+	end 'open'
+	session.documents.push(Document.opened(uri, text: text, version: version))
+	session.arrived(session.documents.count() - 1)
+end 'noticeOpened'
+
+function noticeChanged(mutates session Session, call jsonrpc.Call)
+	let named = try namedDocumentOf(call.doc, params: call.params) otherwise return
+	let uri = named.uri.clone()
+	let text = try changedTextOf(call.doc, params: call.params) otherwise return
+	var i = 0 as Count
+	match session.placeOf(SessionKey.document(uri.clone())) 'open'
+		some(at) then i = at
+		none then return
+	end 'open'
+	if i >= session.documents.count() then panic("noticeChanged: the document was just found")
+	let version = try call.doc.getInt(named.item, key: VersionKey) otherwise session.documents.get(i).version
+	session.documents.get(i).text = text
+	session.documents.get(i).version = version
+	session.documents.get(i).unchecked.push(version)
+	session.arrived(i)
+end 'noticeChanged'
+
+function noticeClosed(mutates session Session, call jsonrpc.Call)
+	let named = try namedDocumentOf(call.doc, params: call.params) otherwise return
+	session.close(named.uri)
+end 'noticeClosed'
+
+function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
+	let event = try call.doc.getChild(call.params, key: EventKey) otherwise return
+	let added = foldersOf(folderUrisAt(call.doc, of: event, key: AddedKey))
+	let removed = foldersOf(folderUrisAt(call.doc, of: event, key: RemovedKey))
+	var kept = Folders.create(0)
+	for folder in session.folders 'kept'
+		if not holdsPath(removed, path: folder) then kept.push(folder.clone())
+	end 'kept'
+	for folder in added 'added'
+		if not holdsPath(kept, path: folder) then kept.push(folder.clone())
+	end 'added'
+	session.folders = kept
+	// A project built under a folder the client closed is dropped, not built again: a document's next change builds the
+	// project it now belongs to.
+	session.dropProjects()
+	session.announceLoads()
+end 'noticeFoldersChanged'
+
+function holdsPath(folders Folders, path String) returns bool
+	for folder in folders 'folders'
+		if project.samePath(folder, b: path) then return true
+	end 'folders'
+	return false
+end 'holdsPath'
+
+function noticeFilesChanged(mutates session Session, call jsonrpc.Call)
+	session.refreshProjectFiles()
+	for at in 0 upto session.projects.count() 'projects'
+		session.projects.get(at).supersede()
+	end 'projects'
+end 'noticeFilesChanged'
+
+// noticeTrust takes the workspace's trust the client states, which an unstated one grants as `initialize` does.
+function noticeTrust(mutates session Session, call jsonrpc.Call)
+	session.trusted = try call.doc.getBool(call.params, key: TrustedKey) otherwise true
+	session.forgetProjects()
+end 'noticeTrust'
+
+function answerListProjects(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	// A request waits for the first run of a document's project file, as every request does, so that the project listed is
+	// the one the run describes.
+	for i in 0 upto session.documents.count() 'placed'
+		_ = session.awaitProject(i)
+	end 'placed'
+	session.settleAll()
+	var doc = JsonDoc.create()
+	var entries = JsonNodeIdArray.create(0)
+	var listed = ProjectRoots.create(0)
+	for i in 0 upto session.documents.count() 'documents'
+		if not session.documents.get(i).isFile then continue 'documents'
+		match consumes session.placementAt(i).project() 'placed'
+			some(root) then listProject(session, root: root, listed: listed, entries: entries, doc: doc)
+			none then continue 'documents'
+		end 'placed'
+	end 'documents'
+	let projects = doc.add(JsonNode.arrayNode(entries))
+	return keyedReply(doc, key: ProjectsKey, node: projects)
+end 'answerListProjects'
+
+// listProject adds the entry of the project of root to entries, where listed does not hold it.
+function listProject(session Session, consumes root ProjectRoot, mutates listed ProjectRoots, mutates entries JsonNodeIdArray, mutates doc JsonDoc)
+	if holdsRoot(listed, root: root) then return
+	let count = match session.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
+		some(at) gives fileCountOf(try session.projects.get(at) otherwise panic("listProject: a held project past the end"))
+		none gives 0
+	end 'held'
+	var item = jsonrpc.ObjectBuilder.create()
+	item.putText(doc, key: RootPathKey, text: root.path())
+	item.putBool(doc, key: IsSingleFileKey, flag: root.isSingleFile())
+	item.putNumber(doc, key: FileCountKey, number: jsonCount(count))
+	entries.push(item.finish(doc))
+	listed.push(root)
+end 'listProject'
+
+function holdsRoot(roots ProjectRoots, root ProjectRoot) returns bool
+	for held in roots 'roots'
+		if held.sameAs(root) then return true
+	end 'roots'
+	return false
+end 'holdsRoot'
+
+// fileCountOf is how many source files the project's last check read below its root that a build compiles: no file of tests.
+function fileCountOf(entry ProjectEntry) returns Count
+	return match entry.snapshot 'snapshot'
+		some(held) gives filesBelow(share(held), root: entry.root.path())
+		none gives 0
+	end 'snapshot'
+end 'fileCountOf'
+
+function filesBelow(snapshot frozen with Snapshot, root String) returns Count
+	var found = 0 as Count
+	for module in snapshot.project.modules 'modules'
+		for path in module.filePaths 'files'
+			if project.isWithinPath(path, root: root) and not project.endsWithMaxtest(path) then found = try found + 1 otherwise panic("filesBelow: more files than a count holds")
+		end 'files'
+	end 'modules'
+	return found
+end 'filesBelow'
+
+function generatedIrOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
+	let source = try call.doc.getString(call.params, key: SourceKey)
+	let filename = try call.doc.getString(call.params, key: FilenameKey)
+	let path = project.joinPath(Directory.currentPath().toString(), name: filename)
+	var doc = JsonDoc.create()
+	var errors = JsonNodeIdArray.create(0)
+	var ir = ""
+	match consumes session.compiler.generateIr(path, text: source) 'answer'
+		generated(text) then ir = text
+		refused(found) then pushIrErrors(found, into: errors, doc: doc)
+	end 'answer'
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putText(doc, key: IrKey, text: ir)
+	result.putNode(ErrorsKey, node: doc.add(JsonNode.arrayNode(errors)))
+	let node = result.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: node)
+end 'generatedIrOf'
+
+function pushIrErrors(found diag.ErrorList, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	for error in found 'errors'
+		var item = jsonrpc.ObjectBuilder.create()
+		item.putText(doc, key: MessageKey, text: error.message)
+		item.putNumber(doc, key: LineKey, number: jsonCount(error.line))
+		item.putNumber(doc, key: ColumnKey, number: jsonCount(error.col))
+		into.push(item.finish(doc))
+	end 'errors'
+end 'pushIrErrors'
+
+function answerFormatting(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var document as Document
+	match consumes session.opened(call) 'open'
+		some(found) then document = found
+		none then return jsonrpc.Reply.nothing()
+	end 'open'
+	match consumes syntax.formatSource(document.path, text: document.text) 'formatted'
+		formatted(text) then return wholeDocumentEdit(document, text: text)
+		refused then return jsonrpc.Reply.nothing()
+	end 'formatted'
+end 'answerFormatting'
+
+function wholeDocumentEdit(document Document, text String) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var edits = JsonNodeIdArray.create(0)
+	if text != document.text 'changed'
+		let lines = document.lines()
+		var edit = jsonrpc.ObjectBuilder.create()
+		edit.putNode(RangeKey, node: spanNode(lines.spanOf(0, until: document.text.byteLength()), doc: doc))
+		edit.putText(doc, key: NewTextKey, text: text)
+		edits.push(edit.finish(doc))
+	end 'changed'
+	return listReply(doc, items: edits)
+end 'wholeDocumentEdit'
+
+// ProjectKey is what names one project of the session's.
+union ProjectKey
+	ident(ident ProjectIdent)
+	root(root ProjectRoot)
+
+	function names(entry ProjectEntry) returns bool
+		return match self 'key'
+			ident(ident) gives entry.ident == ident
+			root(root) gives entry.root.sameAs(root)
+		end 'key'
+	end 'names'
+end 'ProjectKey'
+
+// SessionKey names one element of a list the session holds: a project, an open document by its uri, or the awaited end of a
+// check or a run.
+union SessionKey
+	project(names ProjectKey)
+	document(uri String)
+	event(ident ProjectIdent)
+end 'SessionKey'
+
+// NamedDocument is the `textDocument` member of a message's params, and the uri it names.
+type NamedDocument
+	var item as JsonNodeId
+	var uri as String
+
+	static function of(item JsonNodeId, consumes uri String) returns NamedDocument
+		return NamedDocument{item: item, uri: uri}
+	end 'of'
+end 'NamedDocument'
+
+function namedDocumentOf(doc JsonDoc, params JsonNodeId) returns NamedDocument throws JsonAccessError
+	let item = try doc.getChild(params, key: TextDocumentKey)
+	let uri = try doc.getString(item, key: UriKey)
+	return NamedDocument.of(item, uri: uri)
+end 'namedDocumentOf'
+
+// changedTextOf is the whole text that the last change of a didChange notification's params gives the document. A change of
+// a range is refused: the server asks for full-document sync, so a range would replace the whole text with a fragment.
+function changedTextOf(doc JsonDoc, params JsonNodeId) returns String throws JsonAccessError
+	let changes = try doc.getChild(params, key: ContentChangesKey)
+	let count = try doc.arrayLength(changes)
+	if count == 0 then throw JsonAccessError.outOfBounds
+	let last = try doc.arrayAt(changes, index: count - 1)
+	if doc.hasChild(last, key: RangeKey) then throw JsonAccessError.wrongType
+	return try doc.getString(last, key: TextKey)
+end 'changedTextOf'

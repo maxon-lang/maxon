@@ -711,6 +711,72 @@ end 'setDeclConst'
 
 typealias Reached = Array with bool
 
+// A CompiledSet is the modules of the project that a compile compiles, each at its slot among them, by which the compile
+// holds its tasks and their products. Every other module is kept: work before the compile ran its stages, and the compile
+// reads what they made, sealed (sealProject).
+export type CompiledSet
+	var marks as Reached
+	// ranks is, by module, how many compiled modules come before it: a compiled module's slot.
+	var ranks as SlotList
+	var modules as SlotList
+
+	export static function of(consumes marks Array with bool) returns CompiledSet
+		var ranks = SlotList.create(0)
+		var modules = SlotList.create(0)
+		for m in 0 upto marks.count() 'modules'
+			ranks.push(modules.count())
+			if marks.get(m) then modules.push(m)
+		end 'modules'
+		return CompiledSet{marks: marks, ranks: ranks, modules: modules}
+	end 'of'
+
+	// from is the set of the count modules of a project from first on.
+	export static function from(first Count, count Count) returns CompiledSet
+		var marks = Reached.create(0)
+		for m in 0 upto count 'modules'
+			marks.push(m >= first)
+		end 'modules'
+		return CompiledSet.of(marks)
+	end 'from'
+
+	export function compiles(m Count) returns bool
+		return try marks.get(m) otherwise panic("CompiledSet: module {m} is past the project's")
+	end 'compiles'
+
+	export function slotOf(m Count) returns Count
+		if not compiles(m) then panic("CompiledSet: module {m} is kept, not compiled")
+		return try ranks.get(m) otherwise panic("CompiledSet: module {m} is past the project's")
+	end 'slotOf'
+
+	// keptPlace is the place of the kept module m among the kept modules, where baseOf holds it.
+	export function keptPlace(m Count) returns Count
+		if compiles(m) then panic("CompiledSet: module {m} is compiled, not kept")
+		return try m - (try ranks.get(m) otherwise panic("CompiledSet: module {m} is past the project's")) otherwise panic("CompiledSet: more compiled modules before {m} than modules")
+	end 'keptPlace'
+
+	export function moduleAt(slot Count) returns Count
+		return try modules.get(slot) otherwise panic("CompiledSet: a slot past the compiled modules")
+	end 'moduleAt'
+
+	export function idAt(slot Count) returns diag.ModuleID
+		return try moduleAt(slot) as diag.ModuleID otherwise panic("CompiledSet: a module past the handles")
+	end 'idAt'
+
+	// count is how many modules the compile compiles.
+	export function count() returns Count
+		return modules.count()
+	end 'count'
+
+	// moduleCount is how many modules the project has, compiled or kept.
+	export function moduleCount() returns Count
+		return marks.count()
+	end 'moduleCount'
+
+	export function isEmpty() returns bool
+		return modules.count() == 0
+	end 'isEmpty'
+end 'CompiledSet'
+
 // stageReads appends to reads the modules whose stages from the declare on the stages of module m wait on, and to shown those
 // whose public text stands for their summary in m's key and summary. A module that m names by typealiases of instances at its
 // top alone is read only for the types its aliases stage gives them, which m's aliases stage waits on, and for what the
@@ -765,32 +831,37 @@ function pushModule(mutates modules ModuleIndexes, m Count)
 	if not modules.contains(m) then modules.push(m)
 end 'pushModule'
 
-// moduleReads are the slots whose shapes the stages of module m read, of a compile of the modules from first on: those of
-// the modules it names, directly or through others, whose stages its own wait on, and of the modules an earlier compile
-// compiled, which are done.
-export function moduleReads(p Project, m Count, first Count) returns SlotList
+// moduleReads are the slots whose shapes the stages of module m read, of a compile of the modules compiled: those of the
+// modules it names, directly or through others, whose stages its own wait on, and of the kept modules, which are done.
+export function moduleReads(p Project, m Count, compiled CompiledSet) returns SlotList
 	var reached = Reached.filled(p.modules.count(), value: false)
-	for e in 0 upto first 'earlier'
-		try reached.set(e, value: true) otherwise panic("reached: index out of range")
-	end 'earlier'
+	for e in 0 upto p.modules.count() 'kept'
+		if not compiled.compiles(e) then try reached.set(e, value: true) otherwise panic("reached: index out of range")
+	end 'kept'
 	var pending = SlotList.create(0)
 	pending.push(m)
-	while pending.count() > 0 'reach'
-		let at = pending.pop()
-		for dep in p.resolutionAt(at).deps 'deps'
-			let d = modIndex(dep.module)
-			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
-				try reached.set(d, value: true) otherwise panic("reached: index out of range")
-				pending.push(d)
-			end 'new'
-		end 'deps'
-	end 'reach'
+	closeReach(p, reached: reached, pending: pending)
 	var slots = SlotList.create(0)
 	for d in 0 upto p.modules.count() 'slots'
 		if (try reached.get(d) otherwise panic("reached: index out of range")) and d != m then slots.push(moduleSlot(p.modules.get(d).id))
 	end 'slots'
 	return slots
 end 'moduleReads'
+
+// closeReach marks in reached, by module of p, every module that a module of pending names, directly or through others.
+export function closeReach(p Project, mutates reached Array with bool, consumes pending SlotList)
+	var left = pending
+	while left.count() > 0 'reach'
+		let at = left.pop()
+		for dep in p.resolutionAt(at).deps 'deps'
+			let d = modIndex(dep.module)
+			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
+				try reached.set(d, value: true) otherwise panic("reached: index out of range")
+				left.push(d)
+			end 'new'
+		end 'deps'
+	end 'reach'
+end 'closeReach'
 
 // rawTypeOf is the type of the raw values of the enum or union t, an origin, once the constants stage of the module that
 // declares it has typed them, and noType before then or where its cases write literals.
@@ -1011,24 +1082,26 @@ export type Project
 	end 'resolutionAt'
 end 'Project'
 
-// baseOf is what every task of a compile of the modules from first on reads of the work that ran before it, which nothing
-// writes while the compile runs: the built-ins, the standard library, the index of paths, and the modules before first, with
-// their slots of the tables, sealed when the compile began (sealProject), each shared. A task's view of the project is made
-// of it and of the products of the stages it waited on (viewFrom).
-export function baseOf(p Project, first Count) returns Project
+// baseOf is what every task of a compile of the modules compiled reads of the work that ran before it, which nothing writes
+// while the compile runs: the built-ins, the standard library, the index of paths, and the kept modules, in module order
+// without the compiled ones between them, with their slots of the tables after sharedSlot, sealed when the compile began
+// (sealProject), each shared. A task's view of the project is made of it and of the products of the stages it waited on
+// (viewFrom), which puts each back at its module's place.
+export function baseOf(p Project, compiled CompiledSet) returns Project
 	let stdlib = p.stdlib.viewOf(share(p.stdlib.tree), parsed: true, viewTables: p.stdlib.tables.viewOf(everySegment))
 	var modules = ModuleList.create(0)
 	var resolutions as Array with frozen with Resolution
 	resolutions = Array.create(0)
 	var typings as Array with frozen with Typing
 	typings = Array.create(0)
-	for a in 0 upto first 'earlier'
-		modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: true, viewTables: p.moduleAt(a).tables.viewOf(everySegment)))
-		resolutions.push(share(p.resolutionAt(a)))
-		typings.push(share(p.typingAt(a)))
-	end 'earlier'
-	let firstSlot = moduleSlot(try first as diag.ModuleID otherwise panic("a module past the handles"))
-	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, firstSlot: firstSlot), funcs: baseFuncs(p.funcs, firstSlot: firstSlot), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
+	for a in 0 upto p.modules.count() 'kept'
+		if not compiled.compiles(a) 'read'
+			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: true, viewTables: p.moduleAt(a).tables.viewOf(everySegment)))
+			resolutions.push(share(p.resolutionAt(a)))
+			typings.push(share(p.typingAt(a)))
+		end 'read'
+	end 'kept'
+	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
 end 'baseOf'
 
 export function addModule(mutates p Project, consumes m Module) returns diag.ModuleID

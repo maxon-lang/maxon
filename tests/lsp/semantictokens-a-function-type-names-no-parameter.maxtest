@@ -1,0 +1,64 @@
+let FunctionTypeUri = "file:///test.maxon"
+
+let FunctionTypeTypeType = 1
+
+let FunctionTypeVariableType = 7
+
+test 'semantic tokens colour a type written inside a function type as a type, and a closure parameter as a variable'
+	var client = LspClient.start()
+	if let data = try functionTypeTokensOf(client) 'tokens'
+		client.release()
+		assertFunctionTypeColours(locatedSemanticTokensOf(data))
+	end 'tokens' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the semantic-tokens request did not complete")
+	end 'failed'
+end 'semantic tokens colour a type written inside a function type as a type, and a closure parameter as a variable'
+
+function functionTypeTokensOf(mutates client LspClient) returns SemanticTokenValueArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(FunctionTypeUri, content: functionTypeFixture())
+	let tokens = try client.semanticTokensFull(FunctionTypeUri)
+	return tokens.data
+end 'functionTypeTokensOf'
+
+function assertFunctionTypeColours(tokens LocatedSemanticTokenArray) throws TestFailure
+	let source = functionTypeFixture()
+	try requireSemanticTokenType(tokens, source: source, line: 0, word: "Count", expected: FunctionTypeTypeType, what: "the parameter type inside `function(Count)`")
+	try requireSemanticTokenType(tokens, source: source, line: 2, word: "total", expected: FunctionTypeVariableType, what: "the parameter name in `function use(total Count)`")
+	try requireSemanticTokenType(tokens, source: source, line: 2, word: "Count", expected: FunctionTypeTypeType, what: "the parameter type in `function use(total Count)`, which follows a function typealias naming `Count`")
+	try requireSemanticTokenType(tokens, source: source, line: 3, word: "Count", expected: FunctionTypeTypeType, what: "the type read in `3 as Count`, which follows a function typealias naming `Count`")
+	try requireSemanticTokenType(tokens, source: source, line: 4, word: "pair", expected: FunctionTypeVariableType, what: "the untyped closure parameter in `apply(function(pair) gives pair, amount: ceiling)`")
+	try requireSemanticTokenType(tokens, source: source, line: 9, word: "Count", expected: FunctionTypeTypeType, what: "the type read in `3 as Count`, which follows a parameter whose type is the function typealias `Handler`")
+	try requireSemanticTokenType(tokens, source: source, line: 10, word: "item", expected: FunctionTypeVariableType, what: "the typed closure parameter in `function(item Count) gives item`")
+	try requireSemanticTokenType(tokens, source: source, line: 10, word: "Count", expected: FunctionTypeTypeType, what: "the type of the typed closure parameter in `function(item Count) gives item`")
+	try requireSemanticTokenType(tokens, source: source, line: 16, word: "Count", expected: FunctionTypeTypeType, what: "the field type in `var spare as Count`, which follows a field whose type is the function typealias `Handler`")
+	try requireSemanticTokenType(tokens, source: source, line: 21, word: "Count", expected: FunctionTypeTypeType, what: "the parameter type in `function last(bound Count)`, which follows the type argument of `Array with Handler`")
+end 'assertFunctionTypeColours'
+
+function functionTypeFixture() returns String
+	return String.from(b"typealias Handler = function(Count) returns Count
+
+function use(total Count) returns Count
+	let ceiling = 3 as Count
+	let echo = apply(function(pair) gives pair, amount: ceiling)
+	return echo
+end 'use'
+
+function apply(callback Handler, amount Count) returns Count
+	let applied = 3 as Count
+	let echoed = function(item Count) gives item
+	return callback(amount)
+end 'apply'
+
+type Stepper
+	var step as Handler
+	var spare as Count
+end 'Stepper'
+
+typealias Chain = Array with Handler
+
+function last(bound Count) returns Count
+	return bound
+end 'last'\n")
+end 'functionTypeFixture'

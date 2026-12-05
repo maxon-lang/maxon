@@ -1,0 +1,141 @@
+// hover-probe.maxtest — one hover session, written once, for the three `hover-*` files that ask it.
+// It declares no tests: it holds what those three share, because one fact written twice is this
+// project's signature bug.
+//
+// Release discipline — why every session is driven into a VALUE before anything is asserted — is
+// stated once, in `LspClient.maxon`'s hazard 1.
+
+// The single uri every hover test drives. It never touches the filesystem — full-text sync carries the
+// document text, so the server is told the source rather than asked to read it.
+let HoverDocumentUri = "file:///test.maxon"
+
+// What an editor would display at a position, asserted to be there.
+//
+// ⭐ PRESENT and NON-EMPTY are separate assertions: a server that answers with an empty rendering has
+// failed differently from one that answered `null`, and one message covering both would hide which.
+function hoverRendering(source String, line LspCoordinate, character LspCoordinate) returns String throws TestFailure
+	return try hoverRenderingAtUri(HoverDocumentUri, source: source, line: line, character: character)
+end 'hoverRendering'
+
+function hoverRenderingAtUri(uri String, source String, line LspCoordinate, character LspCoordinate) returns String throws TestFailure
+	var rendering = ""
+	match probeHover(uri, source: source, line: line, character: character) 'outcome'
+		answered(result) then rendering = try presentRendering(result)
+		refused(code, message) then try Expect.fail(refusalNote(code, message: message))
+		broke(detail) then try Expect.fail(breakageNote(detail))
+	end 'outcome'
+	return rendering
+end 'hoverRenderingAtUri'
+
+// expectHoverRendersAtUri expects the hover at the position to render needle; the note says what its absence means.
+function expectHoverRendersAtUri(uri String, source String, line LspCoordinate, character LspCoordinate, needle String, note String) throws TestFailure
+	let rendering = try hoverRenderingAtUri(uri, source: source, line: line, character: character)
+	try Expect.contains(rendering, needle: needle, message: "{note} It rendered: {rendering}")
+end 'expectHoverRendersAtUri'
+
+// expectHoverRendersButNot expects the hover at the position to render needle and not absent, which a hover resolving the
+// position to something else would render.
+function expectHoverRendersButNot(source String, line LspCoordinate, character LspCoordinate, needle String, absent String, note String, absentNote String) throws TestFailure
+	let rendering = try hoverRendering(source, line: line, character: character)
+	try Expect.contains(rendering, needle: needle, message: "{note} It rendered: {rendering}")
+	try Expect.isFalse(rendering.contains(absent), message: "{absentNote} It rendered: {rendering}")
+end 'expectHoverRendersButNot'
+
+// Hovering something that is not a symbol — text inside a comment — answers ABSENCE: not an error, and
+// not an empty string. `isPresent` is the one shape both hover and definition use to say so; an
+// empty-string sentinel would fail silently the day a real rendering is empty.
+function expectNoHover(source String, line LspCoordinate, character LspCoordinate, note String) throws TestFailure
+	try expectNoHoverAtUri(HoverDocumentUri, source: source, line: line, character: character, note: note)
+end 'expectNoHover'
+
+function expectNoHoverAtUri(uri String, source String, line LspCoordinate, character LspCoordinate, note String) throws TestFailure
+	match probeHover(uri, source: source, line: line, character: character) 'outcome'
+		answered(result) then try Expect.isFalse(result.isPresent, message: "{note} It answered: {result.contents}")
+		refused(code, message) then try Expect.fail(refusalNote(code, message: message))
+		broke(detail) then try Expect.fail(breakageNote(detail))
+	end 'outcome'
+end 'expectNoHoverAtUri'
+
+// What one hover probe observed.
+union HoverProbe
+	// The server answered `textDocument/hover`. Present or absent is then the test's own question.
+	answered(result HoverResult)
+	// The server refused the METHOD — a routing failure, kept apart from `broke` so the suite's red says
+	// which of the two it is.
+	refused(code JsonRpcErrorCode, message String)
+	// The session never reached an answer: the stream, a malformed reply, or a lifecycle refusal.
+	broke(detail String)
+end 'HoverProbe'
+
+// Spawn, open the document, ask once, release. The release is unconditional: the outcome is a VALUE, so
+// no assertion can run before the handle is freed.
+function probeHover(uri String, source String, line LspCoordinate, character LspCoordinate) returns HoverProbe
+	var client = LspClient.start()
+	let outcome = collectHover(client, uri: uri, source: source, line: line, character: character)
+	client.release()
+	return outcome
+end 'probeHover'
+
+// The lifecycle and the document are kept apart from the hover request itself: a refusal HERE would be a
+// server that cannot hold a session at all, and reporting that as a hover refusal would name the wrong
+// subject.
+function collectHover(mutates client LspClient, uri String, source String, line LspCoordinate, character LspCoordinate) returns HoverProbe
+	if let outcome = try openedForHover(client, uri: uri, source: source, line: line, character: character) 'asked'
+		return outcome
+	end 'asked' else (e) 'sessionBroke'
+		return HoverProbe.broke("before hover was asked: {e.explained()}")
+	end 'sessionBroke'
+end 'collectHover'
+
+function openedForHover(mutates client LspClient, uri String, source String, line LspCoordinate, character LspCoordinate) returns HoverProbe throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(uri, content: source)
+	return askHover(client, uri: uri, line: line, character: character)
+end 'openedForHover'
+
+function askHover(mutates client LspClient, uri String, line LspCoordinate, character LspCoordinate) returns HoverProbe
+	if let answer = try client.hover(uri, line: line, character: character) 'answered'
+		return HoverProbe.answered(answer)
+	end 'answered' else (e) 'notAnswered'
+		return hoverProbeOfFailure(e)
+	end 'notAnswered'
+end 'askHover'
+
+function hoverProbeOfFailure(e LspClientError) returns HoverProbe
+	return match e 'reason'
+		transportFailed or
+		malformedResponse gives HoverProbe.broke("during `textDocument/hover`: {e.explained()}")
+		serverRefused(code, message) gives HoverProbe.refused(code, message: message.clone())
+	end 'reason'
+end 'hoverProbeOfFailure'
+
+function presentRendering(result HoverResult) returns String throws TestFailure
+	try Expect.isTrue(result.isPresent, message: "the server answered `textDocument/hover` with nothing at this position. The position is transcribed from the recovered test and the ASCII ruler above the call is how it is checked.")
+	let blank = result.contents.isEmpty()
+	try Expect.isFalse(blank, message: "the server answered `textDocument/hover` with a PRESENT but EMPTY rendering. An editor would open a hover popup with nothing in it, which is a different defect from having no hover at all.")
+	return result.contents.clone()
+end 'presentRendering'
+
+function refusalNote(code JsonRpcErrorCode, message String) returns String
+	return "`textDocument/hover` was REFUSED with JSON-RPC {code}: {message}. The server serves hover, so a refusal means the method stopped being routed at all. Do not weaken the assertion below it to make this green."
+end 'refusalNote'
+
+function breakageNote(detail String) returns String
+	return "the hover session never reached an answer: {detail}. This is NOT the server refusing a method — it is the transport or a malformed reply, so it is a defect in the client or in this harness rather than a missing feature."
+end 'breakageNote'
+
+// ⚠ A `b"…"` byte literal, closing quote IMMEDIATELY after the last source character: byte-exact, a raw
+// newline in one IS the byte it spells, and it neither strips indentation nor appends a trailing newline.
+// Fixtures are transcribed from the recovered tests, four-space indentation included, because every hover
+// position is a hard-coded column counted against these exact bytes.
+//
+// Two hover tests share this one: `hover shows array type` reads line 1 column 8 (`arr`) and
+// `hover shows array push method with doc comment` reads line 2 column 8 (`push`).
+function arrayDocument() returns String
+	return String.from(b"function main() returns ExitCode
+	var arr = [1 as Count, 2, 3]
+	arr.push(4)
+	return 0
+end 'main'\n")
+end 'arrayDocument'

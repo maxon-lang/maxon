@@ -1,0 +1,80 @@
+let CapabilityWordUri = "file:///test.maxon"
+
+let CapabilityWordVariableType = 7
+
+let CapabilityWordCapabilityType = 16
+
+typealias CapabilityWordTally = int(0 to i64.max)
+
+test 'semantic tokens colour a capability word before a type as a capability and a binding named by one as a name'
+	var client = LspClient.start()
+	if let data = try capabilityWordTokensOf(client, source: capabilityWordFixture()) 'tokens'
+		client.release()
+		assertCapabilityWordColours(locatedSemanticTokensOf(data))
+	end 'tokens' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the semantic-tokens request did not complete")
+	end 'failed'
+end 'semantic tokens colour a capability word before a type as a capability and a binding named by one as a name'
+
+function capabilityWordTokensOf(mutates client LspClient, source String) returns SemanticTokenValueArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(CapabilityWordUri, content: source)
+	let tokens = try client.semanticTokensFull(CapabilityWordUri)
+	return tokens.data
+end 'capabilityWordTokensOf'
+
+function assertCapabilityWordColours(tokens LocatedSemanticTokenArray) throws TestFailure
+	try assertCapabilityWordColour(tokens, line: 1, character: 12, expected: CapabilityWordCapabilityType, what: "the capability in the payload `named(text frozen with ByteArray, ...)`")
+	try assertCapabilityWordColour(tokens, line: 6, character: 5, expected: CapabilityWordVariableType, what: "the binding in `let frozen = 42`")
+	try assertCapabilityWordColour(tokens, line: 7, character: 9, expected: CapabilityWordVariableType, what: "the read of the binding in `value = frozen`")
+	try assertCapabilityWordColour(tokens, line: 11, character: 30, expected: CapabilityWordCapabilityType, what: "the capability in `Array with frozen with ByteArray`")
+	try assertCapabilityWordColour(tokens, line: 13, character: 34, expected: CapabilityWordCapabilityType, what: "the capability in the function type `function(String, frozen with ByteArray)`")
+	try assertCapabilityWordColour(tokens, line: 16, character: 13, expected: CapabilityWordCapabilityType, what: "the capability in the field `var kept as frozen with ByteArray`")
+	try assertCapabilityWordColour(tokens, line: 23, character: 48, expected: CapabilityWordCapabilityType, what: "the capability in `returns frozen with ByteArray`")
+	try assertCapabilityWordColour(tokens, line: 24, character: 5, expected: CapabilityWordVariableType, what: "the binding in `let frozen = freeze(seed)`")
+	try assertCapabilityWordColour(tokens, line: 25, character: 8, expected: CapabilityWordVariableType, what: "the read of the binding in `return frozen`")
+end 'assertCapabilityWordColours'
+
+function assertCapabilityWordColour(tokens LocatedSemanticTokenArray, line SemanticTokenValue, character SemanticTokenValue, expected SemanticTokenValue, what String) throws TestFailure
+	var matched = 0 as CapabilityWordTally
+	var observed = -1 as SemanticTokenValue
+	for token in tokens 'eachToken'
+		if token.line == line and token.character == character 'atThePosition'
+			matched = try matched + 1 otherwise panic("out of range")
+			observed = token.tokenType
+		end 'atThePosition'
+	end 'eachToken'
+	try Expect.equal(matched, expected: 1, message: "exactly one token should start at line {line}, column {character} ({what}), and {matched} did.")
+	try Expect.equal(observed, expected: expected, message: "{what} is expected to be token type {expected} and was {observed}. `frozen` is a contextual word: the `capability` type (16) where it qualifies a type, and an ordinary name everywhere else.")
+end 'assertCapabilityWordColour'
+
+function capabilityWordFixture() returns String
+	return String.from(b"union Label
+	named(text frozen with ByteArray, weight Count)
+	shared(callee Box)
+end 'Label'
+
+function keep(mutates value Count, consumes data ByteArray, sets out ByteArray)
+	let frozen = 42
+	value = frozen
+	out = data
+end 'keep'
+
+typealias Frozen = Array with frozen with ByteArray
+
+typealias Pick = function(String, frozen with ByteArray) returns Count
+
+type Holder
+	var kept as frozen with ByteArray
+end 'Holder'
+
+type Box
+	var at as Count
+end 'Box'
+
+function seeds(consumes seed ByteArray) returns frozen with ByteArray
+	let frozen = freeze(seed)
+	return frozen
+end 'seeds'\n")
+end 'capabilityWordFixture'

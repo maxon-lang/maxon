@@ -38,9 +38,13 @@ function scanOfText(text String) returns LibraryScan
 	return scan
 end 'scanOfText'
 
+function expectWords(scan LibraryScan, expected String, label String)
+	table.assertEqStr(wordsText(scan.words()), expected: expected, label: label)
+end 'expectWords'
+
 test 'a scan of a library file reads the names it declares, and the members that its extensions of other types export, in every branch of a directive'
 	let scan = scanOfText(scannedText("String"))
-	table.assertEqStr(wordsText(scan.words()), expected: "util ^area String.unit String ^branch ", label: "the words of a module whose extension is of String")
+	expectWords(scan, expected: "util ^area String.unit String ^branch ", label: "the words of a module whose extension is of String")
 	let named = scan.namedModules(libraryHeads())
 	if named.count() != 2 or not named.contains(10 as Count) or not named.contains(11 as Count) 'named'
 		panic("a file that writes chained.reach names {named.count()} modules, not the core and chained")
@@ -48,7 +52,7 @@ test 'a scan of a library file reads the names it declares, and the members that
 end 'a scan of a library file reads the names it declares, and the members that its extensions of other types export, in every branch of a directive'
 
 test 'a scan of a library file leaves out the members of the types it declares'
-	table.assertEqStr(wordsText(scanOfText(scannedText("Box")).words()), expected: "util ", label: "the words of a module whose extension is of its own type, which it does not mark")
+	expectWords(scanOfText(scannedText("Box")), expected: "util ", label: "the words of a module whose extension is of its own type, which it does not mark")
 	let scan = scanOfText("export function plain() returns int\n\treturn 1\nend 'plain'\n")
 	let named = scan.namedModules(libraryHeads())
 	if named.count() != 1 or not named.contains(10 as Count) 'core'
@@ -57,33 +61,29 @@ test 'a scan of a library file leaves out the members of the types it declares'
 end 'a scan of a library file leaves out the members of the types it declares'
 
 test 'a static member of an extension of another type is reached by the type, which a program writes to call it'
-	let heads = libraryHeads()
-	var scan = LibraryScan.of(heads)
-	scan.addText("<test>", text: "extension FilePath\n\texport static function create(input String) returns FilePath\n\t\treturn FilePath.parse(input)\n\tend 'create'\n\n\tpublic typealias Part = String\n\n\texport function extension() returns String\n\t\treturn self\n\tend 'extension'\nend 'FilePath'\n".clone(), heads: heads)
-	table.assertEqStr(wordsText(scan.words()), expected: "^FilePath.create ^FilePath FilePath.Part FilePath ^extension ", label: "the words of an extension with a static function, a typealias and a method")
+	let scan = scanOfText("extension FilePath\n\texport static function create(input String) returns FilePath\n\t\treturn FilePath.parse(input)\n\tend 'create'\n\n\tpublic typealias Part = String\n\n\texport function extension() returns String\n\t\treturn self\n\tend 'extension'\nend 'FilePath'\n")
+	expectWords(scan, expected: "^FilePath.create ^FilePath FilePath.Part FilePath ^extension ", label: "the words of an extension with a static function, a typealias and a method")
 end 'a static member of an extension of another type is reached by the type, which a program writes to call it'
 
 test 'a library file qualifies with a type the static members that another module adds to it, which reach that module'
-	let heads = libraryHeads()
-	var scan = LibraryScan.of(heads)
-	scan.addText("<test>", text: "public function waited(started Count) returns Count\n\tlet n = chained.reach()\n\treturn Clock.elapsedNanos(started) + self.n + Clock.elapsedNanos(n)\nend 'waited'\n".clone(), heads: heads)
+	let scan = scanOfText("public function waited(started Count) returns Count\n\tlet n = chained.reach()\n\treturn Clock.elapsedNanos(started) + self.n + Clock.elapsedNanos(n)\nend 'waited'\n")
 	table.assertEqStr(wordsText(scan.qualifierNames()), expected: "Clock.elapsedNanos ", label: "the names a file writes before a dot that name no module, with the names after them")
 end 'a library file qualifies with a type the static members that another module adds to it, which reach that module'
 
 test 'a top-level name with no mark is no word, and is one of the hidden names of the module'
 	let scan = scanOfText("function moved() returns int\n\treturn 1\nend 'moved'\n\nlet exchange = 2\n\ntype Hidden\n\tvar n as int\nend 'Hidden'\n\npublic enum Shown\n\tone\nend 'Shown'\n")
-	table.assertEqStr(wordsText(scan.words()), expected: "Shown ", label: "the words of a module with names it does not mark")
+	expectWords(scan, expected: "Shown ", label: "the words of a module with names it does not mark")
 	table.assertEqStr(wordsText(scan.hiddenNames()), expected: "moved exchange Hidden ", label: "the hidden names of a module with names it does not mark")
 end 'a top-level name with no mark is no word, and is one of the hidden names of the module'
 
 test 'a static member of an extension of a primitive is its own name, which an alias of the primitive reaches'
 	let scan = scanOfText("extension int\n\tpublic static function fromString(text String) returns Self\n\t\treturn 0\n\tend 'fromString'\nend 'int'\n")
-	table.assertEqStr(wordsText(scan.words()), expected: "fromString ", label: "the words of an extension of int")
+	expectWords(scan, expected: "fromString ", label: "the words of an extension of int")
 end 'a static member of an extension of a primitive is its own name, which an alias of the primitive reaches'
 
 test 'a scan of a library file with a syntax error reads its declarations all the same'
 	let scan = scanOfText("public function stray() returns int\n\treturn 2\nend 'stray'\n\nexport let = 6\n")
-	table.assertEqStr(wordsText(scan.words()), expected: "stray ", label: "the words of a file with an error")
+	expectWords(scan, expected: "stray ", label: "the words of a file with an error")
 end 'a scan of a library file with a syntax error reads its declarations all the same'
 
 test 'a scan of a library file reads the type that an extension names last, and a member of an extension in another file'
@@ -91,7 +91,7 @@ test 'a scan of a library file reads the type that an extension names last, and 
 	var scan = LibraryScan.of(heads)
 	scan.addText("<one>", text: "extension a.String\n\texport function shout() returns String\n\t\treturn self\n\tend 'shout'\nend 'String'\n".clone(), heads: heads)
 	scan.addText("<two>", text: "export type String\n\texport var n as int\nend 'String'\n".clone(), heads: heads)
-	table.assertEqStr(wordsText(scan.words()), expected: "^String ", label: "the words of a module that declares the type that another of its files extends")
+	expectWords(scan, expected: "^String ", label: "the words of a module that declares the type that another of its files extends")
 	table.assertEqStr(wordsText(scan.exportedNames()), expected: "String ", label: "the names a module exports to the library alone")
 end 'a scan of a library file reads the type that an extension names last, and a member of an extension in another file'
 

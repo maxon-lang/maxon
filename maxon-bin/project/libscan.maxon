@@ -80,8 +80,8 @@ export type LibraryHeads
 		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), core: Option.none, testing: Option.none)
 	end 'none'
 
-	// of is the heads of the library modules of p from the module at first on.
-	export static function of(p ast.Project, first Count) returns LibraryHeads
+	// of is the heads of the library modules of p that compiled compiles.
+	export static function of(p ast.Project, compiled ast.CompiledSet) returns LibraryHeads
 		var modules = CountList.create(0)
 		var heads = LibraryHeadList.create(0)
 		var core as Option with Count
@@ -92,7 +92,7 @@ export type LibraryHeads
 		let testingModule = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
 		var m = 0 as Count
 		for candidate in p.modules 'modules'
-			if m >= first and candidate.isLibrary 'library'
+			if compiled.compiles(m) and candidate.isLibrary 'library'
 				if coreModule.isSome() and candidate.id == coreModule.clone().unwrap() 'core'
 					core = Option.some(heads.count())
 				end 'core'
@@ -153,7 +153,7 @@ export type LibraryScan
 	// readable is whether every file of the module was read; a scan of a module that was not says nothing of it.
 	export var readable as bool
 	// texts are the files that were read, which a parse of the module can use in place of reading them again.
-	export var texts as SourceFiles
+	export var texts as SourceFileList
 
 	// of is the scan of no file yet, of a library whose modules are heads.
 	static function of(heads LibraryHeads) returns LibraryScan
@@ -161,7 +161,7 @@ export type LibraryScan
 		for _ in heads.heads 'modules'
 			named.push(false)
 		end 'modules'
-		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFiles.create(0)}
+		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
 		match heads.core.clone() 'core'
 			some(k) then scan.markNamed(k)
 			none then break
@@ -413,11 +413,7 @@ end 'writesPath'
 export function scanModule(paths ast.StringList, heads LibraryHeads, memory SourceFiles) returns LibraryScan
 	var scan = LibraryScan.of(heads)
 	for path in paths 'files'
-		let text = match consumes memoryText(memory, path: path) 'held'
-			some(held) gives Option.some(held)
-			none gives readTextFile(path)
-		end 'held'
-		match consumes text 'read'
+		match consumes memory.readText(path) 'read'
 			some(content) then scan.addText(path, text: content, heads: heads)
 			none then scan.readable = false
 		end 'read'

@@ -1,0 +1,153 @@
+let MethodCodeAction = "textDocument/codeAction"
+
+let QuickFixKind = "quickfix"
+
+let CodeActionProviderKey = "codeActionProvider"
+
+let CodeActionCapability = "\{\"codeActionKinds\":[\"quickfix\"]\}"
+
+let TitleKey = "title"
+
+let EditKey = "edit"
+
+let IsPreferredKey = "isPreferred"
+
+let FixAllTitle = "Fix every problem of this file that has one repair"
+
+// FixAllThreshold is how many fixes that are each the only change a document must have before one action applies them all:
+// with one, that action would be its quick fix again.
+let FixAllThreshold = 2 as Count
+
+// codeActionsOf offers, for each diagnostic of the range that names a fix, the quick fix that applies it, preferred where
+// it is the only change; and, where the document has several fixes that are each the only change, one that applies them all.
+// A fix that is one of several choices is never applied with others, and never preferred.
+function codeActionsOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
+	let range = try call.doc.getChild(call.params, key: RangeKey)
+	let start = try positionAt(call.doc, of: range, key: StartKey)
+	let finish = try positionAt(call.doc, of: range, key: EndKey)
+	return answerDocumentList(session, call: call, list: DocumentList.codeActions(start, finish: finish))
+end 'codeActionsOf'
+
+// positionAt is the position that the member key of the object of writes.
+function positionAt(doc JsonDoc, of JsonNodeId, key String) returns TextPosition throws JsonAccessError
+	let node = try doc.getChild(of, key: key)
+	let line = try doc.getInt(node, key: LineKey)
+	let character = try doc.getInt(node, key: CharacterKey)
+	return TextPosition.at(try line as Coordinate otherwise throw JsonAccessError.wrongType, character: try character as Coordinate otherwise throw JsonAccessError.wrongType)
+end 'positionAt'
+
+function pushActions(mutates session Session, at Count, start TextPosition, finish TextPosition, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	let asked = session.askedAt(at)
+	let lines = asked.document.lines()
+	let begin = lines.byteOf(start)
+	let until = lines.byteOf(finish)
+	let findings = findingsOf(asked.snapshot, document: asked.document)
+	var whole = Findings.create(0)
+	for finding in findings 'findings'
+		if not finding.fix.isSome() then continue 'findings'
+		if not finding.fix.isChoice() then whole.push(finding.clone())
+		if finding.until < begin or finding.begin > until then continue 'findings'
+		var one = Findings.create(0)
+		one.push(finding.clone())
+		into.push(actionNode(session, asked: asked, title: "{finding.code} `{fixSubject(asked, fix: finding.fix)}`: {finding.message}", findings: one, preferred: not finding.fix.isChoice(), doc: doc))
+	end 'findings'
+	if whole.count() >= FixAllThreshold then into.push(actionNode(session, asked: asked, title: FixAllTitle, findings: whole, preferred: false, doc: doc))
+end 'pushActions'
+
+// actionNode is the quick fix that applies the fixes of the findings, which name the diagnostics it repairs as they were
+// published.
+function actionNode(session Session, asked Asked, title String, findings Findings, preferred bool, mutates doc JsonDoc) returns JsonNodeId
+	let published = diagnosticsNode(findings, lines: asked.document.lines(), doc: doc)
+	var action = jsonrpc.ObjectBuilder.create()
+	action.putText(doc, key: TitleKey, text: title)
+	action.putText(doc, key: KindKey, text: QuickFixKind)
+	action.putNode(DiagnosticsKey, node: published)
+	action.putBool(doc, key: IsPreferredKey, flag: preferred)
+	action.putNode(EditKey, node: workspaceEditOf(session, asked: asked, findings: findings, doc: doc))
+	return action.finish(doc)
+end 'actionNode'
+
+// FileEdits are the edits of the fixes that one file takes, as the document of that file names them.
+type FileEdits
+	var path as String
+	var uri as String
+	var lines as LineIndex
+	var edits as JsonNodeIdArray
+
+	static function of(consumes path String, consumes uri String, consumes lines LineIndex) returns FileEdits
+		return FileEdits{path: path, uri: uri, lines: lines, edits: JsonNodeIdArray.create(0)}
+	end 'of'
+end 'FileEdits'
+
+typealias FileEditsList = Array with FileEdits
+
+// workspaceEditOf is the edit that makes the fixes of the findings together, each file's edits in the order of the findings,
+// an edit that overlaps one before it in its file left out.
+function workspaceEditOf(session Session, asked Asked, findings Findings, mutates doc JsonDoc) returns JsonNodeId
+	var files = FileEditsList.create(0)
+	var taken = TakenSpans.create(0)
+	for finding in findings 'findings'
+		for edit in finding.fix.edits 'edits'
+			if overlapsTaken(taken, edit: edit) then continue 'edits'
+			taken.push(edit.clone())
+			let at = fileEditsAt(session, asked: asked, path: edit.file, into: files)
+			if at >= files.count() then panic("workspaceEditOf: the file's edits were just found")
+			let span = files.get(at).lines.spanOf(edit.fileBegin, until: edit.fileUntil)
+			files.get(at).edits.push(textEditNode(span, text: edit.text, doc: doc))
+		end 'edits'
+	end 'findings'
+	var changes = jsonrpc.ObjectBuilder.create()
+	for file in files 'files'
+		changes.putNode(file.uri, node: doc.add(JsonNode.arrayNode(file.edits.clone())))
+	end 'files'
+	let changesNode = changes.finish(doc)
+	var edit = jsonrpc.ObjectBuilder.create()
+	edit.putNode(ChangesKey, node: changesNode)
+	return edit.finish(doc)
+end 'workspaceEditOf'
+
+typealias TakenSpans = Array with diag.FixEdit
+
+function overlapsTaken(taken TakenSpans, edit diag.FixEdit) returns bool
+	for held in taken 'taken'
+		if project.samePath(held.file, b: edit.file) and edit.fileBegin < held.fileUntil and held.fileBegin < edit.fileUntil then return true
+	end 'taken'
+	return false
+end 'overlapsTaken'
+
+// fileEditsAt is the place among files of the edits of the file at path, added where it is not yet: the open document of the
+// file names it, and the file on disk where none is open.
+function fileEditsAt(session Session, asked Asked, path String, mutates into FileEditsList) returns Count
+	for (i, file) in into.enumerated() 'files'
+		if project.samePath(file.path, b: path) then return i as Count
+	end 'files'
+	if project.samePath(asked.document.path, b: path) 'asked'
+		into.push(FileEdits.of(path.clone(), uri: asked.document.uri.clone(), lines: asked.document.lines()))
+		return into.count() - 1
+	end 'asked'
+	for open in session.documents 'documents'
+		if project.samePath(open.path, b: path) 'open'
+			into.push(FileEdits.of(path.clone(), uri: open.uri.clone(), lines: open.lines()))
+			return into.count() - 1
+		end 'open'
+	end 'documents'
+	let filePath = try FilePath.from(path) otherwise panic("fileEditsAt: a fix edits a file whose path is no path")
+	into.push(FileEdits.of(path.clone(), uri: fileUriOf(filePath), lines: LineIndex.of(checkedTextOf(asked.snapshot, path: path))))
+	return into.count() - 1
+end 'fileEditsAt'
+
+// checkedTextOf is the text of the file at path as the snapshot's check read it.
+function checkedTextOf(snapshot Snapshot, path String) returns String
+	match consumes moduleFileOf(snapshot, path: path) 'file'
+		some(file) then return snapshot.project.moduleAt(file.module).tree.text.sliceBytes(file.start, endPos: file.finish).clone()
+		none then panic("checkedTextOf: a fix edits a file the check did not read")
+	end 'file'
+end 'checkedTextOf'
+
+// fixSubject is what the first edit of the fix changes, as the check read it, or what it writes where it changes nothing:
+// the title of a quick fix names the code it repairs.
+function fixSubject(asked Asked, fix diag.Fix) returns String
+	let edit = try fix.edits.get(0) otherwise panic("fixSubject: a fix that is offered has an edit")
+	if edit.fileUntil <= edit.fileBegin then return edit.text.trim().clone()
+	return checkedTextOf(asked.snapshot, path: edit.file).sliceBytes(edit.fileBegin, endPos: edit.fileUntil).trim().clone()
+end 'fixSubject'

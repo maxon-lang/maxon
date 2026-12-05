@@ -1,0 +1,380 @@
+let MethodHover = "textDocument/hover"
+
+let ContentsKey = "contents"
+
+let ValueKey = "value"
+
+let MarkdownKind = "markdown"
+
+let CodeFenceOpen = "```maxon\n"
+
+let CodeFenceClose = "\n```"
+
+let CommentLead = "//"
+
+let SpaceByte = 32 as Byte
+
+let TabByte = 9 as Byte
+
+let SlashByte = 47 as Byte
+
+// StdlibQualifier names a type of the library where a declaration of the project has its name.
+let StdlibQualifier = "stdlib."
+
+let SelfWord = "self"
+
+function answerHover(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	return answerAtPosition(session, call: call, answer: hoverAt)
+end 'answerHover'
+
+// hoverAt describes what the name at the position stands for, or the keyword there; inside a body that a syntax error
+// refused, or a declaration that one abandoned, it describes nothing.
+function hoverAt(session Session, asked Asked, position TextPosition) returns jsonrpc.Reply
+	var read as ReadAt
+	match consumes readAt(asked, position: position) 'read'
+		some(found) then read = found
+		none then return jsonrpc.Reply.nothing()
+	end 'read'
+	match consumes siteAt(asked, read: read) 'site'
+		some(site) then return markdownReply(describe(asked.snapshot.project, referent: site.referent))
+		none then break 'site'
+	end 'site'
+	match consumes selfAt(asked.snapshot.project, read: read) 'self'
+		some(text) then return markdownReply(text)
+		none then break 'self'
+	end 'self'
+	match consumes keywordAt(asked.document.text, at: asked.document.lines().byteOf(position)) 'keyword'
+		some(text) then return markdownReply(text)
+		none then return jsonrpc.Reply.nothing()
+	end 'keyword'
+end 'hoverAt'
+
+// keywordAt describes the keyword of the language that the byte at of a document's text is part of, which a word of a
+// comment or a string never is.
+function keywordAt(text String, at Count) returns Option with String
+	var token as syntax.Token
+	match consumes lexedTokenAt(text, at: at) 'token'
+		some(found) then token = found
+		none then return Option.none
+	end 'token'
+	let word = token.text(text)
+	if not ast.isReserved(word) then return Option.none
+	return Option.some("{CodeFenceOpen}{word}{CodeFenceClose}\n\n`{word}` is a Maxon language keyword.")
+end 'keywordAt'
+
+function markdownReply(text String) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	let contents = textObject(doc, lead: LeadMember.text(KindKey, value: MarkdownKind), key: ValueKey, text: text)
+	return keyedReply(doc, key: ContentsKey, node: contents)
+end 'markdownReply'
+
+// LeadMember is the member that says how to read the text of an object textObject writes.
+union LeadMember
+	text(key String, value String)
+	number(key String, value JsonInt)
+end 'LeadMember'
+
+// textObject is an object of the lead member and of the text under key.
+function textObject(mutates doc JsonDoc, lead LeadMember, key String, text String) returns JsonNodeId
+	var object = jsonrpc.ObjectBuilder.create()
+	match lead 'lead'
+		text(leadKey, value) then object.putText(doc, key: leadKey, text: value)
+		number(leadKey, value) then object.putNumber(doc, key: leadKey, number: value)
+	end 'lead'
+	object.putText(doc, key: key, text: text)
+	return object.finish(doc)
+end 'textObject'
+
+// describe is the hover of a referent: its declaration as code, what the comment above its declaration says of it, what its
+// declared state makes of it, and what it is to the declaration that holds it.
+function describe(p ast.Project, referent Referent) returns String
+	var described as String
+	match consumes placeOf(p, referent: referent) 'place'
+		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(p, place: place))
+		none then described = codeOf(builtinSignature(p, referent: referent))
+	end 'place'
+	return withProse(withProse(described, prose: factsOf(p, referent: referent)), prose: roleOf(p, referent: referent))
+end 'describe'
+
+function codeOf(text String) returns String
+	return "{CodeFenceOpen}{text}{CodeFenceClose}"
+end 'codeOf'
+
+function withProse(text String, prose String) returns String
+	if prose.isEmpty() then return text.clone()
+	return "{text}\n\n{prose}"
+end 'withProse'
+
+// declaredSignature is the line of the source that declares the referent at place; a local adds its type, which its
+// declaration may leave to the check.
+function declaredSignature(p ast.Project, referent Referent, place Place) returns String
+	let written = lineAt(moduleOf(p, id: place.module).tree.text, at: place.at)
+	return match referent 'referent'
+		local(module, local) gives localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: written)
+		declaration or
+		function or
+		type or
+		field or
+		caseOf gives written
+		view panic("declaredSignature: a view of the built-in table has no place")
+	end 'referent'
+end 'declaredSignature'
+
+function localSignature(p ast.Project, entry ast.LocalEntry, written String) returns String
+	let typed = brandedName(p, t: entry.ty, brand: entry.brand)
+	if entry.isParam then return "{entry.name} {typed}"
+	return "{written}\n{entry.name} as {typed}"
+end 'localSignature'
+
+// builtinSignature is the signature the compiler's tables give a referent that the compiler declares, which only a function,
+// a type, a field, a case and a view can be.
+function builtinSignature(p ast.Project, referent Referent) returns String
+	return match referent 'referent'
+		function(func) gives functionSignature(p, entry: funcEntryOf(p, func: func))
+		type(t) gives "type {typeNameOf(p, t: t)}"
+		field(owner, index) gives memberSignature(p, owner: owner, index: index, field: true)
+		caseOf(owner, index) gives memberSignature(p, owner: owner, index: index, field: false)
+		view(_, index, viewed) gives viewSignature(p, index: index, viewed: viewed)
+		declaration panic("builtinSignature: a declaration of the tree has a place")
+		local panic("builtinSignature: a local has a place")
+	end 'referent'
+end 'builtinSignature'
+
+// functionSignature is the signature of a function as the tables give it.
+function functionSignature(p ast.Project, entry ast.FuncEntry) returns String
+	var params = ast.StringList.create(0)
+	for param in entry.params 'params'
+		params.push("{param.name} {brandedName(p, t: param.ty, brand: param.brand)}")
+	end 'params'
+	let lead = "static function" if entry.isStatic else "function"
+	let returned = "" if entry.retTy == ast.noType else " returns {brandedName(p, t: entry.retTy, brand: entry.retBrand)}"
+	return "{lead} {entry.name}({params.joined(separator: ", ")}){returned}"
+end 'functionSignature'
+
+function viewSignature(p ast.Project, index Count, viewed ast.TypeID) returns String
+	let view = try p.builtins.views.get(index) otherwise panic("viewSignature: a view past those of the built-in table")
+	return "{view.name} {typeNameOf(p, t: viewed)}"
+end 'viewSignature'
+
+function memberSignature(p ast.Project, owner ast.TypeID, index Count, field bool) returns String
+	let entry = typeEntryOf(p, t: owner)
+	if field and index < entry.fields.count() then return "{entry.fields.get(index).name} {typeNameOf(p, t: entry.fields.get(index).ty)}"
+	if not field and index < entry.cases.count() then return "{typeNameOf(p, t: owner)}.{entry.cases.get(index).name}"
+	panic("memberSignature: a member past those of its type")
+end 'memberSignature'
+
+// roleOf is what the referent is to the declaration that holds it, where that is not its own declaration.
+function roleOf(p ast.Project, referent Referent) returns String
+	return match referent 'referent'
+		local(module, local) gives localRole(p, module: module, local: local)
+		field(owner, _) gives "Field of `{typeNameOf(p, t: owner)}`."
+		view(owner, _, _) gives "View of `{typeNameOf(p, t: owner)}`."
+		declaration or
+		function or
+		type or
+		caseOf gives ""
+	end 'referent'
+end 'roleOf'
+
+// typeNameOf names the type t as the project's code writes it: a type of the library that a declaration of the project
+// shadows only by its qualified name.
+function typeNameOf(p ast.Project, t ast.TypeID) returns String
+	let entry = typeEntryOf(p, t: t)
+	return qualifiedName(p, name: ast.typeName(ast.TypeSlot.none(), reads: p.types, t: t), ofLibrary: not entry.hasDecl or declaredByLibrary(p, module: entry.decl.module))
+end 'typeNameOf'
+
+// declaredByLibrary is whether the module is the compiler's own or one of the standard library's sources.
+function declaredByLibrary(p ast.Project, module diag.ModuleID) returns bool
+	return module == diag.stdlibID or moduleOf(p, id: module).isLibrary
+end 'declaredByLibrary'
+
+// brandedName names a value of type t that carries the brand as a message does: by the typealias of its brand. A tuple's
+// and a view's brands name no typealias of their own.
+function brandedName(p ast.Project, t ast.TypeID, brand ast.Brand) returns String
+	if brand == ast.noBrand or ast.isTupleBrand(brand) or ast.isViewBrand(brand) then return typeNameOf(p, t: t)
+	let alias = ast.brandDecl(brand)
+	return qualifiedName(p, name: ast.nestedAliasMember(ast.declName(p, ref: alias)).clone(), ofLibrary: declaredByLibrary(p, module: alias.module))
+end 'brandedName'
+
+function qualifiedName(p ast.Project, name String, ofLibrary bool) returns String
+	if ofLibrary and projectDeclares(p, name: name) then return "{StdlibQualifier}{name}"
+	return name.clone()
+end 'qualifiedName'
+
+function projectDeclares(p ast.Project, name String) returns bool
+	for m in p.modules 'modules'
+		if m.isLibrary then continue 'modules'
+		for decl in m.decls 'decls'
+			if decl.name() == name then return true
+		end 'decls'
+	end 'modules'
+	return false
+end 'projectDeclares'
+
+// localRole names the function whose parameter a local is, and the type of any other local.
+function localRole(p ast.Project, module diag.ModuleID, local ast.LocalID) returns String
+	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count)
+	if not entry.isParam then return "Local of type `{brandedName(p, t: entry.ty, brand: entry.brand)}`."
+	for f in functionsOf(moduleOf(p, id: module)) 'functions'
+		for declared in f.params 'params'
+			if declared.id == entry.definedAt then return "Parameter of `{f.name}`."
+		end 'params'
+	end 'functions'
+	return ""
+end 'localRole'
+
+// factsOf is what the declared state makes of the referent: what a local holds and what it owes, what a parameter's
+// convention asks of an argument, and what a call does to a method's receiver.
+function factsOf(p ast.Project, referent Referent) returns String
+	return match referent 'referent'
+		local(module, local) gives localFacts(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count))
+		function(func) gives receiverFacts(funcEntryOf(p, func: func))
+		declaration(module, node) gives declaredFunctionFacts(moduleOf(p, id: module), node: node)
+		type or
+		field or
+		caseOf or
+		view gives ""
+	end 'referent'
+end 'factsOf'
+
+// localFacts is a parameter's type with what its convention asks of an argument, or another local's type with the capability
+// of the value it holds; either, where it owns a value of a type with destructors, with what it owes.
+function localFacts(p ast.Project, entry ast.LocalEntry) returns String
+	let typed = brandedName(p, t: entry.ty, brand: entry.brand)
+	if entry.isParam 'parameter'
+		let owed = obligationOf(p, t: entry.ty) if ownsArgument(entry.conv) else ""
+		return withProse("{typed}, {conventionClass(entry.conv)}", prose: owed)
+	end 'parameter'
+	return withProse("{typed} — {capabilityOf(p, t: entry.ty)}", prose: obligationOf(p, t: entry.ty))
+end 'localFacts'
+
+function capabilityOf(p ast.Project, t ast.TypeID) returns String
+	if ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t) == ast.TypeKind.builtinFrozen then return "frozen: read-only, shareable with other threads"
+	return "mutable"
+end 'capabilityOf'
+
+// conventionClass is what a parameter's convention asks of the argument a call passes.
+function conventionClass(conv ast.Convention) returns String
+	return match conv 'conv'
+		convLet gives "any capability (only read)"
+		convMutates gives "mutable only"
+		convSets gives "set by the call before it is read"
+		convConsumes gives "owned: a call moves its argument in"
+		convDestructs gives "owned: a call moves its argument in and ends it"
+	end 'conv'
+end 'conventionClass'
+
+function ownsArgument(conv ast.Convention) returns bool
+	return conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs
+end 'ownsArgument'
+
+// obligationOf is what an owner of a value of type t must do with it: a type that declares destructors cannot be dropped,
+// so every path ends the value with one of them.
+function obligationOf(p ast.Project, t ast.TypeID) returns String
+	var finalizers = ast.StringList.create(0)
+	for method in typeEntryOf(p, t: t).methods 'methods'
+		let entry = funcEntryOf(p, func: method.func)
+		if entry.isDestructor then finalizers.push("`{entry.name}`")
+	end 'methods'
+	if finalizers.isEmpty() then return ""
+	return "linear: consume it with a finalizer ({finalizers.joined(separator: ", ")}) on every path"
+end 'obligationOf'
+
+function receiverFacts(entry ast.FuncEntry) returns String
+	if not entry.hasReceiver then return ""
+	return receiverMoves(entry.selfConv)
+end 'receiverFacts'
+
+// declaredFunctionFacts is what a call does to the receiver of the method the module declares at node, where node is one.
+function declaredFunctionFacts(m ast.Module, node ast.NodeID) returns String
+	for f in functionsOf(m) 'functions'
+		if f.id == node and not f.isStatic then return receiverMoves(ast.parseConvention(f.receiver))
+	end 'functions'
+	return ""
+end 'declaredFunctionFacts'
+
+function receiverMoves(conv ast.Convention) returns String
+	if not ownsArgument(conv) then return ""
+	return "takes `{conv.keyword()} self`: a call moves the receiver"
+end 'receiverMoves'
+
+// lineAt is the line of text that holds the byte at, from its first word to its end.
+function lineAt(text String, at Count) returns String
+	let begin = firstWordOfLine(text, at: at)
+	return text.sliceBytes(begin, endPos: ast.lineEnd(text, at: at)).clone()
+end 'lineAt'
+
+function firstWordOfLine(text String, at Count) returns Count
+	var begin = ast.lineBegin(text, at: at)
+	while begin < at and isIndentByte(text.byteAt(begin)) 'indent'
+		begin = begin + 1
+	end 'indent'
+	return begin
+end 'firstWordOfLine'
+
+function isIndentByte(b Byte) returns bool
+	return b == SpaceByte or b == TabByte
+end 'isIndentByte'
+
+// docCommentAbove is the comment on the lines right above the declaration at place, each line without its slashes and the
+// space after them; a comment that ends a line of code documents nothing.
+function docCommentAbove(p ast.Project, place Place) returns String
+	let text = moduleOf(p, id: place.module).tree.text.clone()
+	var lines = ast.StringList.create(0)
+	var line = ast.lineBegin(text, at: place.at)
+	while line > 0 'lines'
+		let above = ast.lineBegin(text, at: line - 1)
+		let begin = firstWordOfLine(text, at: line - 1)
+		let comment = text.sliceBytes(begin, endPos: line - 1)
+		if not comment.startsWith(CommentLead) then break 'lines'
+		lines.push(commentProse(comment).clone())
+		line = above
+	end 'lines'
+	var prose = ""
+	var i = lines.count()
+	while i > 0 'prose'
+		i = i - 1
+		let part = try lines.get(i) otherwise panic("docCommentAbove: a line just pushed")
+		prose = part.clone() if prose.isEmpty() else "{prose} {part}"
+	end 'prose'
+	return prose
+end 'docCommentAbove'
+
+// commentProse is a line comment without its slashes and the space after them.
+function commentProse(comment String) returns String
+	var at = 0 as Count
+	while at < comment.byteLength() and comment.byteAt(at) == SlashByte 'slashes'
+		at = at + 1
+	end 'slashes'
+	if at < comment.byteLength() and comment.byteAt(at) == SpaceByte then at = at + 1
+	return comment.sliceBytes(at, endPos: comment.byteLength()).clone()
+end 'commentProse'
+
+// selfAt describes the receiver that a `self` at the byte of read names, by the type the check gave it.
+function selfAt(p ast.Project, read ReadAt) returns Option with String
+	let tree = share(p.moduleAt(read.file.module).tree)
+	let typing = p.typingAt(read.file.module)
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("selfAt: a tree larger than its node handles")
+		if tree.kindOf(id) != ast.NodeKind.selfExpr then continue 'records'
+		let start = tree.startOf(id) as Count
+		if read.offset < start or read.offset > start + SelfWord.byteLength() then continue 'records'
+		let typed = typing.types.at(id as Count)
+		if typed == ast.noType then return Option.none
+		let named = typeNameOf(p, t: typed)
+		return Option.some(withProse(codeOf("{SelfWord} {named}"), prose: receiverClassAt(p, module: read.file.module, offset: read.offset, named: named)))
+	end 'records'
+	return Option.none
+end 'selfAt'
+
+// receiverClassAt is the receiver's type with what the convention of the method whose body holds the offset asks of it.
+function receiverClassAt(p ast.Project, module Count, offset Count, named String) returns String
+	let m = p.moduleAt(module)
+	for f in functionsOf(m) 'functions'
+		if not spansOffset(m, id: f.id, offset: offset) then continue 'functions'
+		for local in p.typingAt(module).locals 'locals'
+			if local.isSelf and local.definedAt == f.id then return "{named}, {conventionClass(local.conv)}"
+		end 'locals'
+	end 'functions'
+	return ""
+end 'receiverClassAt'

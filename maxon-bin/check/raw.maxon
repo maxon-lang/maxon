@@ -73,7 +73,7 @@ end 'refusesAbsentRawType'
 // type that is not raw (a door such as `SlotKey.fromWord`), or of a method of a type of the raw surface. Any other static
 // function of such a type is called on its name, which refusesRawType refused already.
 function refusesRawCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if p.moduleAt(c.modIdx).inLibraryTier() or writesSelfStop(ms, call: call, target: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic) 'tier'
+	if checksLibraryTier(c, p: p) or writesSelfStop(ms, call: call, target: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic) 'tier'
 		return false
 	end 'tier'
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy
@@ -138,17 +138,31 @@ function refusesArgumentFirst(mutates c Checker, p ast.Project, mutates ms ast.M
 	return diag.shownSince(errs, mark: mark)
 end 'refusesArgumentFirst'
 
-// checkViewMember types a view of a built-in generic value, `xs.managed`: the same value as an instance of the view's type
-// at the value's type arguments, which a module outside the library tiers may not read.
+// checkViewMember types a view of a built-in generic value, which a module outside the library tiers may not read: `xs.managed`,
+// the same value as an instance of the view's type at the value's type arguments, or `p.inner`, a promise's green-thread
+// handle, which is never 0 and names the promise's green thread wherever the promise moves. Both read the value in place:
+// no await, no consume.
 function checkViewMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, consumes view ast.BuiltinView, mutates errs diag.ErrorList) returns ast.TypeID
-	if not p.moduleAt(c.modIdx).inLibraryTier() 'outside'
+	if not checksLibraryTier(c, p: p) 'outside'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary(member, what: view.surface.what, instead: view.surface.instead), errs: errs)
 		return ast.noType
 	end 'outside'
+	match view.read 'read'
+		asType then return viewAsType(c, p: p, ms: ms, e: e, t: t, origin: view.origin, errs: errs)
+		promiseHandle then return viewPromiseHandle(c, e: e, t: t, origin: view.origin)
+	end 'read'
+end 'checkViewMember'
+
+function viewAsType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberView, ownerTy: t))
 	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
-	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: view.origin, args: args, errs: errs)
-end 'checkViewMember'
+	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: origin, args: args, errs: errs)
+end 'viewAsType'
+
+function viewPromiseHandle(mutates c Checker, e ast.NodeID, t ast.TypeID, origin ast.TypeID) returns ast.TypeID
+	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberPromiseInner, ownerTy: t))
+	return origin
+end 'viewPromiseHandle'
 
 // refusesHeldVector refuses the runtime's 128-bit or 256-bit vector written at off as place: a parameter, a result, a field, a
 // payload, an element or a type argument. No calling convention passes one and no layout holds one, so a vector lives only in a

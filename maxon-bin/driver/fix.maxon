@@ -258,7 +258,7 @@ type FixProgram
 	// name is what a message calls the program.
 	var name as String
 	var single as bool
-	var files as project.SourceFiles
+	var files as project.SourceFileList
 	// inLibrary is whether the program is checked in the library tier, as the runner compiles a spec test marked so.
 	var inLibrary as bool
 	// stagedModule is the library module the program is staged in, when it is in the library tier (ast.Module.stagedModule).
@@ -282,7 +282,7 @@ type FixProgram
 	// with the source of the module whose directory holds it (testFileProgram). None where it may change every file.
 	var onlyFile as Option with String
 
-	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFiles, candidates ast.TargetList, consumes home ast.Home) returns FixProgram
+	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, consumes home ast.Home) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
 		return FixProgram{home: home, root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none}
 	end 'make'
@@ -313,7 +313,7 @@ end 'FixProgram'
 // and the first watched code that was the first diagnostic of a round, where fixing that halts at those codes would have
 // stopped.
 type FixOutcome
-	var files as project.SourceFiles
+	var files as project.SourceFileList
 	var changed as Flags
 	var kinds as ast.StringList
 	var left as String
@@ -324,7 +324,7 @@ type FixOutcome
 	// rounds are the rounds that made a fix.
 	var rounds as Count
 
-	static function make(consumes files project.SourceFiles, consumes changed Flags, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
 		return FixOutcome{files: files, changed: changed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds}
 	end 'make'
 
@@ -356,7 +356,7 @@ end 'FixOutcome'
 // fixTargets are the targets fix checks a program for, of the candidates it may run on: each of them when a file holds a
 // conditional, whose branches differ by target, so that every branch is fixed whatever system fix runs on, and otherwise
 // the first, since the program then checks the same for each.
-function fixTargets(candidates ast.TargetList, files project.SourceFiles) returns ast.TargetList
+function fixTargets(candidates ast.TargetList, files project.SourceFileList) returns ast.TargetList
 	for i in 0 upto files.count() 'files'
 		if files.get(i).text.contains(conditionalMark) then return candidates.clone()
 	end 'files'
@@ -438,7 +438,7 @@ function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Targ
 	if prog.inRuntime 'runtime'
 		project.discoverRuntime(p)
 		p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(prog.fileAt(0).path.clone())
-		_ = compileDiscovered(p, memory: prog.files, first: first, ready: noReadyUnits(), output: "", options: options, errs: errs)
+		_ = compileDiscovered(p, memory: project.SourceFiles.whole(prog.files.clone()), first: first, ready: noReadyUnits(), output: "", options: options, errs: errs)
 	end 'runtime' else 'program'
 		loadFixing(p, prog: prog, errs: errs)
 		compileLoaded(p, first: first, ready: noReadyUnits(), output: "", options: options, errs: errs)
@@ -476,7 +476,7 @@ function loadFixing(mutates p ast.Project, prog FixProgram, mutates errs diag.Er
 	if prog.single 'single'
 		project.loadSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
 	end 'single' else 'project'
-		project.loadFilesInto(p, rootPath: prog.root, files: prog.files, errs: errs)
+		project.loadFilesInto(p, rootPath: prog.root, files: project.SourceFiles.whole(prog.files.clone()), errs: errs)
 	end 'project'
 end 'loadFixing'
 
@@ -949,13 +949,13 @@ end 'fixExitCode'
 // of a spec test's file, what it adds to the tally, and its executable when the system kept it from being deleted.
 type FixResult
 	var out as String
-	var writes as project.SourceFiles
+	var writes as project.SourceFileList
 	var edits as syntax.Edits
 	var tally as FixTally
 	var left as LeftExecutable
 
 	static function new() returns FixResult
-		return FixResult{out: "", writes: project.SourceFiles.create(0), edits: syntax.Edits.create(0), tally: FixTally.new(), left: Option.none}
+		return FixResult{out: "", writes: project.SourceFileList.create(0), edits: syntax.Edits.create(0), tally: FixTally.new(), left: Option.none}
 	end 'new'
 
 	function say(mutates self, text String)
@@ -989,7 +989,7 @@ end 'writeFixed'
 // programAt is the program at path, as its files read: a project's directory, a file of tests (testFileProgram) or a .maxon
 // file, which is a program of its own.
 function programAt(path String, home ast.Home) returns FixProgram
-	var files = project.SourceFiles.create(0)
+	var files = project.SourceFileList.create(0)
 	if project.isDirectoryPath(path) 'project'
 		var names = ast.StringList.create(0)
 		collectSourceFiles(path, files: names)
@@ -1012,7 +1012,7 @@ function testFileProgram(path String, home ast.Home) returns FixProgram
 		some(found) gives found
 		none panic("fix: {(try errs.get(0) otherwise panic("fix: the project around {path} was refused with no error")).format()}")
 	end 'held'
-	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: exchange(held.files, value: project.SourceFiles.create(0)), candidates: ast.knownTargets(), home: home.clone())
+	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: exchange(held.files.files, value: project.SourceFileList.create(0)), candidates: ast.knownTargets(), home: home.clone())
 	prog.onlyFile = Option.some(held.file.clone())
 	return prog
 end 'testFileProgram'
@@ -1040,7 +1040,7 @@ end 'fixProgramAt'
 
 // fixSource is the text that fix makes of one program file, path naming it in the diagnostics, and what fixing it came to.
 function fixSource(path String, text String, home ast.Home, choices bool) returns FixOutcome
-	var files = project.SourceFiles.create(0)
+	var files = project.SourceFileList.create(0)
 	files.push(project.SourceFile.make(path.clone(), text: text.clone()))
 	return fixProgram(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone()), libraries: noFixLibraries(), expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 end 'fixSource'
@@ -1406,7 +1406,7 @@ end 'skipSpecTest'
 // another's declarations are written with their module before the first check when they are in several directories.
 function specProgram(test SpecTest, display String, source String, sections SourceSections, home ast.Home) returns FixProgram
 	if sections.count() == 0 'single'
-		var files = project.SourceFiles.create(0)
+		var files = project.SourceFileList.create(0)
 		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentHeader}{test.name}\n{source}\n"))
 		var prog = FixProgram.make(fragmentToken, name: "{display}: {test.name}", single: true, files: files, candidates: runTargets(test), home: home.clone())
 		prog.inLibrary = stagedInLibrary(test)
@@ -1424,7 +1424,7 @@ end 'specProgram'
 
 // spansDirectories is whether the files are in more than one directory, which makes each directory a module that names the
 // others' declarations with its module.
-function spansDirectories(files project.SourceFiles) returns bool
+function spansDirectories(files project.SourceFileList) returns bool
 	var first = ""
 	var seen = false
 	for file in files 'files'

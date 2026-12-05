@@ -1,0 +1,63 @@
+public union FileStamp
+	absent
+	present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)
+
+	public static function of(path FilePath) returns FileStamp throws FileInfoError
+		let info = try File.info(path) otherwise (failure) 'unread'
+			match failure 'reason'
+				notFound then return FileStamp.absent
+				accessDenied or
+				busy or
+				failed then throw failure
+			end 'reason'
+		end 'unread'
+		if info.isDirectory then return FileStamp.absent
+		return FileStamp.present(info.size, modifiedTime: info.modifiedTime.clone(), createdTime: info.createdTime.clone())
+	end 'of'
+
+	public function exists() returns bool
+		return match self 'stamp'
+			present gives true
+			absent gives false
+		end 'stamp'
+	end 'exists'
+
+	public function changedSince(read FileStamp) returns bool
+		return not self.agrees(read)
+	end 'changedSince'
+
+	function agrees(other FileStamp) returns bool
+		return match self 'stamp'
+			absent gives not other.exists()
+			present(size, modifiedTime, createdTime) gives other.agreesWith(size, modifiedTime: modifiedTime, createdTime: createdTime)
+		end 'stamp'
+	end 'agrees'
+
+	function agreesWith(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime) returns bool
+		return match self 'stamp'
+			absent gives false
+			present(otherSize, otherModified, otherCreated) gives size == otherSize and modifiedTime == otherModified and sameBirth(createdTime, other: otherCreated)
+		end 'stamp'
+	end 'agreesWith'
+end 'FileStamp'
+
+function sameBirth(created FileCreatedTime, other FileCreatedTime) returns bool
+	return match created 'created'
+		time(value) gives bornAt(other, time: value)
+		notReported gives not isReported(other)
+	end 'created'
+end 'sameBirth'
+
+function bornAt(created FileCreatedTime, time Timestamp) returns bool
+	return match created 'created'
+		time(value) gives value == time
+		notReported gives false
+	end 'created'
+end 'bornAt'
+
+function isReported(created FileCreatedTime) returns bool
+	return match created 'created'
+		time gives true
+		notReported gives false
+	end 'created'
+end 'isReported'

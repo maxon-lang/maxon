@@ -1,0 +1,81 @@
+let SeveralTargetsDirName = "diagnostics-project-several-targets"
+
+let SeveralTargetsProjectDirName = "proj"
+
+let SeveralTargetsAlphaDirName = "alpha"
+
+let SeveralTargetsBetaDirName = "beta"
+
+let SeveralTargetsManifestFileName = "app.maxproj"
+
+let SeveralTargetsMainFileName = "main.maxon"
+
+let SeveralTargetsBetaSourceFileName = "answer.maxon"
+
+let SeveralTargetsLooseFileName = "loose.maxon"
+
+let SeveralTargetsManifestSource = "export function alpha() returns ExitCode\n\tBuild.build(\"alpha\", output: \"alpha\")\n\treturn 0\nend 'alpha'\n\nexport function beta() returns ExitCode\n\tBuild.build(\"beta\", output: \"beta\")\n\treturn 0\nend 'beta'\n\nexport function alphaAgain() returns ExitCode\n\tBuild.build(\"alpha\", output: \"again\")\n\treturn 0\nend 'alphaAgain'\n"
+
+let SeveralTargetsMainSource = "function main() returns ExitCode\n\treturn betaAnswer()\nend 'main'\n"
+
+let SeveralTargetsBetaSource = "export function betaAnswer() returns ExitCode\n\treturn 0\nend 'betaAnswer'\n"
+
+let SeveralTargetsUndefinedCode = "E3004"
+
+test 'project diagnostics: a .maxproj with several targets answers a document from the project of the root that holds it'
+	let staged = freshOutsideCheckoutDir(SeveralTargetsDirName)
+	let project = staged.join(SeveralTargetsProjectDirName)
+	let alpha = project.join(SeveralTargetsAlphaDirName)
+	let beta = project.join(SeveralTargetsBetaDirName)
+	for directory in [project.clone(), alpha.clone(), beta.clone()] 'eachDirectory'
+		if not Directory.create(directory) then panic("the test could not run: could not create {directory}")
+	end 'eachDirectory'
+	writeCorpusFile(project, fileName: SeveralTargetsManifestFileName, content: SeveralTargetsManifestSource)
+	writeCorpusFile(alpha, fileName: SeveralTargetsMainFileName, content: SeveralTargetsMainSource)
+	writeCorpusFile(beta, fileName: SeveralTargetsMainFileName, content: SeveralTargetsMainSource)
+	writeCorpusFile(beta, fileName: SeveralTargetsBetaSourceFileName, content: SeveralTargetsBetaSource)
+	writeCorpusFile(project, fileName: SeveralTargetsLooseFileName, content: SeveralTargetsMainSource)
+	var client = LspClient.start()
+	if let published = try severalTargetsPublishes(client, project: project) 'answered'
+		client.release()
+		discardStagedDir(staged)
+		expectEachDocumentAnsweredFromItsOwnRoot(published)
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: a .maxproj with several targets answers a document from the project of the root that holds it'
+
+type SeveralTargetsPublishes
+	export let inAlpha as PublishedDiagnosticArray
+	export let inBeta as PublishedDiagnosticArray
+	export let loose as PublishedDiagnosticArray
+
+	static function create(inAlpha PublishedDiagnosticArray, inBeta PublishedDiagnosticArray, loose PublishedDiagnosticArray) returns SeveralTargetsPublishes
+		return Self{inAlpha: inAlpha.clone(), inBeta: inBeta.clone(), loose: loose.clone()}
+	end 'create'
+end 'SeveralTargetsPublishes'
+
+function expectEachDocumentAnsweredFromItsOwnRoot(published SeveralTargetsPublishes) throws TestFailure
+	let alphaNote = "`{SeveralTargetsAlphaDirName}/{SeveralTargetsMainFileName}` calls `betaAnswer`, which only the root of the `beta` target holds. The `alpha` and `alphaAgain` targets describe one root and share one project, which does not see `{SeveralTargetsBetaDirName}/`, so the call is undefined, and reported once."
+	let alphaOnly = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.inAlpha.clone()), note: alphaNote)
+	try Expect.equal(alphaOnly.code.describe(), expected: SeveralTargetsUndefinedCode, message: "{alphaNote} {alphaOnly.message}")
+	try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(published.inBeta.clone()), note: "`{SeveralTargetsBetaDirName}/{SeveralTargetsMainFileName}` calls `betaAnswer`, which `{SeveralTargetsBetaDirName}/{SeveralTargetsBetaSourceFileName}` declares. The `beta` target describes that directory as its root, and `maxon build beta` compiles it, so its project holds both files.")
+	let looseNote = "`{SeveralTargetsLooseFileName}` sits beside the project file and no target's root holds it, so it is a program of its own, as `maxon check {SeveralTargetsLooseFileName}` reads it: `betaAnswer` is undefined there, and nothing else is reported."
+	let looseOnly = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.loose.clone()), note: looseNote)
+	try Expect.equal(looseOnly.code.describe(), expected: SeveralTargetsUndefinedCode, message: "{looseNote} {looseOnly.message}")
+end 'expectEachDocumentAnsweredFromItsOwnRoot'
+
+function severalTargetsPublishes(mutates client LspClient, project FilePath) returns SeveralTargetsPublishes throws LspClientError
+	let alphaUri = fileUriOf(project.join(SeveralTargetsAlphaDirName).join(SeveralTargetsMainFileName))
+	let betaUri = fileUriOf(project.join(SeveralTargetsBetaDirName).join(SeveralTargetsMainFileName))
+	let looseUri = fileUriOf(project.join(SeveralTargetsLooseFileName))
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	try client.openDocument(alphaUri, content: SeveralTargetsMainSource)
+	let inAlpha = try client.awaitSettledProjectCheckSet(alphaUri)
+	try client.openDocument(betaUri, content: SeveralTargetsMainSource)
+	let inBeta = try client.awaitSettledProjectCheckSet(betaUri)
+	try client.openDocument(looseUri, content: SeveralTargetsMainSource)
+	let loose = try client.awaitPublishedDiagnostics(looseUri)
+	return SeveralTargetsPublishes.create(inAlpha.items, inBeta: inBeta.items, loose: loose.items)
+end 'severalTargetsPublishes'

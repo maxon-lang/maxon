@@ -3,13 +3,11 @@
 // (ModuleWork) and on what it knows of the other modules (Known), the products of the stages it waited on; a task of the
 // project runs on the project and on what it knows.
 
-// Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles (from
-// first on), and what it reads of the work that ran before it (base).
+// Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles
+// (compiled), and what it reads of the work that ran before it (base).
 type Compile
 	var goal as Goal
-	var first as Count
-	// modules is how many modules the compile compiles.
-	var modules as Count
+	var compiled as ast.CompiledSet
 	// begun is how many segments of each module it compiles are complete when the compile begins: none, or the parse's for a
 	// compile of modules parsed already.
 	var begun as Count
@@ -18,8 +16,13 @@ type Compile
 	var output as String
 	var base as frozen with ast.Project
 	var cache as CacheSetup
-	// libraryLater is, by slot, whether the module is the standard library's in a program's compile, whose resolve waits for
-	// the program's (resolvesModule).
+	// recheck is what a check of the store asks besides a build's: the kept modules whose tasks give what they found when they
+	// last ran (KeptChecks), and the version of the texts it checks. tasked is, by module, whether the compile has tasks of it:
+	// every module it compiles, and every kept module that recheck holds the tasks of.
+	var recheck as Option with Recheck
+	var tasked as Placed
+	// libraryLater is, by module, whether the module has tasks and is the standard library's in a program's compile, whose
+	// resolve waits for the program's (resolvesModule).
 	var libraryLater as Placed
 	// heads are the library's modules, by the first name of their qualifiers, which the scan of each reads the modules a text
 	// names by (project.scanModule); none in a compile that has no library.
@@ -29,9 +32,37 @@ type Compile
 	var indexSetup as IndexSetup
 	var index as LibraryIndex
 
-	static function make(goal Goal, first Count, modules Count, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.Project, consumes cache CacheSetup, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes indexSetup IndexSetup, consumes index LibraryIndex) returns Compile
-		return Compile{goal: goal, first: first, modules: modules, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index}
+	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.Project, consumes cache CacheSetup, consumes recheck Option with Recheck, consumes tasked Placed, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes indexSetup IndexSetup, consumes index LibraryIndex) returns Compile
+		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index}
 	end 'make'
+
+	// hasTasks is whether the compile has tasks of module m (tasked).
+	function hasTasks(m Count) returns bool
+		return try tasked.get(m) otherwise panic("driver: module {m} is past the compile's")
+	end 'hasTasks'
+
+	// keptErrors are the errors that the task of stage of the kept module m found when it last ran, which its task gives again.
+	function keptErrors(m Count, stage Stage) returns diag.ErrorList
+		return match recheck 'r'
+			some(asked) gives asked.kept.errorsOf(m, stage: stage)
+			none panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
+		end 'r'
+	end 'keptErrors'
+
+	function version() returns Count
+		return match recheck 'r'
+			some(asked) gives asked.version
+			none panic("driver: a compile that is no check of the store has no version")
+		end 'r'
+	end 'version'
+
+	// keptOrderPart is the order part of the kept module m when it last ran (KeptChecks.orderParts).
+	function keptOrderPart(m Count) returns table.Digest
+		return match recheck 'r'
+			some(asked) gives asked.kept.orderPartOf(m)
+			none panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
+		end 'r'
+	end 'keptOrderPart'
 
 	// hasLibrary is whether the compile is a program's with the standard library.
 	function hasLibrary() returns bool
@@ -46,29 +77,15 @@ type Compile
 		end 'core'
 	end 'isCore'
 
-	// laterAt is whether the module at slot is the standard library's in a program's compile (libraryLater).
+	// laterOf is whether module m is the standard library's in a program's compile (libraryLater).
+	function laterOf(m Count) returns bool
+		return try libraryLater.get(m) otherwise panic("driver: module {m} is past the compile's")
+	end 'laterOf'
+
+	// laterAt is laterOf of the module at slot.
 	function laterAt(slot Count) returns bool
-		return try libraryLater.get(slot) otherwise panic("driver: a slot past the modules of the compile")
+		return laterOf(compiled.moduleAt(slot))
 	end 'laterAt'
-
-	// slotOf is the place among the modules the compile compiles of module m.
-	function slotOf(m Count) returns Count
-		return try m - first otherwise panic("driver: module {m} was compiled by an earlier compile")
-	end 'slotOf'
-
-	// moduleOf is the module at slot among the modules the compile compiles.
-	function moduleOf(slot Count) returns Count
-		return try first + slot otherwise panic("driver: a module past memory")
-	end 'moduleOf'
-
-	// idOf is the handle of the module at slot.
-	function idOf(slot Count) returns diag.ModuleID
-		return try moduleOf(slot) as diag.ModuleID otherwise panic("driver: a module past the handles")
-	end 'idOf'
-
-	function libraryLaterAt(at Count) returns borrowed bool
-		return try libraryLater.get(at) otherwise panic("Compile.libraryLater: an index past the end")
-	end 'libraryLaterAt'
 end 'Compile'
 
 // ModuleWork is what the tasks of one module the compile compiles hold between them, which no other module's task reads:
@@ -126,7 +143,7 @@ type ModuleWork
 	var qualifiers as ast.StringList
 	var statics as ast.StringList
 	// texts are the files of a library module that its scan read, which its parse reads in place of reading them again.
-	var texts as project.SourceFiles
+	var texts as project.SourceFileList
 	// earlySites are where the errors that the module's parse and resolve recovered from stand, which its check takes when it
 	// starts (check.Checker.errorSites).
 	var earlySites as ast.U32List
@@ -138,7 +155,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFiles.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), nameIds: ast.NameIds.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), nameIds: ast.NameIds.none()}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -146,9 +163,9 @@ type ModuleWork
 		var held = start
 		home.setShapeReads(exchange(held.reads, value: ast.SlotList.create(0)))
 		let typing = home.startTyping()
-		checkState = check.startModule(home.module, typing: typing, role: held.role)
+		checkState = check.startModule(home.module, typing: typing, role: held.inputs.role)
 		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
-		reach = held.reach
+		reach = held.inputs.reach
 		key = held.key
 		found = exchange(held.found, value: FoundEntry.none)
 		if found.isSome() then digests.summary = foundSummary(found)
@@ -156,9 +173,9 @@ type ModuleWork
 		if speculated then digests.summary = held.summary.clone()
 		checkedKey = held.checkedKey
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
-		nameIds = exchange(held.nameIds, value: ast.NameIds.none())
+		nameIds = exchange(held.inputs.nameIds, value: ast.NameIds.none())
 		checkState.checker.nameIds = nameIds.clone()
-		checkState.checker.tables = held.tables
+		checkState.checker.tables = held.inputs.tables
 	end 'startCheck'
 
 	// endCheck ends the module's check, whose last stage ran with p, and gives its typing; a compile of tests keeps the
@@ -198,27 +215,81 @@ function runs(reach Reach, stage Stage) returns bool
 	end 'r'
 end 'runs'
 
-// CheckStart is what the order decides about the check of one module: the slots whose shapes its stages read besides its own
-// and sharedSlot, what its declare does about the program's entry function, how far its stages run, and its key in the cache
-// and the entry found under it.
-type CheckStart
-	var reads as ast.SlotList
+// CheckInputs are what the order decides of the whole project for the check of one module: what its declare does about the
+// program's entry function, how far its stages run, the ids of the names of its calls of __DebugStream.nameId, whether it may
+// hold a table (tablesReached), which its check skips the rules of tables without, and whether a task before the order went on
+// past an error (Outcome.recovered), which turns off the passes that follow values. Their digest is the module's order part
+// (orderPart), which a module kept from an earlier compile is held to.
+type CheckInputs
 	var role as check.EntryRole
 	var reach as Reach
+	var nameIds as ast.NameIds
+	var tables as bool
+	var refused as bool
+
+	static function make(role check.EntryRole, reach Reach, consumes nameIds ast.NameIds, tables bool, refused bool) returns CheckInputs
+		return CheckInputs{role: role, reach: reach, nameIds: nameIds, tables: tables, refused: refused}
+	end 'make'
+
+	// none are the inputs of a check that the order did not start.
+	static function none() returns CheckInputs
+		return CheckInputs.make(check.EntryRole.none, reach: Reach.whole, nameIds: ast.NameIds.none(), tables: true, refused: false)
+	end 'none'
+
+	// orderPart is the digest of every input: a module whose order part is what it was checked under reads from the order what
+	// it read then.
+	function orderPart() returns table.Digest
+		var h = table.Hasher.new()
+		h.addCount(role.ordinal)
+		h.addCount(reach.ordinal)
+		addNameIds(h, nameIds: nameIds)
+		h.addBool(tables)
+		h.addBool(refused)
+		return h.digest()
+	end 'orderPart'
+end 'CheckInputs'
+
+// addNameIds adds to h each name of nameIds and its id.
+function addNameIds(mutates h table.Hasher, nameIds ast.NameIds)
+	for i in 0 upto nameIds.names.count() 'names'
+		h.addText(nameIds.names.get(i))
+		h.addCount(nameIds.idAt(i))
+	end 'names'
+end 'addNameIds'
+
+// CheckStart is what the order decides about the check of one module: the slots whose shapes its stages read besides its own
+// and sharedSlot, its check inputs, and its key in the cache and the entry found under it.
+type CheckStart
+	var reads as ast.SlotList
+	var inputs as CheckInputs
 	var key as table.Digest
 	var found as Option with CachedEntry
 	var speculated as bool
 	var summary as table.Digest
 	var checkedKey as table.Digest
 	var checked as FoundChecked
-	var nameIds as ast.NameIds
-	// tables is whether the module may hold a table (tablesReached), which its check skips the rules of tables without.
-	var tables as bool
 
-	static function make(consumes reads ast.SlotList, role check.EntryRole, reach Reach) returns CheckStart
-		return CheckStart{reads: reads, role: role, reach: reach, key: table.Digest.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedKey: table.Digest.none(), checked: FoundChecked.none, nameIds: ast.NameIds.none(), tables: true}
+	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
+		return CheckStart{reads: reads, inputs: inputs, key: table.Digest.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedKey: table.Digest.none(), checked: FoundChecked.none}
 	end 'make'
+
+	// none is the start of no check, which a start taken out of a list leaves in its place.
+	static function none() returns CheckStart
+		return CheckStart.make(ast.SlotList.create(0), inputs: CheckInputs.none())
+	end 'none'
 end 'CheckStart'
+
+// plannedStart is the start of a module's check that reads reads with inputs, and takes what the cache planned for it.
+function plannedStart(consumes reads ast.SlotList, consumes inputs CheckInputs, mutates plan CachePlan) returns CheckStart
+	var start = CheckStart.make(reads, inputs: inputs)
+	start.key = plan.key.clone()
+	start.found = exchange(plan.found, value: FoundEntry.none)
+	start.speculated = plan.speculated
+	start.summary = plan.summary.clone()
+	start.checkedKey = plan.checkedKey.clone()
+	start.checked = exchange(plan.checked, value: FoundChecked.none)
+	return start
+end 'plannedStart'
 
 // foundSummary is the summary that the entry the order found holds.
 function foundSummary(found Option with CachedEntry) returns table.Digest
@@ -385,7 +456,7 @@ end 'startedKnown'
 function inputsOf(c Compile, known Known) returns ast.Inputs
 	var inputs = ast.Inputs.new()
 	for slot in 0 upto known.count() 'modules'
-		inputs.waited(ast.moduleSlot(c.idOf(slot)), count: known.get(slot).segments())
+		inputs.waited(ast.moduleSlot(c.compiled.idAt(slot)), count: known.get(slot).segments())
 	end 'modules'
 	return inputs
 end 'inputsOf'
@@ -398,7 +469,7 @@ function taskView(c Compile, known Known, inputs ast.Inputs, held Count) returns
 	for k in 0 upto known.count() 'modules'
 		models.push(share(known.get(k).model))
 	end 'modules'
-	return ast.viewFrom(c.base, first: c.first, products: models, held: held, visible: inputs, verifies: c.options.verifiesReads)
+	return ast.viewFrom(c.base, compiled: c.compiled, products: models, held: held, visible: inputs, verifies: c.options.verifiesReads)
 end 'taskView'
 
 // entryOf is the program's entry function as the products known hold it: the one the check of the module that checks it
@@ -427,7 +498,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	if not runs(work.reach, stage: stage) 'beyond'
 		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
 		if work.reach == Reach.restored then return restoredTask(c, work: work, stage: stage)
-		return share(try known.get(c.slotOf(m)) otherwise panic("known: index out of range"))
+		return share(try known.get(c.compiled.slotOf(m)) otherwise panic("known: index out of range"))
 	end 'beyond'
 	var inputs = inputsOf(c, known: known)
 	inputs.reader = "the {stage} of module {m} ({work.home.path()})"
@@ -466,14 +537,14 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, inputs ast.I
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, inputs: inputs, view: view)
 	let m = ast.modIndex(work.home.module)
-	let ofLibrary = c.laterAt(c.slotOf(m))
+	let ofLibrary = c.laterOf(m)
 	if ofLibrary and not c.isCore(m) and not reachedByProgram(c, known: known, m: m) 'unreached'
-		work.texts = project.SourceFiles.create(0)
+		work.texts = project.SourceFileList.create(0)
 		return giveTask(work, ms: ms, stage: Stage.parse)
 	end 'unreached'
 	if ofLibrary then addQualifiedModules(c, known: known, work: work)
 	if ofLibrary and work.texts.count() > 0 'scanned'
-		let read = exchange(work.texts, value: project.SourceFiles.create(0))
+		let read = project.SourceFiles.overDisk(exchange(work.texts, value: project.SourceFileList.create(0)))
 		project.parseModule(ms, p: view, memory: read, digests: c.cache.enabled(), errs: errs)
 	end 'scanned' else 'files'
 		project.parseModule(ms, p: view, memory: memory, digests: c.cache.enabled(), errs: errs)
@@ -505,7 +576,7 @@ function scanTask(c Compile, mutates work ModuleWork, m Count, memory project.So
 		loadIndexed(c, work: work, m: m)
 	end 'indexed' else 'files'
 		var scan = project.scanModule(work.home.filePaths(), heads: c.heads, memory: memory)
-		work.texts = exchange(scan.texts, value: project.SourceFiles.create(0))
+		work.texts = exchange(scan.texts, value: project.SourceFileList.create(0))
 		if scan.readable 'readable'
 			work.words = scan.words()
 			work.named = scan.namedModules(c.heads)
@@ -534,7 +605,7 @@ function reachedByProgram(c Compile, known Known, m Count) returns bool
 	end 'modules'
 	postedWritten(written)
 	let reached = reachedLibrary(c, known: known, written: written)
-	return try reached.get(c.slotOf(m)) otherwise panic("driver: a library module past the compile's")
+	return try reached.get(c.compiled.slotOf(m)) otherwise panic("driver: a library module past the compile's")
 end 'reachedByProgram'
 
 // reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the core, which
@@ -547,11 +618,11 @@ function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 		reached.push(false)
 	end 'none'
 	match c.heads.coreModule() 'core'
-		some(core) then try reached.set(c.slotOf(core), value: true) otherwise panic("driver: the core is no module of the compile")
+		some(core) then try reached.set(c.compiled.slotOf(core), value: true) otherwise panic("driver: the core is no module of the compile")
 		none then break
 	end 'core'
 	for forced in c.heads.modulesAt(c.options.reachesAlso) 'forced'
-		try reached.set(c.slotOf(forced), value: true) otherwise panic("driver: a module the retry reaches is no module of the compile")
+		try reached.set(c.compiled.slotOf(forced), value: true) otherwise panic("driver: a module the retry reaches is no module of the compile")
 	end 'forced'
 	var slot = 0 as Count
 	for product in known 'written'
@@ -571,7 +642,7 @@ function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 			let isReached = try reached.get(slot) otherwise panic("driver: a slot past the compile's modules")
 			if isReached and c.laterAt(slot) 'reached'
 				if reachNew(c, reached: reached, modules: product.named) then grew = true
-				if not product.qualifiers.isEmpty() and byWord.count() > 0 and reachNew(c, reached: reached, modules: qualifiedModules(c, byWord: byWord, product: product, own: c.moduleOf(slot))) then grew = true
+				if not product.qualifiers.isEmpty() and byWord.count() > 0 and reachNew(c, reached: reached, modules: qualifiedModules(c, byWord: byWord, product: product, own: c.compiled.moduleAt(slot))) then grew = true
 			end 'reached'
 			slot = after(slot)
 		end 'modules'
@@ -583,7 +654,7 @@ end 'reachedLibrary'
 function reachNew(c Compile, mutates reached Placed, modules project.CountList) returns bool
 	var grew = false
 	for named in modules 'edges'
-		let at = c.slotOf(named)
+		let at = c.compiled.slotOf(named)
 		let seen = try reached.get(at) otherwise panic("driver: a slot past the compile's modules")
 		if not seen 'new'
 			try reached.set(at, value: true) otherwise panic("driver: a slot past the compile's modules")
@@ -626,7 +697,7 @@ function libraryWordSlots(c Compile, known Known) returns WordSlots
 					some(earlier) then modules = earlier
 					none then break
 				end 'seen'
-				modules.push(c.moduleOf(slot))
+				modules.push(c.compiled.moduleAt(slot))
 				byWord.insert(name, value: modules)
 			end 'words'
 		end 'library'
@@ -683,26 +754,20 @@ end 'writesAny'
 // libraryOrdinal is what the index names library module m by: its place among the library's modules, in the project's order,
 // which the files the index is keyed by decide.
 function libraryOrdinal(c Compile, m Count) returns Count
-	let slot = c.slotOf(m)
 	var ordinal = 0 as Count
-	var at = 0 as Count
-	for later in c.libraryLater 'slots'
-		if at >= slot then break 'slots'
-		if later then ordinal = after(ordinal)
-		at = after(at)
-	end 'slots'
+	for before in 0 upto m 'modules'
+		if c.laterOf(before) then ordinal = after(ordinal)
+	end 'modules'
 	return ordinal
 end 'libraryOrdinal'
 
 // libraryModuleAt is the library module that the index names by ordinal.
 function libraryModuleAt(c Compile, ordinal Count) returns Count
 	var seen = 0 as Count
-	var slot = 0 as Count
-	for later in c.libraryLater 'slots'
-		if later and seen == ordinal then return c.moduleOf(slot)
+	for (m, later) in c.libraryLater.enumerated() 'modules'
+		if later and seen == ordinal then return m as Count
 		if later then seen = after(seen)
-		slot = after(slot)
-	end 'slots'
+	end 'modules'
 	panic("driver: the index names a library module that the compile has not")
 end 'libraryModuleAt'
 
@@ -756,12 +821,12 @@ function resolvesLibraryLater(c Compile) returns bool
 	return c.libraryLater.contains(true)
 end 'resolvesLibraryLater'
 
-// libraryLaterOf is Compile.libraryLater for the compile of the modules of p from first on.
-function libraryLaterOf(p ast.Project, first Count) returns Placed
+// libraryLaterOf is Compile.libraryLater for the compile of p that has tasks of the modules tasked.
+function libraryLaterOf(p ast.Project, tasked Placed) returns Placed
 	var later = Placed.create(0)
 	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).isLibrary
-	for m in first upto p.modules.count() 'modules'
-		later.push(p.modules.get(m).isLibrary and not ofLibrary)
+	for (m, has) in tasked.enumerated() 'modules'
+		later.push(has and p.moduleAt(m as Count).isLibrary and not ofLibrary)
 	end 'modules'
 	return later
 end 'libraryLaterOf'
@@ -773,35 +838,29 @@ end 'libraryLaterOf'
 // it does not reach, and compiles none of them (reachedModules). Where a module of the library was not parsed by this compile,
 // what it names is not known, and every module of the library resolves for a program that names one.
 function resolvesModule(c Compile, p ast.Project, known Known, m Count) returns bool
-	if not c.libraryLaterAt(c.slotOf(m)) then return true
+	if not c.laterOf(m) then return true
 	var reached = Placed.create(0)
-	for _ in 0 upto c.modules 'none'
+	for _ in 0 upto c.compiled.count() 'none'
 		reached.push(false)
 	end 'none'
 	var pending = TaskIDs.create(0)
-	for slot in 0 upto c.modules 'program'
-		let k = c.moduleOf(slot)
+	for slot in 0 upto c.compiled.count() 'program'
+		let k = c.compiled.moduleAt(slot)
 		if p.moduleAt(k).isLibrary then continue 'program'
 		for dep in p.resolutionAt(k).deps 'deps'
 			let d = ast.modIndex(dep.module)
-			if d >= c.first and c.libraryLaterAt(c.slotOf(d)) and not (try reached.get(c.slotOf(d)) otherwise panic("reached: index out of range")) 'library'
-				try reached.set(c.slotOf(d), value: true) otherwise panic("reached: index out of range")
-				pending.push(d)
-			end 'library'
+			if c.laterOf(d) then markOnce(c, d: d, marked: reached, pending: pending)
 		end 'deps'
 	end 'program'
 	while pending.count() > 0 'closure'
 		let d = pending.pop()
-		let slot = c.slotOf(d)
+		let slot = c.compiled.slotOf(d)
 		if not (try known.get(slot) otherwise panic("known: index out of range")).namesRead then return true
 		for e in (try known.get(slot) otherwise panic("known: index out of range")).named 'named'
-			if e >= c.first and c.libraryLaterAt(c.slotOf(e)) and not (try reached.get(c.slotOf(e)) otherwise panic("reached: index out of range")) 'new'
-				try reached.set(c.slotOf(e), value: true) otherwise panic("reached: index out of range")
-				pending.push(e)
-			end 'new'
+			if c.laterOf(e) then markOnce(c, d: e, marked: reached, pending: pending)
 		end 'named'
 	end 'closure'
-	return try reached.get(c.slotOf(m)) otherwise panic("reached: index out of range")
+	return try reached.get(c.compiled.slotOf(m)) otherwise panic("reached: index out of range")
 end 'resolvesModule'
 
 // lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and sets view
@@ -960,17 +1019,18 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	reads = Array.create(0)
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
-	var named as opt.LeavesList
-	named = Array.create(0)
+	var theirLeaves as opt.LeavesList
+	theirLeaves = Array.create(0)
 	for (k, isReached) in reached.enumerated() 'reads'
-		reads.push(isReached and c.moduleOf(k as Count) != m)
+		reads.push(isReached and c.compiled.moduleAt(k as Count) != m)
 	end 'reads'
 	for k in 0 upto known.count() 'modules'
 		lowered.push(share(known.get(k).code))
-		named.push(share(known.get(k).leaves))
+		theirLeaves.push(share(known.get(k).leaves))
 	end 'modules'
+	let named = opt.NamedModules.make(lowered, leaves: theirLeaves, reads: reads, compiled: c.compiled.clone())
 	let before = optimizer.inliner.sites
-	opt.inlineModule(optimizer, fns: fns, own: leaves, ownPreemptible: ownPreemptible, preemptible: preemptible, lowered: lowered, leaves: named, reads: reads, first: c.first, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	opt.inlineModule(optimizer, fns: fns, own: leaves, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	work.leaves = freeze(leaves)
 	timing.inlined = try timing.inlined + (optimizer.inliner.sites - before) otherwise panic("driver: more calls inlined than memory")
 end 'inlineModule'
@@ -996,7 +1056,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
 		work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
 		keepChecked(c, work: work)
-		return share(try known.get(c.slotOf(m)) otherwise panic("known: index out of range"))
+		return share(try known.get(c.compiled.slotOf(m)) otherwise panic("known: index out of range"))
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
@@ -1044,59 +1104,79 @@ end 'Relowering'
 // Ordered is what the order decides: the order the stages that read the modules a module names visit them in, the modules
 // each names, by module, whose aliases stages its aliases stage waits on, and those whose stages its later stages wait on
 // (ast.stageReads), what the declarations of every module decide about the program's entry function, and how each
-// module's check starts, by its place among the modules the compile compiles.
+// module's check starts, by its place among the modules the compile compiles; and the order part of each module whose check
+// runs whole (CheckInputs.orderPart), by module, none for any other, and the kept modules whose order part is not the one they
+// were checked under (stale), where the compile ends at the order, with no check begun.
 type Ordered
 	var order as check.ModuleOrder
 	var deps as ModuleDeps
 	var reads as ModuleDeps
 	var plan as check.EntryPlan
 	var starts as Array with CheckStart
+	var orderParts as OrderParts
+	var stale as project.CountList
 
-	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart) returns Ordered
-		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts}
+	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList) returns Ordered
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale}
 	end 'make'
 
 	function startAt(at Count) returns borrowed CheckStart
 		return try starts.get(at) otherwise panic("Ordered.starts: an index past the end")
 	end 'startAt'
+
+	// checks is whether the compile goes on to the check: no kept module's order part changed.
+	function checks() returns bool
+		return stale.isEmpty()
+	end 'checks'
 end 'Ordered'
 
+// OrderParts are, by module, the order part of each module whose check runs whole (CheckInputs.orderPart), none for any other.
+typealias OrderParts = Array with table.Digest
+
 // orderTask sorts the modules by what they name, each after the modules it names, from what their resolve recorded, which
-// it knows. A cycle stops the compile here, with nothing ordered.
-function orderTask(c Compile, known Known, mutates errs diag.ErrorList) returns Option with Ordered
+// it knows, and whether a task before it went on past an error (refused). A cycle stops the compile here, with nothing ordered.
+function orderTask(c Compile, known Known, refused bool, mutates errs diag.ErrorList) returns Option with Ordered
 	let inputs = inputsOf(c, known: known)
 	let view = taskView(c, known: known, inputs: inputs, held: ast.noneSlot)
 	let graph = project.newGraph(view)
 	match project.checkAcyclic(graph, p: view) 'cycle'
 		some(cycleError) then errs.push(cycleError.clone())
-		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known))
+		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known, refused: refused))
 	end 'cycle'
 	return Option.none
 end 'orderTask'
 
-// orderedOf is what the order decides of the modules of view, whose graph has no cycle.
-function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known) returns Ordered
-	let order = scheduled(c, p: view, order: modulesFrom(project.topoOrder(graph) as check.ModuleOrder, first: c.first))
+// orderedOf is what the order decides of the modules of view, whose graph has no cycle, over every module the compile has
+// tasks of, kept or compiled, as a compile of them all decides it: each module's check inputs (CheckInputs), and the order part
+// of each, which a kept module is held to.
+function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known, refused bool) returns Ordered
+	let order = scheduled(c, p: view, order: modulesMarked(project.topoOrder(graph) as check.ModuleOrder, marks: c.tasked, marked: true))
 	let plan = check.planEntry(view, order: order, makesProgram: c.makesProgram, holdsTests: programHoldsTests(c, p: view))
 	var starts as Array with CheckStart
 	starts = Array.create(0)
-	var nameIds = nameIdsOf(c, p: view)
-	var plans = planModules(c, p: view, order: order, known: known, reached: reachedModules(c, p: view), nameIds: nameIds)
+	var nameIds = nameIdsOf(view)
+	let reached = reachedModules(c, p: view)
+	var plans = planModules(c, p: view, order: order, known: known, reached: reached, nameIds: nameIds)
 	let tables = tablesReached(view)
-	for slot in 0 upto c.modules 'modules'
-		let m = c.moduleOf(slot)
-		var start = CheckStart.make(ast.moduleReads(view, m: m, first: c.first), role: check.entryRoleOf(plan, p: view, modIdx: m), reach: (try plans.get(slot) otherwise panic("plans: index out of range")).reach)
-		start.key = (try plans.get(slot) otherwise panic("plans: index out of range")).key.clone()
-		start.found = exchange((try plans.get(slot) otherwise panic("plans: index out of range")).found, value: FoundEntry.none)
-		start.speculated = (try plans.get(slot) otherwise panic("plans: index out of range")).speculated
-		start.summary = (try plans.get(slot) otherwise panic("plans: index out of range")).summary.clone()
-		start.checkedKey = (try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey.clone()
-		start.checked = exchange((try plans.get(slot) otherwise panic("plans: index out of range")).checked, value: FoundChecked.none)
-		start.nameIds = exchange(try nameIds.get(slot) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none())
-		start.tables = try tables.get(m) otherwise panic("tables: index out of range")
-		starts.push(start)
+	var parts = OrderParts.create(0)
+	var stale = project.CountList.create(0)
+	for m in 0 upto view.modules.count() 'modules'
+		parts.push(table.Digest.none())
+		if not c.hasTasks(m) then continue 'modules'
+		var reach = reachOf(reached, m: m)
+		if c.compiled.compiles(m) then reach = (try plans.get(c.compiled.slotOf(m)) otherwise panic("plans: index out of range")).reach
+		let checkInputs = CheckInputs.make(check.entryRoleOf(plan, p: view, modIdx: m), reach: reach, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), tables: try tables.get(m) otherwise panic("tables: index out of range"), refused: refused)
+		let part = checkInputs.orderPart()
+		if not c.compiled.compiles(m) 'kept'
+			if not part.equals(c.keptOrderPart(m)) then stale.push(m)
+		end 'kept' else 'compiled'
+			let slot = c.compiled.slotOf(m)
+			if slot >= plans.count() then panic("plans: index out of range")
+			starts.push(plannedStart(ast.moduleReads(view, m: m, compiled: c.compiled), inputs: checkInputs, plan: plans.get(slot)))
+		end 'compiled'
+		if reach == Reach.whole then try parts.set(m, value: part) otherwise panic("parts: index out of range")
 	end 'modules'
-	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts)
+	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts, orderParts: parts, stale: stale)
 end 'orderedOf'
 
 // tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through
@@ -1132,21 +1212,20 @@ end 'tablesReached'
 // GivenIds are the ids the order gave the names of calls of __DebugStream.nameId, by name.
 typealias GivenIds = table.StringMap with Count
 
-// nameIdsOf is, by place among the modules the compile compiles, the ids of the names each module's calls of __DebugStream.nameId
-// write: the names of every module of p are numbered from 1 in the order of the modules, which no schedule changes, and of each
-// module's names, a name that an earlier one wrote keeping its id.
-function nameIdsOf(c Compile, p ast.Project) returns Array with ast.NameIds
+// nameIdsOf is, by module of p, the ids of the names each module's calls of __DebugStream.nameId write: the names of every
+// module are numbered from 1 in the order of the modules, which no schedule changes, and of each module's names, a name that an
+// earlier one wrote keeping its id.
+function nameIdsOf(p ast.Project) returns Array with ast.NameIds
 	var given = GivenIds.new()
 	var nameIds as Array with ast.NameIds
 	nameIds = Array.create(0)
-	for slot in 0 upto c.modules 'modules'
-		nameIds.push(ast.NameIds.none())
-	end 'modules'
 	for m in 0 upto p.modules.count() 'numbered'
+		var ids = ast.NameIds.none()
 		for name in p.resolutionAt(m).debugStreamNames 'names'
 			if not given.has(name) then given.insert(name.clone(), value: try given.count() + 1 otherwise panic("driver: more debug stream names than a word counts"))
-			if m >= c.first then (try nameIds.get(c.slotOf(m)) otherwise panic("nameIds: index out of range")).add(name, id: given.getOr(name, fallback: 0))
+			ids.add(name, id: given.getOr(name, fallback: 0))
 		end 'names'
+		nameIds.push(ids)
 	end 'numbered'
 	return nameIds
 end 'nameIdsOf'
@@ -1161,22 +1240,20 @@ function reachedModules(c Compile, p ast.Project) returns Placed
 	for m in 0 upto p.modules.count() 'modules'
 		reached.push((ofLibrary or not p.modules.get(m).isLibrary) and (not c.options.runsTests or holdsTests(p.modules.get(m), minted: c.options.minted)))
 	end 'modules'
-	var pending = TaskIDs.create(0)
+	var pending = ast.SlotList.create(0)
 	for m in 0 upto p.modules.count() 'tested'
 		if (try reached.get(m) otherwise panic("reached: index out of range")) then pending.push(m)
 	end 'tested'
-	while pending.count() > 0 'closure'
-		let m = pending.pop()
-		for dep in p.resolutionAt(m).deps 'deps'
-			let d = ast.modIndex(dep.module)
-			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
-				try reached.set(d, value: true) otherwise panic("reached: index out of range")
-				pending.push(d)
-			end 'new'
-		end 'deps'
-	end 'closure'
+	ast.closeReach(p, reached: reached, pending: pending)
 	return reached
 end 'reachedModules'
+
+// reachOf is how far the stages of module m run where the cache decides nothing: whole where the compile reaches it
+// (reachedModules), and past its resolve where it does not.
+function reachOf(reached Placed, m Count) returns Reach
+	if (try reached.get(m) otherwise panic("reached: index out of range")) then return Reach.whole
+	return Reach.resolved
+end 'reachOf'
 
 // holdsTests is whether a module has a file of tests among its files, which only a compile of tests reads.
 function holdsTests(m ast.Module, minted ast.StringList) returns bool
@@ -1190,10 +1267,10 @@ function holdsTests(m ast.Module, minted ast.StringList) returns bool
 	return false
 end 'holdsTests'
 
-// programHoldsTests is whether a module the compile loaded (from first on) has a file of tests among its files.
+// programHoldsTests is whether a module the compile has tasks of, kept or compiled, has a file of tests among its files.
 function programHoldsTests(c Compile, p ast.Project) returns bool
-	for m in c.first upto p.modules.count() 'modules'
-		if holdsTests(p.modules.get(m), minted: c.options.minted) then return true
+	for m in 0 upto p.modules.count() 'modules'
+		if c.hasTasks(m) and holdsTests(p.modules.get(m), minted: c.options.minted) then return true
 	end 'modules'
 	return false
 end 'programHoldsTests'
@@ -1229,35 +1306,34 @@ end 'moduleStageReads'
 
 // addCheckTasks adds the tasks of the check and of what the goal makes after it, in that order, to graph.
 function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
-	let first = c.first
-	graph.addModuleTasks(Stage.aliases, order: ordered.order, deps: ordered.deps, first: first)
-	graph.addModuleTasks(Stage.declare, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.aliases, order: ordered.order, deps: ordered.deps, tasked: c.tasked)
+	graph.addModuleTasks(Stage.declare, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	let entry = graph.addSideTask(Stage.entry, also: TaskIDs.create(0))
-	graph.addModuleTasks(Stage.constantOrder, order: ordered.order, deps: ordered.reads, first: first)
-	graph.addModuleTasks(Stage.constants, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.constantOrder, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
+	graph.addModuleTasks(Stage.constants, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	if c.goal == Goal.declared then return
-	graph.addModuleTasks(Stage.bodies, order: ordered.order, deps: ordered.reads, first: first)
-	graph.addModuleTasks(Stage.verify, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.bodies, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
+	graph.addModuleTasks(Stage.verify, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	if not lowersOrFinds(c.goal) then return
 	var entries = TaskIDs.create(0)
 	entries.push(entry)
 	var ended = TaskIDs.create(0)
 	ended.push(graph.addSideTask(Stage.endCheck, also: entries))
-	graph.addModuleTasks(Stage.lower, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.lower, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	if c.goal == Goal.lowered then return
-	if makesCode(c.goal) then graph.addModuleTasks(Stage.inline, order: ordered.order, deps: ordered.reads, first: first)
+	if makesCode(c.goal) then graph.addModuleTasks(Stage.inline, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	graph.addProjectTask(Stage.program, also: ended)
 	if c.goal == Goal.instances then return
-	graph.addModuleTasks(Stage.emit, order: independentOrder(c), deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.emit, order: independentOrder(c), deps: ordered.reads, tasked: c.tasked)
 	graph.addProjectTask(Stage.link, also: TaskIDs.create(0))
 end 'addCheckTasks'
 
-// independentOrder is the order of the modules the compile compiles for a stage that reads nothing of the modules they
+// independentOrder is the order of the modules the compile has tasks of for a stage that reads nothing of the modules they
 // name: by their index, or the other way for a compile that reverses them.
 function independentOrder(c Compile) returns check.ModuleOrder
 	var modules = check.ModuleOrder.create(0)
-	for slot in 0 upto c.modules 'modules'
-		modules.push(c.idOf(slot))
+	for (m, has) in c.tasked.enumerated() 'modules'
+		if has then modules.push(try m as diag.ModuleID otherwise panic("driver: a module past the handles"))
 	end 'modules'
 	if not c.options.reversesModules then return modules
 	var reversed = check.ModuleOrder.create(0)
@@ -1286,7 +1362,7 @@ function scheduled(c Compile, p ast.Project, consumes order check.ModuleOrder) r
 		while i > 0 and not picked 'latest'
 			i = i - 1
 			let m = ast.modIndex(try order.get(i) otherwise panic("order: index out of range"))
-			if not (try placed.get(m) otherwise panic("placed: index out of range")) and namedPlaced(p, m: m, first: c.first, placed: placed) 'ready'
+			if not (try placed.get(m) otherwise panic("placed: index out of range")) and namedPlaced(c, p: p, m: m, placed: placed) 'ready'
 				try placed.set(m, value: true) otherwise panic("placed: index out of range")
 				result.push(try order.get(i) otherwise panic("order: index out of range"))
 				picked = true
@@ -1297,23 +1373,23 @@ function scheduled(c Compile, p ast.Project, consumes order check.ModuleOrder) r
 	return result
 end 'scheduled'
 
-// namedPlaced is whether every module that module m names and the compile compiles is placed.
-function namedPlaced(p ast.Project, m Count, first Count, placed Placed) returns bool
+// namedPlaced is whether every module that module m names and the compile has tasks of is placed.
+function namedPlaced(c Compile, p ast.Project, m Count, placed Placed) returns bool
 	for dep in p.resolutionAt(m).deps 'deps'
 		let d = ast.modIndex(dep.module)
-		if d >= first and not (try placed.get(d) otherwise panic("placed: index out of range")) then return false
+		if c.hasTasks(d) and not (try placed.get(d) otherwise panic("placed: index out of range")) then return false
 	end 'deps'
 	return true
 end 'namedPlaced'
 
-// modulesFrom is the modules of order that stand at index first or after it, in order.
-function modulesFrom(order check.ModuleOrder, first Count) returns check.ModuleOrder
+// modulesMarked are the modules of order whose mark, of marks by module, is marked, in order.
+function modulesMarked(order check.ModuleOrder, marks Placed, marked bool) returns check.ModuleOrder
 	var kept = check.ModuleOrder.create(0)
-	for i in 0 upto order.count() 'each'
-		if ast.modIndex(order.get(i)) >= first then kept.push(order.get(i))
-	end 'each'
+	for module in order 'modules'
+		if (try marks.get(ast.modIndex(module)) otherwise panic("driver: a module past the marks")) == marked then kept.push(module)
+	end 'modules'
 	return kept
-end 'modulesFrom'
+end 'modulesMarked'
 
 // holdProgram holds the runtime's source to the functions the compiler calls in it; then a compile that makes code writes
 // --emit-ir and reports what only the interpreter runs. A compile that makes code verifies the IR that the emits get (--verify-ir)
@@ -1323,7 +1399,7 @@ end 'modulesFrom'
 // nothing otherwise.
 function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
-	checkRuntimeFunctions(p, first: c.first, errs: errs)
+	checkRuntimeFunctions(p, compiled: c.compiled, errs: errs)
 	if c.goal == Goal.instances or errs.count() > mark then return ""
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)

@@ -336,18 +336,60 @@ export function initBuiltins(mutates tt TypeSlot, reads TypeTable, mutates ft Fu
 	return b
 end 'initBuiltins'
 
-// primitiveMethod is the built-in method of that name of a primitive whose methods the table gives, String, Character or one
-// of the words Word64, Word32 and Word16, or none: such a type has no declaration to hold them.
-export function primitiveMethod(b Builtins, t TypeID, name String) returns Option with FuncID
-	if t == b.stringTy then return b.stringMethods.copied(name)
-	if t == b.characterTy then return b.characterMethods.copied(name)
-	if t == b.word64Ty then return b.word64Methods.copied(name)
-	if t == b.word32Ty then return b.word32Methods.copied(name)
-	if t == b.word16Ty then return b.word16Methods.copied(name)
+// PrimitiveMethods names the primitives whose built-in methods the table gives: such a type has no declaration to hold them.
+export enum PrimitiveMethods
+	string
+	character
+	word64
+	word32
+	word16
+end 'PrimitiveMethods'
+
+// primitiveMethodsOf is the primitive whose methods the table gives that t is, or none.
+export function primitiveMethodsOf(b Builtins, t TypeID) returns Option with PrimitiveMethods
+	if t == b.stringTy then return Option.some(PrimitiveMethods.string)
+	if t == b.characterTy then return Option.some(PrimitiveMethods.character)
+	if t == b.word64Ty then return Option.some(PrimitiveMethods.word64)
+	if t == b.word32Ty then return Option.some(PrimitiveMethods.word32)
+	if t == b.word16Ty then return Option.some(PrimitiveMethods.word16)
 	return Option.none
+end 'primitiveMethodsOf'
+
+export function methodTable(b Builtins, primitive PrimitiveMethods) returns borrowed FuncIDMap
+	match primitive 'primitive'
+		string then return b.stringMethods
+		character then return b.characterMethods
+		word64 then return b.word64Methods
+		word32 then return b.word32Methods
+		word16 then return b.word16Methods
+	end 'primitive'
+end 'methodTable'
+
+// primitiveMethod is the built-in method of that name of a primitive whose methods the table gives, or none.
+export function primitiveMethod(b Builtins, t TypeID, name String) returns Option with FuncID
+	return match primitiveMethodsOf(b, t: t) 'primitive'
+		some(primitive) gives methodTable(b, primitive: primitive).copied(name)
+		none gives Option.none
+	end 'primitive'
 end 'primitiveMethod'
+
+// builtinViewAt is the index in b.views of the view of that name of the built-in generic type owner, an origin, or none.
+export function builtinViewAt(b Builtins, owner TypeID, name String) returns Option with Count
+	for i in 0 upto b.views.count() 'views'
+		if b.views.get(i).owner == owner and b.views.get(i).name == name then return Option.some(i)
+	end 'views'
+	return Option.none
+end 'builtinViewAt'
+
+// builtinView is the view of that name of the built-in generic type owner, an origin, or none.
+export function builtinView(b Builtins, owner TypeID, name String) returns Option with BuiltinView
+	return match builtinViewAt(b, owner: owner, name: name) 'at'
+		some(i) gives Option.some((try b.views.get(i) otherwise panic("builtinView: builtinViewAt found a view past the list")).clone())
+		none gives Option.none
+	end 'at'
+end 'builtinView'
 
 // hasPrimitiveMethods is whether the table gives the type t methods of its own, which primitiveMethod finds.
 export function hasPrimitiveMethods(b Builtins, t TypeID) returns bool
-	return t == b.stringTy or t == b.characterTy or t == b.word64Ty or t == b.word32Ty or t == b.word16Ty
+	return primitiveMethodsOf(b, t: t).isSome()
 end 'hasPrimitiveMethods'

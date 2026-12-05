@@ -1,0 +1,303 @@
+let MethodCompletion = "textDocument/completion"
+
+let CompletionProviderKey = "completionProvider"
+
+let CompletionCapability = "\{\"triggerCharacters\":[\".\"]\}"
+
+let ItemsKey = "items"
+
+let LabelKey = "label"
+
+let IsIncompleteKey = "isIncomplete"
+
+// CompletionPlaceholder is the member a speculative check reads in place of the one being written: no type declares it, so
+// the check types its receiver and refuses only the member.
+let CompletionPlaceholder = "__maxonComplete"
+
+let CloneMember = "clone"
+
+let DotByte = 46 as Byte
+
+let OpenParenByte = 40 as Byte
+
+let CloseParenByte = 41 as Byte
+
+let OpenBracketByte = 91 as Byte
+
+let CloseBracketByte = 93 as Byte
+
+// CompletionKind is a kind of completion item as the protocol numbers it.
+enum CompletionKind
+	method = 2
+	field = 5
+	enumMember = 20
+end 'CompletionKind'
+
+// Offered is a member a completion offers: its name and its kind.
+type Offered
+	var label as String
+	var kind as CompletionKind
+
+	static function of(consumes label String, kind CompletionKind) returns Offered
+		return Offered{label: label, kind: kind}
+	end 'of'
+end 'Offered'
+
+typealias OfferedList = Array with Offered
+
+extension Session
+	// speculated is the snapshot of a check of the project of the document at i with text in place of the document's own,
+	// through the project's checker. The project is then due, so the next request that reads it checks its real texts
+	// again.
+	function speculated(mutates self, i Count, text String) returns frozen with Snapshot
+		let at = projectOf(i)
+		self.settle(at)
+		if at >= projects.count() or i >= documents.count() then panic("Session.speculated: the document and its project were just found")
+		let path = documents.get(i).path.clone()
+		var files = project.SourceFileList.create(0)
+		for file in buffersOf(projects.get(at).root) 'buffers'
+			files.push(project.SourceFile.make(path.clone(), text: text.clone()) if project.samePath(file.path, b: path) else file.clone())
+		end 'buffers'
+		match consumes checkEndOf(projects.get(at).begin(project.SourceFiles.overDisk(files))) 'ending'
+			checked(checker, snapshot) then return self.speculationEnded(at, checker: checker, snapshot: snapshot)
+			stopped panic("Session.speculated: only a change stops a check, and none is read while the speculative check runs")
+		end 'ending'
+	end 'speculated'
+
+	function speculationEnded(mutates self, at Count, consumes checker Checker, consumes snapshot frozen with Snapshot) returns frozen with Snapshot
+		if at >= projects.count() then panic("Session.speculationEnded: the project was just checked")
+		_ = projects.get(at).ended(checker)
+		projects.get(at).due = true
+		return snapshot
+	end 'speculationEnded'
+end 'Session'
+
+// answerCompletion offers the members of the receiver before the dot the cursor follows, or the member name it is in: a
+// check of the document with `_ = receiver.__maxonComplete` in place of the cursor's line types the receiver, as the
+// compiler reads it there. Anywhere else it offers nothing.
+function answerCompletion(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
+	return match session.requestedDocument(call) 'open'
+		some(at) gives completionReply(offeredAt(session, at: at, position: position))
+		none gives jsonrpc.Reply.nothing()
+	end 'open'
+end 'answerCompletion'
+
+function offeredAt(mutates session Session, at Count, position TextPosition) returns OfferedList
+	let document = session.openedAt(at)
+	return match consumes speculativeTextOf(document.text, at: document.lines().byteOf(position)) 'speculative'
+		some(text) gives membersOffered(session.speculated(at, text: text), document: document)
+		none gives OfferedList.create(0)
+	end 'speculative'
+end 'offeredAt'
+
+// speculativeTextOf is the text with the line of the byte at written as the placeholder read of the receiver before the dot
+// that the cursor follows, or the member name it is in; none where no dot is there, or nothing on the line before the dot
+// can be its receiver.
+function speculativeTextOf(text String, at Count) returns Option with String
+	var start = at
+	while start > 0 and ast.isIdentByte(text.byteAt(start - 1)) 'member'
+		start = start - 1
+	end 'member'
+	if start == 0 or text.byteAt(start - 1) != DotByte then return Option.none
+	let dot = start - 1
+	let receiver = receiverStart(text, dot: dot)
+	if receiver == dot then return Option.none
+	let lineBegin = ast.lineBegin(text, at: dot)
+	var indentEnd = lineBegin
+	while indentEnd < receiver and text.byteAt(indentEnd) == TabByte 'indent'
+		indentEnd = indentEnd + 1
+	end 'indent'
+	let lineEnd = ast.lineEnd(text, at: dot)
+	return Option.some("{text.sliceBytes(0, endPos: indentEnd)}_ = {text.sliceBytes(receiver, endPos: dot)}.{CompletionPlaceholder}{text.sliceBytes(lineEnd, endPos: text.byteLength())}")
+end 'speculativeTextOf'
+
+// receiverStart is where the receiver that ends at the dot begins on its line: a run of names, dots, and the calls and
+// indexes it makes, their parentheses and brackets balanced.
+function receiverStart(text String, dot Count) returns Count
+	var at = dot
+	var depth = 0 as Count
+	while at > 0 'back'
+		let b = text.byteAt(at - 1)
+		if b == NewlineByte or b == ReturnByte then break 'back'
+		if b == CloseParenByte or b == CloseBracketByte 'close'
+			depth = try depth + 1 otherwise panic("receiverStart: more parentheses than a count holds")
+		end 'close' else if b == OpenParenByte or b == OpenBracketByte 'open'
+			if depth == 0 then break 'back'
+			depth = depth - 1
+		end 'open' else if depth == 0 and not ast.isIdentByte(b) and b != DotByte 'other'
+			break 'back'
+		end 'other'
+		at = at - 1
+	end 'back'
+	if depth > 0 then return dot
+	return at
+end 'receiverStart'
+
+// membersOffered are the members of the receiver of the placeholder read that the document's module reaches.
+function membersOffered(snapshot Snapshot, document Document) returns OfferedList
+	var offered = OfferedList.create(0)
+	var file as ModuleFile
+	match consumes moduleFileOf(snapshot, path: document.path) 'file'
+		some(found) then file = found
+		none then return offered
+	end 'file'
+	let p = share(snapshot.project)
+	let tree = share(p.moduleAt(file.module).tree)
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("membersOffered: a tree larger than its node handles")
+		if tree.kindOf(id) != ast.NodeKind.memberExpr or not file.holds(tree.startOf(id) as Count) then continue 'records'
+		if ast.memberExprName(tree, id: id) != CompletionPlaceholder then continue 'records'
+		pushMembers(p, module: file.module, receiver: ast.memberExprObj(tree, id: id), into: offered)
+		return offered
+	end 'records'
+	return offered
+end 'membersOffered'
+
+// pushMembers pushes the members of the receiver's type that the module reaches: a value's fields and methods, and a type's
+// cases and methods.
+function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates into OfferedList)
+	var through as Receiver
+	match consumes receiverType(p, module: module, receiver: receiver) 'typed'
+		some(found) then through = found
+		none then return
+	end 'typed'
+	let typed = through.ty
+	let from = p.moduleAt(module).id
+	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
+	if through.isValue and ast.isServiceType(ast.TypeSlot.none(), reads: p.types, t: content) 'handle'
+		pushHandleMembers(p, handle: content, through: through, from: from, into: into)
+		return
+	end 'handle'
+	let origin = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: typed)
+	let entry = typeEntryOf(p, t: origin)
+	for field in entry.fields 'fields'
+		if through.isValue and ast.isVisibleFrom(p, v: field.level, owner: entry.decl.module, from: from) then pushOffered(field.name, kind: CompletionKind.field, into: into)
+	end 'fields'
+	if through.isValue and p.moduleAt(module).inLibraryTier() 'views'
+		for view in p.builtins.views 'each'
+			if view.owner == origin then pushOffered(view.name, kind: CompletionKind.field, into: into)
+		end 'each'
+	end 'views'
+	for each in entry.cases 'cases'
+		if not through.isValue then pushOffered(each.name, kind: CompletionKind.enumMember, into: into)
+	end 'cases'
+	for method in entry.methods 'methods'
+		pushMethod(p, func: method.func, through: through, from: from, into: into)
+	end 'methods'
+	pushPrimitiveMethods(p, through: through, from: from, into: into)
+	pushExtensionMethods(p, m: p.moduleAt(module), owner: origin, through: through, from: from, into: into)
+	for dep in p.resolutionAt(module).deps 'deps'
+		pushExtensionMethods(p, m: moduleOf(p, id: dep.module), owner: origin, through: through, from: from, into: into)
+	end 'deps'
+end 'pushMembers'
+
+// pushHandleMembers pushes what a call through the handle of a service reaches: the handle's own calls, `clone`, and the
+// messages, which are the export and public instance methods of the service's type, or the requirements of the interface
+// that an interface handle is the handle of.
+function pushHandleMembers(p ast.Project, handle ast.TypeID, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	let state = ast.serviceState(ast.TypeSlot.none(), reads: p.types, t: handle)
+	let throughInterface = ast.isInterfaceHandle(ast.TypeSlot.none(), reads: p.types, t: handle)
+	for method in typeEntryOf(p, t: handle).methods 'own'
+		if handleTakes(p, call: funcEntryOf(p, func: method.func).intrinsic, state: state, throughInterface: throughInterface) then pushMethod(p, func: method.func, through: through, from: from, into: into)
+	end 'own'
+	pushOffered(CloneMember, kind: CompletionKind.method, into: into)
+	if throughInterface 'interface'
+		for requirement in ast.requirementsOf(ast.TypeSlot.none(), reads: p.types, iface: state) 'requirements'
+			pushMethod(p, func: requirement.sig, through: through, from: from, into: into)
+		end 'requirements'
+		return
+	end 'interface'
+	for method in typeEntryOf(p, t: state).methods 'messages'
+		if ast.isServiceMessage(ast.TypeSlot.none(), reads: p.types, f: funcEntryOf(p, func: method.func)) then pushMethod(p, func: method.func, through: through, from: from, into: into)
+	end 'messages'
+end 'pushHandleMembers'
+
+// handleTakes is whether a handle takes its own call: `stopNow` only where the service's type implements StopsNow, which no
+// interface handle's does (E3952), and `post` not through an interface handle, whose services post no message of one union
+// (E3954).
+function handleTakes(p ast.Project, call ast.Intrinsic, state ast.TypeID, throughInterface bool) returns bool
+	if call == ast.Intrinsic.intrServiceStopNow then return not throughInterface and ast.stopsNow(p, tt: ast.TypeSlot.none(), reads: p.types, nt: state)
+	if call == ast.Intrinsic.intrServicePost then return not throughInterface
+	return true
+end 'handleTakes'
+
+// Receiver is what a member is read on: a value of the type, which reaches its fields and instance methods, or the name of the
+// type, which reaches its cases and static functions.
+type Receiver
+	let ty as ast.TypeID
+	let isValue as bool
+
+	static function of(ty ast.TypeID, isValue bool) returns Receiver
+		return Receiver{ty: ty, isValue: isValue}
+	end 'of'
+
+	// reaches is whether a call through the receiver may name the function: an instance method through a value, a static
+	// function through a type's name (E3193).
+	function reaches(entry ast.FuncEntry) returns bool
+		return entry.isStatic != isValue
+	end 'reaches'
+end 'Receiver'
+
+// receiverType is the type the check gave the receiver: a value's, or the type a name of a type names.
+function receiverType(p ast.Project, module Count, receiver ast.NodeID) returns Option with Receiver
+	let typed = p.typingAt(module).types.at(receiver as Count)
+	if typed != ast.noType then return Option.some(Receiver.of(typed, isValue: true))
+	var slot as Count
+	if not p.resolutionAt(module).decls.find(receiver as Count, slot: slot) then return Option.none
+	let ref = p.resolutionAt(module).decls.valueAt(slot)
+	match moduleOf(p, id: ref.module).tables.declType(ref.ordinal) 'named'
+		some(named) then return Option.some(Receiver.of(named, isValue: false))
+		none then return Option.none
+	end 'named'
+end 'receiverType'
+
+// pushExtensionMethods pushes the methods that the extensions of the module m add to owner.
+function pushExtensionMethods(p ast.Project, m ast.Module, owner ast.TypeID, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	for i in 0 upto m.tables.extMethodCount() 'methods'
+		if m.tables.extMethod(i).owner == owner then pushMethod(p, func: m.tables.extMethod(i).func, through: through, from: from, into: into)
+	end 'methods'
+end 'pushExtensionMethods'
+
+// pushPrimitiveMethods pushes the built-in methods of a primitive that has no declaration to hold them.
+function pushPrimitiveMethods(p ast.Project, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	match ast.primitiveMethodsOf(p.builtins, t: through.ty) 'primitive'
+		some(primitive) then pushMappedMethods(p, methods: ast.methodTable(p.builtins, primitive: primitive), through: through, from: from, into: into)
+		none then return
+	end 'primitive'
+end 'pushPrimitiveMethods'
+
+function pushMappedMethods(p ast.Project, methods ast.FuncIDMap, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	for i in 0 upto methods.capacity() 'slots'
+		if table.mapSlotOccupied(methods.stateAt(i)) then pushMethod(p, func: methods.valueAt(i), through: through, from: from, into: into)
+	end 'slots'
+end 'pushMappedMethods'
+
+function pushMethod(p ast.Project, func ast.FuncID, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	let entry = funcEntryOf(p, func: func)
+	if not through.reaches(entry) or not ast.isVisibleFrom(p, v: ast.visibilityOf(entry.visibility), owner: entry.module, from: from) then return
+	pushOffered(entry.name, kind: CompletionKind.method, into: into)
+end 'pushMethod'
+
+function pushOffered(label String, kind CompletionKind, mutates into OfferedList)
+	for each in into 'offered'
+		if each.label == label then return
+	end 'offered'
+	into.push(Offered.of(label.clone(), kind: kind))
+end 'pushOffered'
+
+function completionReply(offered OfferedList) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var items = JsonNodeIdArray.create(0)
+	for each in offered 'offered'
+		var item = jsonrpc.ObjectBuilder.create()
+		item.putText(doc, key: LabelKey, text: each.label)
+		item.putNumber(doc, key: KindKey, number: each.kind)
+		items.push(item.finish(doc))
+	end 'offered'
+	var list = jsonrpc.ObjectBuilder.create()
+	list.putBool(doc, key: IsIncompleteKey, flag: false)
+	list.putNode(ItemsKey, node: doc.add(JsonNode.arrayNode(items)))
+	let node = list.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: node)
+end 'completionReply'

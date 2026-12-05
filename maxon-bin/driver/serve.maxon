@@ -1,0 +1,61 @@
+// LspCompiler is the compiler a session of the language server runs in (lsp.Compiler): a store of the checked state of each
+// project it checks, with the options of the command line, and the IR of a program as `build --emit-ir` writes it.
+type LspCompiler implements lsp.Compiler
+	var options as Options
+
+	static function make(consumes options Options) returns LspCompiler
+		return LspCompiler{options: options}
+	end 'make'
+
+	function checkerOf(root lsp.ProjectRoot) returns lsp.Checker
+		return CheckStore.make(root.clone(), options: options.clone())
+	end 'checkerOf'
+
+	function generateIr(path String, text String) returns lsp.IrAnswer
+		var errs = diag.ErrorList.create(0)
+		var irOptions = options.clone()
+		irOptions.keepsIrText = true
+		irOptions.cacheDir = ""
+		irOptions.keepsRunning = true
+		let shared = SharedRuntime.prepare(irOptions, errs: errs)
+		if errs.count() > 0 then return lsp.IrAnswer.refused(errs)
+		let output = ast.temporaryPath("maxon-lsp-ir-{Process.id()}{executableExtension(hostTarget())}")
+		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
+		_ = project.deleteFile(output)
+		if errs.count() > 0 'refused'
+			diag.sortErrors(errs)
+			return lsp.IrAnswer.refused(errs)
+		end 'refused'
+		return lsp.IrAnswer.generated(compiled.generated.irText.clone())
+	end 'generateIr'
+
+	function resolver() returns lsp.Resolver
+		return LspResolver.make(options.home.clone())
+	end 'resolver'
+end 'LspCompiler'
+
+// LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees.
+type LspResolver implements lsp.Resolver
+	var home as ast.Home
+
+	static function make(consumes home ast.Home) returns LspResolver
+		return LspResolver{home: home}
+	end 'make'
+
+	// resolve gives the described root as an absolute path with no `.` or `..` part, as the session holds a document's path: a
+	// check of the root reads a document's buffer only at the path the document has.
+	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns lsp.Resolution
+		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
+		return match consumes describedThroughSteps(step, home: home, streams: projectfile.ProgramStreams.captured(stop.clone())) 'end'
+			resolved(described) gives lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), basis: projectfile.basisOf(described))
+			refused(refusal, basis) gives lsp.Resolution.refused(refusal, basis: basis)
+			ended panic("LspResolver.resolve: a run for a build's sources ends only in a build or a refusal")
+		end 'end'
+	end 'resolve'
+end 'LspResolver'
+
+// lspCommand is `lsp`: a session of the language server on standard input and output, relayed to its checkout's compiler
+// unless the command line says it is that relay's child.
+function lspCommand(words StringArray, options Options) returns ExitCode
+	return lsp.serve(LspCompiler.make(options.clone()), relayed: words.contains(commandline.relayedFlag))
+end 'lspCommand'

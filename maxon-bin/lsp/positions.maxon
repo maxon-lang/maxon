@@ -1,0 +1,136 @@
+let LineFeedByte = 10 as Byte
+
+let FirstContinuationByte = 128 as Byte
+
+let FirstLeadOfTwoUnits = 240 as Byte
+
+let LastContinuationByte = 191 as Byte
+
+let UnitsOfASupplementaryCharacter = 2 as Coordinate
+
+// Coordinate is a zero-based line, or a character of a line counted in UTF-16 code units, as the protocol counts them.
+export typealias Coordinate = int(0 to u32.max)
+
+typealias LineStarts = Array with Count
+
+// TextPosition is a place in a document as the protocol names it.
+export type TextPosition
+	export var line as Coordinate
+	export var character as Coordinate
+
+	export static function at(line Coordinate, character Coordinate) returns TextPosition
+		return TextPosition{line: line, character: character}
+	end 'at'
+end 'TextPosition'
+
+// Span is a range of a document as the protocol names it, its end after its last character.
+export type Span
+	export var start as TextPosition
+	export var finish as TextPosition
+
+	export static function of(consumes start TextPosition, consumes finish TextPosition) returns Span
+		return Span{start: start, finish: finish}
+	end 'of'
+end 'Span'
+
+// LineIndex places the bytes of a document's text by the protocol's positions: each line's first byte, so that a byte is a
+// line and a count of the UTF-16 code units before it on its line, and the other way round.
+export type LineIndex
+	var text as String
+	var starts as LineStarts
+
+	export static function of(text String) returns LineIndex
+		var starts = LineStarts.create(0)
+		starts.push(0)
+		for at in 0 upto text.byteLength() 'bytes'
+			if text.byteAt(at) == LineFeedByte then starts.push(at + 1)
+		end 'bytes'
+		return LineIndex{text: text.clone(), starts: starts}
+	end 'of'
+
+	// lineStart is the byte that begins the zero-based line, the end of the text past its last line.
+	export function lineStart(line Count) returns Count
+		if line >= starts.count() then return text.byteLength()
+		return starts.get(line)
+	end 'lineStart'
+
+	// lineEnd is the byte of the line feed that ends the zero-based line, or the end of the text on the last line.
+	export function lineEnd(line Count) returns Count
+		if line >= starts.count() then return text.byteLength()
+		let next = line + 1
+		if next >= starts.count() then return text.byteLength()
+		return try starts.get(next) - 1 otherwise panic("LineIndex: a line after the first starts after a line feed")
+	end 'lineEnd'
+
+	// placeOf is the byte at the zero-based line and byte column, which a column past the end of the text places at that end.
+	export function placeOf(line Count, column Count) returns Count
+		let at = try lineStart(line) + column otherwise text.byteLength()
+		return at if at <= text.byteLength() else text.byteLength()
+	end 'placeOf'
+
+	// lineOf is the zero-based line the byte at is on.
+	export function lineOf(at Count) returns Count
+		var low = 0 as Count
+		var high = starts.count()
+		while true 'search'
+			let width = try high - low otherwise panic("LineIndex.lineOf: the search keeps its bounds in order")
+			if width <= 1 then break 'search'
+			let middle = try low + width / 2 otherwise panic("LineIndex.lineOf: the middle lies below the upper bound")
+			let start = try starts.get(middle) otherwise panic("LineIndex.lineOf: the search stays inside the lines")
+			if start <= at 'below'
+				low = middle
+			end 'below' else 'above'
+				high = middle
+			end 'above'
+		end 'search'
+		return low
+	end 'lineOf'
+
+	// positionOf is the position of the byte at, which a byte inside a character places at the character's start.
+	export function positionOf(at Count) returns TextPosition
+		let bounded = at if at <= text.byteLength() else text.byteLength()
+		let line = lineOf(bounded)
+		var units = 0 as Coordinate
+		for i in lineStart(line) upto bounded 'bytes'
+			units = try units + unitsOfLead(text.byteAt(i)) otherwise panic("LineIndex: a line longer than the protocol counts")
+		end 'bytes'
+		return TextPosition.at(try line as Coordinate otherwise panic("LineIndex: a document longer than the protocol counts"), character: units)
+	end 'positionOf'
+
+	export function spanOf(begin Count, until Count) returns Span
+		return Span.of(positionOf(begin), finish: positionOf(until))
+	end 'spanOf'
+
+	// byteOf is the byte at the position, which a line past the last places at the end of the text and a character past its
+	// line's end at that end.
+	export function byteOf(position TextPosition) returns Count
+		let line = position.line as Count
+		let stop = lineEnd(line)
+		var at = lineStart(line)
+		var units = 0 as Coordinate
+		while at < stop and units < position.character 'bytes'
+			units = try units + unitsOfLead(text.byteAt(at)) otherwise panic("LineIndex: a line longer than the protocol counts")
+			at = at + 1
+			while at < stop and isContinuation(text.byteAt(at)) 'rest'
+				at = at + 1
+			end 'rest'
+		end 'bytes'
+		return at
+	end 'byteOf'
+end 'LineIndex'
+
+function isContinuation(b Byte) returns bool
+	return b >= FirstContinuationByte and b <= LastContinuationByte
+end 'isContinuation'
+
+// unitsOfLead is how many UTF-16 code units the character a byte begins takes, none for a byte that continues one.
+function unitsOfLead(b Byte) returns Coordinate
+	if isContinuation(b) then return 0
+	if b >= FirstLeadOfTwoUnits then return UnitsOfASupplementaryCharacter
+	return 1
+end 'unitsOfLead'
+
+// jsonCount is a count as the protocol's number.
+function jsonCount(n Count) returns JsonInt
+	return try n as JsonInt otherwise panic("lsp: a count past the protocol's numbers")
+end 'jsonCount'

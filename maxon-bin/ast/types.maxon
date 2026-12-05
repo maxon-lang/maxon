@@ -890,7 +890,7 @@ end 'Phase'
 // TypeSlot is one slot of the type table: the entries of the types that one module's stages make, or, in sharedSlot, the
 // built-ins', the stdlib's and those of the stages of the project. A task holds its module's slot `mutates`, which is all
 // that it can make or write an entry in, and reads every other slot in the project's table, which it is given read-only.
-export type TypeSlot
+export type TypeSlot implements SealedSlot
 	// slot is the slot these are, by which a handle names them.
 	var slot as Count
 	// The entries are by segment: at the list nominalTypes of a segment the nominal types whose entries its stage completes,
@@ -1481,24 +1481,47 @@ export function keepTypeSlot(mutates tt TypeTable, consumes held TypeSlot)
 	try tt.slots.set(s, value: held) otherwise panic("TypeTable.slots: an index past the end")
 end 'keepTypeSlot'
 
-// sealTables seals every list of sharedSlot and of the slots of the modules before first, which a compile of the modules
-// from first on begins: what work outside its tasks made there is complete, so that its tasks share it. The tasks of a
-// module the compile compiles seal its slot's segments as their stages end, and those of the stages still to come are open.
-export function sealTables(mutates tt TypeTable, mutates ft FuncTable, first Count)
-	let firstSlot = try first + 1 otherwise panic("a module past the slots of a handle")
-	for s in 0 upto tt.slots.count() 'types'
-		if s == sharedSlot or s < firstSlot 'done'
-			let n = tt.slots.get(s).listCount()
-			tt.slots.get(s).seal(n)
-		end 'done'
-	end 'types'
-	for s in 0 upto ft.slots.count() 'funcs'
-		if s == sharedSlot or s < firstSlot 'done'
-			let n = ft.slots.get(s).listCount()
-			ft.slots.get(s).seal(n)
-		end 'done'
-	end 'funcs'
+// sealTables seals every list of sharedSlot and of the slots of the kept modules, which a compile of the modules compiled
+// begins: what work outside its tasks made there is complete, so that its tasks share it. The tasks of a compiled module
+// seal its slot's segments as their stages end, and those of the stages still to come are open.
+export function sealTables(mutates tt TypeTable, mutates ft FuncTable, compiled CompiledSet)
+	sealKept(tt.slots, compiled: compiled)
+	sealKept(ft.slots, compiled: compiled)
 end 'sealTables'
+
+// SealedSlot is a slot of a table whose lists are sealed as the stages that write them end.
+export interface SealedSlot
+	function listCount() returns Count
+	function seal(mutates self, upTo Count)
+end 'SealedSlot'
+
+// sealKept seals every list of the kept slots among slots, as sealTables does.
+function sealKept(mutates slots Array with S, compiled CompiledSet) uses S where S implements SealedSlot
+	for s in 0 upto slots.count() 'slots'
+		if keptSlot(compiled, slot: s) 'done'
+			let n = slots.get(s).listCount()
+			slots.get(s).seal(n)
+		end 'done'
+	end 'slots'
+end 'sealKept'
+
+// keptSlot is whether slot is sharedSlot or a kept module's, which work before a compile of the modules compiled wrote.
+function keptSlot(compiled CompiledSet, slot Count) returns bool
+	if slot == sharedSlot then return true
+	let m = slot - 1
+	return m < compiled.moduleCount() and not compiled.compiles(m)
+end 'keptSlot'
+
+// baseSlot is the place in the tables of baseOf of the kept slot: sharedSlot, then the kept modules' in module order.
+function baseSlot(compiled CompiledSet, slot Count) returns Count
+	if slot == sharedSlot then return sharedSlot
+	return try compiled.keptPlace(slot - 1) + 1 otherwise panic("a slot past memory")
+end 'baseSlot'
+
+// viewSlots is how many slots a view of the project has: sharedSlot's and each module's.
+function viewSlots(compiled CompiledSet) returns Count
+	return try compiled.moduleCount() + 1 otherwise panic("a slot past memory")
+end 'viewSlots'
 
 // typeListsSeen are the lists of the slot that a task that waited on its first waited segments reads: those of the segments
 // it waited on, shared, and of each later list the shell that the last of those stages left, or an empty list, so that what
@@ -1557,60 +1580,69 @@ function funcListsSeen(slot FuncSlot, waited Count) returns Array with frozen wi
 	return lists
 end 'funcListsSeen'
 
-// viewTypes is the type table a task reads, as an executor of behaviours gives it what it captured: every slot of base,
-// which holds the slots of the work that ran before the compile, whole, and of each module the compile compiles, from slot
-// firstSlot on, the lists of that module's product (products) that the task waited on; the slot held, which the task holds
-// itself, is empty, as is every slot for noneSlot. A read of an entry that the view does not hold stops the compile, naming
-// the reader in visible where verifies.
-function viewTypes(base TypeTable, firstSlot Count, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns TypeTable
+// viewTypes is the type table a task reads, as an executor of behaviours gives it what it captured: of each kept slot,
+// base's (baseTypes), whole, and of each compiled module, the lists of that module's product (products, by slot of the
+// compile) that the task waited on; the slot held, which the task holds itself, is empty, as is every slot for noneSlot. A
+// read of an entry that the view does not hold stops the compile, naming the reader in visible where verifies.
+function viewTypes(base TypeTable, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns TypeTable
 	var slots = TypeSlots.create(0)
-	for s in 0 upto firstSlot 'base'
-		slots.push(TypeSlot.seen(s, lists: base.slotAt(s).sealed.clone()))
-	end 'base'
-	for k in 0 upto products.count() 'compiled'
-		let s = try firstSlot + k otherwise panic("a slot past memory")
-		if s == held 'held'
-			slots.push(TypeSlot.seen(s, lists: Array.create(0)))
-		end 'held' else 'read'
-			slots.push(TypeSlot.seen(s, lists: products.get(k).types.clone()))
-		end 'read'
-	end 'compiled'
+	for s in 0 upto viewSlots(compiled) 'slots'
+		var lists as Array with frozen with TypeEntryList
+		match viewedSlot(compiled, slot: s, held: held) 'viewed'
+			kept(at) then lists = base.slotAt(at).sealed.clone()
+			empty then lists = Array.create(0)
+			product(at) then lists = (try products.get(at) otherwise panic("a compiled module with no products")).types.clone()
+		end 'viewed'
+		slots.push(TypeSlot.seen(s, lists: lists))
+	end 'slots'
 	return TypeTable.view(slots, verifies: verifies, visible: visible.copy())
 end 'viewTypes'
 
+// ViewedSlot is where a view of the tables takes a slot's lists from: the kept slot's place in the base tables, none for the
+// slot the task holds itself, or the product of the compiled module at its place in the compile.
+union ViewedSlot
+	kept(at Count)
+	empty
+	product(at Count)
+end 'ViewedSlot'
+
+function viewedSlot(compiled CompiledSet, slot Count, held Count) returns ViewedSlot
+	if keptSlot(compiled, slot: slot) then return ViewedSlot.kept(baseSlot(compiled, slot: slot))
+	if slot == held then return ViewedSlot.empty
+	return ViewedSlot.product(compiled.slotOf(try slot - 1 otherwise panic("viewedSlot: sharedSlot is always kept")))
+end 'viewedSlot'
+
 // viewFuncs is the function table a task reads, as viewTypes is the type table.
-function viewFuncs(base FuncTable, firstSlot Count, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns FuncTable
+function viewFuncs(base FuncTable, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns FuncTable
 	var slots = FuncSlots.create(0)
-	for s in 0 upto firstSlot 'base'
-		slots.push(FuncSlot.seen(s, lists: base.slotAt(s).sealed.clone()))
-	end 'base'
-	for k in 0 upto products.count() 'compiled'
-		let s = try firstSlot + k otherwise panic("a slot past memory")
-		if s == held 'held'
-			slots.push(FuncSlot.seen(s, lists: Array.create(0)))
-		end 'held' else 'read'
-			slots.push(FuncSlot.seen(s, lists: products.get(k).funcs.clone()))
-		end 'read'
-	end 'compiled'
+	for s in 0 upto viewSlots(compiled) 'slots'
+		var lists as Array with frozen with FuncEntryList
+		match viewedSlot(compiled, slot: s, held: held) 'viewed'
+			kept(at) then lists = base.slotAt(at).sealed.clone()
+			empty then lists = Array.create(0)
+			product(at) then lists = (try products.get(at) otherwise panic("a compiled module with no products")).funcs.clone()
+		end 'viewed'
+		slots.push(FuncSlot.seen(s, lists: lists))
+	end 'slots'
 	return FuncTable.view(slots, verifies: verifies, visible: visible.copy())
 end 'viewFuncs'
 
-// baseTypes is the type table of the work that ran before a compile of the modules from firstSlot on, which every task of the
-// compile reads whole: the slots before firstSlot, sealed when the compile began (sealTables), shared.
-function baseTypes(tt TypeTable, firstSlot Count) returns TypeTable
+// baseTypes is the type table of the work that ran before a compile of the modules compiled, which every task of the
+// compile reads whole: the kept slots, sealed when the compile began (sealTables), shared, at their places (baseSlot).
+function baseTypes(tt TypeTable, compiled CompiledSet) returns TypeTable
 	var slots = TypeSlots.create(0)
-	for s in 0 upto firstSlot 'base'
-		slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment)))
-	end 'base'
+	for s in 0 upto viewSlots(compiled) 'slots'
+		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment)))
+	end 'slots'
 	return TypeTable.view(slots, verifies: false, visible: Inputs.new())
 end 'baseTypes'
 
 // baseFuncs is the function table of the work that ran before a compile, as baseTypes is the type table.
-function baseFuncs(ft FuncTable, firstSlot Count) returns FuncTable
+function baseFuncs(ft FuncTable, compiled CompiledSet) returns FuncTable
 	var slots = FuncSlots.create(0)
-	for s in 0 upto firstSlot 'base'
-		slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment)))
-	end 'base'
+	for s in 0 upto viewSlots(compiled) 'slots'
+		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment)))
+	end 'slots'
 	return FuncTable.view(slots, verifies: false, visible: Inputs.new())
 end 'baseFuncs'
 
@@ -2649,7 +2681,7 @@ end 'typeName'
 /// FuncSlot is one slot of the function table: the built-ins' in sharedSlot, and each module's functions, methods,
 // signatures, closures and behaviours and the instances its stages ask for in its own. A task holds its module's slot
 // `mutates` and reads every other slot in the project's table.
-export type FuncSlot
+export type FuncSlot implements SealedSlot
 	// slot is the slot these are, by which a handle names them.
 	var slot as Count
 	// The functions are by segment (Phase), each in the order its stage made them: sealed are the lists of the segments that

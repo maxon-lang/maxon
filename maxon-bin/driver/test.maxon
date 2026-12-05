@@ -424,17 +424,50 @@ function readExpectation(program String) returns Expectation
 	return expect
 end 'readExpectation'
 
-// collectPrograms adds the source files and the cases of fix under dir, except those under modulesRoot, which holds projects,
-// under benchRoot, which holds benchmarks, and under directories left out below a walked root.
-function collectPrograms(dir String, modulesRoot String, benchRoot String, mutates files ast.StringList)
+enum DirectoryRole
+	programs
+	projects
+	benchmarks
+	ownProject
+	leftOut
+end 'DirectoryRole'
+
+function holdsProjectFile(dir String) returns bool
+	return project.projectFilesIn(dir).count() > 0
+end 'holdsProjectFile'
+
+function ownRole(dir String, root String) returns DirectoryRole
+	if dir == project.joinPath(root, name: modulesDir) then return DirectoryRole.projects
+	if dir == project.joinPath(root, name: benchDir) then return DirectoryRole.benchmarks
+	if project.isLeftOutDirectory(dir) then return DirectoryRole.leftOut
+	if holdsProjectFile(dir) then return DirectoryRole.ownProject
+	return DirectoryRole.programs
+end 'ownRole'
+
+function directoryRole(dir String, root String) returns DirectoryRole
+	if dir == root then return DirectoryRole.programs
+	if not isWithin(dir, parent: root) then panic("test: {dir} is not within the corpus {root}")
+	let outer = directoryRole(project.parentDir(dir), root: root)
+	if outer != DirectoryRole.programs then return outer
+	return ownRole(dir, root: root)
+end 'directoryRole'
+
+// collectPrograms adds the source files and the cases of fix under dir, by the role of each directory below the corpus root.
+function collectPrograms(dir String, root String, includesBenchmarks bool, mutates files ast.StringList)
 	let dirPath = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
 	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {dir}")
 	for i in 0 upto listed.count() 'entries'
 		let full = project.joinPath(dir, name: project.lastComponent(listed.get(i).toString()))
 		if project.isDirectoryPath(full) 'directory'
-			if full != modulesRoot and full != benchRoot and not project.isLeftOutDirectory(full) 'program'
-				collectPrograms(full, modulesRoot: modulesRoot, benchRoot: benchRoot, files: files)
-			end 'program'
+			let role = directoryRole(full, root: root)
+			if role == DirectoryRole.benchmarks and not includesBenchmarks then continue 'entries'
+			match role 'role'
+				programs or
+				benchmarks then collectPrograms(full, root: root, includesBenchmarks: includesBenchmarks, files: files)
+				projects then collectProjects(full, files: files)
+				ownProject or
+				leftOut then continue 'entries'
+			end 'role'
 		end 'directory' else if isCorpusProgram(full) 'source'
 			files.push(full)
 		end 'source'
@@ -749,20 +782,24 @@ function corpusRootOfDirectory(dir String) returns String
 	let holder = corpusRootAtOrAbove(dir)
 	if not holder.isSome() then return dir.clone()
 	let root = holder.unwrap()
-	if isWithin(dir, parent: project.joinPath(root, name: benchDir)) or isUnderLeftOut(dir, above: root) then return dir.clone()
-	return root
+	match directoryRole(dir, root: root) 'role'
+		benchmarks or
+		leftOut then return dir.clone()
+		programs or
+		projects or
+		ownProject then return root
+	end 'role'
 end 'corpusRootOfDirectory'
 
-function isUnderLeftOut(dir String, above String) returns bool
-	var at = dir.clone()
-	while at != above 'up'
-		if project.isLeftOutDirectory(at) then return true
-		let parent = project.parentDir(at)
-		if parent == at or not hasPrefix(at, prefix: parent) then panic("test: {above} is not above {dir}")
-		at = parent
-	end 'up'
-	return false
-end 'isUnderLeftOut'
+function refusalOfRole(dir String, role DirectoryRole) returns Option with String
+	match role 'role'
+		programs or
+		projects or
+		benchmarks or
+		leftOut then return Option.none
+		ownProject then return Option.some("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
+	end 'role'
+end 'refusalOfRole'
 
 // isWithin is whether path is the directory parent or lies under it.
 function isWithin(path String, parent String) returns bool
@@ -836,9 +873,7 @@ type CorpusCollection
 			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir)
 		end 'known'
 		var collected = ast.StringList.create(0)
-		let modulesRoot = project.joinPath(root, name: modulesDir)
-		collectPrograms(root, modulesRoot: modulesRoot, benchRoot: project.joinPath(root, name: benchDir), files: collected)
-		collectProjects(modulesRoot, files: collected)
+		collectPrograms(root, root: root, includesBenchmarks: false, files: collected)
 		collected.sort()
 		let kept = filesWithin(collected, dir: dir)
 		roots.push(root.clone())
@@ -868,23 +903,34 @@ type CorpusCollection
 end 'CorpusCollection'
 
 // corpusEntriesOf is the programs and projects that a run of the paths takes, each once and sorted by path: a program's path
-// takes it, in the corpus that holds it, and a directory's every program and project within it.
+// takes it, in the corpus that holds it, and a directory's every program and project within it. A path in a directory whose
+// role the corpus refuses (refusalOfRole) refuses the run.
 function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
 	var collection = CorpusCollection.new()
 	for path in paths 'paths'
 		let given = project.absolutePath(path)
-		if project.isDirectoryPath(given) 'directory'
-			let root = corpusRootOfDirectory(given)
-			for file in collection.within(root, dir: given) 'files'
-				collection.take(file, root: root, isNamed: file == given)
-			end 'files'
-		end 'directory' else if isCorpusProgram(given) 'program'
-			let holder = corpusRootOf(given)
-			if not holder.isSome() then return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
-			collection.take(given, root: holder.unwrap(), isNamed: true)
-		end 'program' else 'other'
+		let isDirectory = project.isDirectoryPath(given)
+		if not (isDirectory or isCorpusProgram(given)) 'other'
 			return CorpusEntriesRead.refused("{given} is neither a program of the corpus (.maxon, .fix) nor a directory of them")
 		end 'other'
+		var root as String
+		if isDirectory 'directory'
+			root = corpusRootOfDirectory(given)
+		end 'directory' else 'program'
+			let holder = corpusRootOf(given)
+			if not holder.isSome() then return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
+			root = holder.unwrap()
+		end 'program'
+		let held = given.clone() if isDirectory else project.parentDir(given)
+		let refusal = refusalOfRole(given, role: directoryRole(held, root: root))
+		if refusal.isSome() then return CorpusEntriesRead.refused(refusal.unwrap())
+		if not isDirectory 'single'
+			collection.take(given, root: root, isNamed: true)
+			continue 'paths'
+		end 'single'
+		for file in collection.within(root, dir: given) 'files'
+			collection.take(file, root: root, isNamed: file == given)
+		end 'files'
 	end 'paths'
 	return CorpusEntriesRead.entries(collection.entries())
 end 'corpusEntriesOf'

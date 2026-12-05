@@ -1,0 +1,38 @@
+let LabelLiteralHeaderLine = 2
+
+let LabelLiteralHeaderCharacter = 17
+
+let LabelLiteralEndLine = 5
+
+let LabelLiteralEndCharacter = 6
+
+let LabelLiteralLiteralLine = 3
+
+let LabelLiteralLiteralCharacter = 11
+
+let LabelLiteralLabelWidth = 1
+
+test 'linkedEditingRange pairs a block label with its end and not with a character literal that repeats it'
+	var client = LspClient.start()
+	if let linked = try linkedEditsOfTheLabelLiteralDocument(client) 'answered'
+		client.release()
+		try assertLabelLiteralLinkedEdits(linked)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the linked-editing request did not complete")
+	end 'failed'
+end 'linkedEditingRange pairs a block label with its end and not with a character literal that repeats it'
+
+function linkedEditsOfTheLabelLiteralDocument(mutates client LspClient) returns (LspRangeArray, LspRangeArray) throws LspClientError
+	try openedLabelLiteralDocument(client)
+	let atTheLabel = try client.linkedEditingRange(LabelLiteralUri, line: LabelLiteralHeaderLine, character: LabelLiteralHeaderCharacter)
+	let atTheLiteral = try client.linkedEditingRange(LabelLiteralUri, line: LabelLiteralLiteralLine, character: LabelLiteralLiteralCharacter)
+	return (atTheLabel.ranges, atTheLiteral.ranges)
+end 'linkedEditsOfTheLabelLiteralDocument'
+
+function assertLabelLiteralLinkedEdits(linked (LspRangeArray, LspRangeArray)) throws TestFailure
+	let (atTheLabel, atTheLiteral) = linked
+	try Expect.equal(atTheLabel.count(), expected: 2, message: "the label of the `for` block on line 2 is written twice, at its header and at its `end`, so linking it answers two ranges.")
+	try Expect.isTrue(linkedEditSpans(atTheLabel, startLine: LabelLiteralHeaderLine, startCharacter: LabelLiteralHeaderCharacter, endLine: LabelLiteralHeaderLine, endCharacter: LabelLiteralHeaderCharacter + LabelLiteralLabelWidth), message: "the header half of the pair did not cover the label on line 2, characters 17-18.")
+	try Expect.isTrue(linkedEditSpans(atTheLabel, startLine: LabelLiteralEndLine, startCharacter: LabelLiteralEndCharacter, endLine: LabelLiteralEndLine, endCharacter: LabelLiteralEndCharacter + LabelLiteralLabelWidth), message: "the end half of the pair did not cover the label of `end 'c'` on line 5, characters 6-7. The character literal `'c'` on line 3 repeats it and is not the other half.")
+	try Expect.equal(atTheLiteral.count(), expected: 0, message: "the character literal `'c'` on line 3 is no block label, so linking at it answers no range at all.")
+end 'assertLabelLiteralLinkedEdits'

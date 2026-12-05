@@ -1,0 +1,34 @@
+let RefusedBodyRenamedName = "thrice"
+
+let RefusedBodyRenameEdits = 2
+
+let RefusedBodyDeclarationCharacter = 5
+
+let RefusedBodyUseCharacter = 8
+
+let RefusedBodyNameWidth = 5
+
+test 'rename inside a body that does not parse edits nothing and elsewhere in the buffer it edits'
+	var client = LspClient.start()
+	if let renames = try refusedBodyRenames(client) 'answered'
+		client.release()
+		try assertRefusedBodyRenames(renames)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the rename requests did not complete")
+	end 'failed'
+end 'rename inside a body that does not parse edits nothing and elsewhere in the buffer it edits'
+
+function refusedBodyRenames(mutates client LspClient) returns (RenameResult, RenameResult) throws LspClientError
+	try openedRefusedBodyDocument(client)
+	let inside = try client.rename(RefusedBodyUri, line: RefusedBodyInsideLine, character: RefusedBodyInsideCharacter, newName: RefusedBodyRenamedName)
+	let answered = try client.rename(RefusedBodyUri, line: RefusedBodyAnsweredLine, character: RefusedBodyAnsweredCharacter, newName: RefusedBodyRenamedName)
+	return (inside, answered)
+end 'refusedBodyRenames'
+
+function assertRefusedBodyRenames(renames (RenameResult, RenameResult)) throws TestFailure
+	let (inside, answered) = renames
+	try Expect.equal(inside.edits.count(), expected: 0, message: "the body of `broken` has a syntax error, so the check reads nothing of it and renaming `a` on line 1 edits nothing.")
+	try Expect.equal(answered.edits.count(), expected: RefusedBodyRenameEdits, message: "`twice` is declared on line 6 and read on line 7, in `fine`, whose body parses, so renaming it edits both places.")
+	try Expect.isTrue(renameEditsSpan(answered.edits, startLine: RefusedBodyAnsweredDeclarationLine, startCharacter: RefusedBodyDeclarationCharacter, endLine: RefusedBodyAnsweredDeclarationLine, endCharacter: RefusedBodyDeclarationCharacter + RefusedBodyNameWidth), message: "no edit covered the declaration of `twice` on line 6, characters 5-10.")
+	try Expect.isTrue(renameEditsSpan(answered.edits, startLine: RefusedBodyAnsweredLine, startCharacter: RefusedBodyUseCharacter, endLine: RefusedBodyAnsweredLine, endCharacter: RefusedBodyUseCharacter + RefusedBodyNameWidth), message: "no edit covered the use of `twice` on line 7, characters 8-13.")
+end 'assertRefusedBodyRenames'

@@ -1,0 +1,141 @@
+// docsync-documents.maxtest — the three document-synchronization tests: that `didOpen` registers a
+// document, that `didChange` replaces its content, and that `didClose` forgets it.
+//
+// ⚠ **ALL THREE OBSERVE SYNC THROUGH `textDocument/documentSymbol`**, so a defect in THAT handler
+// reddens them for a reason none of them is named for. It is unavoidable: a document store can only be
+// tested through a request that reads it.
+//
+// Release discipline — why every session is driven into a VALUE before anything is asserted — is
+// stated once, in `LspClient.maxon`'s hazard 1.
+
+let DocSyncUri = "file:///test.maxon"
+
+// The version `didChange` announces. LSP requires it to increase, and `didOpen` sent 1.
+let DocSyncSecondVersion = 2
+
+// LSP's own SymbolKind numbering — a value from the specification, not an index into anything this
+// server declares, which is why the literal is the assertion.
+// SymbolKind: function = 12
+let DocSyncFunctionSymbolKind = 12 as SymbolKindCode
+
+test 'didOpen registers document'
+	var client = LspClient.start()
+	if let symbols = try symbolsOfTheOpenedDocument(client) 'opened'
+		client.release()
+		assertDocSyncOpenedDocumentIsKnown(symbols)
+	end 'opened' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the open-then-ask-for-symbols session did not complete")
+	end 'failed'
+end 'didOpen registers document'
+
+test 'didChange updates document content'
+	var client = LspClient.start()
+	if let symbols = try symbolsAcrossTheChange(client) 'changed'
+		client.release()
+		let (before, after) = symbols
+		assertDocSyncChangedDocumentIsReread(before, after: after)
+	end 'changed' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the open / ask / change / ask session did not complete")
+	end 'failed'
+end 'didChange updates document content'
+
+test 'didClose removes document'
+	var client = LspClient.start()
+	if let symbols = try symbolsAcrossTheClose(client) 'closed'
+		client.release()
+		let (whileOpen, afterClose) = symbols
+		assertDocSyncClosedDocumentIsForgotten(whileOpen, afterClose: afterClose)
+	end 'closed' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the open / ask / close / ask session did not complete")
+	end 'failed'
+end 'didClose removes document'
+
+function symbolsOfTheOpenedDocument(mutates client LspClient) returns DocumentSymbolArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(DocSyncUri, content: docSyncMainReturningZero())
+	let outline = try client.documentSymbols(DocSyncUri)
+	return outline.symbols
+end 'symbolsOfTheOpenedDocument'
+
+function symbolsAcrossTheChange(mutates client LspClient) returns (DocumentSymbolArray, DocumentSymbolArray) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(DocSyncUri, content: docSyncOneFunction())
+	let before = try client.documentSymbols(DocSyncUri)
+	try client.changeDocument(DocSyncUri, content: docSyncTwoFunctions(), version: DocSyncSecondVersion)
+	let after = try client.documentSymbols(DocSyncUri)
+	return (before.symbols, after.symbols)
+end 'symbolsAcrossTheChange'
+
+function symbolsAcrossTheClose(mutates client LspClient) returns (DocumentSymbolArray, DocumentSymbolArray) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(DocSyncUri, content: docSyncMainReturningZero())
+	let whileOpen = try client.documentSymbols(DocSyncUri)
+	try client.closeDocument(DocSyncUri)
+	let afterClose = try client.documentSymbols(DocSyncUri)
+	return (whileOpen.symbols, afterClose.symbols)
+end 'symbolsAcrossTheClose'
+
+// The count is asserted BEFORE the loop, so a body that runs the wrong number of times has already
+// failed by the time it runs at all — which is why no element is reached for by index.
+function assertDocSyncOpenedDocumentIsKnown(symbols DocumentSymbolArray) throws TestFailure
+	let observedCount = symbols.count()
+	let expectedCount = 1
+	try Expect.equal(observedCount, expected: expectedCount, message: "an opened document did not report exactly one symbol. `didOpen` is a notification, so the only way to ask whether the server kept the text is to request something derived from it.")
+	for symbol in symbols 'eachSymbol'
+		let observedName = symbol.name.clone()
+		let expectedName = "main"
+		try Expect.equal(observedName, expected: expectedName, message: "the symbol the opened document reported was not the function it declares.")
+		let observedKind = symbol.kind
+		let expectedKind = DocSyncFunctionSymbolKind
+		try Expect.equal(observedKind, expected: expectedKind, message: "the symbol was reported with the wrong SymbolKind. 12 is LSP's own number for a function — it is what an editor keys its icon and its outline grouping off.")
+	end 'eachSymbol'
+end 'assertDocSyncOpenedDocumentIsKnown'
+
+function assertDocSyncChangedDocumentIsReread(before DocumentSymbolArray, after DocumentSymbolArray) throws TestFailure
+	let countBefore = before.count()
+	let expectedBefore = 1
+	try Expect.equal(countBefore, expected: expectedBefore, message: "the document as OPENED did not report exactly one symbol, so the count after the change proves nothing about `didChange`.")
+	for symbol in before 'eachSymbol'
+		let observedName = symbol.name.clone()
+		let expectedName = "foo"
+		try Expect.equal(observedName, expected: expectedName, message: "the opened document reported a symbol other than the function it declares.")
+	end 'eachSymbol'
+	let countAfter = after.count()
+	let expectedAfter = 2
+	try Expect.equal(countAfter, expected: expectedAfter, message: "the document as CHANGED did not report two symbols. Full-text sync sends the whole document on every change, so a server still answering 1 is answering from the text it was opened with.")
+end 'assertDocSyncChangedDocumentIsReread'
+
+function assertDocSyncClosedDocumentIsForgotten(whileOpen DocumentSymbolArray, afterClose DocumentSymbolArray) throws TestFailure
+	try Expect.atLeast(whileOpen.count(), than: 1, message: "the document reported no symbols while it was still OPEN, so the empty answer after the close would prove nothing.")
+	let observedAfterClose = afterClose.count()
+	let expectedAfterClose = 0
+	try Expect.equal(observedAfterClose, expected: expectedAfterClose, message: "a closed document still reported symbols. The result object is present and its LIST is empty — that is the claim, and it is what stops an editor showing an outline for a file the user shut.")
+end 'assertDocSyncClosedDocumentIsForgotten'
+
+// ⚠ A `b"…"` byte literal, closing quote IMMEDIATELY after the last source character: it is byte-exact,
+// a raw newline in one IS the byte it spells, and it neither strips indentation nor appends a trailing
+// newline.
+function docSyncMainReturningZero() returns String
+	return String.from(b"function main() returns ExitCode
+	return 0
+end 'main'\n")
+end 'docSyncMainReturningZero'
+
+function docSyncOneFunction() returns String
+	return String.from(b"function foo() returns Count
+	return 1
+end 'foo'\n")
+end 'docSyncOneFunction'
+
+function docSyncTwoFunctions() returns String
+	return String.from(b"function foo() returns Count
+	return 1
+end 'foo'
+
+function bar() returns Count
+	return 2
+end 'bar'\n")
+end 'docSyncTwoFunctions'

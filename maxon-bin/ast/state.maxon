@@ -149,6 +149,16 @@ export function takeHome(mutates p Project, module diag.ModuleID) returns Module
 	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: record, resolution: resolution, typing: typing)
 end 'takeHome'
 
+// copyHome is a copy of what takeHome would take of module out of p, which keeps its own: a module that a later compile keeps,
+// put in that compile's project (putHome).
+export function copyHome(p Project, module diag.ModuleID) returns ModuleHome
+	let m = modIndex(module)
+	let slot = moduleSlot(module)
+	var record = p.moduleAt(m).clone()
+	let tables = exchange(record.tables, value: ModuleTables.lentOut())
+	return ModuleHome.make(module, types: p.types.slotAt(slot).clone(), funcs: p.funcs.slotAt(slot).clone(), tables: tables, record: record, resolution: share(p.resolutionAt(m)), typing: share(p.typingAt(m)))
+end 'copyHome'
+
 // putHome gives the project back what takeHome took.
 export function putHome(mutates p Project, consumes home ModuleHome)
 	var held = home
@@ -282,31 +292,33 @@ export function placeProducts(mutates p Project, products ModuleProducts)
 end 'placeProducts'
 
 // viewFrom is the project as a task reads it that holds the slot held, or none (noneSlot): base (baseOf), which every task
-// of the compile reads, and of each module the compile compiles, from first on, the products of its stages that the task
-// waited on (products), shared, as an executor of behaviours gives a task what it captured. The tables of the held module are read in
-// the task's state, so the view refuses a read of them. visible are the segments of each slot the task waited on, which a
-// view that verifies its reads names the task by.
-export function viewFrom(base Project, first Count, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns Project
+// of the compile reads, and of each module the compile compiles, the products of its stages that the task waited on
+// (products, by slot of the compile), shared, as an executor of behaviours gives a task what it captured. The tables of the
+// held module are read in the task's state, so the view refuses a read of them. visible are the segments of each slot the
+// task waited on, which a view that verifies its reads names the task by.
+export function viewFrom(base Project, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns Project
 	var modules = ModuleList.create(0)
 	var resolutions as Array with frozen with Resolution
 	resolutions = Array.create(0)
 	var typings as Array with frozen with Typing
 	typings = Array.create(0)
-	for a in 0 upto first 'earlier'
-		modules.push(base.moduleAt(a).clone())
-		resolutions.push(share(base.resolutionAt(a)))
-		typings.push(share(base.typingAt(a)))
-	end 'earlier'
-	for k in 0 upto products.count() 'compiled'
-		var record = products.get(k).record.clone()
-		if moduleSlot(record.id) == held then record.tables = ModuleTables.lentOut()
-		modules.push(record)
-		resolutions.push(share(products.get(k).resolution))
-		typings.push(share(products.get(k).typing))
-	end 'compiled'
-	let firstSlot = moduleSlot(try first as diag.ModuleID otherwise panic("a module past the handles"))
-	let types = viewTypes(base.types, firstSlot: firstSlot, products: products, held: held, visible: visible, verifies: verifies)
-	let funcs = viewFuncs(base.funcs, firstSlot: firstSlot, products: products, held: held, visible: visible, verifies: verifies)
+	for m in 0 upto compiled.moduleCount() 'modules'
+		if compiled.compiles(m) 'compiled'
+			let made = try products.get(compiled.slotOf(m)) otherwise panic("a compiled module with no products")
+			var record = made.record.clone()
+			if moduleSlot(record.id) == held then record.tables = ModuleTables.lentOut()
+			modules.push(record)
+			resolutions.push(share(made.resolution))
+			typings.push(share(made.typing))
+		end 'compiled' else 'kept'
+			let at = compiled.keptPlace(m)
+			modules.push(base.moduleAt(at).clone())
+			resolutions.push(share(base.resolutionAt(at)))
+			typings.push(share(base.typingAt(at)))
+		end 'kept'
+	end 'modules'
+	let types = viewTypes(base.types, compiled: compiled, products: products, held: held, visible: visible, verifies: verifies)
+	let funcs = viewFuncs(base.funcs, compiled: compiled, products: products, held: held, visible: visible, verifies: verifies)
 	return Project.view(base.root.clone(), home: base.home.clone(), minted: base.minted.clone(), stagedFrom: base.stagedFrom.clone(), target: base.target.clone(), entry: base.entry.clone(), checksStrings: base.checksStrings, countsBoundsTests: base.countsBoundsTests, preemptsFast: base.preemptsFast, debugStream: base.debugStream, keepsSpans: base.keepsSpans, rootModule: base.rootModule, library: base.library.clone(), modules: modules, stdlib: base.stdlib.clone(), byPath: share(base.byPath), types: types, funcs: funcs, builtins: share(base.builtins), resolutions: resolutions, typings: typings)
 end 'viewFrom'
 
@@ -354,12 +366,12 @@ export function makeFunc(mutates p Project, module diag.ModuleID, consumes f Fun
 	return id
 end 'makeFunc'
 
-// sealProject seals what work outside the tasks made, which a compile of the modules from first on begins with: the tables
-// of the standard library and of the modules before first, and their slots and sharedSlot's (sealTables).
-export function sealProject(mutates p Project, first Count)
-	sealTables(p.types, ft: p.funcs, first: first)
+// sealProject seals what work outside the tasks made, which a compile of the modules compiled begins with: the tables of the
+// standard library and of the kept modules, and their slots and sharedSlot's (sealTables).
+export function sealProject(mutates p Project, compiled CompiledSet)
+	sealTables(p.types, ft: p.funcs, compiled: compiled)
 	p.stdlib.tables.sealAll()
-	for m in 0 upto first 'earlier'
-		p.moduleAt(m).tables.sealAll()
-	end 'earlier'
+	for m in 0 upto p.modules.count() 'kept'
+		if not compiled.compiles(m) then p.moduleAt(m).tables.sealAll()
+	end 'kept'
 end 'sealProject'

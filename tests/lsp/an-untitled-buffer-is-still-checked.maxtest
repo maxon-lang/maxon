@@ -1,0 +1,29 @@
+let UntitledCheckedUri = "untitled:Untitled-1"
+
+let UntitledCheckedBareIntErrorCode = "E3005"
+
+test 'non-file document: an unsaved scratch buffer is still checked against the library tiers'
+	var client = LspClient.start()
+	if let items = try scratchBufferDiagnostics(client) 'answered'
+		client.release()
+		requireTheScratchBufferWasChecked(items)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "a document opened at `{UntitledCheckedUri}` — the unsaved scratch buffer an editor opens with one keystroke — was never published for", afterwards: ". ⛔ NO PUBLISH AT ALL IS THE REGRESSION THIS CASE EXISTS TO CATCH, and it is what `publishBufferDiagnostics` does for a document it refuses. A path-less document is compiled against `stdlib/` and `runtime/` alone, which is the right corpus for a buffer that belongs to no project, and it is the whole of why this server may not be narrowed to `file:` uris: a client that filters no schemes of its own — Neovim, Helix, Emacs — forwards whatever uri the buffer carries, and refusing them costs the author every squiggle in an unsaved file while every other feature keeps working.")
+	end 'failed'
+end 'non-file document: an unsaved scratch buffer is still checked against the library tiers'
+
+function scratchBufferDiagnostics(mutates client LspClient) returns PublishedDiagnosticArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(UntitledCheckedUri, content: brokenDocument())
+	let published = try client.awaitPublishedDiagnostics(UntitledCheckedUri)
+	return published.items
+end 'scratchBufferDiagnostics'
+
+function requireTheScratchBufferWasChecked(items PublishedDiagnosticArray) throws TestFailure
+	try Expect.equal(items.count(), expected: 1, message: "the scratch buffer holds `function main() returns int`, which does not compile, and the publish for it carried {items.count()} diagnostics. ⭐ AN EMPTY `items` IS NOT A PASS HERE: it is a publish saying NOTHING IS WRONG about a buffer with a real error in it, which is what a server that answered the open by giving up on the document — dropping its corpus, or checking it against nothing — would send while still looking alive on the wire.")
+	let reported = try items.get(0) otherwise panic("untitled buffer: the count was just held to one")
+	try Expect.equal(reported.code.describe(), expected: UntitledCheckedBareIntErrorCode, message: "the diagnostic published for the scratch buffer carries code `{reported.code.describe()}` rather than `{UntitledCheckedBareIntErrorCode}`. The code is what an author looks up on the Error Codes page or with `lookup_error_code`, and a wrong one here means the publish came from somewhere other than a real check of that buffer — the same text in a `file:` document is checked into `{UntitledCheckedBareIntErrorCode}` by `a-non-file-document-uri-does-not-kill-the-session.maxtest`, and the two must agree.")
+	try Expect.equal(reported.severity, expected: PublishedErrorSeverity, message: "the scratch buffer's diagnostic must be an Error. A hint where the build stops is an author told their unsaved file is fine.")
+	try Expect.equal(reported.source, expected: MaxonDiagnosticSource, message: "the scratch buffer's diagnostic must be sourced `{MaxonDiagnosticSource}`. An editor running several servers groups and filters by `source`, so a blank one hides the diagnostic in a list the author has narrowed to this language.")
+end 'requireTheScratchBufferWasChecked'

@@ -695,9 +695,6 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		some(view) then return checkViewMember(c, p: p, ms: ms, e: e, t: content, member: member, view: view, errs: errs)
 		none then break
 	end 'view'
-	if member == promiseInnerMember and typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.builtinPromise) 'inner'
-		return checkPromiseInner(c, p: p, ms: ms, e: e, content: content, errs: errs)
-	end 'inner'
 	if rawValuesUntyped(p, ms: ms, t: t) and member != "name" and member != "ordinal" 'untyped'
 		return failRawUntyped(c, p: p, ms: ms, e: e, t: t, errs: errs)
 	end 'untyped'
@@ -723,21 +720,6 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	failUnknownMember(c, p: p, ms: ms, node: e, t: t, msg: diag.unknownField(nameOfType(p, ms: ms, t: t), fieldName: member), errs: errs)
 	return ast.noType
 end 'checkValueMember'
-
-// promiseInnerMember is maxon's field of a promise that holds its green thread's handle.
-let promiseInnerMember = "inner"
-
-// checkPromiseInner types `p.inner`, maxon's raw green-thread handle of a promise, a Count that is never 0 and names the
-// promise's green thread wherever the promise moves, which only the library tiers read (E3185, in maxon's words). It reads
-// the promise in place: no await, no consume.
-function checkPromiseInner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, content ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not p.moduleAt(c.modIdx).inLibraryTier() 'outside'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary(promiseInnerMember, what: "a promise's raw green-thread handle is reachable", instead: "use 'isComplete()' or 'await'"), errs: errs)
-		return ast.noType
-	end 'outside'
-	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberPromiseInner, ownerTy: content))
-	return p.builtins.countTy
-end 'checkPromiseInner'
 
 // refuseMemberOfNonRecord reports, in maxon's words, a member read of a value that has no fields at all: the receiver of a
 // method of an enum, a union or a primitive, a local of a number or a bool, and a function value.
