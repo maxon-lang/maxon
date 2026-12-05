@@ -151,7 +151,10 @@ step; `stdlib/crypto/` or `gate/library/` adds `curve tables` (the library's one
 again and compared); `maxon-bin/opt/`, `maxon-bin/ir/`,
 `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
 `maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
-targets, `check stdlib --codegen --verify-ir`). The run prints which steps it chose and the paths that
+targets, `check stdlib --codegen --verify-ir`); `docs/`, `website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or
+`RELEASE_NOTES.md` adds `site pages` (`node scripts/sync-docs.mjs --check` in `website/`: a generated page of the site that differs from what its
+source generates fails the step, which prints the page and its source; regenerate with `node website/scripts/sync-docs.mjs` and commit the pages.
+It needs `node` on `PATH` and `npm ci` run in `website/`, and fails naming the missing one, so install them before a landing that touches those paths). The run prints which steps it chose and the paths that
 called for them, then each step's time, then `gate time: total X min; slowest: ...`. Not in it, and named in one line:
 the cross-target lanes and compiles, fuzz and the cache. CI runs them. The
 self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end,

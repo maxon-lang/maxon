@@ -1,0 +1,36 @@
+let nodeProgram = "node"
+
+let syncScript = "scripts/sync-docs.mjs"
+
+let syncCheckFlag = "--check"
+
+let nodeModulesDirectory = "node_modules"
+
+let syncResolvedPackage = "astro"
+
+let installCommand = "npm ci"
+
+let upToDatePrefix = "  up to date"
+
+let websiteDirectory = "website"
+
+function syncReport(output String) returns String
+	var kept = StringArray.create(0)
+	for line in sys.lines(output) 'lines'
+		if not line.startsWith(upToDatePrefix) then kept.push(line.trimEnd().clone())
+	end 'lines'
+	return kept.joined(separator: "\n").trimEnd().clone()
+end 'syncReport'
+
+function checkSitePages(website String, node String) throws sys.Failure
+	let installed = sys.joined(sys.joined(website, rel: nodeModulesDirectory), rel: syncResolvedPackage)
+	if not Directory.isDirectory(try sys.pathOf(installed)) then throw sys.fail("{sitePagesStep}: {installed} is not installed, and {website}/{syncScript} resolves {syncResolvedPackage}: run `{installCommand}` in {website}/ (it needs Node.js and npm), then run the gate again")
+	var args = StringArray.create(0)
+	args.append([syncScript, syncCheckFlag])
+	let command = sys.commandText(node, args: args)
+	let out = try sys.ran(website, env: sys.noEnvironment(), name: node, args: args) otherwise (error) 'unstarted'
+		throw sys.fail("{sitePagesStep}: {node} did not start ({error.text()}): install Node.js and put `{node}` on PATH, run `{installCommand}` in {website}/, then run the gate again")
+	end 'unstarted'
+	if out.succeeded then return
+	throw sys.fail("{syncReport(out.output)}\n{sitePagesStep}: `{command}` in {website}/: {out.ending}; for a page that DRIFTED, run `{node} {website}/{syncScript}` and commit the pages it rewrites with their source")
+end 'checkSitePages'
