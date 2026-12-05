@@ -41,6 +41,8 @@
 # So `powershell -c "irm ... | iex"` exits 0 whatever happened; a caller that needs the status runs
 #   & ([scriptblock]::Create((irm https://maxon.dev/install.ps1))); exit $LASTEXITCODE
 
+# -NoClaudePlugin is accepted and ignored (above), so nothing reads it.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'NoClaudePlugin', Justification = 'accepted and ignored')]
 [CmdletBinding()]
 param(
     [string]$Version = '',
@@ -52,7 +54,7 @@ param(
 )
 
 function Install-Maxon {
-    param([string]$RequestedVersion, [bool]$Reinstall, [bool]$UpdatePath, [bool]$InstallClaudePlugin, [bool]$SkipClaudePlugin, [bool]$PrintInstallRoot)
+    param([string]$RequestedVersion, [bool]$Reinstall, [bool]$UpdatePath, [bool]$InstallClaudePlugin, [bool]$PrintInstallRoot)
 
     $ErrorActionPreference = 'Stop'
     # A caller's PSModulePath may name another PowerShell edition's modules ahead of this host's:
@@ -492,13 +494,13 @@ function Install-Maxon {
 
 # A script block of its own, so nothing it assigns lands in the session `irm | iex` runs in.
 & {
-    param([string]$RequestedVersion, [bool]$Reinstall, [bool]$UpdatePath, [bool]$InstallClaudePlugin, [bool]$SkipClaudePlugin, [bool]$PrintInstallRoot)
+    param([string]$RequestedVersion, [bool]$Reinstall, [bool]$UpdatePath, [bool]$InstallClaudePlugin, [bool]$PrintInstallRoot)
     try {
-        Install-Maxon -RequestedVersion $RequestedVersion -Reinstall $Reinstall -UpdatePath $UpdatePath -InstallClaudePlugin $InstallClaudePlugin -SkipClaudePlugin $SkipClaudePlugin -PrintInstallRoot $PrintInstallRoot
+        Install-Maxon -RequestedVersion $RequestedVersion -Reinstall $Reinstall -UpdatePath $UpdatePath -InstallClaudePlugin $InstallClaudePlugin -PrintInstallRoot $PrintInstallRoot
         $global:LASTEXITCODE = 0
     } catch {
         $global:LASTEXITCODE = 1
         [Console]::Error.WriteLine("maxon-install: $($_.Exception.Message)")
     }
-} $Version $Force.IsPresent (-not $NoPathUpdate.IsPresent) $ClaudePlugin.IsPresent $NoClaudePlugin.IsPresent $PrintRoot.IsPresent
+} $Version $Force.IsPresent (-not $NoPathUpdate.IsPresent) $ClaudePlugin.IsPresent $PrintRoot.IsPresent
 Remove-Item -Path Function:\Install-Maxon
