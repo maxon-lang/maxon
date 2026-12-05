@@ -1577,11 +1577,7 @@ export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms 
 		both.push(p.builtins.voidTy)
 		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: both, errs: errs)
 	end 'unthrowing'
-	if args.count() != params.count() 'badCount'
-		let bName = ast.typeEntry(ms.types, reads: p.types, t: base).name.clone()
-		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: diag.genericArityMismatch(bName, expected: "{params.count()}", supplied: "{args.count()}"), cause: diag.rawSurfaceCause(bName), errs: errs)
-		return ast.noType
-	end 'badCount'
+	if refusesArity(c, p: p, ms: ms, off: off, base: base, supplied: args.count(), errs: errs) then return ast.noType
 	if base == p.builtins.tableOrigin or base == p.builtins.sideTableOrigin then return instantiateTable(c, p: p, ms: ms, off: off, base: base, written: args, errs: errs)
 	if base == p.builtins.keyRangeOrigin and (try args.get(0) otherwise panic("args: index out of range")) != p.builtins.erasedTy then c.pendingKeys.push(PendingKey.make(c.aliasAt if c.declaringAlias else off, key: try args.get(0) otherwise panic("args: index out of range")))
 	let bk = ast.typeKind(ms.types, reads: p.types, t: base)
@@ -1595,6 +1591,16 @@ export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms 
 	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
 	return ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
 end 'instantiateGeneric'
+
+// refusesArity is the one judge of how many type arguments a 'with' gives a generic type or an interface, wherever the
+// 'with' is written: an interface that declares no 'uses' takes none, and an argument is never dropped.
+function refusesArity(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, base ast.TypeID, supplied Count, mutates errs diag.ErrorList) returns bool
+	let expected = ast.typeEntry(ms.types, reads: p.types, t: base).typeParams.count()
+	if supplied == expected then return false
+	let bName = ast.typeEntry(ms.types, reads: p.types, t: base).name.clone()
+	checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: diag.genericArityMismatch(bName, expected: "{expected}", supplied: "{supplied}"), cause: diag.rawSurfaceCause(bName), errs: errs)
+	return true
+end 'refusesArity'
 
 // instantiateTable is the instance of Table or SideTable that `Table with (K, T)` writes: its key K, which the verify stage holds to a
 // ranged alias that implements TableKey (verifyKeys), and its element T. The instance holds the element first, as every
@@ -1696,32 +1702,12 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 	let argCount = ms.tree().listLen(argsRef)
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams)
 	let listed = ast.typeRefIsList(ms.tree(), id: tr)
-	if params.count() == 0 'plain'
-		if argCount > 0 and listed 'listed'
-			refuseSurplusList(c, p: p, ms: ms, argsRef: argsRef, tName: tName, declared: params.count(), errs: errs)
-			return ast.noType
-		end 'listed'
-		if argCount > 0 and isBound 'bound'
-			failNotGeneric(c, off: off, name: tName, errs: errs)
-			return ast.noType
-		end 'bound'
-		// A bare argument that an interface with no associated type has nothing to bind is no part of the conformance, as
-		// maxon reads it: a comma after it belongs to the `implements` list.
-		return tid
-	end 'plain'
-	if argCount == 0 and not isBound then return tid
-	if listed and argCount > params.count() and params.count() > 1 'surplus'
+	if argCount == 0 and (params.count() == 0 or not isBound) then return tid
+	if listed and argCount > params.count() and params.count() != 1 'surplus'
 		refuseSurplusList(c, p: p, ms: ms, argsRef: argsRef, tName: tName, declared: params.count(), errs: errs)
 		return ast.noType
 	end 'surplus'
-	if argCount != params.count() 'badCount'
-		var names = ast.StringList.create(0)
-		for i in 0 upto params.count() 'names'
-			names.push(ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).name.clone())
-		end 'names'
-		checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "the interface '{tName}' binds {params.count()} associated type(s) and {argCount} were given: write '{ast.instanceSpelling(tName, args: names)}' with the type of each", errs: errs)
-		return ast.noType
-	end 'badCount'
+	if refusesArity(c, p: p, ms: ms, off: off, base: tid, supplied: argCount, errs: errs) then return ast.noType
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto argCount 'args'
 		let at = resolveBindingArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, errs: errs)
@@ -1948,14 +1934,17 @@ function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if not ast.declIsAlias(p, ref: ref) and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: c.declaringAlias, errs: errs) then return ast.noType
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
 	let argCount = ms.tree().listLen(argsRef)
-	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() == 0 'nonGen'
+	let isInterface = ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.interfaceTy
+	// An interface that declares no 'uses' goes on to the count that instantiateGeneric judges, as its conformances and
+	// bounds do; maxon's E2055 is for a type that is no interface.
+	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() == 0 and not isInterface 'nonGen'
 		if argCount > 0 then failNotGeneric(c, off: off, name: tName, errs: errs)
 		return target
 	end 'nonGen'
 	var resolvedArgs = ast.TypeIDList.create(0)
 	if argCount == 0 'bare'
 		resolvedArgs = boundByName(p, ms: ms, target: target, selfTy: selfTy)
-		if resolvedArgs.count() == 0 and ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.interfaceTy 'unclaimed'
+		if resolvedArgs.count() == 0 and isInterface 'unclaimed'
 			// A bare interface is a value of any type that implements it, whatever that type binds its associated types to.
 			return target
 		end 'unclaimed'

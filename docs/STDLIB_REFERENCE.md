@@ -1009,7 +1009,7 @@ Both implement `Iterable with (RangeBound, RangeIterator)`; `RangeBound` is `int
 | `OpenRange.create(start RangeBound, endExclusive RangeBound)` | `OpenRange` | The same as `start upto endExclusive`. |
 | `createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`finish < start`, or `endExclusive <= start`). |
 
-`RangeIterator` implements `Iterator with RangeBound` and `BidirectionalIterator`:
+`RangeIterator` implements `BidirectionalIterator with RangeBound`, and so `Iterator with RangeBound`:
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1131,7 +1131,7 @@ The protocols the library and the language are built on.
 | `Stringable` | `function toString() returns String` | `"{value}"` |
 | `FormattedStringable` | `function toString(format String) returns String` | `"{value:format}"` — the text after the colon is passed as `format` |
 | `Iterator with Element` | `current() returns Element`, `advance(mutates self) throws IterationError` | iterators |
-| `BidirectionalIterator` | extends `Iterator`; `retreat(mutates self) throws IterationError` | reversible iterators |
+| `BidirectionalIterator with Element` | extends `Iterator with Element`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
 | `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
 

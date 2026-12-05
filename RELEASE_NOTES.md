@@ -11,6 +11,19 @@ one `- ` bullet each: the change, then an indented `Fix:` line saying how to put
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 
+## Unreleased
+
+### Breaking changes
+
+- A `with` on an interface that declares no `uses` is `E2056` wherever it is written. An `implements` or `extends` clause
+  that wrote one compiled and ignored the argument; a bound or a type that wrote one was `E2055`.
+  Fix: remove the `with` and its argument, or give the interface the `uses` its argument binds.
+- `BidirectionalIterator` takes its element as `Iterator` does (`BidirectionalIterator uses Element extends Iterator with
+  Element`), and implementing it implies `Iterator` at the same element. `implements Iterator with X,
+  BidirectionalIterator` is `E3016`, and a bound `where T implements BidirectionalIterator` is `E2056`.
+  Fix: write `implements BidirectionalIterator with X` in place of both conformances, and `where T implements
+  BidirectionalIterator with E` in a bound.
+
 ## 0.6.0 — 2026-12-05
 
 This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of

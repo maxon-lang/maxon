@@ -1644,9 +1644,11 @@
 - A generic interface's associated types are bound as type arguments are: one bare, several in parentheses (`implements
   Duo with (Score, Weight)`), where maxon also takes a bare list as long as the interface's arity and ignores a surplus
   in it; a parenthesized list against an interface with one associated type is that many arguments (`E2056`), not a
-  tuple, which is written in its own parentheses (`with ((A, B))`). A bare argument of an `implements` clause that the
-  interface has no associated type to bind (`implements Plain with Score`) binds nothing, as in maxon, where the comma
-  after it belongs to the clause; a parenthesized list longer than the interface's associated types is `E2066`, at its
+  tuple, which is written in its own parentheses (`with ((A, B))`). A `with` on an interface that declares no `uses` is
+  `E2056` wherever it is written, an `implements`, an `extends`, a bound or a type (`implements Plain with Score`), where
+  maxon ignores a bare argument of an `implements` clause beyond the interface's own associated types (one that extends a
+  generic interface declares the parameter and passes it on, `BidirectionalIterator uses Element extends Iterator with
+  Element`); a parenthesized list longer than the interface's associated types is `E2066`, at its
   parenthesis (`with (Integer)` against an interface of none, a bound's included), except against an interface with one,
   which is `E2056` as above. A bare `int` or `float` as a binding is the full range of its kind (`FullRangeInt`,
   `FullRangeFloat`), where any other type argument that names no range is `E2061` or `E2062`. A bound binds every

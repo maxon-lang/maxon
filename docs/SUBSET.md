@@ -1067,9 +1067,11 @@ end 'wrap'
   bound or a value of the interface means the one that takes as many arguments as it passes, as maxon picks it, and is
   `E3114` where both take that many. A chain that comes back to the interface is `E3091`. An associated type of `Base`
   is not `Derived`'s, as in maxon: `Derived`'s are its own `uses` alone, which a conformance or an instance of it binds and
-  counts (`E2056`, `E2066` for a parenthesized list, an unparenthesized argument it has no associated type for being no
-  part of the conformance), so `interface BiCursor extends Cursor` has none and `implements BiCursor with Pos` leaves
-  `Cursor`'s `Element` unbound (`E3016`). An inherited requirement reads `Base`'s at what `Derived` binds them to: the
+  counts (`E2056`, `E2066` for a parenthesized list), so `interface BiCursor extends Cursor` has none and `implements
+  BiCursor with Pos` is `E2056`, as is any `with` on an interface that declares no `uses`, wherever it is written. An
+  interface that means to take its parent's argument declares the parameter and passes it on, `interface BiCursor uses
+  Element extends Cursor with Element`, as the library's `BidirectionalIterator` does: `implements BiCursor with Pos` then
+  implies `Cursor with Pos`. An inherited requirement reads `Base`'s at what `Derived` binds them to: the
   `with` of its `extends` clause, `interface IntWalker extends Walker with Ints` or `extends Walker with Extra` over its
   own `Extra` (one written with its own inside another type is `E2015`), else its own of the same name
   (`interface Sink extends Source uses Item`), as maxon binds them (`ast.inheritedBindings`); one that it binds to neither

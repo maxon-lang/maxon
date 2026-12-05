@@ -922,6 +922,7 @@ correct modelling that the corpus cannot exercise, and an edit that breaks it wi
 nothing here. Do not read this case as its guard.
 
 <!-- test: forward-interface-with-no-uses-clause -->
+<!-- skip: language difference: a 'with' on an interface that declares no 'uses' is an arity error (E2056) wherever it is written, where maxon ignores a bare argument beyond the interface's own associated types (docs/DIFFERENCES.md: a generic interface's associated types are bound as type arguments are) -->
 ```maxon
 
 typealias Score = int(i64.min to i64.max)
@@ -979,6 +980,7 @@ arity, and a trailing comma legitimately belongs to the outer `implements` list.
 program with two characters added.
 
 <!-- test: surplus-conformance-argument-is-ignored -->
+<!-- skip: language difference: a 'with' on an interface that declares no 'uses' is an arity error (E2056) wherever it is written, where maxon ignores a bare argument beyond the interface's own associated types (docs/DIFFERENCES.md: a generic interface's associated types are bound as type arguments are) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1006,6 +1008,33 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+This compiler judges the count of every `with` at one place, so the same program is refused where the argument is
+written, as a bound or a type that writes it is:
+
+<!-- test: error.unparenthesized-argument-against-no-uses-is-an-arity-error -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface NoUses
+	function value() returns Integer
+end 'NoUses'
+
+type Odd implements NoUses with Integer
+	let n as Integer
+
+	function value() returns Integer
+		return n
+	end 'value'
+end 'Odd'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: <fragment>:8:21: generic type 'NoUses' expects 0 type argument(s), but 1 were supplied
 ```
 
 
@@ -1563,6 +1592,7 @@ The case above with two characters removed. It is what proves the parenthesized 
 rejection of a program already rejected, rather than a rejection of one otherwise accepted.
 
 <!-- test: error.inherited-uses-name-unparenthesized-is-still-a-signature-error -->
+<!-- skip: language difference: a 'with' on an interface that declares no 'uses' is an arity error (E2056) wherever it is written, where maxon ignores a bare argument beyond the interface's own associated types (docs/DIFFERENCES.md: a generic interface's associated types are bound as type arguments are) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1599,6 +1629,88 @@ end 'main'
 ```maxoncstderr
 error E3016: specs/associated-types/error.inherited-uses-name-unparenthesized-is-still-a-signature-error.maxon:13:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
   - get() returns Integer (expected get() returns Element)
+```
+
+
+### An argument for an inherited `uses` name is an ARITY error, and the extending interface passes the name on
+
+`Sub` declares no `uses`, so `with Integer` gives it an argument it has no parameter for: the count is judged
+where the `with` is written (`E2056`), before any signature is compared, and the argument is never dropped.
+
+<!-- test: error.an-argument-for-an-inherited-uses-name-is-an-arity-error -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Base uses Element
+	function get() returns Element
+end 'Base'
+
+interface Sub extends Base
+	function extra() returns Integer
+end 'Sub'
+
+type Impl implements Sub with Integer
+	let v as Integer
+
+	function get() returns Integer
+		return v
+	end 'get'
+
+	function extra() returns Integer
+		return 1
+	end 'extra'
+end 'Impl'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: <fragment>:12:22: generic type 'Sub' expects 0 type argument(s), but 1 were supplied
+```
+
+The interface that means to take the argument declares the parameter and passes it on, and implementing it implies
+the parent at that argument: `Impl` meets a bound of `Base with Integer`.
+
+<!-- test: an-interface-passes-its-uses-name-to-the-interface-it-extends -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Base uses Element
+	function get() returns Element
+end 'Base'
+
+interface Sub uses Element extends Base with Element
+	function extra() returns Integer
+end 'Sub'
+
+type Impl implements Sub with Integer
+	let v as Integer
+
+	function get() returns Integer
+		return v
+	end 'get'
+
+	function extra() returns Integer
+		return 1
+	end 'extra'
+
+	static function create(v Integer) returns Self
+		return Self{v: v}
+	end 'create'
+end 'Impl'
+
+function fromBase(b T) uses T, E returns E where T implements Base with E
+	return b.get()
+end 'fromBase'
+
+function main() returns ExitCode
+	let i = Impl.create(41)
+	return try (fromBase(i) + i.extra()) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+42
 ```
 
 <!-- test: associated-types.uses-name-shadowing-a-builtin -->

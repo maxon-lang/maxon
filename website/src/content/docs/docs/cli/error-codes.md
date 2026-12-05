@@ -305,7 +305,7 @@ The compiler reports it as:
 
 ### E2055 — `genericBaseNotGeneric`
 
-A 'Base with Args' names a base that has no type parameters: a type that is not generic, or no type at all.
+A 'Base with Args' names a base that has no type parameters: a type that is not generic and is no interface, or no type at all. Write the base without 'with', or name a generic type.
 
 The compiler reports it as:
 
@@ -313,7 +313,7 @@ The compiler reports it as:
 
 ### E2056 — `genericArityMismatch`
 
-A generic instance names the wrong number of type arguments.
+A 'with' gives a generic type, or an interface, a number of type arguments other than it declares: an interface takes one for each name of its 'uses', and none when it declares no 'uses'. Write one argument for each type parameter, or none where there is none.
 
 The compiler reports it as:
 
