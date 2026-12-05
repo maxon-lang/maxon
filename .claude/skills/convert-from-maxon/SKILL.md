@@ -88,9 +88,13 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
 - A string or byte-string literal that holds Maxon source (more than one line, the first code line starting at column 0
   with a declaration's word), a test's document among them, is converted as a program is, syntax and layout, and written
   back into its literal. Its warnings go on the literal's line, never into its text, as do the notes that say which of its
-  lines moved or changed, so a case that asks a position of it is checked. A literal that does not parse after the
+  lines moved or changed, so a case that asks a position of it is checked. A rewrite reaches a literal's source only when
+  the current language refuses the form as written for every program; being decidable from the tokens is not enough, so
+  any other form keeps the bytes the case wrote. The type names a file's literals declare are read from all of them
+  together, as a program's files are. A literal that does not parse after the
   conversion (one the case means to be a syntax error, or a piece the program joins to another), one built by
-  interpolation and one with an escape the tool does not read are left as written, with a warning that says which.
+  interpolation, one with an escape the tool does not read and one that holds a carriage return (which the current
+  language refuses in source) are left as written, with a warning that says which.
 - Without `--specs` the tool handles `.maxon` and `.maxtest`; `--specs` converted maxon's spec files, and is no longer run (see "Spec tests").
 
 ## Where outputs go

@@ -1,9 +1,13 @@
 // The Maxon source that a string literal of a converted file holds, a test's document among them: it is converted as a
-// program is and written back into its literal, so a case that gives it to the compiler gives it the current language.
+// program is and written back into its literal, so a case that gives it to the compiler gives it the current language. A
+// rewrite reaches it only where the current language refuses the form as written for every program (ProgramNames.embedded):
+// any other form keeps the bytes the case wrote, since the case may be about them.
 
 let embeddedInterpolatedWarning = "the Maxon source in this string is built by interpolation, which the conversion does not read: bring it to the current language by hand"
 
 let embeddedEscapeWarning = "the Maxon source in this string holds an escape the conversion does not read: bring it to the current language by hand"
+
+let embeddedCarriageReturnWarning = "the Maxon source in this string holds a carriage return, which the current language refuses in source: it is left as written, for the case to keep or drop by hand"
 
 // EmbeddedNote is a warning about a converted literal, which goes on the line that holds the literal's converted text.
 type EmbeddedNote
@@ -53,20 +57,62 @@ function convertEmbeddedSources(mutates run Run, file String, src String) return
 		if t.kind != TokKind.space and t.kind != TokKind.newline and t.kind != TokKind.lineComment then code.push(t.clone())
 	end 'code'
 	let joined = joinedNames(code)
+	let held = heldSources(toks)
+	let names = heldNamesOf(held)
 	var out = ""
 	var k = 0 as Count
+	var h = 0 as Count
 	for t in toks 'tokens'
-		if t.kind == TokKind.string or t.kind == TokKind.byteString 'literal'
+		if h < held.count() and held.get(h).start == t.start 'literal'
 			while k < code.count() and code.get(k).start != t.start 'find'
 				k = k + 1
 			end 'find'
-			out = "{out}{convertEmbeddedLiteral(run, file: file, literal: t.text, fragment: isFragment(code, at: k, joined: joined), notes: notes)}"
+			out = "{out}{convertEmbeddedLiteral(run, file: file, literal: t.text, decoded: held.get(h).decoded, fragment: isFragment(code, at: k, joined: joined), names: names, notes: notes)}"
+			h = h + 1
 		end 'literal' else 'other'
 			out = "{out}{t.text}"
 		end 'other'
 	end 'tokens'
 	return EmbeddedResult.make(out, notes: notes)
 end 'convertEmbeddedSources'
+
+// HeldSource is a string literal of a file that holds Maxon source (isMaxonSource): where its token starts, and the text it
+// stands for.
+type HeldSource
+	export var start as Count
+	export var decoded as DecodedBody
+
+	static function make(start Count, consumes decoded DecodedBody) returns HeldSource
+		return HeldSource{start: start, decoded: decoded}
+	end 'make'
+end 'HeldSource'
+
+typealias HeldSources = Array with HeldSource
+
+// heldSources are the string literals of toks that hold Maxon source, in the order of the file.
+function heldSources(toks Tokens) returns HeldSources
+	var held = HeldSources.create(0)
+	for t in toks 'tokens'
+		if t.kind != TokKind.string and t.kind != TokKind.byteString then continue 'tokens'
+		let open = byteStringOpen.byteLength() if t.kind == TokKind.byteString else 1 as Count
+		if t.text.byteLength() <= open or not t.text.endsWith("\"") then continue 'tokens'
+		let decoded = decodeLiteralBody(t.text.sliceBytes(open, endPos: t.text.byteLength() - 1).clone(), bytes: t.kind == TokKind.byteString)
+		if isMaxonSource(decoded.text) then held.push(HeldSource.make(t.start, decoded: decoded))
+	end 'tokens'
+	return held
+end 'heldSources'
+
+// heldNamesOf reads the names of a file's Maxon sources from all of them together, as programNamesOf reads a program's
+// files: a type that one source declares is its own in the others too, which keep its name.
+function heldNamesOf(held HeldSources) returns ProgramNames
+	var texts = StringArray.create(0)
+	for source in held 'sources'
+		texts.push(source.decoded.text.clone())
+	end 'sources'
+	var names = programNamesOf(texts.joined(separator: "\n"))
+	names.embedded = true
+	return names
+end 'heldNamesOf'
 
 // joinedNames are the names that a string literal of the file interpolates beside other text, which join what they hold to
 // something else at run time.
@@ -104,19 +150,18 @@ function isFragment(code Tokens, at Count, joined StringArray) returns bool
 	return text.startsWith("\"\\n") or text.startsWith("b\"\n") or text.startsWith("b\"\\n")
 end 'isFragment'
 
-function convertEmbeddedLiteral(mutates run Run, file String, literal String, fragment bool, mutates notes EmbeddedNotes) returns String
+// convertEmbeddedLiteral is a literal that holds Maxon source, decoded, written with its source converted, or as written with
+// a note that says why.
+function convertEmbeddedLiteral(mutates run Run, file String, literal String, decoded DecodedBody, fragment bool, names ProgramNames, mutates notes EmbeddedNotes) returns String
 	let bytes = literal.startsWith(byteStringOpen)
-	let open = byteStringOpen.byteLength() if bytes else 1 as Count
-	if literal.byteLength() <= open or not literal.endsWith("\"") then return literal.clone()
-	let body = literal.sliceBytes(open, endPos: literal.byteLength() - 1).clone()
-	let decoded = decodeLiteralBody(body, bytes: bytes)
-	if not isMaxonSource(decoded.text) then return literal.clone()
 	if decoded.interpolated or not decoded.readable 'unread'
 		notes.push(EmbeddedNote.make(literal.clone(), message: embeddedInterpolatedWarning if decoded.interpolated else embeddedEscapeWarning))
 		return literal.clone()
 	end 'unread'
-	var names = programNamesOf(decoded.text)
-	names.embedded = true
+	if decoded.text.contains("\r") 'carriageReturn'
+		notes.push(EmbeddedNote.make(literal.clone(), message: embeddedCarriageReturnWarning))
+		return literal.clone()
+	end 'carriageReturn'
 	let res = convertProgram(run, file: file, src: decoded.text, kind: InputKind.specProgram, names: names)
 	if not res.formatted 'refused'
 		let why = "a piece of a document that the program joins to another, which does not parse alone" if fragment else "the current language does not read it ({firstLineOf(res.rejected)}): keep it where the case means a syntax error, else convert it by hand"
@@ -125,7 +170,7 @@ function convertEmbeddedLiteral(mutates run Run, file String, literal String, fr
 	end 'refused'
 	let converted = withEndsOf(decoded.text, converted: res.text) if fragment else res.text.clone()
 	let prefix = byteStringOpen if bytes else "\""
-	let written = "{prefix}{encodeLiteralBody(converted, bytes: bytes, rawNewlines: body.contains("\n"))}\""
+	let written = "{prefix}{encodeLiteralBody(converted, bytes: bytes, rawNewlines: literal.contains("\n"))}\""
 	for w in res.warnings 'warnings'
 		notes.push(EmbeddedNote.make(written.clone(), message: "the Maxon source in this string, at its line {w.line}: {w.message}"))
 	end 'warnings'

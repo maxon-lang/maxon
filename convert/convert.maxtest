@@ -309,3 +309,59 @@ test 'a header and a field that maxon refused are left as written, in a file and
 	expectHolds(res.text, part: "type Message is Printable\n\tvar text String\nend 'Message'\n", what: "the refused header and field of the file")
 	expectHolds(res.text, part: "return \"type Message is Printable\\n\\tvar text String\\nend 'Message'\\n\"", what: "the refused header and field of the string")
 end 'a header and a field that maxon refused are left as written, in a file and in the Maxon source of a string'
+
+test 'a type that one Maxon source of a file declares keeps its name in the other sources of the file'
+	let res = sourceConverted("let declaring = \"typealias Slot = int(0 to 1000)\\n\"\nlet buffer = \"function widen(n Slot) returns ExitCode\\n\\treturn n as ExitCode\\nend 'widen'\\n\"\n")
+	expectHolds(res.text, part: "let buffer = \"function widen(n Slot) returns ExitCode\\n", what: "the Slot that the sibling source declares")
+end 'a type that one Maxon source of a file declares keeps its name in the other sources of the file'
+
+test 'a rewrite of a form the current language still reads is made in a file and not in the Maxon source of a string'
+	let res = sourceConverted("function show(b Box) returns String\n\treturn b.toString()\nend 'show'\n\nfunction doc() returns String\n\treturn \"function show(b Box) returns String\\n\\tlet _ = f()\\n\\tlet t = n as Timestamp\\n\\treturn b.toString()\\nend 'show'\\n\"\nend 'doc'\n")
+	expectHolds(res.text, part: "\treturn \"\{b\}\"\n", what: "the file's toString")
+	expectHolds(res.text, part: "\treturn \"function show(b Box) returns String\\n\\t_ = f()\\n\\tlet t = n as Timestamp\\n\\treturn b.toString()\\nend 'show'\\n\"\n", what: "the source's toString and cast, and its discard")
+end 'a rewrite of a form the current language still reads is made in a file and not in the Maxon source of a string'
+
+test 'a block if of one statement keeps its block in the Maxon source of a string that spans lines'
+	let doc = "function doc() returns String\n\treturn String.from(b\"function main() returns ExitCode\n\tif true 'always'\n\t\treturn 1\n\tend 'always'\n\treturn 0\nend 'main'\\n\")\nend 'doc'\n"
+	expectText(sourceConverted(doc).text, want: doc, what: "the block if of the document")
+end 'a block if of one statement keeps its block in the Maxon source of a string that spans lines'
+
+test 'the Maxon source of a string that holds a carriage return is left as written, with the reason'
+	let crlf = "b\"typealias Few = int(0 to 3)\\r\\n\\r\\nfunction main() returns ExitCode\\r\\n    return 0\\r\\nend 'main'\""
+	let res = sourceConverted("function doc() returns String\n\treturn String.from({crlf})\nend 'doc'\n")
+	expectHolds(res.text, part: "\treturn String.from({crlf})\n", what: "the document with carriage returns")
+	expectHolds(res.text, part: "// TODO: the Maxon source in this string holds a carriage return", what: "the reason it is left as written")
+end 'the Maxon source of a string that holds a carriage return is left as written, with the reason'
+
+// documentReturn is the line that returns a byte string holding doc, Maxon source in the current layout that ends in a line
+// break, as the conversion writes such a string.
+function documentReturn(doc String) returns String
+	let body = doc.sliceBytes(0, endPos: try doc.byteLength() - 1 otherwise panic("an empty document")).replace("\\", with: "\\\\").replace("\"", with: "\\\"")
+	return "\treturn String.from(b\"{body}\\n\")\n"
+end 'documentReturn'
+
+function sourceDocument(doc String) returns String
+	return "function doc() returns String\n{documentReturn(doc)}end 'doc'\n"
+end 'sourceDocument'
+
+test 'the Maxon source of a string keeps each form that some program reads as written'
+	var docs = StringArray.create(0)
+	docs.push("function start() returns ExitCode\n\tlet child = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 1\n\treturn 0\nend 'start'\n")
+	docs.push("function wait(ms WaitDeadlineMs) returns WaitDeadline\n\treturn WaitDeadline.within(ms)\nend 'wait'\n")
+	docs.push("function build() returns String\n\tvar b = StringBuilder.create()\n\tb.append(\"x\")\n\treturn b.build()\nend 'build'\n")
+	docs.push("function fill(n Count, v T)\n\titems.resize(n)\n\tvar i = 0\n\twhile i < n 'fill'\n\t\ttry items.set(i, value: v) otherwise 'e'\n\t\t\tpanic(\"set\")\n\t\tend 'e'\n\t\ti = i + 1\n\tend 'fill'\nend 'fill'\n")
+	docs.push("function main() returns ExitCode\n\tfor (iter, x) in xs.withIterator() 'each'\n\t\tprint(\"\{iter.index()\}\")\n\tend 'each'\n\treturn 0\nend 'main'\n")
+	docs.push("function main() returns ExitCode\n\ttry h.keep(\"a\", sendTimeout: 5) otherwise (e) 'refused'\n\t\tmatch e 'why'\n\t\t\tmailboxFull then print(\"full\")\n\t\t\tserviceStopped then print(\"stopped\")\n\t\tend 'why'\n\tend 'refused'\n\treturn 0\nend 'main'\n")
+	docs.push("function main() returns ExitCode\n\tlet ps = Ps.create(0)\n\tps.push(async f())\n\tvar sum = 0 as Num\n\tfor p in ps 'each'\n\t\tsum = sum + await p\n\tend 'each'\n\treturn sum as ExitCode\nend 'main'\n")
+	docs.push("function main() returns ExitCode\n\tlet segment = try SharedSegment.create(\"n\", bytes: 4096) otherwise return 4\n\tsegment.close()\n\tprint(\"done\")\n\treturn 0\nend 'main'\n")
+	docs.push("function main() returns ExitCode\n\t_ = try TlsClient.connect(\"127.0.0.1\", port: 443) otherwise return 2\n\treturn 0\nend 'main'\n")
+	docs.push("function main() returns ExitCode\n\tlet options = TlsClientOptions.create()\n\tlet suite = try stream.cipherSuite() otherwise return 1\n\treturn 0\nend 'main'\n")
+	for doc in docs 'documents'
+		expectHolds(sourceConverted(sourceDocument(doc)).text, part: documentReturn(doc), what: "the document kept as written")
+	end 'documents'
+end 'the Maxon source of a string keeps each form that some program reads as written'
+
+test 'the Maxon source of a string drops the capacity of a spawn'
+	let res = sourceConverted(sourceDocument("function main() returns ExitCode\n\tlet h = spawn(capacity: 4) Store.create()\n\treturn 0\nend 'main'\n"))
+	expectHolds(res.text, part: "\tlet h = spawn Store.create()\n", what: "the spawn without its capacity")
+end 'the Maxon source of a string drops the capacity of a spawn'

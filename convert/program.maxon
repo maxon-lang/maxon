@@ -25,26 +25,33 @@ function convertProgram(mutates run Run, file String, src String, kind InputKind
 			exportDeclarationsNamedElsewhere(lines, named: namedByOtherModules(run, root: root, file: file))
 		end 'visibility'
 	end 'source'
+	// The one decision of which rewrites run: in the Maxon source of a literal only those of a form that the current language
+	// refuses for every program, since a case may be about the form as it wrote it (embedded.maxon).
+	let rewritesReadForms = not names.embedded
 	renameLibraryTypes(lines, ownTypes: names.own)
-	if names.usesLibrarySubprocess 'library'
-		renameProgramBesideBuiltins(lines, own: names.own)
-	end 'library' else 'builtins'
-		rewriteTypeNames(lines)
-	end 'builtins'
+	if rewritesReadForms 'typeNames'
+		if names.usesLibrarySubprocess 'library'
+			renameProgramBesideBuiltins(lines, own: names.own)
+		end 'library' else 'builtins'
+			rewriteTypeNames(lines)
+		end 'builtins'
+	end 'typeNames'
 	joinEndOtherwise(lines)
 	rewriteDestructors(lines, w: w)
-	rewriteStringBuilders(lines)
-	lines = rewriteFilledPrefix(lines)
-	rewriteWithIterator(lines, w: w)
-	dropMailboxCapacity(lines, w: w)
+	if rewritesReadForms 'readForms'
+		rewriteStringBuilders(lines)
+		lines = rewriteFilledPrefix(lines)
+		rewriteWithIterator(lines, w: w)
+	end 'readForms'
+	dropMailboxCapacity(lines, readForms: rewritesReadForms, w: w)
 	if kind == InputKind.specProgram then warnDroppedLibrary(lines, own: names.ownLog, w: w)
-	drainPromiseLoops(lines)
+	if rewritesReadForms then drainPromiseLoops(lines)
 	dropDiscardsOfExistingValues(lines, names: names, w: w)
-	if kind == InputKind.specProgram then dropSegmentCloses(lines, w: w)
+	if kind == InputKind.specProgram and rewritesReadForms then dropSegmentCloses(lines, w: w)
 	markParseErrorLines(lines, names: names)
 	if kind == InputKind.specProgram and names.keepsLines then keepBlankLines(lines)
-	transformLines(lines, otherFiles: names.interfaceArities, w: w)
-	if kind == InputKind.specProgram 'endings'
+	transformLines(lines, otherFiles: names.interfaceArities, readForms: rewritesReadForms, w: w)
+	if kind == InputKind.specProgram and rewritesReadForms 'endings'
 		lines = rewriteSocketEndings(lines, expectsError: names.expectsError)
 		lines = pinMaxonSuites(lines)
 	end 'endings'

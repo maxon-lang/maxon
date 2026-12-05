@@ -759,7 +759,9 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   nothing converts one again. `convert/` stays, for porting code of the old compiler from git history: it walks `.maxon`
   and `.maxtest` files, and converts the Maxon source a string literal of them holds as it converts a file, to the current
   syntax and layout, with a warning beside the literal where it moved lines or left the literal as written (one that does
-  not parse, a piece joined to another at run time, one built by interpolation). It makes the rewrites the tokens of one
+  not parse, a piece joined to another at run time, one built by interpolation, one that holds a carriage return). Inside a
+  literal a rewrite is made only where the current language refuses the form as written for every program, and the names
+  of a file's literals are read from all of them together, as a program's files are. It makes the rewrites the tokens of one
   file decide; one that needs a type is `maxon fix`'s, which runs after `maxon qualify` on what it wrote.
   **Graduation.** Conversion is part of implementing a file, not an ongoing process: a converted file that is complete
   (every name of maxon's file that minimaxon can have is there, and the specs that fail do so for what is outside the

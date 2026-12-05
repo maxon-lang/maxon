@@ -27,21 +27,38 @@ let openBraceByte = 123 as Byte
 
 let closeBraceByte = 125 as Byte
 
+let lowerA = 97 as Byte
+
+let lowerB = 98 as Byte
+
+let lowerZ = 122 as Byte
+
+let upperA = 65 as Byte
+
+let upperZ = 90 as Byte
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+let underscoreByte = 95 as Byte
+
 let firstContinuationByte = 128 as Byte
 
 let firstLeadByte = 192 as Byte
 
 /// Maxon text in fmt's layout with every block if that the single-line form says the same written in that form: an if with
 /// no else whose block is one statement that the form takes, laid out as its header, the statement on one line and its end,
-/// with no comment on those lines, no break or continue in it that names its label, and a single-line form at most 120
-/// columns wide, a tab of its indent taking four.
+/// with no comment on those lines and none of them inside a byte string or a block comment, no break or continue in it that
+/// names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four.
 /// @category Text
 public function writeLineIfs(text String) returns String
 	let lines = linesWithEnds(text)
+	let facts = lineFactsOf(text)
 	var out = ""
 	var i = 0 as Count
 	while i < lines.count() 'lines'
-		if i + 2 < lines.count() 'three'
+		if i + 2 < lines.count() and plainCode(facts, from: i) 'three'
 			let made = lineIf(lines.get(i), body: lines.get(i + 1), closing: lines.get(i + 2))
 			if made != "" 'made'
 				out = "{out}{made}"
@@ -84,8 +101,8 @@ function leadingTabs(text String) returns Count
 	return i
 end 'leadingTabs'
 
-// lineIf is the single-line if that the three lines say, when they are a block if that the form says the same, and empty
-// otherwise.
+// lineIf is the single-line if that the three lines of code, none holding a comment (plainCode), say, when they are a block
+// if that the form says the same, and empty otherwise.
 function lineIf(headerLine String, body String, closing String) returns String
 	let header = withoutNewline(headerLine)
 	let stmtLine = withoutNewline(body)
@@ -101,7 +118,7 @@ function lineIf(headerLine String, body String, closing String) returns String
 	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then return ""
 	let stmt = stmtLine.sliceBytes(try tabs + 1 otherwise panic("lineif: a statement lies inside its line"), endPos: stmtLine.byteLength()).clone()
 	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then return ""
-	if hasComment(code) or hasComment(stmt) or hasComment(endLine) or not takesLine(stmt, label: label) then return ""
+	if not takesLine(stmt, label: label) then return ""
 	let line = "if {cond} then {stmt}"
 	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then return ""
 	return "{indent}{line}\n"
@@ -144,37 +161,97 @@ function takesLine(stmt String, label String) returns bool
 	return stmt != "break '{label}'" and stmt != "continue '{label}'"
 end 'takesLine'
 
-// hasComment is whether a line of code holds a comment: a // or /* outside its strings and quoted labels and characters.
-function hasComment(code String) returns bool
+// LineFact is what the scan of a text says of one of its lines.
+type LineFact
+	// inside is whether the line starts inside a byte string or a block comment, the two that span lines: its text is the
+	// literal's or the comment's, not code.
+	export var inside as bool
+	// commented is whether a comment, a // or a /*, starts on the line outside its strings and quoted labels and characters.
+	export var commented as bool
+
+	static function make(inside bool, commented bool) returns LineFact
+		return LineFact{inside: inside, commented: commented}
+	end 'make'
+end 'LineFact'
+
+typealias LineFacts = Array with LineFact
+
+// plainCode is whether the three lines from from are code with no comment, which a single-line if may be made of.
+function plainCode(facts LineFacts, from Count) returns bool
+	for k in from upto try from + 3 otherwise panic("lineif: a line past the last Count") 'lines'
+		let fact = try facts.get(k) otherwise panic("lineif: a line that lineFactsOf gave no fact of")
+		if fact.inside or fact.commented then return false
+	end 'lines'
+	return true
+end 'plainCode'
+
+// lineFactsOf is a fact of each line of text, one for each piece linesWithEnds cuts, read by scanning text as the lexer
+// does: a string, a quoted label and a character end at their line's end at the latest, where a byte string and a block
+// comment go on.
+function lineFactsOf(text String) returns LineFacts
+	var facts = LineFacts.create(0)
 	var closers = ByteArray.create(0)
+	var byteString = false
+	var blockComment = false
+	var lineComment = false
+	var inside = false
+	var commented = false
 	var i = 0 as Count
-	let n = code.byteLength()
+	let n = text.byteLength()
 	while i < n 'scan'
-		let c = code.byteAt(i)
-		if closers.count() > 0 'open'
-			let last = closers.last()
-			if last != closeBraceByte 'quoted'
-				if c == backslashByte 'escape'
-					i = i + 1
-				end 'escape' else if c == openBraceByte and last == quoteByte 'interp'
-					closers.push(closeBraceByte)
-				end 'interp' else if c == last 'close'
-					_ = closers.pop()
-				end 'close'
+		let c = text.byteAt(i)
+		// The end of the text ends what the end of a line ends.
+		let next = text.byteAt(i + 1) if i + 1 < n else newlineByte
+		if c == newlineByte 'line'
+			facts.push(LineFact.make(inside, commented: commented))
+			inside = byteString or blockComment
+			commented = false
+			lineComment = false
+			closers = ByteArray.create(0)
+		end 'line' else if lineComment 'lineComment'
+			commented = true
+		end 'lineComment' else if blockComment 'block'
+			if c == starByte and next == slashByte 'close'
+				blockComment = false
 				i = i + 1
-				continue 'scan'
-			end 'quoted'
-		end 'open'
-		if c == quoteByte or c == apostropheByte 'quote'
+			end 'close'
+		end 'block' else if byteString 'bytes'
+			if c == backslashByte and next != newlineByte 'escape'
+				i = i + 1
+			end 'escape' else if c == quoteByte 'close'
+				byteString = false
+			end 'close'
+		end 'bytes' else if closers.count() > 0 and closers.last() != closeBraceByte 'quoted'
+			let last = closers.last()
+			if c == backslashByte and next != newlineByte 'escape'
+				i = i + 1
+			end 'escape' else if c == openBraceByte and last == quoteByte 'interp'
+				closers.push(closeBraceByte)
+			end 'interp' else if c == last 'close'
+				_ = closers.pop()
+			end 'close'
+		end 'quoted' else if c == slashByte and (next == slashByte or next == starByte) 'comment'
+			commented = true
+			lineComment = next == slashByte
+			blockComment = next == starByte
+			i = i + 1
+		end 'comment' else if c == lowerB and next == quoteByte and not (i > 0 and isNamePart(text.byteAt(i - 1))) 'byteString'
+			byteString = true
+			i = i + 1
+		end 'byteString' else if c == quoteByte or c == apostropheByte 'quote'
 			closers.push(c)
 		end 'quote' else if c == openBraceByte 'brace'
 			closers.push(closeBraceByte)
 		end 'brace' else if c == closeBraceByte and closers.count() > 0 'closeBrace'
 			_ = closers.pop()
-		end 'closeBrace' else if c == slashByte and i + 1 < n and (code.byteAt(i + 1) == slashByte or code.byteAt(i + 1) == starByte) 'comment'
-			return true
-		end 'comment'
+		end 'closeBrace'
 		i = i + 1
 	end 'scan'
-	return false
-end 'hasComment'
+	facts.push(LineFact.make(inside, commented: commented))
+	return facts
+end 'lineFactsOf'
+
+// isNamePart is whether c may be in a name, so that a `b` after it is no byte string's prefix.
+function isNamePart(c Byte) returns bool
+	return (c >= lowerA and c <= lowerZ) or (c >= upperA and c <= upperZ) or (c >= digitZero and c <= digitNine) or c == underscoreByte
+end 'isNamePart'
