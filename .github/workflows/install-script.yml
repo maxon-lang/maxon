@@ -725,13 +725,17 @@ jobs:
       - name: An install replaces a running compiler, and the next run removes the old one
         run: |
           $install = [scriptblock]::Create((Get-Content -Raw website/public/install.ps1))
-          $info = New-Object Diagnostics.ProcessStartInfo "$HOME\.maxon\bin\maxon.exe", 'lsp-server'
+          # The debugger's prompt keeps the compiler running until its standard input closes.
+          $held = Join-Path $env:RUNNER_TEMP 'held.exe'
+          & "$HOME\.maxon\bin\maxon.exe" build examples/hello.maxon --debug-info "--output=$held"
+          if ($LASTEXITCODE -ne 0) { throw 'the program the debugger holds did not build' }
+          $info = New-Object Diagnostics.ProcessStartInfo "$HOME\.maxon\bin\maxon.exe", "debug `"$held`""
           $info.UseShellExecute = $false
           $info.RedirectStandardInput = $true
           $info.RedirectStandardOutput = $true
           $server = [Diagnostics.Process]::Start($info)
           Start-Sleep -Seconds 1
-          if ($server.HasExited) { throw 'the language server did not stay up' }
+          if ($server.HasExited) { throw 'the debugger did not stay up' }
           & $install -Force
           if ($LASTEXITCODE -ne 0) { throw 'the install over a running compiler failed' }
           if (-not (Test-Path "$HOME\.maxon\bin\maxon.exe.old")) { throw 'the running compiler was not renamed aside' }
