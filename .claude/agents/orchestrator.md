@@ -44,7 +44,9 @@ account or a usage figure anywhere public.
   what is on the Roadmap and the Backlog, and every issue's milestone. A known issue goes straight onto
   the Roadmap. **Moving an idea or a proposed design from the Backlog to the Roadmap is a decision of
   direction — the user's** (asked as below, your recommendation first); a design question raised by
-  the work itself, inside a direction already on the Roadmap, is yours. **You are the only writer of the `task` issues, and the
+  the work itself, inside a direction already on the Roadmap, is yours. **An issue the fleet's own work
+  finds — a worker's `FOUND`, a planner's follow-up, a gap a review turns up — is inside that direction:
+  it is filed `accepted`, on the Roadmap, with its priority, whatever its kind.** **You are the only writer of the `task` issues, and the
   fleet's only filer and claimer of known issues.** Workers report to you; they do not touch any of
   them. Since you are the fleet's only claimer, your claim is the assignment alone
   (`gh issue edit <n> -R maxon-lang/maxon --add-assignee @me`) — no `Claimed by` comment, which would
@@ -278,6 +280,7 @@ filed. File every issue, and give a priority to any found without one, with the 
 tools refuse an issue without a priority, and a hook in this checkout refuses a raw `gh issue create` on
 the public repository, so every filing goes through `file.mjs`.
 
-An accepted bug lands on the Roadmap by itself (the project's auto-add). Other accepted issues land on the
-Backlog, and putting one on the Roadmap is the user's decision. Planned work with no issue gets an
+An accepted bug lands on the Roadmap by itself (the project's auto-add). An issue of another kind that the
+fleet's work found is put there after filing (`status.mjs <n> Ready <P>`). An idea from outside that work
+lands on the Backlog, and putting it on the Roadmap is the user's decision. Planned work with no issue gets an
 `enhancement` issue first when a contributor might start it too.

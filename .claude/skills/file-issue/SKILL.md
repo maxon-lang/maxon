@@ -82,7 +82,9 @@ node .claude/roadmap/file.mjs --title "<the defect, stated as the wrong behaviou
 ```
 
 An accepted bug or design goes on the Roadmap with its priority, and any other issue lands on the
-Backlog. A hook refuses a raw `gh issue create` on this repository, so this is the only way to file.
+Backlog. **An issue the fleet's own work found belongs on the Roadmap whatever its kind:** file it with
+`--label accepted`, then `node .claude/roadmap/status.mjs <n> Ready P<k>`. The Backlog is for an idea
+from outside that work. A hook refuses a raw `gh issue create` on this repository, so this is the only way to file.
 Reply to the reporter with the number, and do not assign the issue to it mid-task.
 
 **An issue already on the Roadmap without a priority** (wake step 5) skips steps 1 and 4: do step 2,
