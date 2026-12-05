@@ -105,9 +105,9 @@ to fall back on — a frozen seed compiler, pinned in the repository, is what se
 - An authenticated [`gh`](https://cli.github.com/), which `scripts/fetch-seed.sh` uses to download the seed
 - Node.js 20+ (only needed to build the VS Code extension)
 
-**Build and run.** `gate.ps1` (Windows) and `gate.sh` (Linux and macOS) fetch the seed that `scripts/seed-tag` pins into
-`.bootstrap/maxon` when it is not there, build the gate, and run the command. Every command of the repository is
-`.\gate.ps1 <command>` (`./gate.sh <command>`):
+**Build and run.** `gate.ps1` (Windows) and `gate.sh` (Linux and macOS) run `scripts/fetch-seed.sh --if-stale` to ensure
+`.bootstrap/maxon` holds the seed `scripts/seed-tag` pins for this host (checked via `<seed>.tag`), build the gate, and run
+the command. Every command of the repository is `.\gate.ps1 <command>` (`./gate.sh <command>`):
 
 ```powershell
 .\build.ps1                                                  # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe

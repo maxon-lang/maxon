@@ -159,10 +159,10 @@ The script runs on Python 3.9 or newer and needs only the standard library.
   A run holds an OS lock on `out/` for its whole life; a second run on the same `out/` is refused,
   naming the holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout (a directory
   holding `.git`) or this repository's root or one of its parents. A ref is built the way CI builds it,
-  from the seed its `scripts/seed-tag` pins. When the invoking tree pins the same seed, its `.bootstrap/maxon` is copied
-  into the worktree; otherwise the worktree's own `scripts/fetch-seed.sh` downloads it, which needs an
-  authenticated `gh`. The worktree's own `scripts/build-from-seed.sh` then builds `C1` and then `C2`, so
-  the control carries its own runtime.
+  from the seed its `scripts/seed-tag` pins. When the invoking tree's `.bootstrap/maxon` carries a `.tag` record matching
+  the ref's pin and host target, both binary and record are copied into the worktree; otherwise the worktree's own
+  `scripts/fetch-seed.sh` downloads it, which needs an authenticated `gh`. The worktree's own `scripts/build-from-seed.sh`
+  then builds `C1` and then `C2`, so the control carries its own runtime.
   It is always built on the host the harness runs on — Windows for `--host wsl`, the Mac for `--host orb` —
   with Git for Windows' `bash` on Windows, and any failure is a build failure (exit 2).
 - **Each arm compiles its own commit's programs.** A `--ref` arm compiles the workloads as its

@@ -24,7 +24,7 @@ The documentation of the compiler is in `docs/`:
 
 ## Building
 
-The compiler is built from the seed that `scripts/seed-tag` pins (fetched by `scripts/fetch-seed.sh` into `.bootstrap/`):
+The compiler is built from the seed that `scripts/seed-tag` pins (fetched by `scripts/fetch-seed.sh` into `.bootstrap/` with its `.tag` record whenever absent or stale):
 
 ```powershell
 .\build.ps1

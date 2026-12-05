@@ -69,7 +69,7 @@ root `AGENTS.md` says otherwise, this file wins for them.
 The compiler is `maxon-bin/`, written in Maxon, and nothing else in the repository compiles Maxon. Every build starts from
 the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
 as the `seed-*` pre-release that `scripts/seed-tag` pins, which `gate.ps1` and `gate.sh` fetch (`scripts/fetch-seed.sh`,
-with an authenticated `gh`) when it is not there. No binary is committed. The gate itself
+with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target. No binary is committed. The gate itself
 (`gate/`) is a Maxon program that `.\gate.ps1` (`./gate.sh` on Linux and macOS) builds with the seed and runs: every command
 of the repository is `.\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.

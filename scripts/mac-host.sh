@@ -947,13 +947,13 @@ r_cmd_seed_dist_install() {
 }
 
 r_cmd_seed_install() {
-	local version
+	local tag="$3" version
 
 	r_open_seed_session "$1" "$2"
 	[ -f "$seed_staging" ] || r_fail "no seed was copied to $seed_staging"
 	chmod +x "$seed_staging"
 	version="$("$seed_staging" version)" || r_fail "the seed at $seed_staging does not run"
-	mv -f "$seed_staging" "$seed_path"
+	seed_install_binary "$seed_staging" "$seed_path" "$tag" "$MacTarget" || r_fail "cannot install $seed_path as $tag ($MacTarget)"
 	echo "mac-host.sh: $seed_path is $version"
 }
 
@@ -1070,6 +1070,12 @@ r_cmd_drop() {
 
 remote_script() {
 	printf 'set -euo pipefail\n'
+	(
+		cd "$repo_root"
+		. scripts/lib/seed.sh
+		printf 'readonly SeedRecordSuffix=%q\n' "$SeedRecordSuffix"
+		declare -f seed_record_path seed_install_binary
+	)
 	r_program "$@"
 }
 
@@ -1223,11 +1229,10 @@ cmd_clone() {
 	origin="$(git -C "$repo_root" remote get-url origin)"
 
 	if [ -n "$seeding" ] && [ -z "$seed_from" ]; then
+		[ -n "$tag" ] || tag="$(cd "$repo_root" && . scripts/lib/seed.sh && seed_pinned_tag mac-host.sh)"
 		temp_make dir mac-host-seed
 		seed_dir="$TempMade"
-		local fetch_arguments=("$MacTarget" "--output=$seed_dir/maxon")
-		[ -z "$tag" ] || fetch_arguments+=("$tag")
-		"$repo_root/scripts/fetch-seed.sh" "${fetch_arguments[@]}"
+		"$repo_root/scripts/fetch-seed.sh" "$tag" "$MacTarget" "--output=$seed_dir/maxon"
 	fi
 
 	output="$(remote r_cmd_clone "$session" "$commit" "$origin")"
@@ -1241,7 +1246,7 @@ cmd_clone() {
 		else
 			staging="$(marked_value staging "$(remote r_cmd_seed_staging "$session" "$key")")"
 			(cd "$seed_dir" && MSYS_NO_PATHCONV=1 scp -q "${ssh_options[@]}" maxon "$scp_login:$staging")
-			remote r_cmd_seed_install "$session" "$key"
+			remote r_cmd_seed_install "$session" "$key" "$tag"
 		fi
 	fi
 }

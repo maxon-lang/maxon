@@ -12,10 +12,15 @@ of the documentation is for the person who uses it, and [Contributing](/docs/con
 ## The seed
 
 The seed is a `seed-*` pre-release named by `scripts/seed-tag`. `scripts/fetch-seed.sh` downloads the one for the host, checks the
-archive against the release's `SHA256SUMS`, and places the binary alone at `.bootstrap/maxon` (`maxon.exe` on Windows); the gate
-fetches it when it is not there. Fetching needs the [GitHub CLI](https://cli.github.com/), signed in. Only the binary is placed: the
-compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a released library left beside the seed would be
-compiled in place of the checkout's own.
+archive against the release's `SHA256SUMS`, places the binary alone at `.bootstrap/maxon` (`maxon.exe` on Windows) alongside
+`<seed>.tag` holding `<tag> <target>`, and refuses a non-host target without `--output=PATH`; `scripts/fetch-seed.sh --print-record`
+prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `gate.ps1` and `gate.sh` run
+`scripts/fetch-seed.sh --if-stale` on every start so absent or stale seeds are replaced, and when building `gate/` fails report
+`build gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts (`scripts/build-from-seed.sh`,
+`scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the pinned tag and target, the recorded one
+or `none`, and `scripts/fetch-seed.sh`. Fetching needs the [GitHub CLI](https://cli.github.com/), signed in. Only the binary and its
+`.tag` record are placed: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a released library
+left beside the seed would be compiled in place of the checkout's own.
 
 **The seed is frozen, not rolling.** A release does not change it. It changes when a commit moves `scripts/seed-tag`, so a commit and
 the compiler that builds it travel together, and a published release can be deleted or superseded without breaking the build of any

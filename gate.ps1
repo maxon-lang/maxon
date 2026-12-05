@@ -5,7 +5,16 @@
 # holds no step of the gate: those are gate/'s.
 $ErrorActionPreference = 'Stop'
 # Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux.
-$gitBash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin\bash.exe'
+$gitCommand = Get-Command git -ErrorAction SilentlyContinue
+if (-not $gitCommand) {
+	'gate.ps1: git was not found on PATH: install Git for Windows so scripts/fetch-seed.sh can run'
+	exit 1
+}
+$gitBash = Join-Path (Split-Path (Split-Path $gitCommand.Source)) 'bin\bash.exe'
+if (-not (Test-Path -LiteralPath $gitBash)) {
+	"gate.ps1: git was found at $($gitCommand.Source), but '$gitBash' does not exist: install Git for Windows so scripts/fetch-seed.sh can run"
+	exit 1
+}
 $root = $PSScriptRoot
 $seed = '.\.bootstrap\maxon.exe'
 $gate = '.\bin\gate.exe'
@@ -29,12 +38,27 @@ function Get-GateFingerprint {
 	return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text.ToString()))).Replace('-', '')
 }
 
-# The seed is the release scripts/seed-tag pins, fetched by the script every host uses (bash from Git for Windows, an authenticated gh).
-if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
-	Push-Location $root
-	try { & $gitBash scripts/fetch-seed.sh } finally { Pop-Location }
-	if ($LASTEXITCODE -ne 0) { Write-Host 'gate.ps1: scripts/fetch-seed.sh failed'; exit 1 }
+# Windows PowerShell turns a native command's first stderr line into a terminating error under
+# $ErrorActionPreference = 'Stop' when stderr is redirected (2>&1), dropping the rest of its output.
+function Invoke-Native($file, $arguments, [switch]$Capture) {
+	$prev = $ErrorActionPreference
+	$ErrorActionPreference = 'Continue'
+	try {
+		if ($Capture) {
+			$output = & $file @arguments 2>&1
+			return @{ ExitCode = $LASTEXITCODE; Output = @(if ($null -ne $output) { $output }) }
+		}
+		& $file @arguments
+		return @{ ExitCode = $LASTEXITCODE; Output = @() }
+	} finally {
+		$ErrorActionPreference = $prev
+	}
 }
+
+# The seed is the release scripts/seed-tag pins, checked and fetched by the script every host uses (bash from Git for Windows, an authenticated gh).
+Push-Location $root
+try { $fetch = Invoke-Native $gitBash @('scripts/fetch-seed.sh', '--if-stale') } finally { Pop-Location }
+if ($fetch.ExitCode -ne 0) { "gate.ps1: scripts/fetch-seed.sh failed (exit $($fetch.ExitCode))"; exit 1 }
 $env:MINIMAXON_LAUNCH_DIR = (Get-Location).ProviderPath
 Push-Location $root
 try {
@@ -43,10 +67,13 @@ try {
 	if ($kept -ne $fingerprint -or -not (Test-Path -LiteralPath $gate)) {
 		[void](New-Item -ItemType Directory -Force bin)
 		if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp }
-		$built = & $seed build gate "--output=$gate" 2>&1
-		if ($LASTEXITCODE -ne 0) {
-			$built | Out-Host
-			Write-Host "gate.ps1: $seed build gate failed"
+		$build = Invoke-Native $seed @('build', 'gate', "--output=$gate") -Capture
+		if ($build.ExitCode -ne 0) {
+			foreach ($line in $build.Output) { "$line" }
+			$rec = Invoke-Native $gitBash @('scripts/fetch-seed.sh', '--print-record') -Capture
+			$seedTag = if ($rec.ExitCode -eq 0 -and $rec.Output.Count -gt 0) { ("$($rec.Output[0])").Trim() } else { 'none' }
+			if (-not $seedTag) { $seedTag = 'none' }
+			"gate.ps1: $seed build gate failed (exit $($build.ExitCode), seed $seedTag)"
 			exit 1
 		}
 		# A source changed while gate/ was built leaves no stamp, so the next run builds it again.

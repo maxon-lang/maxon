@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+#
+# Tests for the seed slot contract (`scripts/fetch-seed.sh`, `scripts/lib/seed.sh`,
+# `scripts/build-from-seed.sh`): stages dummy archives under the system temp directory
+# and never touches `.bootstrap/`.
+
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_root"
+. scripts/lib/seed.sh
+. scripts/lib/archive.sh
+. scripts/lib/system-temp.sh
+
+fail() {
+	echo "test-seed-slot.sh: FAIL: $*" >&2
+	exit 1
+}
+
+assert_eq() {
+	local actual="$1" expected="$2" label="$3"
+	[ "$actual" = "$expected" ] || fail "$label: got '$actual', expected '$expected'"
+}
+
+assert_contains() {
+	local haystack="$1" needle="$2" label="$3"
+	case "$haystack" in
+		*"$needle"*) ;;
+		*) fail "$label: expected '$needle' in '$haystack'" ;;
+	esac
+}
+
+assert_file_contains() {
+	local path="$1" needle="$2" label="$3"
+	[ -f "$path" ] || fail "$label: $path does not exist"
+	assert_contains "$(cat "$path")" "$needle" "$label"
+}
+
+temp_make dir test-seed-slot
+work="$TempMade"
+
+host_target="$(maxon_host_target)"
+exe_ext="$(maxon_target_exe_ext "$host_target")"
+archive_ext="$(maxon_target_archive_ext "$host_target")"
+
+other_target=""
+for candidate in $MaxonTargets; do
+	if [ "$candidate" != "$host_target" ]; then
+		other_target="$candidate"
+		break
+	fi
+done
+[ -n "$other_target" ] || fail "could not find a second target besides $host_target"
+
+tag_a="seed-2026-01-01-aaaaaaaaaaaa"
+tag_b="seed-2026-01-02-bbbbbbbbbbbb"
+
+stage_dummy_dist() {
+	local dir="$1" tag="$2" target="$3" payload="$4"
+	local stem archive target_exe stage
+
+	stem="$(maxon_archive_stem "$tag" "$target")"
+	archive="$dir/$(maxon_archive_file "$tag" "$target")"
+	target_exe="$(maxon_target_exe_ext "$target")"
+	stage="$work/stage-$tag-$target"
+
+	mkdir -p "$dir" "$stage/$stem"
+	printf '#!/bin/sh\necho %s\n' "$payload" > "$stage/$stem/maxon$target_exe"
+	chmod +x "$stage/$stem/maxon$target_exe"
+	make_archive "$archive" "$stage/$stem"
+	write_checksums "$dir" "$(basename "$archive")"
+}
+
+stage_dummy_dist "$work/dist-a" "$tag_a" "$host_target" "seed-a"
+stage_dummy_dist "$work/dist-b" "$tag_b" "$host_target" "seed-b"
+stage_dummy_dist "$work/dist-other" "$tag_a" "$other_target" "seed-other"
+
+mkdir -p "$work/dist-bad-sum"
+cp "$work/dist-b/$(maxon_archive_file "$tag_b" "$host_target")" "$work/dist-bad-sum/"
+printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' \
+	"$(maxon_archive_file "$tag_b" "$host_target")" > "$work/dist-bad-sum/$ChecksumsAsset"
+
+mkdir -p "$work/dist-no-bin" "$work/stage-no-bin/$(maxon_archive_stem "$tag_b" "$host_target")"
+printf 'not a binary\n' > "$work/stage-no-bin/$(maxon_archive_stem "$tag_b" "$host_target")/README.txt"
+no_bin_archive="$work/dist-no-bin/$(maxon_archive_file "$tag_b" "$host_target")"
+case "$archive_ext" in
+	zip)    make_zip "$no_bin_archive" "$work/stage-no-bin/$(maxon_archive_stem "$tag_b" "$host_target")" ;;
+	tar.gz) tar -czf "$no_bin_archive" -C "$work/stage-no-bin" "$(maxon_archive_stem "$tag_b" "$host_target")" ;;
+	*)      fail "unsupported archive extension $archive_ext" ;;
+esac
+write_checksums "$work/dist-no-bin" "$(basename "$no_bin_archive")"
+
+slot="$work/slot/maxon$exe_ext"
+record="$slot.tag"
+missing_from="$work/does-not-exist"
+
+bash scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$slot" --if-stale
+assert_file_contains "$slot" "seed-a" "empty slot binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "empty slot record"
+
+# Passing a nonexistent --from proves --if-stale skips the fetch when current.
+bash scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --output="$slot" --if-stale
+assert_file_contains "$slot" "seed-a" "current slot binary unchanged"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "current slot record unchanged"
+
+bash scripts/fetch-seed.sh "$tag_b" --from="$work/dist-b" --output="$slot" --if-stale
+assert_file_contains "$slot" "seed-b" "another tag binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_b $host_target" "another tag record"
+
+rm -f "$record"
+del_rc=0
+del_err="$(bash scripts/fetch-seed.sh "$tag_b" --from="$missing_from" --output="$slot" --if-stale 2>&1)" || del_rc=$?
+[ "$del_rc" -ne 0 ] || fail "deleted record must not be treated as current"
+# Naming $missing_from proves the script attempted to fetch rather than failing earlier.
+assert_contains "$del_err" "$missing_from" "deleted record attempted fetch"
+
+bash scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$slot" --if-stale
+assert_file_contains "$slot" "seed-a" "record deleted refetched binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "record deleted restored record"
+
+printf '%s %s\n' "$tag_a" "$other_target" > "$record"
+tgt_rc=0
+tgt_err="$(bash scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --output="$slot" --if-stale 2>&1)" || tgt_rc=$?
+[ "$tgt_rc" -ne 0 ] || fail "record of another target must not be treated as current"
+assert_contains "$tgt_err" "$missing_from" "other target attempted fetch"
+
+bash scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$slot" --if-stale
+assert_file_contains "$slot" "seed-a" "other target refetched binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "other target fixed record"
+
+if bash scripts/fetch-seed.sh "$tag_b" --from="$work/dist-bad-sum" --output="$slot" --if-stale 2>/dev/null; then
+	fail "bad checksum fetch must fail"
+fi
+assert_file_contains "$slot" "seed-a" "bad checksum kept old binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "bad checksum kept old record"
+[ ! -e "$slot.partial" ] || fail "bad checksum left $slot.partial behind"
+
+if bash scripts/fetch-seed.sh "$tag_b" --from="$work/dist-no-bin" --output="$slot" --if-stale 2>/dev/null; then
+	fail "missing binary fetch must fail"
+fi
+assert_file_contains "$slot" "seed-a" "missing binary kept old binary"
+assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "missing binary kept old record"
+[ ! -e "$slot.partial" ] || fail "missing binary left $slot.partial behind"
+
+# A failing rename after record deletion proves the write order leaves no stale record behind.
+if (seed_install_binary "$work/no-such-staged" "$slot" "$tag_b" "$host_target") 2>/dev/null; then
+	fail "seed_install_binary with missing staged file must fail"
+fi
+assert_file_contains "$slot" "seed-a" "failed rename kept old binary"
+[ ! -e "$record" ] || fail "failed rename must leave no record"
+
+assert_eq "$(bash scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record missing"
+bash scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$slot" --if-stale
+assert_eq "$(bash scripts/fetch-seed.sh --print-record --output="$slot")" "$tag_a $host_target" "print-record valid"
+printf 'malformed-single-token\n' > "$record"
+assert_eq "$(bash scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed single"
+printf '%s %s extra\n' "$tag_a" "$host_target" > "$record"
+assert_eq "$(bash scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed extra"
+printf '%s %s\nsecond-line\n' "$tag_a" "$host_target" > "$record"
+assert_eq "$(bash scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed multiline"
+
+other_rc=0
+other_err="$(bash scripts/fetch-seed.sh "$tag_a" "$other_target" --from="$work/dist-other" 2>&1)" || other_rc=$?
+[ "$other_rc" -eq 2 ] || fail "non-host target without --output must exit 2, got $other_rc ($other_err)"
+assert_contains "$other_err" "--output=" "non-host target refusal names --output"
+
+fake_repo="$work/fake-repo"
+mkdir -p "$fake_repo/scripts"
+cp scripts/fetch-seed.sh scripts/build-from-seed.sh "$fake_repo/scripts/"
+cp -R scripts/lib scripts/targets "$fake_repo/scripts/"
+printf '%s\n' "$tag_a" > "$fake_repo/scripts/seed-tag"
+if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+	git -C "$fake_repo" init -q
+	git -C "$fake_repo" config core.longpaths true
+fi
+
+(cd "$fake_repo" && bash scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --if-stale)
+default_slot="$fake_repo/.bootstrap/maxon$exe_ext"
+assert_file_contains "$default_slot" "seed-a" "default slot binary"
+assert_eq "$(tr -d '\r\n' < "$default_slot.tag")" "$tag_a $host_target" "default slot record"
+assert_eq "$(cd "$fake_repo" && bash scripts/fetch-seed.sh --print-record)" "$tag_a $host_target" "default slot print-record"
+(cd "$fake_repo" && bash scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --if-stale)
+
+printf '%s\n' "$tag_b" > "$fake_repo/scripts/seed-tag"
+bfs_rc=0
+bfs_err="$(cd "$fake_repo" && bash scripts/build-from-seed.sh 2>&1)" || bfs_rc=$?
+[ "$bfs_rc" -ne 0 ] || fail "build-from-seed.sh must refuse mismatched tag"
+assert_contains "$bfs_err" "$tag_a" "build-from-seed mismatch names recorded tag"
+assert_contains "$bfs_err" "$tag_b" "build-from-seed mismatch names pinned tag"
+assert_contains "$bfs_err" "scripts/fetch-seed.sh" "build-from-seed mismatch names fetch-seed.sh"
+
+printf '%s %s\n' "$tag_b" "$other_target" > "$default_slot.tag"
+bfs_tgt_rc=0
+bfs_tgt_err="$(cd "$fake_repo" && bash scripts/build-from-seed.sh 2>&1)" || bfs_tgt_rc=$?
+[ "$bfs_tgt_rc" -ne 0 ] || fail "build-from-seed.sh must refuse wrong target"
+assert_contains "$bfs_tgt_err" "$other_target" "build-from-seed wrong target names recorded target"
+assert_contains "$bfs_tgt_err" "$host_target" "build-from-seed wrong target names host target"
+assert_contains "$bfs_tgt_err" "scripts/fetch-seed.sh" "build-from-seed wrong target names fetch-seed.sh"
+
+rm -f "$default_slot.tag"
+bfs_norec_rc=0
+bfs_norec_err="$(cd "$fake_repo" && bash scripts/build-from-seed.sh 2>&1)" || bfs_norec_rc=$?
+[ "$bfs_norec_rc" -ne 0 ] || fail "build-from-seed.sh must refuse deleted record"
+assert_contains "$bfs_norec_err" "none" "build-from-seed deleted record names none"
+assert_contains "$bfs_norec_err" "$tag_b" "build-from-seed deleted record names pinned tag"
+assert_contains "$bfs_norec_err" "scripts/fetch-seed.sh" "build-from-seed deleted record names fetch-seed.sh"
+
+rm -rf "$fake_repo/.bootstrap"
+bfs_empty_rc=0
+bfs_empty_err="$(cd "$fake_repo" && bash scripts/build-from-seed.sh 2>&1)" || bfs_empty_rc=$?
+[ "$bfs_empty_rc" -ne 0 ] || fail "build-from-seed.sh must refuse empty slot"
+assert_contains "$bfs_empty_err" "none" "build-from-seed empty slot names none"
+assert_contains "$bfs_empty_err" "$tag_b" "build-from-seed empty slot names pinned tag"
+assert_contains "$bfs_empty_err" "scripts/fetch-seed.sh" "build-from-seed empty slot names fetch-seed.sh"
+
+echo "test-seed-slot.sh: all cases passed"

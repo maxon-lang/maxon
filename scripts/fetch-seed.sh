@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Place the pinned seed compiler at `.bootstrap/maxon`, the compiler that builds this tree when the slot is empty.
+# Place the pinned seed compiler at `.bootstrap/maxon` (with its `.tag` record), the compiler that
+# builds this tree.
 #
 # ⭐ THE SEED IS THE RELEASE `scripts/seed-tag` NAMES. It is a compiler frozen by
 # `scripts/freeze-seed.sh` and published as a `seed-*` pre-release by `land.yml`, and it
@@ -22,11 +23,14 @@
 #   scripts/fetch-seed.sh seed-2026-10-20-0123456789ab
 #                                                # that seed
 #   scripts/fetch-seed.sh v0.2.2                 # that release
-#   scripts/fetch-seed.sh arm64-macos            # another target (for a remote host)
+#   scripts/fetch-seed.sh --if-stale             # exit 0 without fetching when the slot already holds
+#                                                # the tag and target (checked via `<seed>.tag`)
+#   scripts/fetch-seed.sh --print-record         # print the slot's recorded `<tag> <target>` (or `none`)
+#                                                # and exit 0 without fetching
 #   scripts/fetch-seed.sh --allow-none           # a pinned release this repository has not published is a
 #                                                # notice, not a failure (a fork, before it publishes its own)
 #   scripts/fetch-seed.sh arm64-macos --output=PATH
-#                                                # to PATH, leaving this host's own seed in place;
+#                                                # another target to PATH, leaving this host's slot untouched;
 #                                                # a relative PATH is from the caller's directory
 #   scripts/fetch-seed.sh TAG --from=DIR         # from DIR's archives and SHA256SUMS, as
 #                                                # freeze-seed.sh writes them to temp/seed/dist,
@@ -41,15 +45,13 @@ set -euo pipefail
 caller_dir="$(pwd)"
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
-. scripts/lib/host-binaries.sh
-. scripts/lib/archive.sh
-. scripts/lib/checksums.sh
 . scripts/lib/seed.sh
-. scripts/lib/system-temp.sh
 
 tag=""
 target=""
 allow_none=0
+if_stale=0
+print_record=0
 output=""
 from=""
 
@@ -68,6 +70,8 @@ for argument in "$@"; do
 
 	case "$argument" in
 		--allow-none)                               allow_none=1 ;;
+		--if-stale)                                 if_stale=1 ;;
+		--print-record)                             print_record=1 ;;
 		--from=?*)                                  from="$(caller_path "${argument#--from=}")" ;;
 		--output=?*)                                output="$(caller_path "${argument#--output=}")" ;;
 		v[0-9]*|seed-?*)                            tag="$argument" ;;
@@ -75,15 +79,38 @@ for argument in "$@"; do
 	esac
 done
 
-[ -n "$target" ] || target="$(maxon_host_target)"
+seed="$(maxon_downloaded_path)"
+[ -z "$output" ] || seed="$output"
+
+if [ "$print_record" = 1 ]; then
+	[ -z "$from" ] && [ "$allow_none" = 0 ] && [ "$if_stale" = 0 ] && [ -z "$tag" ] && [ -z "$target" ] \
+		|| { echo "fetch-seed.sh: --print-record accepts only --output=PATH" >&2; exit 2; }
+
+	if record="$(seed_read_record "$seed")"; then
+		printf '%s\n' "$record"
+	else
+		printf 'none\n'
+	fi
+
+	exit 0
+fi
+
+host_target="$(maxon_host_target)"
+[ -n "$target" ] || target="$host_target"
 [ -z "$from" ] || [ "$allow_none" = 0 ] || { echo "fetch-seed.sh: --from and --allow-none cannot be combined — a local directory either holds the seed or does not" >&2; exit 2; }
 [ -z "$from" ] || [ -n "$tag" ] || { echo "fetch-seed.sh: --from needs the tag its archives were frozen as" >&2; exit 2; }
+[ "$target" = "$host_target" ] || [ -n "$output" ] || { echo "fetch-seed.sh: target $target is not this host ($host_target) — pass --output=PATH so the host's seed slot is not overwritten" >&2; exit 2; }
 
 if [ -z "$tag" ]; then
-	[ -f "$SeedPinFile" ] || { echo "fetch-seed.sh: $SeedPinFile is missing — it names the seed release this tree is built with" >&2; exit 1; }
-	tag="$(tr -d '[:space:]' < "$SeedPinFile")"
-	[ -n "$tag" ] || { echo "fetch-seed.sh: $SeedPinFile is empty" >&2; exit 1; }
+	tag="$(seed_pinned_tag fetch-seed.sh)"
 fi
+
+if [ "$if_stale" = 1 ] && seed_is_current "$seed" "$tag" "$target"; then
+	exit 0
+fi
+
+. scripts/lib/archive.sh
+. scripts/lib/system-temp.sh
 
 download_release() {
 	if ! seed_release_published "$tag"; then
@@ -138,16 +165,11 @@ binary_name="maxon$exe_ext"
 found="$(find "$work/unpacked" -type f -name "$binary_name" | head -n1)"
 [ -n "$found" ] || { echo "fetch-seed.sh: no maxon binary in $tag's $target archive" >&2; exit 1; }
 
-seed="$(maxon_downloaded_path)"
-host_target="$(maxon_host_target)"
-[ "$target" = "$host_target" ] || seed=".bootstrap/$(basename "$found")"
-[ -z "$output" ] || seed="$output"
-
 # Replaced by rename, so a failed copy never leaves a truncated seed where a working one stood.
 mkdir -p "$(dirname "$seed")"
 temp_register "$seed.partial"
 cp "$found" "$seed.partial"
 chmod +x "$seed.partial"
-mv -f "$seed.partial" "$seed"
+seed_install_binary "$seed.partial" "$seed" "$tag" "$target"
 
 echo "fetch-seed.sh: $seed is $tag ($target)"

@@ -25,6 +25,7 @@ SLOT_COMPILER = os.path.join(REPO, *COMPILER_SEGMENTS)
 SEED_FETCH_SCRIPT = "scripts/fetch-seed.sh"
 SEED_BUILD_SCRIPT = "scripts/build-from-seed.sh"
 SEED_TAG_FILE = "scripts/seed-tag"
+SEED_LIB_SCRIPT = "scripts/lib/seed.sh"
 SLOT_LABEL = "slot"
 LEAK_EXIT_CODE = 101
 EXIT_OK = 0
@@ -191,7 +192,7 @@ def add_arm_arguments(ap, warmup_default=1):
     ap.add_argument("--ref", action="append", default=[],
                     help=f"a git ref to build a compiler from, as an arm: its worktree's own {SEED_BUILD_SCRIPT}, "
                          f"as CI builds it, from the seed its {SEED_TAG_FILE} pins (this tree's .bootstrap seed when "
-                         f"the pins agree, else its own {SEED_FETCH_SCRIPT}, which needs gh)")
+                         f"its record matches the ref's pin, else its own {SEED_FETCH_SCRIPT}, which needs gh)")
     ap.add_argument("--no-slot", action="store_true", help="do not add the slot compiler as an arm")
     add_keep_refs_argument(ap)
 
@@ -545,37 +546,29 @@ def posix_shell():
     return shell
 
 
-def seed_tag_of(root):
-    path = os.path.join(root, SEED_TAG_FILE)
-    if not os.path.exists(path):
-        raise BuildFailure(f"{root} has no {SEED_TAG_FILE}; it names the seed release that builds the tree")
-    with open(path, encoding="utf-8") as fh:
-        tag = "".join(fh.read().split())
-    if not tag:
-        raise BuildFailure(f"{path} is empty")
-    return tag
-
-
-def seed_path_of(root):
-    return os.path.join(root, ".bootstrap", "maxon" + EXE)
+def seed_not_current_exit(shell):
+    r = run([shell, "-c", f'. {SEED_LIB_SCRIPT} && printf "%s" "$SeedExitNotCurrent"'], cwd=REPO)
+    if r.returncode != 0 or not r.stdout.strip().isdigit():
+        raise BuildFailure(f"cannot read SeedExitNotCurrent from {SEED_LIB_SCRIPT} (exit {r.returncode}):\n"
+                           f"{r.stdout}\n{r.stderr}")
+    return int(r.stdout.strip())
 
 
 def place_ref_seed(shell, tree):
-    ref_tag = seed_tag_of(tree)
-    own_tag = seed_tag_of(REPO)
-    own_seed = seed_path_of(REPO)
-    if ref_tag == own_tag and os.path.exists(own_seed):
-        ref_seed = seed_path_of(tree)
-        os.makedirs(os.path.dirname(ref_seed), exist_ok=True)
-        staging = ref_seed + PARTIAL_SUFFIX
-        shutil.copy2(own_seed, staging)
-        os.replace(staging, ref_seed)
-        print(f"{ref_seed} is {ref_tag}, copied from {own_seed}", flush=True)
+    not_current = seed_not_current_exit(shell)
+    copied = run([shell, "-c", f'. {SEED_LIB_SCRIPT} && seed_copy_if_current "$1" "$2"', "_",
+                  REPO.replace("\\", "/"), os.path.abspath(tree).replace("\\", "/")],
+                 cwd=REPO, timeout=REF_BUILD_TIMEOUT_S)
+    if copied.returncode == 0:
+        if copied.stdout.strip():
+            print(copied.stdout.strip(), flush=True)
         return
+    if copied.returncode != not_current:
+        raise BuildFailure(f"checking {REPO}'s seed for {tree} failed (exit {copied.returncode}):\n"
+                           f"{copied.stdout}\n{copied.stderr}")
     if shutil.which("gh") is None:
-        held = f"{own_seed} holds {own_tag}" if os.path.exists(own_seed) else f"there is no seed at {own_seed}"
-        raise BuildFailure(f"the ref pins {ref_tag} and {held}, so {SEED_FETCH_SCRIPT} must download it, "
-                           f"and it needs gh, which is not on PATH")
+        raise BuildFailure(f"this checkout's seed does not match {tree}'s {SEED_TAG_FILE}, so {SEED_FETCH_SCRIPT} "
+                           f"must download it, and it needs gh, which is not on PATH")
     run_tree_script(shell, tree, SEED_FETCH_SCRIPT)
 
 

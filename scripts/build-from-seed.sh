@@ -14,14 +14,14 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
-. scripts/lib/host-binaries.sh
+. scripts/lib/seed.sh
 . scripts/lib/selfargs.sh
 
 maxon_require_long_paths build-from-seed.sh || exit 1
 
 seed="$(maxon_downloaded_path)"
 built="$(maxon_compiler_path)"
-[ -x "$seed" ] || { echo "build-from-seed.sh: no seed at $seed — run scripts/fetch-seed.sh" >&2; exit 1; }
+seed_require_current build-from-seed.sh "$seed" || exit 1
 
 mkdir -p bin "$(dirname "$built")"
 gate="bin/gate-from-seed$MAXON_EXE_EXT"

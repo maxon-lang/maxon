@@ -81,8 +81,8 @@ for arg in "$@"; do
 	esac
 done
 
-# shellcheck source=lib/host-binaries.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib/host-binaries.sh" || { echo "cannot source scripts/lib/host-binaries.sh" >&2; exit 2; }
+# shellcheck source=lib/seed.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/seed.sh" || { echo "cannot source scripts/lib/seed.sh" >&2; exit 2; }
 IS_WINDOWS="$MAXON_HOST_IS_WINDOWS"
 
 MAXON="$(maxon_compiler_path .)"
@@ -179,14 +179,12 @@ else
 	# the RELEASE's sources and succeed. The slot binary first, then the seed; never a PATH lookup.
 	builder="$(maxon_compiler_path .)"
 	if [ ! -x "$builder" ]; then
-		builder=".bootstrap/maxon$MAXON_EXE_EXT"
-	fi
-	if [ ! -x "$builder" ]; then
-		echo "cross-target-gate: no compiler to build with — see CONTRIBUTING.md." >&2
-		row "ALL" "FAIL" "no seed"
-		printf '%s
-' "${ROWS[@]}"
-		exit 1
+		builder="$(maxon_downloaded_path .)"
+		if ! seed_require_current cross-target-gate "$builder"; then
+			row "ALL" "FAIL" "stale or missing seed"
+			printf '%s\n' "${ROWS[@]}"
+			exit 1
+		fi
 	fi
 
 	if ! "$builder" build; then

@@ -26,7 +26,7 @@ if [ -z "$builder" ] && [ "${1:-}" = suites ]; then
 	done
 fi
 case "$builder" in
-	.bootstrap/*) if [ ! -f "$builder" ]; then bash scripts/fetch-seed.sh || { echo "gate.sh: scripts/fetch-seed.sh failed" >&2; exit 1; }; fi ;;
+	.bootstrap/*) bash scripts/fetch-seed.sh --if-stale || { echo "gate.sh: scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; } ;;
 esac
 if [ -z "$builder" ] || [ ! -f "$builder" ]; then
 	echo "gate.sh: $(uname -s) $(uname -m) has no seed to build gate/ with ('$builder'); it runs the lanes of a compiler that another host built: ./gate.sh suites <compiler>" >&2
@@ -47,9 +47,13 @@ if [ ! -x "$gate" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$fingerprint
 	mkdir -p bin
 	# The stamp is written before the build, so that a file changed while gate/ is built is newer than it and builds it again.
 	printf '%s\n' "$fingerprint" > "$stamp"
-	if ! "$builder" build gate --output="$gate"; then
+	build_status=0
+	"$builder" build gate --output="$gate" || build_status=$?
+	if [ "$build_status" -ne 0 ]; then
 		rm -f "$stamp"
-		echo "gate.sh: $builder build gate failed" >&2
+		seed_tag=$(bash scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
+		[ -n "$seed_tag" ] || seed_tag=none
+		echo "gate.sh: $builder build gate failed (exit $build_status, seed $seed_tag)" >&2
 		exit 1
 	fi
 fi

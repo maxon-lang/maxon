@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 import platform
+import shutil
 import stat
 import subprocess
 import sys
@@ -535,6 +536,93 @@ class SmallHelpersTest(unittest.TestCase):
         self.assertEqual(set(stamps[0][0]), {"program/main.go", "shared/shared.go"})
         self.assertNotEqual(stamps[0][0], stamps[1][0])
         self.assertEqual(stamps[0][1], "the default variant on x64")
+
+
+class PlaceRefSeedTest(unittest.TestCase):
+    TAG_A = "seed-2026-01-01-aaaaaaaaaaaa"
+    TAG_B = "seed-2026-01-02-bbbbbbbbbbbb"
+
+    def setUp(self):
+        self.scratch = bench_common.temp_directory("test-bench-common-seed")
+        self.addCleanup(self.scratch.cleanup)
+        self.shell = bench_common.posix_shell()
+        self.fake_repo = os.path.join(self.scratch.name, "repo")
+        self.tree = os.path.join(self.scratch.name, "tree")
+        shutil.copytree(os.path.join(bench_common.REPO, "scripts", "lib"), os.path.join(self.fake_repo, "scripts", "lib"))
+        shutil.copytree(os.path.join(bench_common.REPO, "scripts", "targets"), os.path.join(self.fake_repo, "scripts", "targets"))
+        self.host_target = bench_common.run(
+            [self.shell, "-c", ". scripts/lib/host-binaries.sh && maxon_host_target"],
+            cwd=self.fake_repo,
+        ).stdout.strip()
+        self.other_target = "x64-linux" if self.host_target != "x64-linux" else "x64-windows"
+
+    def seed_file(self, root):
+        return os.path.join(root, ".bootstrap", "maxon" + bench_common.EXE)
+
+    def stage_seed(self, root, payload, record):
+        path = self.seed_file(root)
+        write(path, payload)
+        os.chmod(path, stat.S_IRWXU)
+        if record is not None:
+            write(path + ".tag", record + "\n")
+
+    def test_copies_binary_and_record_when_repo_seed_is_current(self):
+        self.stage_seed(self.fake_repo, "#!/bin/sh\necho seed-a\n", f"{self.TAG_A} {self.host_target}")
+        write(os.path.join(self.tree, bench_common.SEED_TAG_FILE), self.TAG_A + "\n")
+
+        with mock.patch.object(bench_common, "REPO", self.fake_repo), \
+                mock.patch.object(bench_common, "run_tree_script") as fetched:
+            bench_common.place_ref_seed(self.shell, self.tree)
+
+        fetched.assert_not_called()
+        dest = self.seed_file(self.tree)
+        with open(dest, encoding="utf-8") as fh:
+            self.assertIn("seed-a", fh.read())
+        with open(dest + ".tag", encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), f"{self.TAG_A} {self.host_target}")
+
+    def test_falls_back_to_fetch_when_record_is_missing_or_mismatched(self):
+        write(os.path.join(self.tree, bench_common.SEED_TAG_FILE), self.TAG_A + "\n")
+        cases = [
+            ("missing record", None),
+            ("another tag", f"{self.TAG_B} {self.host_target}"),
+            ("another target", f"{self.TAG_A} {self.other_target}"),
+        ]
+        for label, record in cases:
+            with self.subTest(case=label):
+                tag_path = self.seed_file(self.fake_repo) + ".tag"
+                if os.path.exists(tag_path):
+                    os.remove(tag_path)
+                self.stage_seed(self.fake_repo, "#!/bin/sh\necho seed-a\n", record)
+                with mock.patch.object(bench_common, "REPO", self.fake_repo), \
+                        mock.patch.object(shutil, "which", return_value="gh"), \
+                        mock.patch.object(bench_common, "run_tree_script") as fetched:
+                    bench_common.place_ref_seed(self.shell, self.tree)
+                fetched.assert_called_once_with(self.shell, self.tree, bench_common.SEED_FETCH_SCRIPT)
+                self.assertFalse(os.path.exists(self.seed_file(self.tree)))
+
+    def test_refuses_when_seed_is_stale_and_gh_is_missing(self):
+        write(os.path.join(self.tree, bench_common.SEED_TAG_FILE), self.TAG_A + "\n")
+        with mock.patch.object(bench_common, "REPO", self.fake_repo), \
+                mock.patch.object(shutil, "which", return_value=None):
+            with self.assertRaisesRegex(bench_common.BuildFailure, "gh, which is not on PATH"):
+                bench_common.place_ref_seed(self.shell, self.tree)
+
+    def test_refuses_when_tree_has_no_seed_tag(self):
+        os.makedirs(self.tree, exist_ok=True)
+        with mock.patch.object(bench_common, "REPO", self.fake_repo):
+            with self.assertRaisesRegex(bench_common.BuildFailure, "seed-tag is missing"):
+                bench_common.place_ref_seed(self.shell, self.tree)
+
+    def test_refuses_when_seed_library_fails_instead_of_fetching(self):
+        write(os.path.join(self.tree, bench_common.SEED_TAG_FILE), self.TAG_A + "\n")
+        os.remove(os.path.join(self.fake_repo, "scripts", "lib", "seed.sh"))
+        with mock.patch.object(bench_common, "REPO", self.fake_repo), \
+                mock.patch.object(shutil, "which", return_value="gh"), \
+                mock.patch.object(bench_common, "run_tree_script") as fetched:
+            with self.assertRaises(bench_common.BuildFailure):
+                bench_common.place_ref_seed(self.shell, self.tree)
+        fetched.assert_not_called()
 
 
 if __name__ == "__main__":

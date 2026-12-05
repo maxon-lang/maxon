@@ -119,11 +119,13 @@ in this repo to fall back on — a frozen seed compiler, pinned in the repositor
 
 ### Build and test
 
-`gate.ps1` and `gate.sh` fetch the seed that `scripts/seed-tag` pins (a `seed-*` pre-release, downloaded by
-`scripts/fetch-seed.sh`) into `.bootstrap/maxon` when it is not there, build `gate/` with it, and run the command. Only the
-binary is placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and
-released ones left beside it would be compiled in place of this tree's. The seed changes only when a commit moves the pin;
-`.bootstrap/` is refreshed by running `scripts/fetch-seed.sh` again after pulling one.
+`gate.ps1` and `gate.sh` run `scripts/fetch-seed.sh --if-stale` on every start, downloading the `seed-*` pre-release pinned
+by `scripts/seed-tag` into `.bootstrap/maxon` (`.exe` on Windows) alongside its `<seed>.tag` (`<tag> <target>`) record
+whenever the slot is absent or stale, then build `gate/` with it and run the command. Only the binary and its `.tag` record
+are placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and released
+ones left beside it would be compiled in place of this tree's. `scripts/fetch-seed.sh` refuses a non-host target without
+`--output=PATH`, and build-only scripts (`scripts/build-from-seed.sh`, `scripts/cross-target-gate.sh`) refuse a missing,
+unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `scripts/fetch-seed.sh`.
 
 ```powershell
 .\build.ps1                      # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe

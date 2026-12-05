@@ -7,6 +7,8 @@
 
 SeedTagPrefix="seed"
 SeedPinFile="scripts/seed-tag"
+SeedRecordSuffix=".tag"
+SeedExitNotCurrent=10
 SeedCommitAbbreviation=12
 SeedDateFormat="%Y-%m-%d"
 SeedDatePattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
@@ -22,6 +24,105 @@ GhNotFound="(HTTP 404)"
 seed_tag() {
 	local date_stamp="$1" commit="$2"
 	printf '%s-%s-%s' "$SeedTagPrefix" "$date_stamp" "${commit:0:$SeedCommitAbbreviation}"
+}
+
+seed_record_path() {
+	printf '%s%s' "$1" "$SeedRecordSuffix"
+}
+
+seed_pinned_tag() {
+	local caller="${1:-$(basename "$0")}" pin_file="${2:-$SeedPinFile}" tag
+
+	[ -f "$pin_file" ] || { echo "$caller: $pin_file is missing — it names the seed release this tree is built with" >&2; return 1; }
+	tag="$(tr -d '[:space:]' < "$pin_file")"
+	[ -n "$tag" ] || { echo "$caller: $pin_file is empty" >&2; return 1; }
+	printf '%s' "$tag"
+}
+
+seed_read_record() {
+	local record line extra tag target rest
+
+	record="$(seed_record_path "$1")"
+	[ -f "$record" ] || return 1
+	IFS= read -r line < "$record" || [ -n "$line" ] || return 1
+
+	if { IFS= read -r _; IFS= read -r extra || [ -n "$extra" ]; } < "$record"; then
+		return 1
+	fi
+
+	line="${line%$'\r'}"
+	IFS=' ' read -r tag target rest <<< "$line"
+	[ -n "$tag" ] && [ -n "$target" ] && [ -z "$rest" ] && [ "$line" = "$tag $target" ] || return 1
+	printf '%s' "$line"
+}
+
+seed_is_current() {
+	local seed="$1" expected_tag="$2" expected_target="$3" record
+
+	[ -f "$seed" ] && [ -x "$seed" ] || return 1
+	record="$(seed_read_record "$seed")" || return 1
+	[ "$record" = "$expected_tag $expected_target" ]
+}
+
+# Delete the record before renaming the binary and write it after, so a crash leaves no record
+# and the slot reads as stale.
+seed_install_binary() {
+	local staged="$1" seed="$2" tag="$3" target="$4" record
+
+	record="$(seed_record_path "$seed")"
+	mkdir -p "$(dirname "$seed")" || return 1
+	rm -f "$record" || return 1
+
+	if ! mv -f "$staged" "$seed"; then
+		if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
+			echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
+		fi
+
+		return 1
+	fi
+
+	printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; return 1; }
+	mv -f "$record.partial" "$record" || { rm -f "$record.partial"; return 1; }
+}
+
+seed_require_current() {
+	local caller="$1" seed="$2" expected_target expected_tag record
+
+	expected_tag="$(seed_pinned_tag "$caller")" || return 1
+	expected_target="${3:-$(maxon_host_target)}" || return 1
+
+	if seed_is_current "$seed" "$expected_tag" "$expected_target"; then
+		return 0
+	fi
+
+	if [ ! -f "$seed" ] || [ ! -x "$seed" ]; then
+		echo "$caller: no seed at $seed (recorded: none; pinned: $expected_tag $expected_target) — run scripts/fetch-seed.sh" >&2
+		return 1
+	fi
+
+	if ! record="$(seed_read_record "$seed")"; then
+		echo "$caller: seed at $seed has no valid record (recorded: none; pinned: $expected_tag $expected_target) — run scripts/fetch-seed.sh" >&2
+		return 1
+	fi
+
+	echo "$caller: seed at $seed is $record, not the pinned $expected_tag $expected_target — run scripts/fetch-seed.sh" >&2
+	return 1
+}
+
+seed_copy_if_current() {
+	local source_root="$1" dest_root="$2" dest_tag host_target source_seed dest_seed
+
+	dest_tag="$(seed_pinned_tag seed_copy_if_current "$dest_root/$SeedPinFile")" || return 1
+	host_target="$(maxon_host_target)" || return 1
+	source_seed="$(maxon_downloaded_path "$source_root")"
+	seed_is_current "$source_seed" "$dest_tag" "$host_target" || return "$SeedExitNotCurrent"
+
+	dest_seed="$(maxon_downloaded_path "$dest_root")"
+	mkdir -p "$(dirname "$dest_seed")" || return 1
+	cp "$source_seed" "$dest_seed.partial" || { rm -f "$dest_seed.partial"; return 1; }
+	chmod +x "$dest_seed.partial" || { rm -f "$dest_seed.partial"; return 1; }
+	seed_install_binary "$dest_seed.partial" "$dest_seed" "$dest_tag" "$host_target" || { rm -f "$dest_seed.partial"; return 1; }
+	echo "$dest_seed is $dest_tag ($host_target), copied from $source_seed"
 }
 
 # ⚠ Only a 404 answers no. Any other failure of `gh` — no network, no authentication — says nothing about

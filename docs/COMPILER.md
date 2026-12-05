@@ -18,9 +18,14 @@ nothing but a benchmark run builds.
 ## Use
 
 The seed is the compiler built from `maxon-bin/` and published as the `seed-*` pre-release that `scripts/seed-tag` pins, for
-x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not use); `gate.ps1` and `gate.sh` fetch the host's
-into `.bootstrap/` (`scripts/fetch-seed.sh`, with an authenticated `gh`) when it is not there, and `seed.ps1` freezes and
-publishes a new one (`maxon-bin/AGENTS.md`, "Building and testing"). No binary is committed. The day-to-day compiler is built from the host's
+x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not use). `scripts/fetch-seed.sh` records
+`<tag> <target>` beside the binary in `<seed>.tag` (refusing a non-host target without `--output=PATH`), and
+`scripts/fetch-seed.sh --print-record` prints that record (or `none`) without fetching. `gate.ps1` and `gate.sh` run
+`scripts/fetch-seed.sh --if-stale` (with an authenticated `gh`) on every start so absent or stale seeds are replaced, and on
+a failed build of `gate/` report `build gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts
+(`scripts/build-from-seed.sh`, `scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the
+pinned tag and target, the recorded one or `none`, and `scripts/fetch-seed.sh`. `seed.ps1` freezes and publishes a new seed
+(`maxon-bin/AGENTS.md`, "Building and testing"). No binary is committed. The day-to-day compiler is built from the host's
 seed:
 
 ```powershell

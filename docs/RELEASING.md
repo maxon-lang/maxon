@@ -12,8 +12,12 @@ Almost all of it is automated. This document exists for the parts that are not.
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
 the one it takes is **the seed: the `seed-*` pre-release named by [`scripts/seed-tag`](../scripts/seed-tag)**,
 for its own target. `scripts/fetch-seed.sh` downloads it, checks the archive against the release's
-`SHA256SUMS`, and places the binary alone at `.bootstrap/maxon`; `gate.ps1` and `gate.sh` fetch it when it is not
-there, and CI, `release.yml` and the VS Code extension workflow all start there. No compiler binary is committed.
+`SHA256SUMS`, places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
+and refuses a non-host target without `--output=PATH`. `gate.ps1` and `gate.sh` call
+`scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
+(`scripts/build-from-seed.sh`, `scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
+seed naming the pinned tag and target, the recorded one or `none`, and `scripts/fetch-seed.sh`. CI, `release.yml` and the VS Code extension workflow all
+start there. No compiler binary is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\build.ps1` (`./gate.sh build`) has
 the seed build `gate/` and the intermediate compiler `C1`, and `C1` build `maxon-bin/`, so the result carries today's code
