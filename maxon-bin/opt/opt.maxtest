@@ -33,6 +33,14 @@ function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockID) returns C
 	return emitTo(f, x: ir.newNeg(dst, src: src, fail: fail))
 end 'emitNeg'
 
+// oneBlockFlow puts every instruction of f in one block that returns ret, and gives the flow of f.
+function oneBlockFlow(mutates f ir.IrFunction, ret ir.Reg) returns ir.Flow
+	f.blocks.push(ir.Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newRet(ret)))
+	var flow = ir.Flow.new()
+	flow.build(f)
+	return flow
+end 'oneBlockFlow'
+
 test 'rewrite'
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: "rules", paramCount: 2)
 	let x = f.newReg(ir.IrKind.kindScalar)
@@ -55,10 +63,7 @@ test 'rewrite'
 	let negX = f.newReg(ir.IrKind.kindScalar)
 	_ = emitTo(f, x: ir.newNeg(negX, src: x, fail: ir.noBlock))
 	let negNegX = emitNeg(f, src: negX, fail: fail)
-	let stop = f.instrs.count()
-	f.blocks.push(ir.Block.make(0, endAt: stop, params: 0, paramCount: 0, term: ir.newRet(x)))
-	var flow = ir.Flow.new()
-	flow.build(f)
+	let flow = oneBlockFlow(f, ret: x)
 	expectRewrittenToReg(f, defs: flow.defs, at: addZero, want: x, label: "x + 0")
 	expectRewrittenToReg(f, defs: flow.defs, at: zeroAdd, want: y, label: "0 + y")
 	expectRewrittenToReg(f, defs: flow.defs, at: andSelf, want: y, label: "y and y")
@@ -137,10 +142,7 @@ test 'an element access at an index that is a register and a constant takes the 
 	let plainAt = emitTo(f, x: ir.newElemAt(plain, data: data, index: i, shift: ir.wordElementShift, disp: ir.noDisplacement))
 	let twiceAt = emitTo(f, x: ir.newElemAt(readTwice, data: data, index: twiceReg, shift: ir.wordElementShift, disp: ir.noDisplacement))
 	let counterAt = emitTo(f, x: ir.newElemAt(readCounter, data: data, index: counter, shift: ir.wordElementShift, disp: ir.noDisplacement))
-	let stop = f.instrs.count()
-	f.blocks.push(ir.Block.make(0, endAt: stop, params: 0, paramCount: 0, term: ir.newRet(read)))
-	var flow = ir.Flow.new()
-	flow.build(f)
+	let flow = oneBlockFlow(f, ret: read)
 	expectDisplaced(f, defs: flow.defs, at: readAt, index: i, want: 3, label: "an element at i + 3")
 	expectDisplaced(f, defs: flow.defs, at: belowAt, index: i, want: 2, label: "an element 5 past i - 3")
 	expectDisplaced(f, defs: flow.defs, at: addressAt, index: i, want: -3, label: "the address of a String element at i - 3")

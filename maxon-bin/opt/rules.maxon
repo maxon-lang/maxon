@@ -91,9 +91,8 @@ end 'turnsDoubledWithin'
 function shiftsDoubledWord(f ir.IrFunction, defs ir.Defs, doubled ir.Reg, count ir.Reg) returns bool
 	if not definedBy(f, defs: defs, r: count, op: ir.Opcode.opConst) then return false
 	let n = ir.constValue(f.instrAt(defOf(defs, r: count)))
-	if not definedBy(f, defs: defs, r: doubled, op: ir.Opcode.opBin) then return false
+	if not isUncheckedBin(f, defs: defs, r: doubled, op: ir.BinOp.binOr) then return false
 	let joined = f.instrAt(defOf(defs, r: doubled))
-	if ir.binOp(joined) != ir.BinOp.binOr or ir.instrCanFail(joined) then return false
 	let first = ir.binLeft(joined)
 	let second = ir.binRight(joined)
 	return shiftsLeftBy32Of(f, defs: defs, shifted: second, word: first, count: n) or shiftsLeftBy32Of(f, defs: defs, shifted: first, word: second, count: n)
@@ -102,14 +101,20 @@ end 'shiftsDoubledWord'
 // shiftsLeftBy32Of is whether shifted is word shifted left by 32, with word below 2^32, where count is the count of the
 // shift right that follows.
 function shiftsLeftBy32Of(f ir.IrFunction, defs ir.Defs, shifted ir.Reg, word ir.Reg, count ir.Word) returns bool
-	if not definedBy(f, defs: defs, r: shifted, op: ir.Opcode.opBin) then return false
+	if not isUncheckedBin(f, defs: defs, r: shifted, op: ir.BinOp.binShl) then return false
 	let doubling = f.instrAt(defOf(defs, r: shifted))
-	if ir.binOp(doubling) != ir.BinOp.binShl or ir.instrCanFail(doubling) then return false
 	if not sameValue(f, defs: defs, a: ir.binLeft(doubling), b: word) then return false
 	let amount = ir.binRight(doubling)
 	if not definedBy(f, defs: defs, r: amount, op: ir.Opcode.opConst) then return false
 	return doublesLowWord(ir.constValue(f.instrAt(defOf(defs, r: amount))), n: count, mask: lowWordBits) and fitsLowWord(f, defs: defs, r: word)
 end 'shiftsLeftBy32Of'
+
+// isUncheckedBin is whether the register r of f is defined by an operation op that cannot fail.
+function isUncheckedBin(f ir.IrFunction, defs ir.Defs, r ir.Reg, op ir.BinOp) returns bool
+	if not definedBy(f, defs: defs, r: r, op: ir.Opcode.opBin) then return false
+	let x = f.instrAt(defOf(defs, r: r))
+	return ir.binOp(x) == op and not ir.instrCanFail(x)
+end 'isUncheckedBin'
 
 // fitsLowWord is whether the register r of f is below 2^32 wherever it is defined, as its definition shows: a constant
 // that is, an and with one, an or or an xor of two, a logical shift right by 32 or more, a byte, a turn of 32 bits, or a

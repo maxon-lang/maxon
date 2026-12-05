@@ -163,17 +163,13 @@ export type Selector
 			calleeSymbols.insert(f.callees.get(i) as Count, value: ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: f.callees.get(i)))
 		end 'callees'
 		for i in 0 upto f.tables.count() 'tables'
-			if not tables.has(f.tables.get(i).symbol) 'new'
-				tables.insert(f.tables.get(i).symbol.clone(), value: true)
+			if firstSeen(tables, symbol: f.tables.get(i).symbol) 'new'
 				due.push(f.tables.get(i).clone())
 				_ = self.typeName(p, ms: ms, t: f.tables.get(i).concrete)
 			end 'new'
 		end 'tables'
 		for i in 0 upto f.datums.count() 'datums'
-			if not datums.has(f.datums.get(i).symbol) 'new'
-				datums.insert(f.datums.get(i).symbol.clone(), value: true)
-				u.defineDatum(f.datums.get(i))
-			end 'new'
+			if firstSeen(datums, symbol: f.datums.get(i).symbol) then u.defineDatum(f.datums.get(i))
 		end 'datums'
 		defs.clear()
 		for _ in 0 upto f.regs.count() 'regs'
@@ -185,24 +181,17 @@ export type Selector
 			if dst != ir.noReg 'defines'
 				try defs.set(regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
 			end 'defines'
-			if op == ir.Opcode.opDrop 'drop'
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: ir.dropTy(f, x: f.instrs.get(k)))
+			if op == ir.Opcode.opDrop or op == ir.Opcode.opDropSlot or op == ir.Opcode.opDropAt 'drop'
+				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: droppedTy(f, x: f.instrs.get(k)))
 			end 'drop' else if op == ir.Opcode.opAsync 'async'
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
 				let thunk = asyncThunkSymbol(self.calleeSymbol(started))
-				if not thunks.has(thunk) 'new'
-					thunks.insert(thunk, value: true)
-					dueThunks.push(started)
-				end 'new'
+				if firstSeen(thunks, symbol: thunk) then dueThunks.push(started)
 			end 'async' else if op == ir.Opcode.opIsType 'isType'
 				let ty = ir.isTypeTy(f, x: f.instrs.get(k))
 				let named = self.typeName(p, ms: ms, t: ty)
 				typeSymbols.insert(ty as Count, value: named)
-			end 'isType' else if op == ir.Opcode.opDropSlot 'dropSlot'
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: ir.dropSlotTy(f, x: f.instrs.get(k)))
-			end 'dropSlot' else if op == ir.Opcode.opDropAt 'dropAt'
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: ir.dropAtTy(f, x: f.instrs.get(k)))
-			end 'dropAt' else if op == ir.Opcode.opCopy 'copy'
+			end 'isType' else if op == ir.Opcode.opCopy 'copy'
 				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ir.copyTy(f, x: f.instrs.get(k)))
 			end 'copy'
 		end 'instrs'
@@ -604,9 +593,13 @@ export type Selector
 			self.jumpWith(block, value: value)
 			return
 		end 'passes'
+		self.jumpBare(block)
+	end 'reach'
+
+	function jumpBare(mutates self, block MBlockID)
 		args.clear()
 		self.jumpTo(block)
-	end 'reach'
+	end 'jumpBare'
 
 	// join starts writing a block where the paths of a helper's branches meet, with the IR register r, which each path
 	// passes, as its parameter.
@@ -637,11 +630,12 @@ export type Selector
 		return self.load(box, disp: imm32Of(arrayDataOffset))
 	end 'elementBuffer'
 
-	// pushInPlace goes to slow unless the entry inserts at the end of an array whose buffer has room; otherwise it counts
-	// the new element and is the address of the elements, which the new one goes into at the index. atEnd says that the
-	// index is the array's length (knownLength), which a push's is, so only the room is tested.
-	function pushInPlace(mutates self, box MReg, index MReg, atEnd bool, slow MBlockID) returns MReg
-		if not atEnd 'end'
+	// pushInPlace goes to slow unless the entry of the call whose arguments start at start in fn's pool inserts at the end
+	// of an array whose buffer has room; otherwise it counts the new element and is the address of the elements, which the
+	// new one goes into at the index. Where the index is the array's length (knownLength), which a push's is, only the room
+	// is tested.
+	function pushInPlace(mutates self, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID) returns MReg
+		if not self.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start))) 'end'
 			let length = self.load(box, disp: imm32Of(arrayLengthOffset))
 			self.compare(index, b: length)
 			self.branchTo(MCond.notEqual, block: slow)
@@ -696,6 +690,21 @@ export type Selector
 	end 'loadInto'
 
 	// store stores the word src at base plus disp.
+	// passRegisterArgs copies the arguments of the call being selected that the internal convention passes in registers
+	// into them (placeArgs), after those on the stack, so that none is pushed or stored out of one. It is those registers.
+	function passRegisterArgs(mutates self) returns RegMask
+		var argRegs = 0 as RegMask
+		for k in 0 upto callArgs.count() 'registers'
+			let place = try places.get(k) otherwise panic("places: index out of range")
+			if not isStackPlace(arch, place: place) 'register'
+				let v = try callArgs.get(k) otherwise panic("callArgs: index out of range")
+				self.copy(placeRegister(place), src: v)
+				argRegs = argRegs or regBit(physicalNumber(placeRegister(place)))
+			end 'register'
+		end 'registers'
+		return argRegs
+	end 'passRegisterArgs'
+
 	function store(mutates self, base MReg, disp Imm32, src MReg)
 		match arch 'arch'
 			x64 then self.x64Store(base, disp: disp, src: src)
@@ -764,6 +773,11 @@ export type Selector
 
 	// elementAddress is the address of the element at an index of the buffer at base, whose elements are 1 shl shift bytes
 	// each.
+	function arrayElementAddress(mutates self, arr MReg, index MReg, shift Count) returns MReg
+		let data = self.load(arr, disp: imm32Of(arrayDataOffset))
+		return self.elementAddress(data, index: index, shift: shift)
+	end 'arrayElementAddress'
+
 	function elementAddress(mutates self, base MReg, index MReg, shift Count) returns MReg
 		return self.elementAddressAt(base, index: index, shift: shift, disp: ir.noDisplacement)
 	end 'elementAddress'
@@ -1018,6 +1032,186 @@ function carryAdds(op ir.CarryOp) returns bool
 		carryBorrowOut gives false
 	end 'op'
 end 'carryAdds'
+
+// emitCarry is a sum or a difference of words with a carry or a borrow in, or the carry or the borrow out of one. The
+// word's add or subtract leaves the carry or the borrow out in the carry flag, which gives the word of the out of the
+// same words after it in the block as well (carryPartner), which then selects nothing; one alone runs the add or the
+// subtract for its flag.
+function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let outCond = carryOutCond(sel.arch, adds: carryAdds(ir.carryOp(ins)))
+	if not carryGivesWord(ir.carryOp(ins)) 'out'
+		if not sel.carryPaired(fn) 'alone'
+			_ = carryFlag(sel, fn: fn, ins: ins, chained: false)
+			sel.flagInto(ins.dst, cond: outCond)
+		end 'alone'
+		return
+	end 'out'
+	let chained = sel.carryChained(fn)
+	let word = carryFlag(sel, fn: fn, ins: ins, chained: chained)
+	let result = sel.resultOf(ins.dst)
+	sel.copy(result, src: word)
+	if sel.carryPairs(fn) 'paired'
+		let partner = sel.carryPartnerReg(fn)
+		sel.flagInto(partner, cond: outCond)
+	end 'paired'
+end 'emitCarry'
+
+// carryOutCond is the condition of the carry flag that an out is set in: x64's sub sets the flag for a borrow, and
+// arm64's subs clears it.
+function carryOutCond(a ast.TargetArch, adds bool) returns MCond
+	return match a 'arch'
+		x64 gives MCond.below
+		arm64 gives MCond.aboveEqual if adds else MCond.below
+	end 'arch'
+end 'carryOutCond'
+
+function carryFlag(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, chained bool) returns MReg
+	return match sel.arch 'arch'
+		x64 gives x64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
+		arm64 gives arm64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
+	end 'arch'
+end 'carryFlag'
+
+// HostCall is how the runtime calls the system: a library function by its name or by its address, or a system call.
+enum HostCall
+	byName
+	byAddress
+	kernel
+end 'HostCall'
+
+// requireSystemReach refuses a call that the target's programs do not reach the system by: the runtime's source for the
+// target lacks it.
+function requireSystemReach(system ast.TargetSystem, fn ir.IrFunction, ins ir.Instr, call HostCall)
+	let wanted = match call 'wanted'
+		byName or
+		byAddress gives ast.SystemReach.imports
+		kernel gives ast.SystemReach.syscalls
+	end 'wanted'
+	if ast.systemReach(system) == wanted then return
+	match call 'call'
+		byName then panic("backend: the runtime calls the library function {ir.callImportName(fn, x: ins)} on a target whose programs reach the system by system calls: its source for the target lacks that function")
+		byAddress then panic("backend: the runtime calls a library function by its address on a target whose programs reach the system by system calls: its source for the target lacks that function")
+		kernel then panic("backend: the runtime makes a system call on a target whose programs reach the system through its libraries")
+	end 'call'
+end 'requireSystemReach'
+
+// emitSyscall calls the kernel by the system call convention: the number and the words in its registers, the kernel
+// call, and the result in its result register.
+function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.kernel)
+	let start = ir.syscallArgsStart(ins)
+	let count = ir.syscallArgsCount(ins)
+	let words = try count - 1 otherwise panic("backend: a system call with no number")
+	if words > conventionArgCount(sel.arch, kind: ConventionKind.syscall, system: sel.system) 'many'
+		panic("backend: a system call of more words than the system call convention has registers for")
+	end 'many'
+	let first = try start + 1 otherwise panic("backend: an argument past the pool")
+	for i in 0 upto words 'registers'
+		sel.copy(physOfCount(conventionArg(sel.arch, kind: ConventionKind.syscall, system: sel.system, index: i) as Count), src: argAt(fn, start: first, index: i))
+	end 'registers'
+	let number = syscallNumber(sel.arch, system: sel.system)
+	sel.copy(physOfCount(number as Count), src: argAt(fn, start: start, index: 0))
+	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(number)
+	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
+	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
+	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
+end 'emitSyscall'
+
+// emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
+// sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,
+// leaves the word: shifting the result back must give the value.
+function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let left = ir.binOp(ins) == ir.BinOp.binShl
+	let unsigned = ir.binUnsigned(ins)
+	let checkLeft = left and ir.binHasFail(ins)
+	let x = vregOf(ir.binLeft(ins))
+	let count = vregOf(ir.binRight(ins))
+	let big = sel.mir.addBlock()
+	let done = sel.mir.addBlock()
+	sel.compareWith(count, value: shiftBitCount)
+	sel.branchTo(MCond.greaterEqual, block: big)
+	// x64's shift without BMI2 reads its count in cl, once for the shift and its check.
+	if sel.arch == ast.TargetArch.x64 and not sel.avx2() then sel.copy(x64PhysReg(rcx), src: count)
+	let shifted = shiftedBy(sel, left: left, unsigned: unsigned, x: x, count: count)
+	if checkLeft 'verify'
+		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
+		sel.compare(back, b: x)
+		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+	end 'verify'
+	sel.jumpWith(done, value: shifted)
+	sel.mir.writeBlock(big)
+	if checkLeft 'lost'
+		match sel.arch 'arch'
+			x64 then sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
+			arm64 then sel.arm64CompareWith(x, value: 0)
+		end 'arch'
+		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+	end 'lost'
+	if not left and not unsigned 'sign'
+		let sign = match sel.arch 'arch'
+			x64 gives sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
+			arm64 gives sel.arm64Define(Arm64Form.sbfmRegReg, b: x, c: noMReg, aux: arm64SignShift, imm: arm64SignShift)
+		end 'arch'
+		sel.jumpWith(done, value: sign)
+	end 'sign' else 'zero'
+		let zero = sel.constant(0)
+		sel.jumpWith(done, value: zero)
+	end 'zero'
+	sel.join(done, r: ins.dst)
+end 'emitShift'
+
+// shiftedBy is x shifted by count, a direction and a sign picking the shift.
+function shiftedBy(mutates sel Selector, left bool, unsigned bool, x MReg, count MReg) returns MReg
+	if sel.arch == ast.TargetArch.arm64 'arm64'
+		var form = Arm64Form.asrvRegReg
+		if left 'left'
+			form = Arm64Form.lslvRegReg
+		end 'left' else if unsigned 'unsignedRight'
+			form = Arm64Form.lsrvRegReg
+		end 'unsignedRight'
+		return sel.arm64Define(form, b: x, c: count, aux: 0, imm: 0)
+	end 'arm64'
+	let bmi2 = sel.avx2()
+	let form = shiftForm(left, unsigned: unsigned, bmi2: bmi2)
+	if bmi2 then return sel.define(form, b: x, c: count, aux: 0, imm: 0)
+	return sel.define(form, b: x, c: noMReg, aux: 0, imm: 0)
+end 'shiftedBy'
+
+// emitSlotAddr gives the address of a slot of the frame.
+function emitSlotAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let result = sel.resultOf(ins.dst)
+	let disp = sel.slotOffset(ir.slotAddrSlot(ins))
+	sel.frameAddressInto(result, disp: disp)
+end 'emitSlotAddr'
+
+// emitFrameBox makes an interface value whose box is one of the function's frame boxes.
+function emitFrameBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let box = vregOf(ins.dst)
+	let disp = sel.frameBoxAt(fn, box: ir.frameBoxBox(ins))
+	sel.frameAddressInto(box, disp: disp)
+	sel.fillBox(fn, box: box, table: ir.frameBoxTable(fn, x: ins), value: ir.frameBoxValue(ins))
+end 'emitFrameBox'
+
+// emitFrameArea gives the address of a frame area, which lies upward from where frameAreaAt puts it.
+function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let disp = sel.frameAreaAt(fn, box: ir.frameAreaBox(ins), words: ir.frameAreaWords(ins))
+	sel.frameAddressInto(vregOf(ins.dst), disp: disp)
+end 'emitFrameArea'
+
+// emitFrameWipe writes zeros over a frame area, a word at a time.
+function emitFrameWipe(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let start = sel.frameAreaAt(fn, box: ir.frameWipeBox(ins), words: ir.frameWipeWords(ins))
+	let base = sel.frameBase()
+	for w in 0 upto ir.frameWipeWords(ins) 'words'
+		sel.storeImm(base, disp: frameWordDisp(start, word: w), value: 0)
+	end 'words'
+end 'emitFrameWipe'
+
+function emitDropSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let base = sel.frameBase()
+	let disp = sel.slotOffset(ir.dropSlotSlot(ins))
+	sel.dropPlace(base, disp: disp, ty: ir.dropSlotTy(fn, x: ins))
+end 'emitDropSlot'
 
 // carryGivesWord is whether a carry instruction of op gives the word of its sum or difference, and not the carry or
 // borrow out of it.
@@ -1283,8 +1477,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'call'
 	if symbol == ir.Rt.rtBytesWriteWord 'writeWord'
 		// The lowering checked the room, or the checker proved it, so the word is one store at the index.
-		let data = sel.load(argAt(fn, start: start, index: 0), disp: imm32Of(arrayDataOffset))
-		let at = sel.elementAddress(data, index: argAt(fn, start: start, index: 1), shift: 0)
+		let at = sel.arrayElementAddress(argAt(fn, start: start, index: 0), index: argAt(fn, start: start, index: 1), shift: 0)
 		sel.storeWidth(at, src: argAt(fn, start: start, index: 2), bytes: wordWidth)
 		return
 	end 'writeWord'
@@ -1306,8 +1499,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.reach(done, value: at, keeps: keeps)
 	end 'stringsElem' else if symbol == ir.Rt.rtStrsOpen 'stringsOpen'
 		// The room is past the length, so it holds no String yet: it is left empty, as the entry leaves it.
-		let atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))
-		let data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)
+		let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 		let at = sel.elementAddress(data, index: index, shift: stringElementShift)
 		sel.emptyString(at, disp: 0)
 		sel.reach(done, value: at, keeps: keeps)
@@ -1318,8 +1510,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'recordsElem' else if symbol == ir.Rt.rtRecsOpen 'recordsOpen'
 		// The room is past the length, whose words may be an element's that a shrink left: they are zeroed, as the entry does.
 		let bytes = sel.constantArg(fn, start: start, index: 2)
-		let atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))
-		let data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)
+		let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 		let at = sel.strideAddress(data, index: index, bytes: bytes)
 		var offset = 0 as Count
 		while offset < bytes 'words'
@@ -1334,20 +1525,15 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'bytesGet' else if symbol == ir.Rt.rtBytesSet 'bytesSet'
 		let data = sel.elementBuffer(box, index: index, slow: slow)
 		sel.storeIndexedByte(data, index: index, src: argAt(fn, start: start, index: 2))
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 	end 'bytesSet' else if symbol == ir.Rt.rtArrayInsert 'arrayInsert'
-		let atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))
-		let data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)
+		let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 		sel.storeIndexedWord(data, index: index, src: argAt(fn, start: start, index: 2))
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 	end 'arrayInsert' else if symbol == ir.Rt.rtBytesInsert 'bytesInsert'
-		let atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))
-		let data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)
+		let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 		sel.storeIndexedByte(data, index: index, src: argAt(fn, start: start, index: 2))
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 	end 'bytesInsert' else if symbol == ir.Rt.rtBytesAppendWord 'appendWord'
 		// The room past the length holds the word where the capacity does: the length grows by the width and the word is one
 		// store where the length was; a buffer that has to grow is the entry's.
@@ -1357,11 +1543,9 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.compare(room, b: capacity)
 		sel.branchTo(MCond.above, block: slow)
 		sel.store(box, disp: imm32Of(arrayLengthOffset), src: room)
-		let data = sel.load(box, disp: imm32Of(arrayDataOffset))
-		let at = sel.elementAddress(data, index: length, shift: 0)
+		let at = sel.arrayElementAddress(box, index: length, shift: 0)
 		sel.storeWidth(at, src: index, bytes: wordWidth)
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 	end 'appendWord' else if symbol == ir.Rt.rtStrByteAt 'stringByteAt'
 		// A String that holds its bytes in its words has its byte read from them.
 		let held = sel.mir.addBlock()
@@ -1399,8 +1583,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.jumpWith(done, value: result)
 		sel.join(done, r: ins.dst)
 	end 'gives' else 'none'
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 		sel.mir.writeBlock(done)
 	end 'none'
 end 'emitCallRuntime'
@@ -1423,8 +1606,7 @@ end 'emitFailure'
 
 // emitElemAddr is the address of an element of an array, after the bounds check, whose size the instruction says.
 function emitElemAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let data = sel.load(vregOf(ir.elemAddrArr(ins)), disp: imm32Of(arrayDataOffset))
-	let at = sel.elementAddress(data, index: vregOf(ir.elemAddrIndex(ins)), shift: ir.elemAddrShift(ins))
+	let at = sel.arrayElementAddress(vregOf(ir.elemAddrArr(ins)), index: vregOf(ir.elemAddrIndex(ins)), shift: ir.elemAddrShift(ins))
 	let result = sel.resultOf(ins.dst)
 	sel.copy(result, src: at)
 end 'emitElemAddr'
@@ -1504,11 +1686,7 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let first = ir.whenCapturesStart(ins)
 	// The service is the record of the service table that its handle names, which the IR gave (rt.service.record).
 	let svc = vregOf(ir.whenServiceRecord(fn, x: ins))
-	var slots = 1 as Count
-	for i in 0 upto captures 'width'
-		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
-		slots = try slots + valueWordsOf(fn, r: r) otherwise panic("backend: a behaviour past memory")
-	end 'width'
+	let slots = try 1 + valueWords(fn, first: first, count: captures) otherwise panic("backend: a behaviour past memory")
 	let bytes = try start + slots * wordBytes otherwise panic("backend: a behaviour past memory")
 	let posted = ins.dst != ir.noReg
 	var record as MReg
@@ -1530,12 +1708,7 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let thunk = sel.address(thunkSymbol(bodySymbol(sel.fnSymbol, index: index)))
 	sel.store(record, disp: imm32Of(behaviourRunOffset), src: thunk)
 	sel.store(record, disp: imm32Of(start), src: svc)
-	var at = try start + wordBytes otherwise panic("backend: a behaviour past memory")
-	for i in 0 upto captures 'words'
-		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
-		sel.storeValue(record, disp: imm32Of(at), r: r, f: fn)
-		at = try at + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a behaviour past memory")
-	end 'words'
+	storeValues(sel, fn: fn, record: record, first: first, count: captures, at: try start + wordBytes otherwise panic("backend: a behaviour past memory"))
 	if posted 'posted'
 		// The record of a posted message is the runtime's to queue later.
 		return
@@ -1555,11 +1728,7 @@ end 'emitUnexpandedLazy'
 // last as maxon's __gt_ready does. The promise is the green thread.
 function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let count = ir.asyncArgsCount(ins)
-	var argWords = 0 as Count
-	for i in 0 upto count 'width'
-		argWords = try argWords + valueWordsOf(fn, r: fn.argAt(try ir.asyncArgsStart(ins) + i otherwise panic("backend: an argument past the pool"))) otherwise panic("backend: a coroutine past memory")
-	end 'width'
-	if argWords > greenArgWords 'words'
+	if valueWords(fn, first: ir.asyncArgsStart(ins), count: count) > greenArgWords 'words'
 		panic("backend: an async call passes more words than a coroutine holds, which the checker refuses")
 	end 'words'
 	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(ir.asyncCallee(fn, x: ins))))
@@ -1567,16 +1736,29 @@ function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncNew))
 	sel.takeResult(ins.dst, float: false)
 	let g = vregOf(ins.dst)
-	let start = ir.asyncArgsStart(ins)
-	var at = greenArgsOffset as Count
-	for i in 0 upto count 'args'
-		let r = fn.argAt(try start + i otherwise panic("backend: an argument past the pool"))
-		sel.storeValue(g, disp: imm32Of(at), r: r, f: fn)
-		at = try at + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a coroutine past memory")
-	end 'args'
+	storeValues(sel, fn: fn, record: g, first: ir.asyncArgsStart(ins), count: count, at: greenArgsOffset as Count)
 	sel.addArg(g, float: false)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncStart))
 end 'emitAsync'
+
+// valueWords is how many words the count arguments from first of fn's pool hold.
+function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
+	var words = 0 as Count
+	for i in 0 upto count 'args'
+		words = try words + valueWordsOf(fn, r: fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))) otherwise panic("backend: arguments past memory")
+	end 'args'
+	return words
+end 'valueWords'
+
+// storeValues stores the count arguments from first of fn's pool into the record from its offset at, each after the last.
+function storeValues(mutates sel Selector, fn ir.IrFunction, record MReg, first Count, count Count, at Count)
+	var disp = at
+	for i in 0 upto count 'args'
+		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
+		sel.storeValue(record, disp: imm32Of(disp), r: r, f: fn)
+		disp = try disp + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a record past memory")
+	end 'args'
+end 'storeValues'
 
 // asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs. It starts
 // with a word and a space, as a routine's does, so no function is named like it.
@@ -1593,8 +1775,7 @@ function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.maskInto(owned, src: sel.secondOf(ir.dropSrc(ins)), mask: stringOwnedBit)
 		sel.branchIfZero(owned, block: done)
 		sel.callRoutineOf(RoutineKind.dropRoutine, ty: ir.dropTy(fn, x: ins), value: ir.dropSrc(ins))
-		sel.args.clear()
-		sel.jumpTo(done)
+		sel.jumpBare(done)
 		sel.mir.writeBlock(done)
 		return
 	end 'string'
@@ -1625,8 +1806,7 @@ function emitSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 		let edge = sel.edgeTo(fn, target: fn.caseAt(at).target, start: fn.caseAt(at).argsStart(), count: fn.caseAt(at).argsCount())
 		sel.branchAlong(MCond.equal, refers: edge)
 		let next = sel.mir.addBlock()
-		sel.args.clear()
-		sel.jumpTo(next)
+		sel.jumpBare(next)
 		sel.mir.writeBlock(next)
 	end 'cases'
 	let fallback = sel.edgeTo(fn, target: ir.switchFallback(ins), start: ir.switchFallbackArgsStart(ins), count: ir.switchFallbackArgsCount(ins))
@@ -1645,8 +1825,7 @@ function emitIndexedSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 	let fallback = sel.edgeTo(fn, target: ir.switchFallback(ins), start: ir.switchFallbackArgsStart(ins), count: ir.switchFallbackArgsCount(ins))
 	sel.branchAlong(MCond.above, refers: fallback)
 	let table = sel.mir.addBlock()
-	sel.args.clear()
-	sel.jumpTo(table)
+	sel.jumpBare(table)
 	sel.mir.writeBlock(table)
 	let base = sel.tableBase()
 	let target = sel.tableTarget(base, index: index)
@@ -1726,8 +1905,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.takeParams(f)
 	sel.zeroing.place(f)
 	sel.zeroManagedSlots(f)
-	sel.args.clear()
-	sel.jumpTo(0)
+	sel.jumpBare(0)
 	for i in 0 upto f.blocks.count() 'blocks'
 		sel.mir.writeBlock(try i as MBlockID otherwise panic("backend: more blocks than a branch names"))
 		for k in 0 upto f.blocks.get(i).paramCount 'params'
@@ -1915,16 +2093,12 @@ end 'selectBodyAt'
 // reportRefusals reports each hot loop of f that E5001 refuses, at the function's declaration, since the IR keeps no
 // place of a loop: an instance's at its generic's.
 function reportRefusals(p ast.Project, ms ast.ModuleState, f ir.IrFunction, refusals PressureRefusalList, mutates errs diag.ErrorList)
-	var origin = f.decl
-	let generic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).genericOrigin
-	if generic != ast.noFunc then origin = generic
-	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-	let offset = p.moduleAt(ast.modIndex(module)).tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID)
-	let place = "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name}'"
+	let site = declarationSite(p, ms: ms, f: f)
+	let place = "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).name}'"
 	for i in 0 upto refusals.count() 'refusals'
 		let message = pressureRefusalMessage(refusals.get(i), place: place, target: ast.archName(p.target.arch))
-		if not reported(errs, message: message, module: module, offset: offset) 'new'
-			diag.pushSiteError(errs, code: diag.errRegisterPressure, message: message, module: module, offset: offset)
+		if not reported(errs, message: message, module: site.module, offset: site.offset) 'new'
+			diag.pushSiteError(errs, code: diag.errRegisterPressure, message: message, module: site.module, offset: site.offset)
 		end 'new'
 	end 'refusals'
 end 'reportRefusals'
@@ -1939,6 +2113,21 @@ function reported(errs diag.ErrorList, message String, module diag.ModuleID, off
 	end 'errors'
 	return false
 end 'reported'
+
+// firstSeen is whether seen did not hold symbol, which it holds after.
+function firstSeen(mutates seen TableSet, symbol String) returns bool
+	if seen.has(symbol) then return false
+	seen.insert(symbol.clone(), value: true)
+	return true
+end 'firstSeen'
+
+// droppedTy is the type of the value that a drop of any of its three kinds drops.
+function droppedTy(f ir.IrFunction, x ir.Instr) returns ast.TypeID
+	if x.op == ir.Opcode.opDrop then return ir.dropTy(f, x: x)
+	if x.op == ir.Opcode.opDropSlot then return ir.dropSlotTy(f, x: x)
+	if x.op == ir.Opcode.opDropAt then return ir.dropAtTy(f, x: x)
+	panic("backend: a {x.op.name} drops nothing")
+end 'droppedTy'
 
 // bodySymbol is the link name of the body of a closure of the function with the link name enclosing.
 function bodySymbol(enclosing String, index Count) returns String

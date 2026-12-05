@@ -96,18 +96,10 @@ function buildRsrcSection(rsrcRva Count, stamp ImageStamp) returns ByteArray
 	pushU32(rsrc, v: rsrcSubdirBit or rsrcVersionTypeDirOffset)
 	pushU32(rsrc, v: rtManifestTypeId)
 	pushU32(rsrc, v: rsrcSubdirBit or rsrcManifestTypeDirOffset)
-	pushResourceDirHeader(rsrc, entries: 1)
-	pushU32(rsrc, v: versionResourceId)
-	pushU32(rsrc, v: rsrcSubdirBit or rsrcVersionLangDirOffset)
-	pushResourceDirHeader(rsrc, entries: 1)
-	pushU32(rsrc, v: manifestResourceId)
-	pushU32(rsrc, v: rsrcSubdirBit or rsrcManifestLangDirOffset)
-	pushResourceDirHeader(rsrc, entries: 1)
-	pushU32(rsrc, v: rsrcLangIdEnUs)
-	pushU32(rsrc, v: rsrcVersionDataEntryOffset)
-	pushResourceDirHeader(rsrc, entries: 1)
-	pushU32(rsrc, v: rsrcLangIdEnUs)
-	pushU32(rsrc, v: rsrcManifestDataEntryOffset)
+	pushOneEntryDirectory(rsrc, id: versionResourceId, offset: rsrcSubdirBit or rsrcVersionLangDirOffset)
+	pushOneEntryDirectory(rsrc, id: manifestResourceId, offset: rsrcSubdirBit or rsrcManifestLangDirOffset)
+	pushOneEntryDirectory(rsrc, id: rsrcLangIdEnUs, offset: rsrcVersionDataEntryOffset)
+	pushOneEntryDirectory(rsrc, id: rsrcLangIdEnUs, offset: rsrcManifestDataEntryOffset)
 	pushDataEntry(rsrc, rva: sum(rsrcRva, b: rsrcFirstBlobOffset), size: versionBlob.count())
 	pushDataEntry(rsrc, rva: sum(rsrcRva, b: manifestOffset), size: manifest.count())
 	rsrc.append(versionBlob)
@@ -122,6 +114,13 @@ function pushResourceDirHeader(mutates w ByteArray, entries Count)
 	pushZeros(w, n: 14)
 	pushU16(w, v: entries)
 end 'pushResourceDirHeader'
+
+// pushOneEntryDirectory adds a directory of one entry, keyed by the ID id, whose offset is offset.
+function pushOneEntryDirectory(mutates w ByteArray, id Count, offset Count)
+	pushResourceDirHeader(w, entries: 1)
+	pushU32(w, v: id)
+	pushU32(w, v: offset)
+end 'pushOneEntryDirectory'
 
 // pushDataEntry adds an IMAGE_RESOURCE_DATA_ENTRY of the bytes at rva, whose code page and reserved word are zero.
 function pushDataEntry(mutates w ByteArray, rva Count, size Count)
@@ -165,9 +164,10 @@ function verStructure(key String, valueLength Count, kind Count, consumes payloa
 	return out
 end 'verStructure'
 
-// verAppendChild appends a child to buf, aligned where it lands in the resource, whose offset of buf's start is base.
-function verAppendChild(mutates buf ByteArray, base Count, consumes child ByteArray)
-	pushZeros(buf, n: verPadding(sum(base, b: buf.count())))
+// verAppendChild appends a child to buf, a structure's payload, aligned where it lands in the resource: verStructure pads
+// its key so that the payload starts on a 32-bit boundary.
+function verAppendChild(mutates buf ByteArray, consumes child ByteArray)
+	padTo(buf)
 	buf.append(child)
 end 'verAppendChild'
 
@@ -200,13 +200,13 @@ end 'verFixedFileInfo'
 function buildVersionResource(stamp ImageStamp) returns ByteArray
 	let dotted = "{stamp.component(peVersionMajor)}.{stamp.component(peVersionMinor)}.{stamp.component(peVersionPatch)}.{stamp.component(peVersionBuild)}"
 	var strings = ByteArray.create(0)
-	verAppendChild(strings, base: 0, child: verStringEntry("Comments", value: stamp.comments))
-	verAppendChild(strings, base: 0, child: verStringEntry("FileDescription", value: stamp.product))
-	verAppendChild(strings, base: 0, child: verStringEntry("FileVersion", value: dotted))
-	verAppendChild(strings, base: 0, child: verStringEntry("InternalName", value: stamp.product))
-	verAppendChild(strings, base: 0, child: verStringEntry("OriginalFilename", value: stamp.originalFilename))
-	verAppendChild(strings, base: 0, child: verStringEntry("ProductName", value: stamp.product))
-	verAppendChild(strings, base: 0, child: verStringEntry("ProductVersion", value: dotted))
+	verAppendChild(strings, child: verStringEntry("Comments", value: stamp.comments))
+	verAppendChild(strings, child: verStringEntry("FileDescription", value: stamp.product))
+	verAppendChild(strings, child: verStringEntry("FileVersion", value: dotted))
+	verAppendChild(strings, child: verStringEntry("InternalName", value: stamp.product))
+	verAppendChild(strings, child: verStringEntry("OriginalFilename", value: stamp.originalFilename))
+	verAppendChild(strings, child: verStringEntry("ProductName", value: stamp.product))
+	verAppendChild(strings, child: verStringEntry("ProductVersion", value: dotted))
 	let stringTable = verStructure(verStringTableName, valueLength: 0, kind: verTypeText, payload: strings)
 	let stringFileInfo = verStructure("StringFileInfo", valueLength: 0, kind: verTypeText, payload: stringTable)
 	var translation = ByteArray.create(0)
@@ -214,18 +214,9 @@ function buildVersionResource(stamp ImageStamp) returns ByteArray
 	pushU16(translation, v: verCodePageUtf16)
 	let varEntry = verStructure("Translation", valueLength: translation.count(), kind: verTypeBinary, payload: translation)
 	let varFileInfo = verStructure("VarFileInfo", valueLength: 0, kind: verTypeText, payload: varEntry)
-	let fixed = verFixedFileInfo(stamp)
-	let fixedSize = fixed.count()
-	var rootBody = verUtf16("VS_VERSION_INFO")
-	pushZeros(rootBody, n: verPadding(sum(verHeaderBytes, b: rootBody.count())))
-	rootBody.append(fixed)
-	pushZeros(rootBody, n: verPadding(sum(verHeaderBytes, b: rootBody.count())))
-	verAppendChild(rootBody, base: verHeaderBytes, child: stringFileInfo)
-	verAppendChild(rootBody, base: verHeaderBytes, child: varFileInfo)
-	var out = ByteArray.create(0)
-	pushU16(out, v: sum(verHeaderBytes, b: rootBody.count()))
-	pushU16(out, v: fixedSize)
-	pushU16(out, v: verTypeBinary)
-	out.append(rootBody)
-	return out
+	var root = verFixedFileInfo(stamp)
+	let fixedSize = root.count()
+	verAppendChild(root, child: stringFileInfo)
+	verAppendChild(root, child: varFileInfo)
+	return verStructure("VS_VERSION_INFO", valueLength: fixedSize, kind: verTypeBinary, payload: root)
 end 'buildVersionResource'

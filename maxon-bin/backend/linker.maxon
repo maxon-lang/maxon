@@ -520,15 +520,6 @@ function livePointers(links LinkUnitList, units LinkUnits) returns DataPointerLi
 	return out
 end 'livePointers'
 
-// patch64 writes the 64-bit little-endian value at an offset of the bytes.
-function patch64(mutates bytes ByteArray, at Count, value Count)
-	var rest = value
-	for i in 0 upto wordBytes 'bytes'
-		try bytes.set(try at + i otherwise panic("link: a word past memory"), value: (rest mod byteValues) as Byte) otherwise panic("bytes: index out of range")
-		rest = rest / byteValues
-	end 'bytes'
-end 'patch64'
-
 // MapEntry is one function or routine in the executable's code, as the symbol map lists it.
 type MapEntry
 	var rva as Count
@@ -599,11 +590,9 @@ function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symb
 	if copies.counts then copies.noteUnit(u.asm.code.count())
 	var id = l.firstID
 	for i in 0 upto u.codeSymbols.count() 'code'
-		let offset = u.codeSymbols.get(i).offset
-		try defined.set(id, value: LinkTarget.make(LinkTargetKind.linkCode, unit: index, part: containing(l.sectionStarts, offset: offset), offset: offset)) otherwise panic("defined: index out of range")
-		let entered = defineSymbol(symbols, id: id, symbol: u.codeSymbols.get(i).symbol, repeatable: u.codeSymbols.get(i).instance)
+		let entered = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.sectionStarts, def: u.codeSymbols.get(i))
 		if not entered and copies.counts 'copy'
-			let part = containing(l.sectionStarts, offset: offset)
+			let part = containing(l.sectionStarts, offset: u.codeSymbols.get(i).offset)
 			let next = try part + 1 otherwise panic("link: more sections than memory")
 			let sectionEnd = try l.sectionStarts.get(next) otherwise panic("link: a section without its end")
 			let sectionStart = try l.sectionStarts.get(part) otherwise panic("link: a section without its start")
@@ -612,12 +601,17 @@ function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symb
 		id = try id + 1 otherwise panic("link: more symbols than memory")
 	end 'code'
 	for i in 0 upto u.dataSymbols.count() 'data'
-		let offset = u.dataSymbols.get(i).offset
-		try defined.set(id, value: LinkTarget.make(LinkTargetKind.linkData, unit: index, part: containing(l.pieces, offset: offset), offset: offset)) otherwise panic("defined: index out of range")
-		_ = defineSymbol(symbols, id: id, symbol: u.dataSymbols.get(i).symbol, repeatable: u.dataSymbols.get(i).instance)
+		_ = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.pieces, def: u.dataSymbols.get(i))
 		id = try id + 1 otherwise panic("link: more symbols than memory")
 	end 'data'
 end 'defineSymbols'
+
+// defineAt enters def, of the unit unit, as the symbol id, in the part of starts that holds it: whether the table took it
+// (defineSymbol).
+function defineAt(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, unit Count, starts project.CountList, def SymbolDef) returns bool
+	try defined.set(id, value: LinkTarget.make(kind, unit: unit, part: containing(starts, offset: def.offset), offset: def.offset)) otherwise panic("defined: index out of range")
+	return defineSymbol(symbols, id: id, symbol: def.symbol, repeatable: def.instance)
+end 'defineAt'
 
 // markLive finds the sections and pieces that the entry reaches through the symbols and data their code refers to. The
 // layout does not depend on the order they are found in.
@@ -733,17 +727,20 @@ function place(mutates l LinkUnit, boundary Count)
 		let length = try l.pieceAt(p + 1) - l.pieceAt(p) otherwise panic("link: a piece that ends before it starts")
 		if l.readOnlyAt(p) 'constant'
 			l.hasConst = true
-			l.constSize = alignUp(l.constSize, alignment: vectorAlignment if l.wideAt(p) else linkDataAlignment)
-			try l.dataAt.set(p, value: l.constSize) otherwise panic("LinkUnit.dataAt: an index past the end")
-			l.constSize = try l.constSize + length otherwise panic("link: data past memory")
+			l.constSize = placePiece(l.dataAt, p: p, size: l.constSize, alignment: vectorAlignment if l.wideAt(p) else linkDataAlignment, length: length)
 		end 'constant' else 'data'
 			l.hasData = true
-			l.dataSize = alignUp(l.dataSize, alignment: linkDataAlignment)
-			try l.dataAt.set(p, value: l.dataSize) otherwise panic("LinkUnit.dataAt: an index past the end")
-			l.dataSize = try l.dataSize + length otherwise panic("link: data past memory")
+			l.dataSize = placePiece(l.dataAt, p: p, size: l.dataSize, alignment: linkDataAlignment, length: length)
 		end 'data'
 	end 'pieces'
 end 'place'
+
+// placePiece puts the piece p, of length bytes, on alignment past size bytes of its kind of data, and is their size after it.
+function placePiece(mutates dataAt project.CountList, p Count, size Count, alignment Count, length Count) returns Count
+	let at = alignUp(size, alignment: alignment)
+	try dataAt.set(p, value: at) otherwise panic("LinkUnit.dataAt: an index past the end")
+	return try at + length otherwise panic("link: data past memory")
+end 'placePiece'
 
 // codeOffset is where the definition of a symbol of code ends up in the code.
 function codeOffset(links LinkUnitList, t LinkTarget) returns Count
@@ -877,7 +874,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			panic("link: the stack depth of {u.data.depths.get(d).symbol}, which is not code")
 		end 'notCode'
 		let bytes = depths.below(links, units: units, defined: defined, unit: target.unit, section: target.part)
-		patch64(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), value: bytes)
+		writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
 	end 'depths'
 	for s in 0 upto l.liveCode.count() 'sections'
 		if not l.liveCode.get(s) then continue 'sections'
@@ -1062,11 +1059,11 @@ type PreemptibleTable
 	function write(mutates data ByteArray, at Count, image Image)
 		if not wanted then return
 		let table = try image.dataRva + at otherwise panic("link: an address past the image")
-		patch64(data, at: at, value: starts.count())
+		writeLittle(data, at: at, width: wordBytes, value: starts.count())
 		for i in 0 upto starts.count() 'ranges'
 			let slot = try at + (1 + i * 2) * wordBytes otherwise panic("link: data past memory")
-			patch64(data, at: slot, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
-			patch64(data, at: try slot + wordBytes otherwise panic("link: data past memory"), value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
+			writeLittle(data, at: slot, width: wordBytes, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
+			writeLittle(data, at: try slot + wordBytes otherwise panic("link: data past memory"), width: wordBytes, value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
 		end 'ranges'
 	end 'write'
 end 'PreemptibleTable'

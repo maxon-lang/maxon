@@ -161,14 +161,7 @@ export type Copies
 	// free what it copied; where it is, its drops are removed.
 	function lent(mutates self, f ir.IrFunction, k Count) returns bool
 		let c = regIndex(f.instrAt(k).dst)
-		stamp = plusOne(stamp)
-		pendingBlock.clear()
-		pendingFrom.clear()
-		drops.clear()
-		made.clear()
-		try visited.set(try blockOf.get(k) otherwise panic("blockOf: index out of range"), value: stamp) otherwise panic("visited: index out of range")
-		pendingBlock.push(try blockOf.get(k) otherwise panic("blockOf: index out of range"))
-		pendingFrom.push(plusOne(k))
+		self.startWalk(k)
 		var seen = 0 as Count
 		var budget = maxLentWindow
 		while pendingBlock.count() > 0 'paths'
@@ -201,14 +194,7 @@ export type Copies
 				if fail != ir.noBlock and not self.enter(f, t: ir.blockIndex(fail)) then return false
 			end 'instrs'
 			if not dropped 'onward'
-				regs.clear()
-				ir.termReads(f, t: f.blockAt(b).term, out: regs)
-				for i in 0 upto regs.count() 'termReads'
-					if regIndex(regs.get(i)) == c then return false
-				end 'termReads'
-				if f.blockAt(b).term.kind == ir.TermKind.termRet or f.blockAt(b).term.kind == ir.TermKind.termThrow 'leaves'
-					return false
-				end 'leaves'
+				if not self.goesOn(f, b: b, c: c) then return false
 				successors.clear()
 				ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
 				for e in 0 upto successors.out.count() 'edges'
@@ -234,14 +220,7 @@ export type Copies
 		let at = self.countAt(defAt, i: x)
 		if at == 0 or f.instrAt(linkIndex(at)).op != ir.Opcode.opDatum then return false
 		let c = regIndex(copy.dst)
-		stamp = plusOne(stamp)
-		pendingBlock.clear()
-		pendingFrom.clear()
-		drops.clear()
-		let home = self.countAt(blockOf, i: k)
-		try visited.set(home, value: stamp) otherwise panic("opt: a block past the function's")
-		pendingBlock.push(home)
-		pendingFrom.push(plusOne(k))
+		self.startWalk(k)
 		var seen = 0 as Count
 		var budget = maxDatumWindow
 		while pendingBlock.count() > 0 'paths'
@@ -268,10 +247,7 @@ export type Copies
 				if fail != ir.noBlock then self.enterAny(f, t: ir.blockIndex(fail))
 			end 'instrs'
 			if not dropped 'onward'
-				regs.clear()
-				ir.termReads(f, t: block.term, out: regs)
-				if regs.contains(copy.dst) then return false
-				if block.term.kind == ir.TermKind.termRet or block.term.kind == ir.TermKind.termThrow then return false
+				if not self.goesOn(f, b: b, c: c) then return false
 				successors.clear()
 				ir.visitTerm(successors, f: f, t: block.term)
 				let targets = successors.out.clone()
@@ -321,6 +297,29 @@ export type Copies
 		end 'regs'
 		return true
 	end 'projectionsOnlyRead'
+
+	// startWalk starts the walk of the copy k at the instruction after it.
+	function startWalk(mutates self, k Count)
+		stamp = plusOne(stamp)
+		pendingBlock.clear()
+		pendingFrom.clear()
+		drops.clear()
+		made.clear()
+		let home = self.countAt(blockOf, i: k)
+		try visited.set(home, value: stamp) otherwise panic("opt: a block past the function's")
+		pendingBlock.push(home)
+		pendingFrom.push(plusOne(k))
+	end 'startWalk'
+
+	// goesOn is whether the walk of the copy c goes on past the end of block b: its terminator neither reads the copy nor
+	// leaves the function.
+	function goesOn(mutates self, f ir.IrFunction, b Count, c Count) returns bool
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		if regs.contains(ir.regOf(c)) then return false
+		let kind = f.blockAt(b).term.kind
+		return kind != ir.TermKind.termRet and kind != ir.TermKind.termThrow
+	end 'goesOn'
 
 	// enterAny queues block t on the walk of a copy of a datum, once, by whichever edge reaches it first.
 	function enterAny(mutates self, f ir.IrFunction, t Count)

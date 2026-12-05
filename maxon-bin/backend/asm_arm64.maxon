@@ -2,28 +2,10 @@
 // (arm64_gen.maxon) for the routines and the entry stub, the fields of an instruction word that a label, a symbol or data
 // fill in, and the patching of those fields, which the label's binding and the link do.
 
-// arm64ReadWord is the instruction word at an offset of the code, little endian.
-function arm64ReadWord(code ByteArray, at Count) returns Arm64Bits
-	var word = 0 as Arm64Bits
-	for i in 0 upto arm64WordBytes 'bytes'
-		let b = (try code.get(try at + i otherwise panic("backend: a word past the code")) otherwise panic("code: index out of range")) as Arm64Bits
-		word = word or (b shl (i * arm64ByteBits))
-	end 'bytes'
-	return word
-end 'arm64ReadWord'
-
-// arm64WriteWord replaces the instruction word at an offset of the code.
-function arm64WriteWord(mutates code ByteArray, at Count, word Arm64Bits)
-	var rest = word
-	for i in 0 upto arm64WordBytes 'bytes'
-		try code.set(try at + i otherwise panic("backend: a word past the code"), value: (rest and arm64ByteMask) as Byte) otherwise panic("code: index out of range")
-		rest = rest shr arm64ByteBits
-	end 'bytes'
-end 'arm64WriteWord'
-
 // arm64SetField puts a field into the instruction word at an offset of the code, over the bits of mask.
 function arm64SetField(mutates code ByteArray, at Count, mask Arm64Bits, field Arm64Bits)
-	arm64WriteWord(code, at: at, word: (arm64ReadWord(code, at: at) and not mask) or field)
+	let word = ((readLittle(code, at: at, width: arm64WordBytes) as Arm64Bits) and not mask) or field
+	writeLittle(code, at: at, width: arm64WordBytes, value: word as Count)
 end 'arm64SetField'
 
 function arm64FieldMask(at Count, bits Count) returns Arm64Bits
@@ -152,15 +134,15 @@ extension Asm
 	// arm64AddImm adds a constant to src into dst, either of which may be the stack pointer: by the 12 bits of the add or
 	// the sub, by them shifted by 12 and the rest where 24 bits hold it, and otherwise by the address scratch register.
 	export function arm64AddImm(mutates self, dst Arm64Register, src Arm64Register, value FullRangeInt)
-		let word = value as ir.Word
-		if arm64HoldsImm12(value) 'add'
-			encodeArm64AddRegImm(code, dest: dst, src: src, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
-			return
-		end 'add'
-		if arm64HoldsNegatedImm12(value) 'sub'
-			encodeArm64SubRegImm(code, dest: dst, src: src, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
-			return
-		end 'sub'
+		match arm64ImmWay(value) 'way'
+			plain then encodeArm64AddRegImm(code, dest: dst, src: src, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
+			negated then encodeArm64SubRegImm(code, dest: dst, src: src, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
+			neither then self.arm64AddWide(dst, src: src, value: value)
+		end 'way'
+	end 'arm64AddImm'
+
+	// arm64AddWide adds a constant that no 12 bits of an add or a sub hold.
+	function arm64AddWide(mutates self, dst Arm64Register, src Arm64Register, value FullRangeInt)
 		let magnitude = value if value >= 0 else arm64Negated(value)
 		if magnitude < arm64WideImmediate 'split'
 			let high = try (magnitude shr arm64Imm12Bits) as Arm64Imm12 otherwise panic("backend: an immediate past 24 bits")
@@ -182,7 +164,7 @@ extension Asm
 			panic("backend: a constant past 24 bits added to the stack pointer")
 		end 'stack'
 		encodeArm64AddRegReg(code, dest: dst, left: src, right: arm64AddressScratch)
-	end 'arm64AddImm'
+	end 'arm64AddWide'
 
 	export function arm64Add(mutates self, dst Arm64Register, left Arm64Register, right Arm64Register)
 		encodeArm64AddRegReg(code, dest: dst, left: left, right: right)
@@ -202,41 +184,40 @@ extension Asm
 
 	// arm64CmpImm compares with a constant that 12 bits hold, or whose negation they hold.
 	export function arm64CmpImm(mutates self, left Arm64Register, value FullRangeInt)
-		let word = value as ir.Word
-		if arm64HoldsImm12(value) 'cmp'
-			encodeArm64CmpRegImm(code, left: left, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
-			return
-		end 'cmp'
-		if arm64HoldsNegatedImm12(value) 'cmn'
-			encodeArm64CmnRegImm(code, left: left, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
-			return
-		end 'cmn'
-		panic("backend: a comparison of the stub with a constant that no 12 bits hold")
+		match arm64ImmWay(value) 'way'
+			plain then encodeArm64CmpRegImm(code, left: left, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
+			negated then encodeArm64CmnRegImm(code, left: left, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
+			neither then panic("backend: a comparison of the stub with a constant that no 12 bits hold")
+		end 'way'
 	end 'arm64CmpImm'
 
 	// arm64Load and arm64Store move the word at base plus disp: by the scaled offset of the access where it holds disp, by
 	// the unscaled one where that does, and otherwise at the address that the address scratch register is given.
 	export function arm64Load(mutates self, dst Arm64Register, base Arm64Register, disp FullRangeInt)
-		if arm64Ldr64OffHolds(disp) 'scaled'
-			encodeArm64Ldr64Off(code, dest: dst, base: base, disp: arm64Field32(disp))
-		end 'scaled' else if arm64Ldr64UnscaledHolds(disp) 'unscaled'
-			encodeArm64Ldr64Unscaled(code, dest: dst, base: base, disp: arm64Field32(disp))
-		end 'unscaled' else 'far'
-			self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
-			encodeArm64Ldr64Off(code, dest: dst, base: arm64AddressScratch, disp: 0)
-		end 'far'
+		let way = self.arm64Reach(base, disp: disp)
+		match way 'way'
+			scaled then encodeArm64Ldr64Off(code, dest: dst, base: base, disp: arm64Field32(disp))
+			unscaled then encodeArm64Ldr64Unscaled(code, dest: dst, base: base, disp: arm64Field32(disp))
+			added then encodeArm64Ldr64Off(code, dest: dst, base: arm64AddressScratch, disp: 0)
+		end 'way'
 	end 'arm64Load'
 
 	export function arm64Store(mutates self, base Arm64Register, disp FullRangeInt, src Arm64Register)
-		if arm64Str64OffHolds(disp) 'scaled'
-			encodeArm64Str64Off(code, src: src, base: base, disp: arm64Field32(disp))
-		end 'scaled' else if arm64Str64UnscaledHolds(disp) 'unscaled'
-			encodeArm64Str64Unscaled(code, src: src, base: base, disp: arm64Field32(disp))
-		end 'unscaled' else 'far'
-			self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
-			encodeArm64Str64Off(code, src: src, base: arm64AddressScratch, disp: 0)
-		end 'far'
+		let way = self.arm64Reach(base, disp: disp)
+		match way 'way'
+			scaled then encodeArm64Str64Off(code, src: src, base: base, disp: arm64Field32(disp))
+			unscaled then encodeArm64Str64Unscaled(code, src: src, base: base, disp: arm64Field32(disp))
+			added then encodeArm64Str64Off(code, src: src, base: arm64AddressScratch, disp: 0)
+		end 'way'
 	end 'arm64Store'
+
+	// arm64Reach is the way a word access at base plus disp reaches it, having given the address scratch register that
+	// address where neither field of the access holds disp.
+	function arm64Reach(mutates self, base Arm64Register, disp FullRangeInt) returns Arm64OffsetWay
+		let way = arm64OffsetWay(disp)
+		if way == Arm64OffsetWay.added then self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
+		return way
+	end 'arm64Reach'
 
 	// arm64LoadVector and arm64StoreVector move the d register n at base plus disp, which the scaled offset holds.
 	export function arm64LoadVector(mutates self, n Count, base Arm64Register, disp FullRangeInt)

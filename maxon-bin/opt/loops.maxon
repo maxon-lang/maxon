@@ -117,6 +117,33 @@ export type LoopFacts
 		end 'up'
 	end 'markPlaces'
 
+	// existingPreheader is the block of f that alone enters loop l, when it does by a jump to the header.
+	export function existingPreheader(f ir.IrFunction, l Count, flow ir.Flow) returns Option with Count
+		let head = loops.headerAt(l)
+		var entering = 0 as Count
+		var from = head
+		for e in flow.predStartAt(head) upto flow.predStartAt(plusOne(head)) 'preds'
+			let p = flow.predAt(e)
+			if flow.reachedAt(p) and not loops.holds(l, node: p) 'entering'
+				entering = plusOne(entering)
+				from = p
+			end 'entering'
+		end 'preds'
+		if entering != 1 or flow.endsInFailure(from) then return Option.none
+		let b = flow.segBlockAt(from)
+		if f.blockAt(b).term.kind != ir.TermKind.termJump then return Option.none
+		return Option.some(b)
+	end 'existingPreheader'
+
+	// isInnermost is whether loop l holds no other loop's header.
+	export function isInnermost(l Count) returns bool
+		for m in self.memberStartAt(l) upto self.memberStartAt(plusOne(l)) 'members'
+			let inner = self.headerOfAt(self.memberAt(m))
+			if inner != ir.noLoop and loopIndex(inner) != l then return false
+		end 'members'
+		return true
+	end 'isInnermost'
+
 	// clobberAt is the index plus 1 of the last instruction of segment s that may write memory, or noClobber.
 	export function clobberAt(s Count) returns Count
 		return try lastClobber.get(s) otherwise panic("lastClobber: index out of range")

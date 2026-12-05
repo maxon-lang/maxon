@@ -6,6 +6,17 @@
 // falls into its header, and leaves out the blocks that nothing reaches any more, such as the failure block of a check
 // that was removed.
 
+// takenSide is the jump to the side of the branch t that it takes where its condition is holds, with what it passes there.
+function takenSide(t ir.Term, holds bool) returns ir.Term
+	return sideJump(t, holds: holds, target: ir.branchIfTrue(t) if holds else ir.branchIfFalse(t))
+end 'takenSide'
+
+// sideJump is the jump to target with the arguments that the side of the branch t taken where its condition is holds passes.
+function sideJump(t ir.Term, holds bool, target ir.BlockID) returns ir.Term
+	if holds then return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t)))
+	return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t)))
+end 'sideJump'
+
 // noChain ends a chain of appended instructions or added blocks, whose links are an index plus 1.
 let noChain = 0 as Count
 
@@ -95,6 +106,32 @@ export type Editor
 		end 'more'
 		try extraTail.set(b, value: link) otherwise panic("extraTail: index out of range")
 	end 'append'
+
+	// appendDef appends x, which defines a register that nothing defines yet, and gives the register.
+	function appendDef(mutates self, b Count, consumes x ir.Instr) returns ir.Reg
+		let r = x.dst
+		self.append(b, x: x, span: ir.noSpan)
+		return r
+	end 'appendDef'
+
+	export function appendConst(mutates self, mutates f ir.IrFunction, b Count, v ir.Word) returns ir.Reg
+		return self.appendDef(b, x: ir.newConst(f.newReg(ir.IrKind.kindScalar), value: v))
+	end 'appendConst'
+
+	// appendBin appends an operation that cannot fail.
+	export function appendBin(mutates self, mutates f ir.IrFunction, b Count, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool) returns ir.Reg
+		return self.appendDef(b, x: ir.newBin(f.newReg(ir.IrKind.kindScalar), op: op, left: left, right: right, unsigned: unsigned, fail: ir.noBlock))
+	end 'appendBin'
+
+	export function appendBinConst(mutates self, mutates f ir.IrFunction, b Count, op ir.BinOp, left ir.Reg, v ir.Word, unsigned bool) returns ir.Reg
+		let c = self.appendConst(f, b: b, v: v)
+		return self.appendBin(f, b: b, op: op, left: left, right: c, unsigned: unsigned)
+	end 'appendBinConst'
+
+	export function appendCmpConst(mutates self, mutates f ir.IrFunction, b Count, op ir.CmpOp, left ir.Reg, v ir.Word, unsigned bool) returns ir.Reg
+		let c = self.appendConst(f, b: b, v: v)
+		return self.appendDef(b, x: ir.newCmp(f.newReg(ir.IrKind.kindScalar), op: op, left: left, right: c, unsigned: unsigned))
+	end 'appendCmpConst'
 
 	// appendedReads adds to out the registers that the instructions appended to block b read.
 	export function appendedReads(f ir.IrFunction, b Count, mutates out ir.RegList)

@@ -18,62 +18,19 @@ export function encodeX64Function(mutates u CodeUnit, fn MirFunction, instance b
 	u.alignSection(start)
 	if lay.heads 'loops'
 		lay.starts.clear()
-		encodeBlocks(u, fn: fn, lay: lay, measure: true)
+		encodeLaidOut(u, fn: fn, lay: lay, arch: x64Arch, measure: true)
 		u.rewindSection()
 		u.alignSection(codeLineBytes)
 	end 'loops'
 	u.defineFunction(fn.symbol, instance: instance)
-	u.startRows()
-	encodeBlocks(u, fn: fn, lay: lay, measure: false)
+	encodeLaidOut(u, fn: fn, lay: lay, arch: x64Arch, measure: false)
 end 'encodeX64Function'
 
-// encodeBlocks writes the blocks of fn in the order of the layout. Measuring, it notes where each starts in lay.starts and
-// pads nothing; otherwise it pads before the head of each loop as placeLoop says.
-function encodeBlocks(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, measure bool)
-	let notes = fn.keepsSpans and not measure
-	if notes then lay.startCode(fn, at: u.asm.pos())
-	for _ in 0 upto fn.blocks.count() 'labels'
-		_ = u.asm.newLabel()
-	end 'labels'
-	for pos in 0 upto lay.order.count() 'blocks'
-		let b = lay.orderAt(pos)
-		if measure 'note'
-			lay.starts.push(u.sectionOffset())
-		end 'note' else 'pad'
-			if lay.isLoopHead(pos) 'loop'
-				encodeNops(u.asm.code, bytes: placeLoop(u.sectionOffset(), bytes: lay.loopBytes(pos)))
-			end 'loop'
-		end 'pad'
-		u.asm.bind(b as LabelID)
-		if notes and lay.startsExit(b as Count) then u.noteBlockStart()
-		var next = noNextBlock
-		if pos + 1 < lay.order.count() then next = lay.order.get(pos + 1) as ir.Index
-		var k = fn.blockAt(b as Count).first
-		while k < fn.blockAt(b as Count).endAt 'instrs'
-			let at = u.asm.pos()
-			let encoded = k
-			k = encodeAt(u, fn: fn, lay: lay, k: k, stop: fn.blockAt(b as Count).endAt, next: next)
-			if notes then noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: at)
-		end 'instrs'
-		if notes then try lay.codeEnd.set(b as Count, value: u.asm.pos()) otherwise panic("BlockLayout.codeEnd: an index past the end")
-	end 'blocks'
-	if measure then lay.starts.push(u.sectionOffset())
-end 'encodeBlocks'
-
-// noNextBlock is the block after the last one laid out, which no branch goes to.
-let noNextBlock = -1 as ir.Index
-
 // encodeAt encodes instruction k of fn, or it and the one after it in its block, which ends at stop, as one, and is the
-// instruction after them: a jump to the block laid out next is left out, a conditional branch to it over a jump becomes
-// one branch the other way, and a copy and the addition of a constant to it, whose flags nothing reads, become one lea.
+// instruction after them: a conditional branch to the block laid out next over a jump becomes one branch the other way,
+// and a copy and the addition of a constant to it, whose flags nothing reads, become one lea.
 function encodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k Count, stop Count, next ir.Index) returns Count
 	let after = nextCount(k)
-	if isEdgeJump(fn.instrAt(k)) and lay.goesTo(fn, edge: refIndex(fn.instrAt(k)), b: next) then return after
-	let x = fn.instrAt(k)
-	if isX64Form(x, form: X64Form.tableEntry) 'entry'
-		lay.tableEntries.push(lay.label(fn, edge: refIndex(x)) as LabelID)
-		return after
-	end 'entry'
 	if after < stop 'pair'
 		if isEdgeBranch(fn.instrAt(k)) and isEdgeJump(fn.instrAt(after)) and lay.goesTo(fn, edge: refIndex(fn.instrAt(k)), b: next) 'overJump'
 			encodeJccRel32(u.asm.code, cond: negated(fn.instrAt(k).cond), rel: 0)
@@ -90,11 +47,7 @@ function encodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k
 		encodeXorReg32Reg32(u.asm.code, dest: r, src: r)
 		return after
 	end 'zero'
-	encodeMachineInstr(u, fn: fn, lay: lay, x: x)
-	if isX64Form(x, form: X64Form.jmpReg) 'table'
-		u.asm.writeTable(lay.tableLabel, entries: lay.tableEntries)
-		lay.tableEntries.clear()
-	end 'table'
+	encodeMachineInstr(u, fn: fn, lay: lay, x: fn.instrAt(k))
 	return after
 end 'encodeAt'
 
@@ -145,73 +98,50 @@ end 'encodeMachineInstr'
 // A ymm register is moved by the VEX forms alone, which only a function at level avx2 writes (the checker holds every function that
 // holds a 256-bit value to the marker): wide is that the move is of the 256 bits.
 
+// VectorWay is the encoding of a move of an xmm or ymm register: the SSE form, the VEX form of 128 bits, or the VEX form of 256.
+enum VectorWay
+	legacy
+	vex
+	vexWide
+end 'VectorWay'
+
+// vectorWay is how a function at level moves a vector register whole, the 256 bits where wide, for what it moves (a copy, a
+// spill, a reload): a 256-bit move in a function at the baseline is refused.
+function vectorWay(level ast.CpuLevel, wide bool, what String) returns VectorWay
+	match level 'level'
+		baseline then break
+		avx2 then return VectorWay.vexWide if wide else VectorWay.vex
+	end 'level'
+	if wide then panic("backend: {what} of a 256-bit vector in a function below level avx2")
+	return VectorWay.legacy
+end 'vectorWay'
+
 // encodeVectorCopy copies an xmm register whole, or a ymm register whole where wide, so the copy depends on nothing its target held.
 function encodeVectorCopy(mutates code ByteArray, level ast.CpuLevel, wide bool, dest X64Register, src X64Register)
-	match level 'level'
-		baseline then encodeMovapsCopy(code, wide: wide, dest: dest, src: src)
-		avx2 then encodeVmovapsCopy(code, wide: wide, dest: dest, src: src)
-	end 'level'
+	match vectorWay(level, wide: wide, what: "a copy") 'way'
+		legacy then encodeMovapsRegReg(code, dest: dest, src: src)
+		vex then encodeVmovapsRegReg(code, dest: dest, src: src)
+		vexWide then encodeVmovapsYmmRegReg(code, dest: dest, src: src)
+	end 'way'
 end 'encodeVectorCopy'
-
-function encodeMovapsCopy(mutates code ByteArray, wide bool, dest X64Register, src X64Register)
-	encodeBaselineVector(wide, what: "a copy")
-	encodeMovapsRegReg(code, dest: dest, src: src)
-end 'encodeMovapsCopy'
-
-function encodeVmovapsCopy(mutates code ByteArray, wide bool, dest X64Register, src X64Register)
-	if wide 'wide'
-		encodeVmovapsYmmRegReg(code, dest: dest, src: src)
-	end 'wide' else 'narrow'
-		encodeVmovapsRegReg(code, dest: dest, src: src)
-	end 'narrow'
-end 'encodeVmovapsCopy'
-
-// encodeBaselineVector refuses a 256-bit move in a function at the baseline.
-function encodeBaselineVector(wide bool, what String)
-	if wide then panic("backend: {what} of a 256-bit vector in a function below level avx2")
-end 'encodeBaselineVector'
 
 // encodeVectorStore stores the 16 bytes of an xmm register, or the 32 of a ymm one where wide, at an address that need not be aligned.
 function encodeVectorStore(mutates code ByteArray, level ast.CpuLevel, wide bool, base X64Register, disp Imm32, src X64Register)
-	match level 'level'
-		baseline then encodeMovupsStore(code, wide: wide, base: base, disp: disp, src: src)
-		avx2 then encodeVmovupsStore(code, wide: wide, base: base, disp: disp, src: src)
-	end 'level'
+	match vectorWay(level, wide: wide, what: "a spill") 'way'
+		legacy then encodeMovupsBaseDispReg(code, base: base, disp: disp, src: src)
+		vex then encodeVmovupsBaseDispReg(code, base: base, disp: disp, src: src)
+		vexWide then encodeVmovupsYmmBaseDispReg(code, base: base, disp: disp, src: src)
+	end 'way'
 end 'encodeVectorStore'
-
-function encodeMovupsStore(mutates code ByteArray, wide bool, base X64Register, disp Imm32, src X64Register)
-	encodeBaselineVector(wide, what: "a spill")
-	encodeMovupsBaseDispReg(code, base: base, disp: disp, src: src)
-end 'encodeMovupsStore'
-
-function encodeVmovupsStore(mutates code ByteArray, wide bool, base X64Register, disp Imm32, src X64Register)
-	if wide 'wide'
-		encodeVmovupsYmmBaseDispReg(code, base: base, disp: disp, src: src)
-	end 'wide' else 'narrow'
-		encodeVmovupsBaseDispReg(code, base: base, disp: disp, src: src)
-	end 'narrow'
-end 'encodeVmovupsStore'
 
 // encodeVectorLoad loads the 16 bytes at an address that need not be aligned into an xmm register, or the 32 into a ymm one where wide.
 function encodeVectorLoad(mutates code ByteArray, level ast.CpuLevel, wide bool, dest X64Register, base X64Register, disp Imm32)
-	match level 'level'
-		baseline then encodeMovupsLoad(code, wide: wide, dest: dest, base: base, disp: disp)
-		avx2 then encodeVmovupsLoad(code, wide: wide, dest: dest, base: base, disp: disp)
-	end 'level'
+	match vectorWay(level, wide: wide, what: "a reload") 'way'
+		legacy then encodeMovupsRegBaseDisp(code, dest: dest, base: base, disp: disp)
+		vex then encodeVmovupsRegBaseDisp(code, dest: dest, base: base, disp: disp)
+		vexWide then encodeVmovupsYmmRegBaseDisp(code, dest: dest, base: base, disp: disp)
+	end 'way'
 end 'encodeVectorLoad'
-
-function encodeMovupsLoad(mutates code ByteArray, wide bool, dest X64Register, base X64Register, disp Imm32)
-	encodeBaselineVector(wide, what: "a reload")
-	encodeMovupsRegBaseDisp(code, dest: dest, base: base, disp: disp)
-end 'encodeMovupsLoad'
-
-function encodeVmovupsLoad(mutates code ByteArray, wide bool, dest X64Register, base X64Register, disp Imm32)
-	if wide 'wide'
-		encodeVmovupsYmmRegBaseDisp(code, dest: dest, base: base, disp: disp)
-	end 'wide' else 'narrow'
-		encodeVmovupsRegBaseDisp(code, dest: dest, base: base, disp: disp)
-	end 'narrow'
-end 'encodeVmovupsLoad'
 
 // encodeCopy moves a register to another of its class: an xmm register whole, or a ymm one in a function that holds a 256-bit vector,
 // whose copies need not know which of its xmm registers hold one (MirFunction.holdsWide).
@@ -262,12 +192,7 @@ function operandRegister(x MInstr, index Count, count Count) returns X64Register
 end 'operandRegister'
 
 function encodeTargetInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
-	if reuses(x) and x.a != x.b 'reuse'
-		panic("backend: a two-address definition in another register than the operand it reuses")
-	end 'reuse'
-	if hasPatchField(x.form) != (x.ref != MRef.none) 'reference'
-		panic("backend: a reference on a form without a field for it, or a field with no reference")
-	end 'reference'
+	requireEncodable(x)
 	if (isCall(x.form) or isReturn(x.form)) and writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
 	let n = machineOperandCount(x.form)
 	encodeMachineForm(u.asm.code, form: x.form, a: operandRegister(x, index: 0, count: n), b: operandRegister(x, index: 1, count: n), c: operandRegister(x, index: 2, count: n), aux: x.aux, imm: x.imm, cond: x.cond)
@@ -371,18 +296,22 @@ end 'encodeFrameTeardown'
 // registers it was given.
 function needsFrame(fn MirFunction) returns bool
 	if fn.slotsGiven() > 0 or (fn.savedRegs and classMask(x64Arch, class: RegClass.xmm)) != 0 then return true
-	let fp = x64PhysReg(rbp)
-	let sp = x64PhysReg(rsp)
-	for k in 0 upto fn.instrs.count() 'instrs'
-		if usesFrame(fn.instrs.get(k), fp: fp, sp: sp) then return true
-	end 'instrs'
-	return false
+	return instrsUseFrame(fn, arch: x64Arch, fp: x64PhysReg(rbp), other: x64PhysReg(rsp))
 end 'needsFrame'
 
-function usesFrame(x MInstr, fp MReg, sp MReg) returns bool
+// instrsUseFrame is whether an instruction of fn needs a frame of its own: a call, a spill or a reload, a push or a pop, or
+// one that names the frame pointer fp or other (namesFrame).
+function instrsUseFrame(fn MirFunction, arch ast.TargetArch, fp MReg, other MReg) returns bool
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if usesFrame(fn.instrs.get(k), arch: arch, fp: fp, other: other) then return true
+	end 'instrs'
+	return false
+end 'instrsUseFrame'
+
+function usesFrame(x MInstr, arch ast.TargetArch, fp MReg, other MReg) returns bool
 	return match x.kind 'kind'
-		target gives isCall(x.form) or isX64Form(x, form: X64Form.pushReg) or isX64Form(x, form: X64Form.popReg) or isX64Form(x, form: X64Form.pushImm32) or namesFrame(x, fp: fp, other: sp)
-		copy gives namesFrame(x, fp: fp, other: sp)
+		target gives isCall(x.form) or movesStack(x, arch: arch) or namesFrame(x, fp: fp, other: other)
+		copy gives namesFrame(x, fp: fp, other: other)
 		spill or
 		reload or
 		restore gives true
@@ -391,6 +320,14 @@ function usesFrame(x MInstr, fp MReg, sp MReg) returns bool
 		frameTeardown gives false
 	end 'kind'
 end 'usesFrame'
+
+// movesStack is whether a target instruction pushes or pops, which only x64's forms do.
+function movesStack(x MInstr, arch ast.TargetArch) returns bool
+	return match arch 'arch'
+		x64 gives isX64Form(x, form: X64Form.pushReg) or isX64Form(x, form: X64Form.popReg) or isX64Form(x, form: X64Form.pushImm32)
+		arm64 gives false
+	end 'arch'
+end 'movesStack'
 
 // namesFrame is whether an instruction names as an operand the frame pointer or the other register a frame of its own
 // is kept by: x64's stack pointer, or arm64's link register, which the frame record saves.

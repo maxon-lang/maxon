@@ -101,9 +101,7 @@ end 'keepDebugStreamNames'
 function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCalls, count bool)
 	if calls.reportsBoundsTests 'bounds'
 		u.defineData(ir.rtSymbol(ir.Rt.rtBoundsTests), size: wordBytes)
-		u.beginSection()
-		u.defineCode(ir.reportBoundsAtExitSymbol)
-		setLeafStack(u, a: a)
+		beginLeafRoutine(u, a: a, symbol: ir.reportBoundsAtExitSymbol)
 		rLoadSymbol(u, a: a, dst: rArgWord, symbol: ir.rtSymbol(ir.Rt.rtBoundsTests))
 		rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReportBoundsTests))
 	end 'bounds'
@@ -112,8 +110,7 @@ function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCall
 	emitMainGreen(u, a: a, calls: calls)
 	u.beginSection()
 	u.defineCode(runMainSymbol)
-	rEnterStub(u, a: a)
-	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	enterStartStub(u, a: a)
 	rAddress(u, a: a, dst: rArg, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
 	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtMainRunCounted if count else ir.Rt.rtMainRun))
 	rLeaveStub(u, a: a)
@@ -121,9 +118,7 @@ function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCall
 	u.beginSection()
 	u.defineCode(mainAloneSymbol)
 	let mains = u.asm.newLabel()
-	rEnterStub(u, a: a)
-	// The processor's features are stored first, before the hash state or main can read them, as rt.runMain does.
-	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	enterStartStub(u, a: a)
 	// A build given --hash-env makes the hash state before main, as runMainGreen does (rt.hashAtStart, which the link
 	// makes nothing, rt.unbracketed, in any other build and where nothing else reaches the hash state).
 	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtHashAtStart))
@@ -135,16 +130,12 @@ function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCall
 	u.asm.bind(mains)
 	rLeaveStub(u, a: a)
 	rRet(u, a: a)
-	u.beginSection()
-	u.defineCode(ir.setExitCodeAloneSymbol)
-	setLeafStack(u, a: a)
+	beginLeafRoutine(u, a: a, symbol: ir.setExitCodeAloneSymbol)
 	rStoreSymbol(u, a: a, symbol: exitCodeSymbol, src: rArg)
 	rMovImm(u, a: a, dst: rWork, imm: 1)
 	rStoreSymbol(u, a: a, symbol: exitSetSymbol, src: rWork)
 	rRet(u, a: a)
-	u.beginSection()
-	u.defineCode(ir.unbracketedSymbol)
-	setLeafStack(u, a: a)
+	beginLeafRoutine(u, a: a, symbol: ir.unbracketedSymbol)
 	rRet(u, a: a)
 	emitPinsAlone(u, a: a)
 	u.beginSection()
@@ -152,26 +143,32 @@ function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCall
 	emitCopyBytes(u, a: a)
 end 'emitStartRoutines'
 
-// setLeafStack says what a routine that makes no frame and calls nothing takes of the stack below its caller's stack pointer,
-// as a compiled leaf's (stackTaken): the return address on x64, nothing on arm64. The link reads it where it puts the routine
-// in place of a runtime function that a section whose stack depth it needs calls (a link's substitute, linkswaps.maxon).
-function setLeafStack(mutates u CodeUnit, a ast.TargetArch)
+// beginLeafRoutine opens the section of the routine symbol, which makes no frame and calls nothing, and says what it takes of
+// the stack below its caller's stack pointer, as a compiled leaf's (stackTaken): the return address on x64, nothing on arm64.
+// The link reads it where it puts the routine in place of a runtime function that a section whose stack depth it needs calls
+// (a link's substitute, linkswaps.maxon).
+function beginLeafRoutine(mutates u CodeUnit, a ast.TargetArch, symbol String)
+	u.beginSection()
+	u.defineCode(symbol)
 	u.setSectionStack(wordBytes if a == ast.TargetArch.x64 else 0)
-end 'setLeafStack'
+end 'beginLeafRoutine'
+
+// enterStartStub enters the stub of a routine that starts the program. The processor's features are stored first, before
+// the hash state or main can read them.
+function enterStartStub(mutates u CodeUnit, a ast.TargetArch)
+	rEnterStub(u, a: a)
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtCpuAtStart))
+end 'enterStartStub'
 
 // emitPinsAlone writes the single-thread forms of the pins, each a section of its own.
 function emitPinsAlone(mutates u CodeUnit, a ast.TargetArch)
-	u.beginSection()
-	u.defineCode(ir.pinAloneSymbol)
-	setLeafStack(u, a: a)
+	beginLeafRoutine(u, a: a, symbol: ir.pinAloneSymbol)
 	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
 	rAddImm(u, a: a, dst: rWork, imm: 1)
 	rStoreSymbol(u, a: a, symbol: pinDepthSymbol, src: rWork)
 	rMovImm(u, a: a, dst: rResult, imm: 1)
 	rRet(u, a: a)
-	u.beginSection()
-	u.defineCode(ir.unpinAloneSymbol)
-	setLeafStack(u, a: a)
+	beginLeafRoutine(u, a: a, symbol: ir.unpinAloneSymbol)
 	let unheld = u.asm.newLabel()
 	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
 	rTest(u, a: a, left: rWork, right: rWork)
@@ -181,9 +178,7 @@ function emitPinsAlone(mutates u CodeUnit, a ast.TargetArch)
 	rRet(u, a: a)
 	u.asm.bind(unheld)
 	rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtPinUnheld))
-	u.beginSection()
-	u.defineCode(ir.pinDepthAloneSymbol)
-	setLeafStack(u, a: a)
+	beginLeafRoutine(u, a: a, symbol: ir.pinDepthAloneSymbol)
 	rLoadSymbol(u, a: a, dst: rResult, symbol: pinDepthSymbol)
 	rRet(u, a: a)
 end 'emitPinsAlone'

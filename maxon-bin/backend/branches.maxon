@@ -467,6 +467,73 @@ function isTableJumpAt(fn MirFunction, k Count) returns bool
 	return fn.kindAt(k) == MKind.target and isTableJump(fn.formAt(k))
 end 'isTableJumpAt'
 
+// noNextBlock is the block after the last one laid out, which no branch goes to.
+let noNextBlock = -1 as ir.Index
+
+// encodeLaidOut writes the blocks of fn in the order of the layout, each instruction by arch's encoder. Measuring, it notes
+// where each block starts in lay.starts and pads nothing; otherwise it pads before the head of each loop as placeLoop says
+// where arch pads loop heads.
+function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, arch ast.TargetArch, measure bool)
+	lay.site = 0
+	let notes = fn.keepsSpans and not measure
+	if not measure then u.startRows()
+	if notes then lay.startCode(fn, at: u.asm.pos())
+	for _ in 0 upto fn.blocks.count() 'labels'
+		_ = u.asm.newLabel()
+	end 'labels'
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.orderAt(pos)
+		if measure 'note'
+			lay.starts.push(u.sectionOffset())
+		end 'note' else if padsLoopHeads(arch) and lay.isLoopHead(pos) 'pad'
+			encodeNops(u.asm.code, bytes: placeLoop(u.sectionOffset(), bytes: lay.loopBytes(pos)))
+		end 'pad'
+		u.asm.bind(b as LabelID)
+		if notes and lay.startsExit(b as Count) then u.noteBlockStart()
+		lay.encodingPos = pos
+		var next = noNextBlock
+		if pos + 1 < lay.order.count() then next = lay.order.get(pos + 1) as ir.Index
+		var k = fn.blockAt(b as Count).first
+		while k < fn.blockAt(b as Count).endAt 'instrs'
+			let at = u.asm.pos()
+			let encoded = k
+			k = encodeLaidAt(u, fn: fn, lay: lay, arch: arch, k: k, stop: fn.blockAt(b as Count).endAt, next: next)
+			if notes then noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: at)
+		end 'instrs'
+		if notes then try lay.codeEnd.set(b as Count, value: u.asm.pos()) otherwise panic("BlockLayout.codeEnd: an index past the end")
+	end 'blocks'
+	if measure then lay.starts.push(u.sectionOffset())
+end 'encodeLaidOut'
+
+// encodeLaidAt encodes instruction k of fn by arch's encoder, which may take the one after it in its block too, and is the
+// instruction after those it took. A jump to the block laid out next is left out, an entry of a jump table is kept for the
+// table, and the table is written after the indexed jump that ends the block.
+function encodeLaidAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, arch ast.TargetArch, k Count, stop Count, next ir.Index) returns Count
+	let x = fn.instrAt(k)
+	if isEdgeJump(x) and lay.goesTo(fn, edge: refIndex(x), b: next) then return nextCount(k)
+	if x.kind == MKind.target and x.form == tableEntryForm(arch) 'entry'
+		lay.tableEntries.push(lay.label(fn, edge: refIndex(x)) as LabelID)
+		return nextCount(k)
+	end 'entry'
+	let after = match arch 'arch'
+		x64 gives encodeAt(u, fn: fn, lay: lay, k: k, stop: stop, next: next)
+		arm64 gives arm64EncodeAt(u, fn: fn, lay: lay, k: k, stop: stop, next: next)
+	end 'arch'
+	if isTableJumpAt(fn, k: k) 'table'
+		u.asm.writeTable(lay.tableLabel, entries: lay.tableEntries)
+		lay.tableEntries.clear()
+	end 'table'
+	return after
+end 'encodeLaidAt'
+
+// tableEntryForm is arch's form of an entry of a jump table.
+function tableEntryForm(arch ast.TargetArch) returns FormID
+	return match arch 'arch'
+		x64 gives x64FormID(X64Form.tableEntry)
+		arm64 gives arm64FormID(Arm64Form.tableEntry)
+	end 'arch'
+end 'tableEntryForm'
+
 // endsTheFunction is whether block b of fn ends in a return or a trap.
 function endsTheFunction(fn MirFunction, b Count) returns bool
 	let stop = fn.blockEnd(b)

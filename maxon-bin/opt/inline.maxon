@@ -381,11 +381,8 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 			if f.instrAt(k).op == ir.Opcode.opLoadParam then continue 'instrs'
 			// The depth of the stack its calls take is the function's own, which a copy would make its caller's.
 			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth then return false
-			if not inCold and callsOut(f.instrAt(k)) 'calls'
-				calls = true
-				ops = try ops + callOps otherwise panic("opt: a block with more instructions than memory")
-			end 'calls'
-			ops = try ops + 1 otherwise panic("opt: a block with more instructions than memory")
+			if not inCold and callsOut(f.instrAt(k)) then calls = true
+			ops = sum(ops, b: instrOps(f.instrAt(k), inCold: inCold))
 		end 'instrs'
 		if inCold 'cold'
 			cold = try cold + ops otherwise panic("opt: a function with more instructions than memory")
@@ -396,6 +393,13 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 	end 'blocks'
 	return true
 end 'measure'
+
+// instrOps is what an instruction other than a parameter's read adds to the size of its block, cold where inCold says so: 1,
+// and callOps more for a call of code of the program on the hot path.
+function instrOps(x ir.Instr, inCold bool) returns Count
+	if not inCold and callsOut(x) then return plusOne(callOps)
+	return 1
+end 'instrOps'
 
 // namesStableCallees is whether every function that f names, by a call, a value or a witness table, is a stableCallee.
 function namesStableCallees(f ir.IrFunction) returns bool
@@ -434,82 +438,38 @@ function callsOut(x ir.Instr) returns bool
 	return x.op != ir.Opcode.opCallRuntime
 end 'callsOut'
 
+// callsNoCode is whether an instruction calls no code of the program, an allocation aside (findPlanFacts lets one pass).
+function callsNoCode(x ir.Instr) returns bool
+	return not callsOut(x) or x.op == ir.Opcode.opAlloc
+end 'callsNoCode'
+
 // callsRuntime is whether an instruction calls code that is not the program's: a runtime entry, or a drop, which a loop that
 // is flattened to call nothing may not hold either.
 function callsRuntime(x ir.Instr) returns bool
 	return (ir.opEffects(x.op) and ir.effectCalls) != 0 and not callsOut(x)
 end 'callsRuntime'
 
-// Inliner is the state of the copies, kept from one function to the next so that its arrays keep their capacity: the
-// instructions of the function's own blocks (head) and of the blocks the copies add after them (tail), the blocks added,
-// and the block being written, one of the function's own or of those added.
+// Inliner is the state of the copies, kept from one function to the next so that its arrays keep their capacity.
 export type Inliner
 	// sites is how many calls the inliner has replaced, over every module it was given.
 	export var sites as Count
-	var head as ir.InstrList
-	var tail as ir.InstrList
-	var added as ir.BlockList
-	var writingAdded as bool
-	var writing as Count
-	var writingFirst as Count
-	var edge as ir.RegList
-	// keepsSpans is whether the function being written keeps spans, and then headSpans and tailSpans are the spans of head
-	// and tail: a copy of a callee is the site of its call (ir.inlineInto), and what the copy adds has the call's span.
-	var keepsSpans as bool
-	var headSpans as ir.SpanList
-	var tailSpans as ir.SpanList
+	var splicer as Splicer
 
 	export static function new() returns Inliner
-		return Inliner{sites: 0, head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, edge: ir.RegList.create(0), keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0)}
+		return Inliner{sites: 0, splicer: Splicer.new()}
 	end 'new'
-
-	// push puts an instruction, whose span is span, at the end of the block being written.
-	function push(mutates self, consumes x ir.Instr, span ir.Word)
-		if writingAdded 'added'
-			self.pushTail(x, span: span)
-		end 'added' else 'own'
-			head.push(x)
-			if keepsSpans then headSpans.push(span)
-		end 'own'
-	end 'push'
-
-	// pushTail puts an instruction, whose span is span, at the end of the blocks added after the function's own.
-	function pushTail(mutates self, consumes x ir.Instr, span ir.Word)
-		tail.push(x)
-		if keepsSpans then tailSpans.push(span)
-	end 'pushTail'
-
-	// endBlock ends the block being written with the terminator t.
-	function endBlock(mutates self, mutates f ir.IrFunction, consumes t ir.Term)
-		if writingAdded 'added'
-			(try added.get(writing) otherwise panic("added: index out of range")).endAt = tail.count()
-			(try added.get(writing) otherwise panic("added: index out of range")).term = t
-		end 'added' else 'own'
-			f.blockAt(writing).first = writingFirst
-			f.blockAt(writing).endAt = head.count()
-			f.blockAt(writing).term = t
-		end 'own'
-	end 'endBlock'
 
 	// rebuild lays f out again with every call that plan copies replaced by a copy of its callee: the block of the call
 	// ends there with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. The
 	// function's own blocks keep their numbers; the added ones come after them.
 	function rebuild(mutates self, mutates f ir.IrFunction, plan InlinePlan, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count)
-		head.clear()
-		tail.clear()
-		added.clear()
-		keepsSpans = f.keepsSpans
-		headSpans.clear()
-		tailSpans.clear()
-		let ownBlocks = f.blocks.count()
-		for b in 0 upto ownBlocks 'blocks'
+		splicer.begin(f)
+		for b in 0 upto splicer.ownBlocks 'blocks'
 			let start = f.blockAt(b).first
 			let stop = f.blockAt(b).endAt
 			// A splice ends the block with a jump to the copy, and the block after the copy ends as this one did.
 			let term = f.blockAt(b).term.clone()
-			writingAdded = false
-			writing = b
-			writingFirst = head.count()
+			splicer.startOwn(b)
 			for k in start upto stop 'instrs'
 				if plan.copyAt(k) 'copy'
 					let call = f.instrAt(k).clone()
@@ -518,161 +478,56 @@ export type Inliner
 					var list as Count
 					var place as Count
 					_ = findInlinee(f.instrAt(k), f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place)
-					if fromOwn 'own'
-						self.splice(f, call: call, callee: try ownFns.get(place) otherwise panic("ownFns: index out of range"), ownBlocks: ownBlocks, span: span)
-					end 'own' else 'named'
-						self.splice(f, call: call, callee: try lowered.get(list).get(place) otherwise panic("lowered: index out of range"), ownBlocks: ownBlocks, span: span)
-					end 'named'
+					self.splice(f, call: call, callee: inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place), span: span)
 					sites = try sites + 1 otherwise panic("opt: more calls inlined than memory")
 				end 'copy' else 'kept'
-					self.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
+					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
 			end 'instrs'
-			self.endBlock(f, t: term)
+			splicer.endBlock(f, t: term)
 		end 'blocks'
-		let offset = head.count()
-		for i in 0 upto added.count() 'added'
-			added.get(i).first = try added.get(i).first + offset otherwise panic("opt: a function with more instructions than memory")
-			added.get(i).endAt = try added.get(i).endAt + offset otherwise panic("opt: a function with more instructions than memory")
-		end 'added'
-		f.instrs = exchange(head, value: ir.InstrList.create(0))
-		f.instrs.append(tail.clone())
-		f.blocks.append(added.clone())
-		if keepsSpans 'spans'
-			f.spans = exchange(headSpans, value: ir.SpanList.create(0))
-			f.spans.append(tailSpans.clone())
-		end 'spans'
+		splicer.finish(f)
 	end 'rebuild'
 
 	// splice puts a copy of callee in place of call, which calls it. A callee of one block that returns a value it makes is
 	// copied into the block being written, its value made in the call's register. Any other ends the block being written
-	// with a jump to the copy and starts the block the copy returns to as the block being written. ownBlocks is how many
-	// blocks f had of its own, which the added ones are numbered after. span is the call's, whose site the copy is.
-	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, ownBlocks Count, span ir.Word)
-		let dst = call.dst
-		var site = ir.ownBody
-		if keepsSpans then site = ir.inlineInto(f, callee: callee, call: span)
-		var err = ir.noReg
-		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
-		var names = paramNames(f, call: call, callee: callee)
+	// with a jump to the copy and starts the block the copy returns to as the block being written. span is the call's,
+	// whose site the copy is.
+	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
+		var names = splicer.open(f, call: call, callee: callee, span: span)
 		if callee.blocks.count() == 1 and callee.blocks.get(0).term.kind == ir.TermKind.termRet 'straight'
 			let value = regIndex(ir.retValue(callee.blocks.get(0).term))
 			if (try names.get(value) otherwise panic("names: index out of range")) == ir.noReg 'made'
+				let dst = splicer.dst
 				if dst != ir.noReg then try names.set(value, value: dst) otherwise panic("names: index out of range")
 				freshNames(f, callee: callee, names: names)
-				let at = ir.relocationInto(f, from: callee, names: names, blocks: ir.BlockIDList.create(0))
-				for k in callee.blocks.get(0).first upto callee.blocks.get(0).endAt 'instrs'
-					if callee.instrAt(k).op != ir.Opcode.opLoadParam 'copied'
-						var x = callee.instrAt(k).clone()
-						ir.relocateInstr(x, at: at)
-						self.push(x, span: ir.inlinedSpan(ir.spanAt(callee, k: k), base: site))
-					end 'copied'
-				end 'instrs'
-				if err != ir.noReg then self.push(ir.newConst(err, value: 0), span: span)
+				splicer.copyBlock(callee, j: 0, at: ir.relocationInto(f, from: callee, names: names, blocks: ir.BlockIDList.create(0)))
+				let err = splicer.err
+				if err != ir.noReg then splicer.push(ir.newConst(err, value: 0), span: span)
 				return
 			end 'made'
 		end 'straight'
-		let entry = try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
-		let resume = try entry + callee.blocks.count() otherwise panic("opt: a function with more blocks than memory")
-		var anyRet = false
-		var anyThrow = false
-		for j in 0 upto callee.blocks.count() 'exits'
-			anyRet = anyRet or callee.blocks.get(j).term.kind == ir.TermKind.termRet
-			anyThrow = anyThrow or callee.blocks.get(j).term.kind == ir.TermKind.termThrow
-		end 'exits'
-		if anyThrow and err == ir.noReg 'unseen'
-			panic("opt: a function that throws is called with no register for its error")
-		end 'unseen'
-		// The value a throw passes for the result, and the error a return passes, which no path reads.
-		var noValue = ir.noReg
-		if anyThrow and dst != ir.noReg 'noValue'
-			let kind = f.regAt(regIndex(dst))
-			noValue = f.newReg(kind)
-			self.push(ir.newConst(noValue, value: 0), span: span)
-		end 'noValue'
-		var noError = ir.noReg
-		if anyRet and err != ir.noReg 'noError'
-			let errKind = f.regAt(regIndex(err))
-			noError = f.newReg(errKind)
-			self.push(ir.newConst(noError, value: 0), span: span)
-		end 'noError'
-		self.endBlock(f, t: ir.newJump(ir.blockOf(entry)))
-		freshNames(f, callee: callee, names: names)
+		let entry = splicer.enterCopy(f, callee: callee, names: names, pieces: callee.blocks.count(), span: span)
 		var blocks = ir.BlockIDList.create(0)
 		for j in 0 upto callee.blocks.count() 'blocks'
 			blocks.push(ir.blockOf(try entry + j otherwise panic("opt: a function with more blocks than memory")))
 		end 'blocks'
+		let base = splicer.added.count()
 		let at = ir.relocationInto(f, from: callee, names: names, blocks: blocks)
 		for j in 0 upto callee.blocks.count() 'copy'
-			let blockFirst = tail.count()
-			let params = f.blockParams.count()
-			for i in 0 upto callee.blocks.get(j).paramCount 'blockParams'
-				f.blockParams.push(ir.renamedReg(at.names, r: callee.blockParam(j, i: i)))
-			end 'blockParams'
-			for k in callee.blocks.get(j).first upto callee.blocks.get(j).endAt 'instrs'
-				if callee.instrAt(k).op != ir.Opcode.opLoadParam 'copied'
-					var x = callee.instrAt(k).clone()
-					ir.relocateInstr(x, at: at)
-					self.pushTail(x, span: ir.inlinedSpan(ir.spanAt(callee, k: k), base: site))
-				end 'copied'
-			end 'instrs'
-			var t = callee.blocks.get(j).term.clone()
-			ir.relocateTerm(t, at: at)
-			if t.kind == ir.TermKind.termRet 'ret'
-				t = self.resumeEdge(f, resume: resume, dst: dst, value: ir.retValue(t), err: err, error: noError)
-			end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
-				t = self.resumeEdge(f, resume: resume, dst: dst, value: noValue, err: err, error: ir.throwErr(t))
-			end 'throw'
-			added.push(ir.Block.make(blockFirst, endAt: tail.count(), params: params, paramCount: callee.blocks.get(j).paramCount, term: t))
+			splicer.startCopied(f, callee: callee, j: j, at: at, index: base + j)
+			splicer.copyBlock(callee, j: j, at: at)
+			splicer.endCopied(f, callee: callee, j: j, at: at)
 		end 'copy'
-		let params = f.blockParams.count()
-		if dst != ir.noReg then f.blockParams.push(dst)
-		if err != ir.noReg then f.blockParams.push(err)
-		let rest = ir.Block.make(tail.count(), endAt: tail.count(), params: params, paramCount: f.blockParams.count() - params, term: ir.newTrap())
-		writingAdded = true
-		writing = added.count()
-		added.push(rest)
+		splicer.startResume(f)
 	end 'splice'
-
-	// resumeEdge is the jump from a copy's exit to the block resume after it, which passes value to the call's result dst and
-	// error to its error err, each where the call has one.
-	function resumeEdge(mutates self, mutates f ir.IrFunction, resume Count, dst ir.Reg, value ir.Reg, err ir.Reg, error ir.Reg) returns ir.Term
-		edge.clear()
-		if dst != ir.noReg then edge.push(value)
-		if err != ir.noReg then edge.push(error)
-		let start = f.args.count()
-		f.args.append(edge.clone())
-		return ir.newJumpWith(ir.blockOf(resume), argsStart: ir.indexOf(start), argsCount: ir.indexOf(edge.count()))
-	end 'resumeEdge'
 end 'Inliner'
 
-// paramNames are the names in f of the registers of callee that read its parameters, the arguments that call passes,
-// and noReg for every other register.
-function paramNames(f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns ir.RegList
-	var names = ir.RegList.create(0)
-	for _ in 0 upto callee.regs.count() 'regs'
-		names.push(ir.noReg)
-	end 'regs'
-	let argsStart = ir.callArgsStart(call)
-	let argsCount = ir.callArgsCount(call)
-	for k in 0 upto callee.instrs.count() 'params'
-		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			let p = ir.loadParamParam(callee.instrs.get(k))
-			if p >= argsCount 'missing'
-				panic("opt: a call passes {argsCount} arguments to a function that reads parameter {p}")
-			end 'missing'
-			try names.set(regIndex(callee.instrs.get(k).dst), value: f.argAt(try argsStart + p otherwise panic("opt: an argument past memory"))) otherwise panic("names: index out of range")
-		end 'param'
-	end 'params'
-	return names
-end 'paramNames'
-
-// freshNames gives each register of callee that names does not name yet a new register of f of its kind.
-function freshNames(mutates f ir.IrFunction, callee ir.IrFunction, mutates names ir.RegList)
-	for r in 0 upto callee.regs.count() 'fresh'
-		if (try names.get(r) otherwise panic("names: index out of range")) == ir.noReg then try names.set(r, value: f.newReg(callee.regs.get(r))) otherwise panic("names: index out of range")
-	end 'fresh'
-end 'freshNames'
+// inlineeOf is the IR of the function that findInlinee found where fromOwn, list and place say.
+function inlineeOf(ownFns ir.IrFunctionList, lowered LoweredLists, fromOwn bool, list Count, place Count) returns borrowed ir.IrFunction
+	if fromOwn then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
+	return try (try lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+end 'inlineeOf'
 
 // findInlinee is whether x is a call of a leaf or a body that f may copy, its module's own or one of a module it named that
 // this compile lowers (reads, by the module's index from first), and sets fromOwn, list and place to where its IR is: at
@@ -743,6 +598,7 @@ export type InlinePlan
 	var seen as Marks
 	var reached as Marks
 	var work as Array with Count
+	var successors as ir.SuccessorVisitor
 	// scratch holds the registers an instruction reads, for unboxesResult.
 	var scratch as ir.RegList
 	// copiesCalls is whether a body the plan copies holds a call, which the next round may copy in turn.
@@ -771,7 +627,7 @@ export type InlinePlan
 	var callersFound as bool
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), inFrame: Marks.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), inFrame: Marks.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -860,17 +716,13 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			var list as Count
 			var place as Count
 			if findInlinee(f.instrAt(k), f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
-				if chooseStraight(o, f: f, k: k, fromOwn: fromOwn, list: list, place: place, copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth) 'straight'
+				let callee = inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place)
+				if chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth) 'straight'
 					any = true
 					continue 'instrs'
 				end 'straight'
-				if fromOwn 'own'
-					any = chooseBody(o, f: f, k: k, callee: try ownFns.get(place) otherwise panic("ownFns: index out of range"), looped: looped, flattened: flattened, copied: copied) or any
-					if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: try ownFns.get(place) otherwise panic("opt: a function past the module's"), copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) or any
-				end 'own' else 'named'
-					any = chooseBody(o, f: f, k: k, callee: try lowered.get(list).get(place) otherwise panic("lowered: index out of range"), looped: looped, flattened: flattened, copied: copied) or any
-					if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: try (try lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's"), copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) or any
-				end 'named'
+				any = chooseBody(o, f: f, k: k, callee: callee, looped: looped, flattened: flattened, copied: copied) or any
+				if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) or any
 			end 'body'
 		end 'instrs'
 	end 'bodies'
@@ -892,51 +744,44 @@ function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrF
 	var cold as Count
 	var calls as bool
 	if not measure(callee, hot: full, cold: cold, calls: calls) then return false
-	if flattened 'flattened'
-		if sum(copied, b: full) > maxCopiedOps then return false
-		copied = sum(copied, b: full)
-		try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
-		o.plan.copiesCalls = o.plan.copiesCalls or calls
-		return true
-	end 'flattened'
+	if flattened then return takeCopy(o, k: k, cost: full, limit: maxCopiedOps, calls: calls, copied: copied)
 	if unboxesResult(o.plan, f: f, k: k, callee: callee) 'unboxes'
 		let cost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
-		if cost > siteOps or sum(copied, b: cost) > maxCopiedOps then return false
-		copied = sum(copied, b: cost)
-		try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
-		o.plan.copiesCalls = o.plan.copiesCalls or calls
-		return true
+		if cost > siteOps then return false
+		return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
 	end 'unboxes'
 	if passesFrameAddress(o.plan, f: f, call: f.instrAt(k)) 'lent'
 		let lentCost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
-		if isLeafSize(lentCost, cold: cold, calls: o.plan.prunedCalls) and sum(copied, b: lentCost) <= maxCopiedOps 'leaf'
-			copied = sum(copied, b: lentCost)
-			try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
-			o.plan.copiesCalls = o.plan.copiesCalls or o.plan.prunedCalls
-			return true
-		end 'leaf'
+		let lentCalls = o.plan.prunedCalls
+		if isLeafSize(lentCost, cold: cold, calls: lentCalls) and takeCopy(o, k: k, cost: lentCost, limit: maxCopiedOps, calls: lentCalls, copied: copied) then return true
 	end 'lent'
 	let call = f.instrAt(k)
 	let decided = looped and passesConstant(o.plan, f: f, call: call, callee: callee)
 	let forwards = not decided and passesAnyConstant(o.plan, f: f, call: call) and mayLoop(callee) and loopsOnGiven(o.plan, f: f, call: call, callee: callee)
 	o.plan.forwardable = forwards
 	if not decided 'thin'
-		if not isThin(o.plan, callee: callee, hot: full, cold: cold) or sum(copied, b: full) > maxCopiedOps then return false
-		copied = sum(copied, b: full)
-		try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
-		o.plan.copiesCalls = o.plan.copiesCalls or (calls and (looped or passesAnyConstant(o.plan, f: f, call: call)))
-		return true
+		if not isThin(o.plan, callee: callee, hot: full, cold: cold) then return false
+		let thinCalls = calls and (looped or passesAnyConstant(o.plan, f: f, call: call))
+		return takeCopy(o, k: k, cost: full, limit: maxCopiedOps, calls: thinCalls, copied: copied)
 	end 'thin'
 	let cost = prunedCost(o.plan, f: f, call: call, callee: callee)
 	let dispatches = o.plan.decided >= minDispatchTests and cost < full
 	let shrinks = cost <= maxLeafOps or sum(cost, b: sum(cost, b: sum(cost, b: cost))) <= sum(full, b: sum(full, b: full)) or dispatches
 	let budget = maxDispatchOps if dispatches else siteOps
-	if cost > budget or not shrinks or sum(copied, b: cost) > maxCopiedOps then return false
-	copied = sum(copied, b: cost)
-	try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
+	if cost > budget or not shrinks then return false
+	return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
+end 'chooseBody'
+
+// takeCopy plans the copy at the call k, which adds cost, where copied stays within limit with it, adds it to copied, and
+// gives whether it does; calls is whether the copy holds a call that the next round may copy in turn.
+function takeCopy(mutates o Optimizer, k Count, cost Count, limit Count, calls bool, mutates copied Count) returns bool
+	let total = sum(copied, b: cost)
+	if total > limit then return false
+	copied = total
+	setFlag(o.plan.copies, i: k, v: true)
 	o.plan.copiesCalls = o.plan.copiesCalls or calls
 	return true
-end 'chooseBody'
+end 'takeCopy'
 
 // isThin is whether callee, a body whose hot path is hot long and whose cold blocks are cold long (measure), is thin: no
 // longer than thinBodyOps on its hot path and maxLeafColdOps in its cold blocks, with no loop of its own, and with every call
@@ -991,7 +836,7 @@ end 'loopsInside'
 // out of what this call brings, and what the copies of f add stays within maxStraightOps. A function that calls the field
 // operations of a curve a hundred times in a row is the case: each call's offsets are constants that fold once the call is
 // copied. It adds what the copy adds to copied and gives whether it plans the copy.
-function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, fromOwn bool, list Count, place Count, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count) returns bool
+function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count) returns bool
 	if not o.plan.loopFree then return false
 	let call = f.instrAt(k)
 	if not passesAnyConstant(o.plan, f: f, call: call) then return false
@@ -1003,18 +848,8 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, fromOwn b
 	var cost as Count
 	var cold as Count
 	var calls as bool
-	var measured as bool
-	if fromOwn 'own'
-		measured = measure(try ownFns.get(place) otherwise panic("opt: a function past the module's"), hot: cost, cold: cold, calls: calls)
-	end 'own' else 'named'
-		measured = measure(try (try lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's"), hot: cost, cold: cold, calls: calls)
-	end 'named'
-	if not measured then return false
-	if sum(copied, b: cost) > maxStraightOps then return false
-	copied = sum(copied, b: cost)
-	setFlag(o.plan.copies, i: k, v: true)
-	o.plan.copiesCalls = o.plan.copiesCalls or calls
-	return true
+	if not measure(callee, hot: cost, cold: cold, calls: calls) then return false
+	return takeCopy(o, k: k, cost: cost, limit: maxStraightOps, calls: calls, copied: copied)
 end 'chooseStraight'
 
 // chooseForwarded plans the copy of callee, a body that chooseBody left (plan.forwardable: a body that may loop, called with a
@@ -1029,11 +864,8 @@ function chooseForwarded(mutates o Optimizer, f ir.IrFunction, k Count, callee i
 	let call = f.instrAt(k)
 	if not forwardsToDispatch(o.plan, f: f, call: call, callee: callee, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) then return false
 	let cost = prunedCost(o.plan, f: f, call: call, callee: callee)
-	if cost > siteOps or sum(copied, b: cost) > maxCopiedOps then return false
-	copied = sum(copied, b: cost)
-	setFlag(o.plan.copies, i: k, v: true)
-	o.plan.copiesCalls = o.plan.copiesCalls or calls
-	return true
+	if cost > siteOps then return false
+	return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
 end 'chooseForwarded'
 
 // passesFrameAddress is whether call passes an address in f's frame: the area that a callee which returns a tuple in place
@@ -1222,11 +1054,8 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 				try plan.known.set(regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
 				try plan.values.set(regIndex(callee.instrAt(k).dst), value: frameTest(plan, x: callee.instrAt(k)).unwrap()) otherwise panic("InlinePlan.values: an index past the end")
 			end 'frame'
-			if callsOut(callee.instrAt(k)) 'call'
-				ops = sum(ops, b: callOps)
-				if not inCold then plan.prunedCalls = true
-			end 'call'
-			ops = sum(ops, b: 1)
+			if not inCold and callsOut(callee.instrAt(k)) then plan.prunedCalls = true
+			ops = sum(ops, b: instrOps(callee.instrAt(k), inCold: inCold))
 			let fail = ir.failTarget(callee.instrAt(k))
 			if fail != ir.noBlock then reachBlock(plan, b: ir.blockIndex(fail))
 		end 'instrs'
@@ -1328,7 +1157,7 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 		let at = l as Count
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if not o.plan.flattenAt(at) then continue 'flatten'
-			if not callsOut(f.instrAt(k)) or f.instrAt(k).op == ir.Opcode.opAlloc 'noCall'
+			if callsNoCode(f.instrAt(k)) 'noCall'
 				try o.plan.flattens.set(at, value: not callsRuntime(f.instrAt(k))) otherwise panic("InlinePlan.flattens: an index past the end")
 				continue 'instrs'
 			end 'noCall'
@@ -1370,10 +1199,7 @@ function copiedCost(x ir.Instr, f ir.IrFunction, current ast.FuncID, own Leaves,
 		cost = 0
 		return false
 	end 'kept'
-	if fromOwn 'own'
-		return treeCost(try ownFns.get(place) otherwise panic("ownFns: index out of range"), current: current, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: cost)
-	end 'own'
-	return treeCost(try lowered.get(list).get(place) otherwise panic("lowered: index out of range"), current: current, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: cost)
+	return treeCost(inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place), current: current, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: cost)
 end 'copiedCost'
 
 // treeCost is whether g, a leaf or a body copied into current, has calls that are all copied in turn (copiedCost) within
@@ -1385,7 +1211,7 @@ function treeCost(g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrF
 	for b in 0 upto g.blocks.count() 'blocks'
 		if isColdBlock(g, b: b) then continue 'blocks'
 		for k in g.blocks.get(b).first upto g.blocks.get(b).endAt 'instrs'
-			if not callsOut(g.instrAt(k)) or g.instrAt(k).op == ir.Opcode.opAlloc 'noCall'
+			if callsNoCode(g.instrAt(k)) 'noCall'
 				if callsRuntime(g.instrAt(k)) then return false
 				continue 'instrs'
 			end 'noCall'
@@ -1411,17 +1237,9 @@ end 'passesAnyConstant'
 
 // passesConstant is whether call passes a constant to a parameter that callee reads to decide something (decides).
 function passesConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns bool
-	let argsStart = ir.callArgsStart(call)
-	let argsCount = ir.callArgsCount(call)
 	for k in 0 upto callee.instrs.count() 'params'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			let p = ir.loadParamParam(callee.instrs.get(k))
-			if p >= argsCount 'missing'
-				panic("opt: a call passes {argsCount} arguments to a function that reads parameter {p}")
-			end 'missing'
-			if plan.constAtAt(regIndex(f.argAt(try argsStart + p otherwise panic("opt: an argument past memory")))) != noPlace 'constant'
-				if decides(callee, r: callee.instrs.get(k).dst) then return true
-			end 'constant'
+			if plan.constAtAt(regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
 		end 'param'
 	end 'params'
 	return false
@@ -1504,11 +1322,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			walked = true
 			if not boolAt(plan.reached, i: b) then continue 'blocks'
 			walked = false
-			if fromOwn 'own'
-				if dispatchesForCall(plan, caller: callee, k: k, callee: try ownFns.get(place) otherwise panic("opt: a function past the module's")) then return true
-			end 'own' else 'named'
-				if dispatchesForCall(plan, caller: callee, k: k, callee: try (try lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")) then return true
-			end 'named'
+			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place)) then return true
 		end 'instrs'
 	end 'blocks'
 	return false
@@ -1552,30 +1366,13 @@ function pushSuccessors(mutates plan InlinePlan, f ir.IrFunction, b Count)
 		let fail = ir.failTarget(f.instrAt(k))
 		if fail != ir.noBlock then pushSuccessor(plan, to: ir.blockIndex(fail))
 	end 'instrs'
-	let t = block.term.clone()
-	match t.kind 'kind'
-		termNone then panic("opt: a block of {f.name} has no terminator")
-		termJump then pushSuccessor(plan, to: ir.blockIndex(ir.jumpTarget(t)))
-		termBranch then pushBranchSuccessors(plan, t: t)
-		termSwitch then pushSwitchSuccessors(plan, f: f, t: t)
-		termRet then return
-		termTrap then return
-		termThrow then return
-	end 'kind'
+	plan.successors.clear()
+	ir.visitTerm(plan.successors, f: f, t: block.term)
+	for i in 0 upto plan.successors.out.count() 'successors'
+		let to = ir.blockIndex(plan.successors.outAt(i))
+		pushSuccessor(plan, to: to)
+	end 'successors'
 end 'pushSuccessors'
-
-function pushBranchSuccessors(mutates plan InlinePlan, t ir.Term)
-	pushSuccessor(plan, to: ir.blockIndex(ir.branchIfTrue(t)))
-	pushSuccessor(plan, to: ir.blockIndex(ir.branchIfFalse(t)))
-end 'pushBranchSuccessors'
-
-function pushSwitchSuccessors(mutates plan InlinePlan, f ir.IrFunction, t ir.Term)
-	pushSuccessor(plan, to: ir.blockIndex(ir.switchFallback(t)))
-	let start = ir.switchCasesStart(t)
-	for i in 0 upto ir.switchCasesCount(t) 'cases'
-		pushSuccessor(plan, to: ir.blockIndex(f.caseAt(try start + i otherwise panic("opt: a case past memory")).target))
-	end 'cases'
-end 'pushSwitchSuccessors'
 
 function pushSuccessor(mutates plan InlinePlan, to Count)
 	if boolAt(plan.seen, i: to) then return
@@ -1587,12 +1384,7 @@ end 'pushSuccessor'
 // f that the call makes cheap, round after round as the copies bring calls, folding f after each, and gives whether it
 // replaced any.
 function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
-	var changed = false
-	for i in 0 upto f.bodies.count() 'bodies'
-		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) 'body'
-			changed = true
-		end 'body'
-	end 'bodies'
+	var changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
 	if f.refusals.count() > 0 then return changed
 	var copied = 0 as Count
 	var folded = false
@@ -1627,12 +1419,7 @@ end 'inlineInto'
 // inlineLeavesInto replaces the calls of leaves in f, the body of a closure or a behaviour, and in the bodies of its own,
 // and gives whether it replaced any.
 function inlineLeavesInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
-	var changed = false
-	for i in 0 upto f.bodies.count() 'bodies'
-		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) 'body'
-			changed = true
-		end 'body'
-	end 'bodies'
+	let changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
 	var copied = 0 as Count
 	if f.refusals.count() > 0 or not planInlining(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, bodies: false, round: 0, copied: copied) 'none'
 		return changed
@@ -1640,6 +1427,16 @@ function inlineLeavesInto(mutates o Optimizer, mutates f ir.IrFunction, own Leav
 	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
 	return true
 end 'inlineLeavesInto'
+
+// inlineLeavesIntoBodies replaces the calls of leaves in the bodies of f's closures and behaviours (inlineLeavesInto), and
+// gives whether it replaced any.
+function inlineLeavesIntoBodies(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
+	var changed = false
+	for i in 0 upto f.bodies.count() 'bodies'
+		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) then changed = true
+	end 'bodies'
+	return changed
+end 'inlineLeavesIntoBodies'
 
 // inlineModule runs the passes after the source form (optimizer.maxon) on the functions of a module, fns, once the optimizer
 // has run on them: it expands their primitives (expand.maxon) and folds with the rules that may raise register pressure,

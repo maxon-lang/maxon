@@ -236,6 +236,8 @@ let machoU32Bytes = 4 as Count
 
 let machoU32Bits = 32 as Count
 
+let machoU64Bytes = 8 as Count
+
 let machoPathSeparator = 47 as Byte
 
 let machoWindowsPathSeparator = 92 as Byte
@@ -470,7 +472,7 @@ function writeChainedRebases(image Image, mutates data ByteArray, pointers DataP
 		if target >= dyldChainedRebaseTargetLimit 'reach'
 			panic("macho: a rebase target {target} past the 36 bits of DYLD_CHAINED_PTR_64_OFFSET")
 		end 'reach'
-		patch64(data, at: pointers.get(i).pos, value: shifted(chainNext(positions, index: i), by: dyldChainedNextShift) or target)
+		writeLittle(data, at: pointers.get(i).pos, width: wordBytes, value: shifted(chainNext(positions, index: i), by: dyldChainedNextShift) or target)
 	end 'pointers'
 end 'writeChainedRebases'
 
@@ -556,15 +558,15 @@ typealias MachOCommands = Array with MachOCommand
 
 // machoCommandsOf reads the load commands of a file that buildMachOImage laid out.
 function machoCommandsOf(file ByteArray) returns MachOCommands
-	if readU32(file, at: 0) != mhMagic64 then panic("macho: not a 64-bit Mach-O file")
+	if readLittle(file, at: 0, width: machoU32Bytes) != mhMagic64 then panic("macho: not a 64-bit Mach-O file")
 	var out = MachOCommands.create(0)
 	var at = machHeaderSize
-	for _ in 0 upto readU32(file, at: mhNcmdsField) 'commands'
-		let size = readU32(file, at: sum(at, b: lcSizeField))
+	for _ in 0 upto readLittle(file, at: mhNcmdsField, width: machoU32Bytes) 'commands'
+		let size = readLittle(file, at: sum(at, b: lcSizeField), width: machoU32Bytes)
 		if size == 0 or sum(at, b: size) > file.count() 'size'
 			panic("macho: a load command of {size} bytes at {at} past the file")
 		end 'size'
-		out.push(MachOCommand.make(readU32(file, at: at), start: at, size: size))
+		out.push(MachOCommand.make(readLittle(file, at: at, width: machoU32Bytes), start: at, size: size))
 		at = sum(at, b: size)
 	end 'commands'
 	return out
@@ -608,23 +610,23 @@ function signedMachO(image Image, identifier String) returns ByteArray
 	let signature = machoCommandOfKind(commands, kind: lcCodeSignature)
 	let uuid = machoCommandOfKind(commands, kind: lcUuid)
 	let textSection = sum(text.start, b: segmentCommandBaseSize)
-	let codeOffset = readU32(file, at: sum(textSection, b: sectOffsetField))
-	let codeEnd = sum(codeOffset, b: readU64(file, at: sum(textSection, b: sectSizeField)))
+	let codeOffset = readLittle(file, at: sum(textSection, b: sectOffsetField), width: machoU32Bytes)
+	let codeEnd = sum(codeOffset, b: readLittle(file, at: sum(textSection, b: sectSizeField), width: machoU64Bytes))
 	let digest = rangeDigest(file, start: codeOffset, stop: codeEnd)
 	for i in 0 upto machoUuidBytes 'uuid'
 		try file.set(sum(uuid.start, b: sum(uuidField, b: i)), value: try digest.get(i) otherwise panic("digest: index out of range")) otherwise panic("file: index out of range")
 	end 'uuid'
-	let signatureOffset = readU32(file, at: sum(signature.start, b: lcDataOffsetField))
+	let signatureOffset = readLittle(file, at: sum(signature.start, b: lcDataOffsetField), width: machoU32Bytes)
 	if signatureOffset != file.count() 'last'
 		panic("macho: the signature at {signatureOffset} is not the end of the {file.count()}-byte file")
 	end 'last'
 	let size = codeSignatureSize(identifier, codeLimit: signatureOffset)
-	let linkeditOffset = readU64(file, at: sum(linkedit.start, b: segFileoffField))
+	let linkeditOffset = readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes)
 	let linkeditSize = alignUp(try sum(signatureOffset, b: size) - linkeditOffset otherwise panic("macho: the signature before __LINKEDIT"), alignment: machoPageBytes)
-	patchU32(file, at: sum(signature.start, b: lcDataSizeField), value: size)
-	patch64(file, at: sum(linkedit.start, b: segVmsizeField), value: linkeditSize)
-	patch64(file, at: sum(linkedit.start, b: segFilesizeField), value: linkeditSize)
-	let execSegLimit = readU64(file, at: sum(text.start, b: segFilesizeField))
+	writeLittle(file, at: sum(signature.start, b: lcDataSizeField), width: machoU32Bytes, value: size)
+	writeLittle(file, at: sum(linkedit.start, b: segVmsizeField), width: wordBytes, value: linkeditSize)
+	writeLittle(file, at: sum(linkedit.start, b: segFilesizeField), width: wordBytes, value: linkeditSize)
+	let execSegLimit = readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes)
 	let sig = buildCodeSignature(file, identifier: identifier, codeLimit: signatureOffset, execSegLimit: execSegLimit)
 	file.append(sig)
 	pushZeros(file, n: try sum(linkeditOffset, b: linkeditSize) - file.count() otherwise panic("macho: a signature past __LINKEDIT"))
@@ -658,24 +660,6 @@ function shifted(v Count, by Count) returns Count
 	return try v shl by otherwise panic("macho: a field past its word")
 end 'shifted'
 
-function readU32(bytes ByteArray, at Count) returns Count
-	var v = 0 as Count
-	for i in 0 upto machoU32Bytes 'bytes'
-		v = v or shifted((try bytes.get(sum(at, b: i)) otherwise panic("bytes: index out of range")) as Count, by: product(i, b: bitsPerByte))
-	end 'bytes'
-	return v
-end 'readU32'
-
-function readU64(bytes ByteArray, at Count) returns Count
-	return readU32(bytes, at: at) or shifted(readU32(bytes, at: sum(at, b: machoU32Bytes)), by: machoU32Bits)
-end 'readU64'
-
-function patchU32(mutates bytes ByteArray, at Count, value Count)
-	for i in 0 upto machoU32Bytes 'bytes'
-		try bytes.set(sum(at, b: i), value: byteOf((value shr product(i, b: bitsPerByte)) and byteMask)) otherwise panic("bytes: index out of range")
-	end 'bytes'
-end 'patchU32'
-
 // readU32BE is the big-endian 32-bit word at an offset of the bytes, a field of the code signature.
 function readU32BE(bytes ByteArray, at Count) returns Count
 	var v = 0 as Count
@@ -701,48 +685,49 @@ let cdIdentOffsetField = 20 as Count
 
 let cdCodeLimitField = 32 as Count
 
+// CommandStart is where a load command found in an image starts in it.
+typealias CommandStart = Option with Count
+
 // resignedWithGetTaskAllow is a Mach-O executable that this compiler wrote (signedMachO), with its signature written again to
 // carry the get-task-allow entitlement, which task_for_pid asks of the image whose task another process wants, after maxon's
 // MachOWriter.resignedWithGetTaskAllow. The signature is the last thing in the file and in __LINKEDIT, so the bytes before it
 // stay as they are, and only its size in LC_CODE_SIGNATURE and __LINKEDIT's sizes change. An image that is no arm64
 // executable, or whose signature is not the ad-hoc one this compiler writes, is refused, saying why.
 export function resignedWithGetTaskAllow(image ByteArray) returns Resigned
-	if image.count() < machHeaderSize or readU32(image, at: 0) != mhMagic64 then return Resigned.refused("it is not a 64-bit Mach-O image")
-	if readU32(image, at: mhCpuTypeField) != cpuTypeArm64 or readU32(image, at: mhFileTypeField) != mhExecute 'foreign'
+	if image.count() < machHeaderSize or readLittle(image, at: 0, width: machoU32Bytes) != mhMagic64 then return Resigned.refused("it is not a 64-bit Mach-O image")
+	if readLittle(image, at: mhCpuTypeField, width: machoU32Bytes) != cpuTypeArm64 or readLittle(image, at: mhFileTypeField, width: machoU32Bytes) != mhExecute 'foreign'
 		return Resigned.refused("it is not an arm64 executable")
 	end 'foreign'
 	var at = machHeaderSize
 	var commands = MachOCommands.create(0)
-	for _ in 0 upto readU32(image, at: mhNcmdsField) 'commands'
+	for _ in 0 upto readLittle(image, at: mhNcmdsField, width: machoU32Bytes) 'commands'
 		if sum(at, b: 8) > image.count() then return Resigned.refused("its load commands run past the end of the file")
-		let size = readU32(image, at: sum(at, b: lcSizeField))
+		let size = readLittle(image, at: sum(at, b: lcSizeField), width: machoU32Bytes)
 		if size < 8 or sum(at, b: size) > image.count() then return Resigned.refused("its load commands run past the end of the file")
-		commands.push(MachOCommand.make(readU32(image, at: at), start: at, size: size))
+		commands.push(MachOCommand.make(readLittle(image, at: at, width: machoU32Bytes), start: at, size: size))
 		at = sum(at, b: size)
 	end 'commands'
-	// A command that is not found is at the count of the commands.
-	let none = commands.count()
-	var text = none
-	var linkedit = none
-	var signature = none
+	var text = CommandStart.none
+	var linkedit = CommandStart.none
+	var signature = CommandStart.none
 	for i in 0 upto commands.count() 'find'
 		let c = commands.get(i)
 		if c.kind == lcSegment64 and c.size >= segmentCommandBaseSize 'segment'
 			let name = machoNameAt(image, at: sum(c.start, b: segNameField))
-			if name == machoTextSegment then text = i
-			if name == machoLinkeditSegment then linkedit = i
+			if name == machoTextSegment then text = CommandStart.some(c.start)
+			if name == machoLinkeditSegment then linkedit = CommandStart.some(c.start)
 		end 'segment'
-		if c.kind == lcCodeSignature and c.size >= codeSignatureCommandSize then signature = i
+		if c.kind == lcCodeSignature and c.size >= codeSignatureCommandSize then signature = CommandStart.some(c.start)
 	end 'find'
-	if text == none or linkedit == none or signature == none then return Resigned.refused("it has no __TEXT, __LINKEDIT or code signature command")
-	let signatureCommand = (try commands.get(signature) otherwise panic("commands: index out of range")).start
-	let linkeditCommand = (try commands.get(linkedit) otherwise panic("commands: index out of range")).start
-	let textCommand = (try commands.get(text) otherwise panic("commands: index out of range")).start
-	let signatureOffset = readU32(image, at: sum(signatureCommand, b: lcDataOffsetField))
-	let signatureSize = readU32(image, at: sum(signatureCommand, b: lcDataSizeField))
-	let linkeditOffset = readU64(image, at: sum(linkeditCommand, b: segFileoffField))
-	let linkeditSize = readU64(image, at: sum(linkeditCommand, b: segFilesizeField))
-	let execSegLimit = readU64(image, at: sum(textCommand, b: segFilesizeField))
+	if not text.isSome() or not linkedit.isSome() or not signature.isSome() then return Resigned.refused("it has no __TEXT, __LINKEDIT or code signature command")
+	let signatureCommand = signature.unwrap()
+	let linkeditCommand = linkedit.unwrap()
+	let textCommand = text.unwrap()
+	let signatureOffset = readLittle(image, at: sum(signatureCommand, b: lcDataOffsetField), width: machoU32Bytes)
+	let signatureSize = readLittle(image, at: sum(signatureCommand, b: lcDataSizeField), width: machoU32Bytes)
+	let linkeditOffset = readLittle(image, at: sum(linkeditCommand, b: segFileoffField), width: machoU64Bytes)
+	let linkeditSize = readLittle(image, at: sum(linkeditCommand, b: segFilesizeField), width: machoU64Bytes)
+	let execSegLimit = readLittle(image, at: sum(textCommand, b: segFilesizeField), width: machoU64Bytes)
 	if sum(signatureOffset, b: signatureSize) > image.count() then return Resigned.refused("its signature runs past the end of the file")
 	if execSegLimit == 0 or execSegLimit > signatureOffset then return Resigned.refused("its __TEXT segment runs into its signature")
 	if linkeditOffset > signatureOffset or sum(linkeditOffset, b: linkeditSize) != image.count() 'notLast'
@@ -768,9 +753,9 @@ export function resignedWithGetTaskAllow(image ByteArray) returns Resigned
 	let grown = alignUp(try sum(signatureOffset, b: size) - linkeditOffset otherwise panic("macho: the signature before __LINKEDIT"), alignment: machoPageBytes)
 	let signed = try image.slice(0, endIndex: signatureOffset) otherwise panic("macho: a signature past the file")
 	var file = signed.toArray()
-	patchU32(file, at: sum(signatureCommand, b: lcDataSizeField), value: size)
-	patch64(file, at: sum(linkeditCommand, b: segVmsizeField), value: grown)
-	patch64(file, at: sum(linkeditCommand, b: segFilesizeField), value: grown)
+	writeLittle(file, at: sum(signatureCommand, b: lcDataSizeField), width: machoU32Bytes, value: size)
+	writeLittle(file, at: sum(linkeditCommand, b: segVmsizeField), width: wordBytes, value: grown)
+	writeLittle(file, at: sum(linkeditCommand, b: segFilesizeField), width: wordBytes, value: grown)
 	file.append(buildCodeSignatureWith(file, identifier: name, codeLimit: signatureOffset, execSegLimit: execSegLimit, blobs: blobs))
 	pushZeros(file, n: try sum(linkeditOffset, b: grown) - file.count() otherwise panic("macho: a signature past __LINKEDIT"))
 	return Resigned.signed(file)

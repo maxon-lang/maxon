@@ -277,6 +277,12 @@ function rBranch(mutates u CodeUnit, a ast.TargetArch, cond MCond, label LabelID
 	end 'arch'
 end 'rBranch'
 
+// rBranchOnZero compares reg with 0 and goes to label where cond holds.
+function rBranchOnZero(mutates u CodeUnit, a ast.TargetArch, reg RoutineReg, cond MCond, label LabelID)
+	rTest(u, a: a, left: reg, right: reg)
+	rBranch(u, a: a, cond: cond, label: label)
+end 'rBranchOnZero'
+
 function rJump(mutates u CodeUnit, a ast.TargetArch, label LabelID)
 	match a 'arch'
 		x64 then u.asm.jmp(label)
@@ -387,6 +393,42 @@ let copyQuarterBytes = 4
 
 let copyHalfWordBytes = 2
 
+// CopyEnds is the width of a case of arm64CopyBytes that copies that many bytes from each end.
+enum CopyEnds
+	wordEnds
+	quarterEnds
+	halfWordEnds
+
+	function bytes() returns Count
+		return match self 'width'
+			wordEnds gives copyWordBytes
+			quarterEnds gives copyQuarterBytes
+			halfWordEnds gives copyHalfWordBytes
+		end 'width'
+	end 'bytes'
+
+	// offsetForm and unscaledForm are the forms that load, or store, the width's bytes at a scaled offset of a base and at
+	// an unscaled one.
+	function offsetForm(store bool) returns Arm64Form
+		return match self 'width'
+			wordEnds gives Arm64Form.str64Off if store else Arm64Form.ldr64Off
+			quarterEnds gives Arm64Form.str32Off if store else Arm64Form.ldr32Off
+			halfWordEnds gives Arm64Form.strhOff if store else Arm64Form.ldrhOff
+		end 'width'
+	end 'offsetForm'
+
+	function unscaledForm(store bool) returns Arm64Form
+		return match self 'width'
+			wordEnds gives Arm64Form.str64Unscaled if store else Arm64Form.ldr64Unscaled
+			quarterEnds gives Arm64Form.str32Unscaled if store else Arm64Form.ldr32Unscaled
+			halfWordEnds gives Arm64Form.strhUnscaled if store else Arm64Form.ldrhUnscaled
+		end 'width'
+	end 'unscaledForm'
+end 'CopyEnds'
+
+// arm64CopyToEnd holds the end of a copy's target, as third holds the end of its source.
+let arm64CopyToEnd = Arm64Register.x8
+
 // arm64CopyFirst and arm64CopySecond are the registers of pair k of those arm64CopyBytes holds the bytes it copies in:
 // x0 to x7, four pairs.
 function arm64CopyFirst(k Count) returns Arm64Register
@@ -417,35 +459,70 @@ function arm64PairDisp(k Count, of Count, fromEnd bool) returns Imm32
 	return try ((at as FullRangeInt) - (span as FullRangeInt)) as Imm32 otherwise panic("backend: a pair's offset past its field")
 end 'arm64PairDisp'
 
-// arm64CopyPairs copies the first starts pairs of words from from to to and the last ends pairs before fromEnd to before
-// toEnd, every load before the first store.
-function arm64CopyPairs(mutates u CodeUnit, from Arm64Register, to Arm64Register, fromEnd Arm64Register, toEnd Arm64Register, starts Count, ends Count)
-	for k in 0 upto starts 'loadStarts'
-		encodeArm64Ldp64(u.asm.code, first: arm64CopyFirst(k), second: arm64CopySecond(k), base: from, disp: arm64PairDisp(k, of: starts, fromEnd: false))
-	end 'loadStarts'
-	for k in 0 upto ends 'loadEnds'
-		let r = try starts + k otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
-		encodeArm64Ldp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: fromEnd, disp: arm64PairDisp(k, of: ends, fromEnd: true))
-	end 'loadEnds'
-	for k in 0 upto starts 'storeStarts'
-		encodeArm64Stp64(u.asm.code, first: arm64CopyFirst(k), second: arm64CopySecond(k), base: to, disp: arm64PairDisp(k, of: starts, fromEnd: false))
-	end 'storeStarts'
-	for k in 0 upto ends 'storeEnds'
-		let r = try starts + k otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
-		encodeArm64Stp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: toEnd, disp: arm64PairDisp(k, of: ends, fromEnd: true))
-	end 'storeEnds'
+// arm64PairRun loads, or stores, the first starts pairs of words from base and the last ends pairs before endBase, in
+// the pairs of registers numbered from 0.
+function arm64PairRun(mutates u CodeUnit, store bool, base Arm64Register, endBase Arm64Register, starts Count, ends Count)
+	let pairs = try starts + ends otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
+	for r in 0 upto pairs 'pairs'
+		let fromEnd = r >= starts
+		var k = r as Count
+		if fromEnd then k = try r - starts otherwise panic("backend: a pair before its run")
+		let disp = arm64PairDisp(k, of: ends if fromEnd else starts, fromEnd: fromEnd)
+		let at = endBase if fromEnd else base
+		if store 'store'
+			encodeArm64Stp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: at, disp: disp)
+		end 'store' else 'load'
+			encodeArm64Ldp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: at, disp: disp)
+		end 'load'
+	end 'pairs'
+end 'arm64PairRun'
+
+// arm64CopyPairs copies the first starts pairs of words of a copy of bytes and its last ends pairs, every load before the
+// first store.
+function arm64CopyPairs(mutates u CodeUnit, starts Count, ends Count)
+	arm64PairRun(u, store: false, base: arm64RoutineRegister(rCopyFrom), endBase: arm64RoutineRegister(rThird), starts: starts, ends: ends)
+	arm64PairRun(u, store: true, base: arm64RoutineRegister(rCopyTo), endBase: arm64CopyToEnd, starts: starts, ends: ends)
 end 'arm64CopyPairs'
+
+// arm64BranchOnCount compares the count of a copy of bytes with bytes and goes to label where cond holds.
+function arm64BranchOnCount(mutates u CodeUnit, bytes Count, cond MCond, label LabelID)
+	encodeArm64CmpRegImm(u.asm.code, left: arm64RoutineRegister(rSecond), imm: try bytes as Arm64Imm12 otherwise panic("backend: a case of a copy of bytes past an immediate"))
+	u.asm.arm64BranchIf(cond, label: label)
+end 'arm64BranchOnCount'
+
+// arm64AccessEnds loads, or stores, the width's bytes at base in the first register of pair 0 and those that end at
+// endBase in its second. A load or a store reads no third register, immediate or condition of its machine form.
+function arm64AccessEnds(mutates u CodeUnit, width CopyEnds, store bool, base Arm64Register, endBase Arm64Register)
+	let first = arm64CopyFirst(0)
+	let last = arm64CopySecond(0)
+	let back = try (0 - (width.bytes() as FullRangeInt)) as Imm32 otherwise panic("backend: a case of a copy of bytes past an offset")
+	encodeArm64MachineForm(u.asm.code, form: arm64FormID(width.offsetForm(store)), a: first, b: base, c: first, aux: 0, imm: 0, cond: MCond.equal)
+	encodeArm64MachineForm(u.asm.code, form: arm64FormID(width.unscaledForm(store)), a: last, b: endBase, c: last, aux: back, imm: 0, cond: MCond.equal)
+end 'arm64AccessEnds'
+
+// arm64CopyEnds goes to below where the count is under the width's bytes, and else copies as many from each end, which
+// overlap where the count is under twice them, and goes to done.
+function arm64CopyEnds(mutates u CodeUnit, width CopyEnds, below LabelID, done LabelID)
+	arm64BranchOnCount(u, bytes: width.bytes(), cond: MCond.below, label: below)
+	arm64AccessEnds(u, width: width, store: false, base: arm64RoutineRegister(rCopyFrom), endBase: arm64RoutineRegister(rThird))
+	arm64AccessEnds(u, width: width, store: true, base: arm64RoutineRegister(rCopyTo), endBase: arm64CopyToEnd)
+	u.asm.arm64Jump(done)
+end 'arm64CopyEnds'
+
+// arm64CopyPairEnds goes to above where the count is over bytes, and else copies each pairs of words from each end, which
+// overlap where the count is under bytes, and goes to done.
+function arm64CopyPairEnds(mutates u CodeUnit, bytes Count, each Count, above LabelID, done LabelID)
+	arm64BranchOnCount(u, bytes: bytes, cond: MCond.above, label: above)
+	arm64CopyPairs(u, starts: each, ends: each)
+	u.asm.arm64Jump(done)
+end 'arm64CopyPairEnds'
 
 // arm64CopyBytes is rCopyBytes on arm64, by size as Go's memmove copies: no loop below copyMediumBytes, and every byte
 // read once or twice but never a byte outside the source.
 function arm64CopyBytes(mutates u CodeUnit)
 	let count = arm64RoutineRegister(rSecond)
-	let fromEnd = arm64RoutineRegister(rThird)
 	let to = arm64RoutineRegister(rCopyTo)
 	let from = arm64RoutineRegister(rCopyFrom)
-	let toEnd = Arm64Register.x8
-	let first = arm64CopyFirst(0)
-	let last = arm64CopySecond(0)
 	let done = u.asm.newLabel()
 	let large = u.asm.newLabel()
 	let medium = u.asm.newLabel()
@@ -453,94 +530,42 @@ function arm64CopyBytes(mutates u CodeUnit)
 	let quarters = u.asm.newLabel()
 	let halves = u.asm.newLabel()
 	let single = u.asm.newLabel()
-	encodeArm64AddRegReg(u.asm.code, dest: fromEnd, left: from, right: count)
-	encodeArm64AddRegReg(u.asm.code, dest: toEnd, left: to, right: count)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copySmallBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.above, label: pairs)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyWordBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.below, label: quarters)
-	encodeArm64Ldr64Off(u.asm.code, dest: first, base: from, disp: 0)
-	encodeArm64Ldr64Unscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyWordBytes)
-	encodeArm64Str64Off(u.asm.code, src: first, base: to, disp: 0)
-	encodeArm64Str64Unscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyWordBytes)
-	u.asm.arm64Jump(done)
+	encodeArm64AddRegReg(u.asm.code, dest: arm64RoutineRegister(rThird), left: from, right: count)
+	encodeArm64AddRegReg(u.asm.code, dest: arm64CopyToEnd, left: to, right: count)
+	arm64BranchOnCount(u, bytes: copySmallBytes, cond: MCond.above, label: pairs)
+	arm64CopyEnds(u, width: CopyEnds.wordEnds, below: quarters, done: done)
 	u.asm.bind(quarters)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyQuarterBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.below, label: halves)
-	encodeArm64Ldr32Off(u.asm.code, dest: first, base: from, disp: 0)
-	encodeArm64Ldr32Unscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyQuarterBytes)
-	encodeArm64Str32Off(u.asm.code, src: first, base: to, disp: 0)
-	encodeArm64Str32Unscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyQuarterBytes)
-	u.asm.arm64Jump(done)
+	arm64CopyEnds(u, width: CopyEnds.quarterEnds, below: halves, done: done)
 	u.asm.bind(halves)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyHalfWordBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.below, label: single)
-	encodeArm64LdrhOff(u.asm.code, dest: first, base: from, disp: 0)
-	encodeArm64LdrhUnscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyHalfWordBytes)
-	encodeArm64StrhOff(u.asm.code, src: first, base: to, disp: 0)
-	encodeArm64StrhUnscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyHalfWordBytes)
-	u.asm.arm64Jump(done)
+	arm64CopyEnds(u, width: CopyEnds.halfWordEnds, below: single, done: done)
 	u.asm.bind(single)
-	encodeArm64LdrbOff(u.asm.code, dest: first, base: from, disp: 0)
-	encodeArm64StrbOff(u.asm.code, src: first, base: to, disp: 0)
+	encodeArm64LdrbOff(u.asm.code, dest: arm64CopyFirst(0), base: from, disp: 0)
+	encodeArm64StrbOff(u.asm.code, src: arm64CopyFirst(0), base: to, disp: 0)
 	u.asm.arm64Jump(done)
 	u.asm.bind(pairs)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyPairsBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.above, label: medium)
-	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 1, ends: 1)
-	u.asm.arm64Jump(done)
+	arm64CopyPairEnds(u, bytes: copyPairsBytes, each: 1, above: medium, done: done)
 	u.asm.bind(medium)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyMediumBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.above, label: large)
-	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 2, ends: 2)
-	u.asm.arm64Jump(done)
+	arm64CopyPairEnds(u, bytes: copyMediumBytes, each: 2, above: large, done: done)
 	// Above copyMediumBytes: copyLoopBytes at a time while more than that are left, and then the last copyLoopBytes,
 	// which overlap what the loop wrote last where fewer were left.
 	u.asm.bind(large)
 	let loop = u.asm.newLabel()
 	u.asm.bind(loop)
-	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: copyLoopBytes / arm64PairBytes, ends: 0)
+	arm64CopyPairs(u, starts: copyLoopBytes / arm64PairBytes, ends: 0)
 	u.asm.arm64AddImm(from, src: from, value: copyLoopBytes)
 	u.asm.arm64AddImm(to, src: to, value: copyLoopBytes)
 	encodeArm64SubRegImm(u.asm.code, dest: count, src: count, imm: copyLoopBytes as Arm64Imm12)
-	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyLoopBytes as Arm64Imm12)
-	u.asm.arm64BranchIf(MCond.above, label: loop)
-	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 0, ends: copyLoopBytes / arm64PairBytes)
+	arm64BranchOnCount(u, bytes: copyLoopBytes, cond: MCond.above, label: loop)
+	arm64CopyPairs(u, starts: 0, ends: copyLoopBytes / arm64PairBytes)
 	u.asm.bind(done)
 end 'arm64CopyBytes'
 
 // The calls of a thunk, which passes the words of a record as a call's arguments by the internal convention.
 
-// rPlaceArgs gives each argument of a call of the internal convention its place, by whether it is a float.
-function rPlaceArgs(a ast.TargetArch, floats Array with bool, mutates places project.CountList) returns Count
-	return match a 'arch'
-		x64 gives placeArgs(floats, places: places)
-		arm64 gives arm64PlaceArgs(floats, places: places)
-	end 'arch'
-end 'rPlaceArgs'
-
-function rIsStackPlace(a ast.TargetArch, place Count) returns bool
-	return match a 'arch'
-		x64 gives isStackPlace(place)
-		arm64 gives arm64IsStackPlace(place)
-	end 'arch'
-end 'rIsStackPlace'
-
-// rInternalArgsInRegisters is how many of a call's words, count of them, the internal convention passes in registers.
-function rInternalArgsInRegisters(a ast.TargetArch, count Count) returns Count
-	return match a 'arch'
-		x64 gives internalArgsInRegisters(count)
-		arm64 gives count if count < arm64InternalArgCount else arm64InternalArgCount
-	end 'arch'
-end 'rInternalArgsInRegisters'
-
 // requireThunkScratch holds a thunk's scratch registers to what it asks of them: neither passes one of a call's first
 // count words, and every call may leave both holding anything, so the thunk keeps no register of its caller's.
 function requireThunkScratch(a ast.TargetArch, count Count)
-	let args = match a 'arch'
-		x64 gives internalArgRegs(internalArgsInRegisters(count))
-		arm64 gives arm64InternalArgRegs(rInternalArgsInRegisters(a, count: count))
-	end 'arch'
+	let args = internalArgRegs(a, count: internalArgsInRegisters(a, count: count))
 	let scratch = match a 'arch'
 		x64 gives regMaskOf(x64RoutineRegister(rThunkBase)) or regMaskOf(x64RoutineRegister(rThunkWord))
 		arm64 gives arm64RegMaskOf(arm64RoutineRegister(rThunkBase)) or arm64RegMaskOf(arm64RoutineRegister(rThunkWord))
@@ -637,14 +662,6 @@ function rAddImmArg(mutates u CodeUnit, a ast.TargetArch, index Count, imm Imm32
 		arm64 then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
 	end 'arch'
 end 'rAddImmArg'
-
-// rStackSlotOf is the place among the arguments on the stack of a place there.
-function rStackSlotOf(a ast.TargetArch, place Count) returns Count
-	return match a 'arch'
-		x64 gives stackSlotOf(place)
-		arm64 gives arm64StackSlotOf(place)
-	end 'arch'
-end 'rStackSlotOf'
 
 // rLoadPlace loads into the register of a place in one, by its number in the register file, the word at base plus disp:
 // a float's bits into its vector register.

@@ -200,7 +200,7 @@ export type Fold
 					try defs.instr.set(r, value: ir.indexOf(k)) otherwise panic("Defs.instr: an index past the end")
 				end 'writes'
 				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then self.addEdge(fail)
+				if fail != ir.noBlock then addOne(livePreds, i: ir.blockIndex(fail))
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blockAt(b).term, out: regs)
@@ -213,8 +213,7 @@ export type Fold
 			let firstPair = pairFrom.count()
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.outAt(e))
-				let operand = successors.outAt(e)
-				self.addEdge(operand)
+				addOne(livePreds, i: t)
 				var seen = false
 				for q in firstPair upto pairFrom.count() 'seen'
 					if (try pairTo.get(q) otherwise panic("pairTo: index out of range")) == t then seen = true
@@ -257,8 +256,8 @@ export type Fold
 
 	function addUse(mutates self, r ir.Reg, item Count)
 		let i = regIndex(r)
-		putCount(useItem, at: useCount, v: item)
-		putCount(useNext, at: useCount, v: noLink)
+		put(useItem, at: useCount, v: item)
+		put(useNext, at: useCount, v: noLink)
 		useCount = plusOne(useCount)
 		let link = useCount
 		if (try useTail.get(i) otherwise panic("useTail: index out of range")) == noLink 'first'
@@ -268,11 +267,6 @@ export type Fold
 		end 'more'
 		try useTail.set(i, value: link) otherwise panic("useTail: index out of range")
 	end 'addUse'
-
-	function addEdge(mutates self, target ir.BlockID)
-		let t = ir.blockIndex(target)
-		try livePreds.set(t, value: plusOne(try livePreds.get(t) otherwise panic("livePreds: index out of range"))) otherwise panic("livePreds: index out of range")
-	end 'addEdge'
 
 	// dropEdge takes away an edge into target: its parameters may have become trivial, and a block that nothing enters
 	// any more dies.
@@ -286,7 +280,7 @@ export type Fold
 	function kill(mutates self, b Count)
 		if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
 		try blockDead.set(b, value: true) otherwise panic("blockDead: index out of range")
-		putCount(dying, at: dyingTop, v: b)
+		put(dying, at: dyingTop, v: b)
 		dyingTop = plusOne(dyingTop)
 	end 'kill'
 
@@ -320,8 +314,8 @@ export type Fold
 		successors.clear()
 		ir.visitTerm(successors, f: f, t: t)
 		for e in 0 upto successors.out.count() 'add'
-			let operand = successors.outAt(e)
-			self.addEdge(operand)
+			let target = ir.blockIndex(successors.outAt(e))
+			addOne(livePreds, i: target)
 		end 'add'
 		self.dropTermEdges(f, b: b)
 		f.blockAt(b).term = t
@@ -340,7 +334,7 @@ export type Fold
 			if (try queuedParam.get(index) otherwise panic("queuedParam: index out of range")) then return
 			try queuedParam.set(index, value: true) otherwise panic("queuedParam: index out of range")
 		end 'param'
-		putCount(queue, at: tail, v: it)
+		put(queue, at: tail, v: it)
 		tail = plusOne(tail)
 	end 'push'
 
@@ -464,104 +458,194 @@ export type Fold
 	// evaluate folds the instruction k where its operands are known, and says whether it did.
 	function evaluate(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		let op = f.instrAt(k).op
-		if op == ir.Opcode.opConst 'const'
-			self.learn(f.instrAt(k).dst, v: ir.constValue(f.instrAt(k)))
-			return true
-		end 'const'
-		if op == ir.Opcode.opBin 'bin'
-			let l = ir.binLeft(f.instrAt(k))
-			let r = ir.binRight(f.instrAt(k))
-			if not self.isKnown(l) or not self.isKnown(r) then return false
-			var result as ir.Word
-			let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r), unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
-			return self.settle(f, k: k, outcome: outcome, result: result)
-		end 'bin'
-		if op == ir.Opcode.opNeg 'neg'
-			let src = ir.negSrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			var result as ir.Word
-			let outcome = ir.evalNeg(self.valueOf(src), checked: ir.negHasFail(f.instrAt(k)), value: result)
-			return self.settle(f, k: k, outcome: outcome, result: result)
-		end 'neg'
-		if op == ir.Opcode.opGuard 'guard'
-			let src = ir.guardSrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			self.decideCheck(f, k: k, holds: ir.evalGuard(ir.guardKind(f.instrAt(k)), a: self.valueOf(src), bound: ir.guardBound(f.instrAt(k))))
-			return true
-		end 'guard'
-		if op == ir.Opcode.opBounds 'bounds'
-			let index = ir.boundsIndex(f.instrAt(k))
-			let length = ir.boundsLength(f.instrAt(k))
-			if not self.isKnown(index) or not self.isKnown(length) then return false
-			self.decideCheck(f, k: k, holds: ir.evalBounds(self.valueOf(index), b: self.valueOf(length)))
-			return true
-		end 'bounds'
-		if op == ir.Opcode.opLength 'length'
-			if ir.lengthOf(f.instrAt(k)) != ir.Collection.collectionString then return false
-			return self.foldLiteralLength(f, k: k, text: ir.lengthSrc(f.instrAt(k)))
-		end 'length'
-		if op == ir.Opcode.opCallRuntime 'call'
-			if ir.callRuntimeSymbol(f.instrAt(k)) != ir.Rt.rtStrLen then return false
-			let text = f.argAt(ir.callRuntimeArgsStart(f.instrAt(k)))
-			return self.foldLiteralLength(f, k: k, text: text)
-		end 'call'
-		if op == ir.Opcode.opDrop 'drop'
-			let src = ir.dropSrc(f.instrAt(k))
-			if self.isKnown(src) and self.valueOf(src) == 0 'nothing'
-				try dead.set(k, value: true) otherwise panic("dead: index out of range")
-				return true
-			end 'nothing'
-			return false
-		end 'drop'
-		if op == ir.Opcode.opCmp 'cmp'
-			let l = ir.cmpLeft(f.instrAt(k))
-			let r = ir.cmpRight(f.instrAt(k))
-			if not self.isKnown(l) or not self.isKnown(r) then return false
-			return self.fold(f, k: k, v: truth(ir.evalCmp(ir.cmpOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r), unsigned: ir.cmpUnsigned(f.instrAt(k)))))
-		end 'cmp'
-		if op == ir.Opcode.opNot 'not'
-			let src = ir.notSrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			return self.fold(f, k: k, v: ir.evalNot(self.valueOf(src)))
-		end 'not'
-		if op == ir.Opcode.opFBin 'fbin'
-			let l = ir.fBinLeft(f.instrAt(k))
-			let r = ir.fBinRight(f.instrAt(k))
-			if not self.isKnown(l) or not self.isKnown(r) then return false
-			return self.fold(f, k: k, v: ir.evalFBin(ir.fBinOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r)))
-		end 'fbin'
-		if op == ir.Opcode.opFCmp 'fcmp'
-			let l = ir.fCmpLeft(f.instrAt(k))
-			let r = ir.fCmpRight(f.instrAt(k))
-			if not self.isKnown(l) or not self.isKnown(r) then return false
-			return self.fold(f, k: k, v: truth(ir.evalFCmp(ir.fCmpOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r))))
-		end 'fcmp'
-		if op == ir.Opcode.opFUnary 'funary'
-			let src = ir.fUnarySrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			return self.fold(f, k: k, v: ir.evalFUnary(ir.fUnaryOp(f.instrAt(k)), a: self.valueOf(src)))
-		end 'funary'
-		if op == ir.Opcode.opIntToFloat 'itof'
-			let src = ir.intToFloatSrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			return self.fold(f, k: k, v: ir.evalIntToFloat(self.valueOf(src), unsigned: ir.intToFloatUnsigned(f.instrAt(k))))
-		end 'itof'
-		if op == ir.Opcode.opVecFromWords 'vector'
-			// A vector of two constants is 16 bytes of the unit's read-only data, read by one load.
-			if self.isKnown(ir.vecFromWordsLow(f.instrAt(k))) and self.isKnown(ir.vecFromWordsHigh(f.instrAt(k))) 'constant'
-				let made = ir.newVecConst(f.instrAt(k).dst, low: ir.vecFromWordsLow(f.instrAt(k)), high: ir.vecFromWordsHigh(f.instrAt(k)))
-				_ = exchange(f.instrAt(k), value: made)
-				return true
-			end 'constant'
-			return false
-		end 'vector'
-		if op == ir.Opcode.opFloatToInt 'ftoi'
-			let src = ir.floatToIntSrc(f.instrAt(k))
-			if not self.isKnown(src) then return false
-			return self.fold(f, k: k, v: ir.evalFloatToInt(self.valueOf(src)))
-		end 'ftoi'
-		return false
+		return match op 'op'
+			opConst gives self.learnConstant(f, k: k)
+			opBin gives self.evaluateBin(f, k: k)
+			opNeg gives self.evaluateNeg(f, k: k)
+			opGuard gives self.evaluateGuard(f, k: k)
+			opBounds gives self.evaluateBounds(f, k: k)
+			opLength gives self.evaluateLength(f, k: k)
+			opCallRuntime gives self.evaluateRuntimeCall(f, k: k)
+			opDrop gives self.evaluateDrop(f, k: k)
+			opCmp gives self.evaluatePair(f, k: k, l: ir.cmpLeft(f.instrAt(k)), r: ir.cmpRight(f.instrAt(k)))
+			opNot gives self.evaluateUnary(f, k: k, src: ir.notSrc(f.instrAt(k)))
+			opFBin gives self.evaluatePair(f, k: k, l: ir.fBinLeft(f.instrAt(k)), r: ir.fBinRight(f.instrAt(k)))
+			opFCmp gives self.evaluatePair(f, k: k, l: ir.fCmpLeft(f.instrAt(k)), r: ir.fCmpRight(f.instrAt(k)))
+			opFUnary gives self.evaluateUnary(f, k: k, src: ir.fUnarySrc(f.instrAt(k)))
+			opIntToFloat gives self.evaluateUnary(f, k: k, src: ir.intToFloatSrc(f.instrAt(k)))
+			opFloatToInt gives self.evaluateUnary(f, k: k, src: ir.floatToIntSrc(f.instrAt(k)))
+			opVecFromWords gives self.evaluateVector(f, k: k)
+			opNone or
+			opStr or
+			opDatum or
+			opLoadSlot or
+			opStoreSlot or
+			opSlotAddr or
+			opLoadParam or
+			opLazyArg or
+			opLazyRead or
+			opLazyRelease or
+			opLoadField or
+			opStoreField or
+			opFieldAddr or
+			opLoadAt or
+			opStoreAt or
+			opLoadByteAt or
+			opStoreByteAt or
+			opLoadGlobal or
+			opLoadRaw or
+			opStoreRaw or
+			opLoadAcquire or
+			opStoreRelease or
+			opGlobalAddr or
+			opCallImport or
+			opSyscall or
+			opAtomicAdd or
+			opAtomicExchange or
+			opCompareExchange or
+			opSpinPause or
+			opCalleeStackDepth or
+			opThreadContext or
+			opCallCode or
+			opCallHost or
+			opCodeAddress or
+			opBodyAddress or
+			opTrailingZeros or
+			opByteSwap or
+			opRotateLeft or
+			opCarry or
+			opRotateLeft32 or
+			opElemAddr or
+			opElemLoad or
+			opLoadByte or
+			opLoadWord or
+			opVecLoad or
+			opVecStore or
+			opVecZero or
+			opVecConst or
+			opVecWord or
+			opVecMatchMask or
+			opVecBin or
+			opVecShift or
+			opVecShuffleDwords or
+			opVecAlignBytes or
+			opVecBlendWords or
+			opVecBlendDwords or
+			opVecHalves or
+			opVecPermute128 or
+			opVecAes or
+			opVecAesInvMix or
+			opVecAesArm or
+			opVecAesMix or
+			opVecClmul or
+			opVecSha or
+			opVecSha1Rounds4 or
+			opCpuid or
+			opXgetbv or
+			opBuffer or
+			opElemAt or
+			opElemAddrAt or
+			opByteAt or
+			opStrPtr or
+			opStrBytes or
+			opStrWord or
+			opStrMake or
+			opAlloc or
+			opCall or
+			opWhen or
+			opAsync or
+			opClosure or
+			opFuncValue or
+			opCallValue or
+			opBox or
+			opFrameBox or
+			opFrameArea or
+			opFrameWipe or
+			opCallWitness or
+			opIsType or
+			opDropSlot or
+			opDropAt or
+			opMoveSlot or
+			opMoveAt or
+			opCopy gives false
+		end 'op'
 	end 'evaluate'
+
+	// learnConstant learns the value of the constant k, which is folded as it stands.
+	function learnConstant(mutates self, f ir.IrFunction, k Count) returns bool
+		self.learn(f.instrAt(k).dst, v: ir.constValue(f.instrAt(k)))
+		return true
+	end 'learnConstant'
+
+	function evaluateBin(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let l = ir.binLeft(f.instrAt(k))
+		let r = ir.binRight(f.instrAt(k))
+		if not self.isKnown(l) or not self.isKnown(r) then return false
+		var result as ir.Word
+		let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r), unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
+		return self.settle(f, k: k, outcome: outcome, result: result)
+	end 'evaluateBin'
+
+	function evaluateNeg(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let src = ir.negSrc(f.instrAt(k))
+		if not self.isKnown(src) then return false
+		var result as ir.Word
+		let outcome = ir.evalNeg(self.valueOf(src), checked: ir.negHasFail(f.instrAt(k)), value: result)
+		return self.settle(f, k: k, outcome: outcome, result: result)
+	end 'evaluateNeg'
+
+	function evaluateGuard(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let src = ir.guardSrc(f.instrAt(k))
+		if not self.isKnown(src) then return false
+		self.decideCheck(f, k: k, holds: ir.evalGuard(ir.guardKind(f.instrAt(k)), a: self.valueOf(src), bound: ir.guardBound(f.instrAt(k))))
+		return true
+	end 'evaluateGuard'
+
+	function evaluateBounds(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let index = ir.boundsIndex(f.instrAt(k))
+		let length = ir.boundsLength(f.instrAt(k))
+		if not self.isKnown(index) or not self.isKnown(length) then return false
+		self.decideCheck(f, k: k, holds: ir.evalBounds(self.valueOf(index), b: self.valueOf(length)))
+		return true
+	end 'evaluateBounds'
+
+	function evaluateLength(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		if ir.lengthOf(f.instrAt(k)) != ir.Collection.collectionString then return false
+		return self.foldLiteralLength(f, k: k, text: ir.lengthSrc(f.instrAt(k)))
+	end 'evaluateLength'
+
+	function evaluateRuntimeCall(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		if ir.callRuntimeSymbol(f.instrAt(k)) != ir.Rt.rtStrLen then return false
+		let text = f.argAt(ir.callRuntimeArgsStart(f.instrAt(k)))
+		return self.foldLiteralLength(f, k: k, text: text)
+	end 'evaluateRuntimeCall'
+
+	function evaluateDrop(mutates self, f ir.IrFunction, k Count) returns bool
+		let src = ir.dropSrc(f.instrAt(k))
+		if not self.isKnown(src) or self.valueOf(src) != 0 then return false
+		try dead.set(k, value: true) otherwise panic("dead: index out of range")
+		return true
+	end 'evaluateDrop'
+
+	// evaluatePair folds the instruction k, a comparison or a float operation of the registers l and r, where both are known.
+	function evaluatePair(mutates self, mutates f ir.IrFunction, k Count, l ir.Reg, r ir.Reg) returns bool
+		if not self.isKnown(l) or not self.isKnown(r) then return false
+		return self.fold(f, k: k, v: pairValue(f.instrAt(k), a: self.valueOf(l), b: self.valueOf(r)))
+	end 'evaluatePair'
+
+	// evaluateUnary folds the instruction k, an operation of the one register src that cannot fail, where src is known.
+	function evaluateUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
+		if not self.isKnown(src) then return false
+		return self.fold(f, k: k, v: unaryValue(f.instrAt(k), a: self.valueOf(src)))
+	end 'evaluateUnary'
+
+	// evaluateVector makes a vector of two constants 16 bytes of the unit's read-only data, read by one load.
+	function evaluateVector(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		if not self.isKnown(ir.vecFromWordsLow(f.instrAt(k))) or not self.isKnown(ir.vecFromWordsHigh(f.instrAt(k))) then return false
+		let made = ir.newVecConst(f.instrAt(k).dst, low: ir.vecFromWordsLow(f.instrAt(k)), high: ir.vecFromWordsHigh(f.instrAt(k)))
+		_ = exchange(f.instrAt(k), value: made)
+		return true
+	end 'evaluateVector'
 
 	// settle folds an operation that can fail by what it does on its constants: its value, its failure taken here, or,
 	// with no meaning on them, nothing, which leaves it to its guard.
@@ -691,15 +775,15 @@ export type Fold
 	function growRegs(mutates self, f ir.IrFunction)
 		while regCount < f.regs.count() 'grow'
 			let r = regCount
-			putReg(repl, at: r, v: ir.regOf(r))
-			putFlag(known, at: r, v: false)
-			putWord(value, at: r, v: 0)
-			putCount(useHead, at: r, v: noLink)
-			putCount(useTail, at: r, v: noLink)
-			putCount(paramOf, at: r, v: 0)
-			putFlag(defs.defined, at: r, v: false)
-			putIndex(defs.instr, at: r, v: ir.noDef)
-			putFlag(defs.lowWord, at: r, v: false)
+			put(repl, at: r, v: ir.regOf(r))
+			put(known, at: r, v: false)
+			put(value, at: r, v: 0)
+			put(useHead, at: r, v: noLink)
+			put(useTail, at: r, v: noLink)
+			put(paramOf, at: r, v: 0)
+			put(defs.defined, at: r, v: false)
+			put(defs.instr, at: r, v: ir.noDef)
+			put(defs.lowWord, at: r, v: false)
 			regCount = plusOne(r)
 		end 'grow'
 	end 'growRegs'
@@ -711,12 +795,12 @@ export type Fold
 		let r = regIndex(x.dst)
 		f.instrs.push(x)
 		ir.pushSpan(f, span: span)
-		putFlag(dead, at: j, v: false)
-		putCount(instrBlock, at: j, v: b)
-		putFlag(queuedInstr, at: j, v: false)
-		putCount(chainFirst, at: anchorOf(j), v: noLink)
-		putCount(chainLast, at: anchorOf(j), v: noLink)
-		putCount(chainNext, at: j, v: noLink)
+		put(dead, at: j, v: false)
+		put(instrBlock, at: j, v: b)
+		put(queuedInstr, at: j, v: false)
+		put(chainFirst, at: anchorOf(j), v: noLink)
+		put(chainLast, at: anchorOf(j), v: noLink)
+		put(chainNext, at: j, v: noLink)
 		try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
 		try defs.instr.set(r, value: ir.indexOf(j)) otherwise panic("Defs.instr: an index past the end")
 		self.chainPush(anchor, j: j)
@@ -743,13 +827,9 @@ export type Fold
 			let t = f.blockAt(b).term.clone()
 			let cond = ir.branchCond(t)
 			if self.isKnown(cond) 'known'
-				if self.valueOf(cond) != 0 'yes'
-					self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfTrue(t), argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t))))
-				end 'yes' else 'no'
-					self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfFalse(t), argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t))))
-				end 'no'
-			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and self.sameArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
-				self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfTrue(t), argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t))))
+				self.replaceTerm(f, b: b, t: takenSide(t, holds: self.valueOf(cond) != 0))
+			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and sameEdgeArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
+				self.replaceTerm(f, b: b, t: takenSide(t, holds: true))
 			end 'same'
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let t = f.blockAt(b).term.clone()
@@ -778,13 +858,6 @@ export type Fold
 			self.queueParams(f, b: ir.blockIndex(successors.outAt(e)))
 		end 'edges'
 	end 'visitTerm'
-
-	function sameArgs(f ir.IrFunction, a Count, b Count, count Count) returns bool
-		for i in 0 upto count 'each'
-			if f.argAt(sum(a, b: i)) != f.argAt(sum(b, b: i)) then return false
-		end 'each'
-		return true
-	end 'sameArgs'
 
 	// visitParam removes the parameter blockParams[e] where every edge into its block that is not dead passes one value or
 	// the parameter itself: it is that value from here on. Where they pass constants that are all the same but in
@@ -844,7 +917,7 @@ export type Fold
 	function killUnreached(mutates self, mutates f ir.IrFunction) returns bool
 		zeroFlags(reached, n: blocks)
 		try reached.set(0, value: true) otherwise panic("reached: index out of range")
-		putCount(walk, at: 0, v: 0)
+		put(walk, at: 0, v: 0)
 		walkTop = 1
 		while walkTop > 0 'walk'
 			walkTop = walkTop - 1
@@ -875,7 +948,7 @@ export type Fold
 	function reach(mutates self, b Count)
 		if (try reached.get(b) otherwise panic("reached: index out of range")) then return
 		try reached.set(b, value: true) otherwise panic("reached: index out of range")
-		putCount(walk, at: walkTop, v: b)
+		put(walk, at: walkTop, v: b)
 		walkTop = plusOne(walkTop)
 	end 'reach'
 
@@ -890,7 +963,7 @@ export type Fold
 	end 'blockOrder'
 
 	function ordered(mutates self, k Count)
-		putCount(order, at: orderCount, v: k)
+		put(order, at: orderCount, v: k)
 		orderCount = plusOne(orderCount)
 	end 'ordered'
 
@@ -959,7 +1032,7 @@ export type Fold
 		let i = regIndex(r)
 		if (try regLive.get(i) otherwise panic("regLive: index out of range")) then return
 		try regLive.set(i, value: true) otherwise panic("regLive: index out of range")
-		putReg(marks, at: marksTop, v: r)
+		put(marks, at: marksTop, v: r)
 		marksTop = plusOne(marksTop)
 	end 'markReg'
 
@@ -974,9 +1047,9 @@ export type Fold
 		var n = 0 as Count
 		for b in 0 upto blocks 'number'
 			if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) 'gone'
-				putBlock(newID, at: b, v: ir.noBlock)
+				put(newID, at: b, v: ir.noBlock)
 			end 'gone' else 'kept'
-				putBlock(newID, at: b, v: ir.blockOf(n))
+				put(newID, at: b, v: ir.blockOf(n))
 				n = plusOne(n)
 			end 'kept'
 		end 'number'
@@ -1091,6 +1164,23 @@ function sum(a Count, b Count) returns Count
 	return try a + b otherwise panic("opt: an index past memory")
 end 'sum'
 
+// pairValue is what x, a comparison or a float operation, gives on the values a and b of its operands.
+function pairValue(x ir.Instr, a ir.Word, b ir.Word) returns ir.Word
+	if x.op == ir.Opcode.opCmp then return truth(ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)))
+	if x.op == ir.Opcode.opFBin then return ir.evalFBin(ir.fBinOp(x), a: a, b: b)
+	if x.op == ir.Opcode.opFCmp then return truth(ir.evalFCmp(ir.fCmpOp(x), a: a, b: b))
+	panic("opt: an instruction that is no comparison or float operation is folded as one")
+end 'pairValue'
+
+// unaryValue is what x, an operation of one operand that cannot fail, gives on the value a of its operand.
+function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
+	if x.op == ir.Opcode.opNot then return ir.evalNot(a)
+	if x.op == ir.Opcode.opFUnary then return ir.evalFUnary(ir.fUnaryOp(x), a: a)
+	if x.op == ir.Opcode.opIntToFloat then return ir.evalIntToFloat(a, unsigned: ir.intToFloatUnsigned(x))
+	if x.op == ir.Opcode.opFloatToInt then return ir.evalFloatToInt(a)
+	panic("opt: an instruction that is no operation of one operand is folded as one")
+end 'unaryValue'
+
 // linkIndex is the index that a link of a chain or a use list, which is not noLink, names.
 function linkIndex(link Count) returns Count
 	return try link - 1 otherwise panic("opt: a link that ends its list is followed")
@@ -1099,61 +1189,21 @@ end 'linkIndex'
 // zeroCounts makes the first n elements of a 0, growing it to n if it is shorter.
 function zeroCounts(mutates a Array with Count, n Count)
 	for i in 0 upto n 'each'
-		putCount(a, at: i, v: 0)
+		put(a, at: i, v: 0)
 	end 'each'
 end 'zeroCounts'
 
 function zeroFlags(mutates a Array with bool, n Count)
 	for i in 0 upto n 'each'
-		putFlag(a, at: i, v: false)
+		put(a, at: i, v: false)
 	end 'each'
 end 'zeroFlags'
 
-// putCount sets the element at, which is at most the length, to v.
-function putCount(mutates a Array with Count, at Count, v Count)
+// put sets the element at, which is at most the length, to v.
+function put(mutates a Array with T, at Count, consumes v T) uses T where T implements Droppable
 	if at < a.count() 'inside'
 		a.set(at, value: v)
 		return
 	end 'inside'
 	a.push(v)
-end 'putCount'
-
-function putFlag(mutates a Array with bool, at Count, v bool)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putFlag'
-
-function putWord(mutates a ir.WordList, at Count, v ir.Word)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putWord'
-
-function putReg(mutates a ir.RegList, at Count, v ir.Reg)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putReg'
-
-function putBlock(mutates a ir.BlockIDList, at Count, v ir.BlockID)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putBlock'
-
-function putIndex(mutates a Array with ir.Index, at Count, v ir.Index)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putIndex'
+end 'put'

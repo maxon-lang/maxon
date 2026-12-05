@@ -244,8 +244,8 @@ export type Colourer
 		let edge = refIndex(fn.instrAt(k))
 		let target = fn.edgeAt(edge).target as Count
 		for i in 0 upto fn.edgeAt(edge).argCount 'args'
-			let arg = fn.edgeArgAt(addCounts(fn.edgeAt(edge).args, b: i))
-			let param = fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i))
+			let arg = fn.argOf(fn.edgeAt(edge), i: i)
+			let param = fn.paramOf(fn.blockAt(target), i: i)
 			if isVirtual(arg) then self.pair(arg, b: param)
 		end 'args'
 	end 'hintTarget'
@@ -335,7 +335,7 @@ export type Colourer
 			self.surveyBracket(fn, k: k)
 		end 'instrs'
 		for p in 0 upto fn.blockAt(b).paramCount 'params'
-			let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+			let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 			try forbid.set(v, value: (try forbid.get(v) otherwise panic("forbid: index out of range")) or phys) otherwise panic("forbid: index out of range")
 			self.clearLive(v)
 		end 'params'
@@ -466,13 +466,13 @@ export type Colourer
 		let first = fn.blockAt(b).first
 		var left = 0 as Count
 		for p in 0 upto fn.blockAt(b).paramCount 'count'
-			let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+			let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 			if lv.useStartAt(v) != lv.useStartAt(nextCount(v)) then left = nextCount(left)
 		end 'count'
 		var room = 0 as Count
 		while left > 0 'levels'
 			for p in 0 upto fn.blockAt(b).paramCount 'params'
-				let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+				let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 				if lv.useStartAt(v) != lv.useStartAt(nextCount(v)) and not (try coloured.get(v) otherwise panic("coloured: index out of range")) and maskCount(self.allowed(fn, v: v, k: first, avail: allocatable(arch, class: fn.classAt(v)))) <= room 'due'
 					self.colourAt(fn, v: v, b: b, k: first, avail: allocatable(arch, class: fn.classAt(v)), reads: 0, operand: noDef, atEntry: true)
 					left = prevCount(left)
@@ -559,13 +559,22 @@ export type Colourer
 		panic("backend: a restore of virtual register {vregAt(v)} that no spill opened")
 	end 'closeBracket'
 
-	// evict moves w out of the register it holds before the instruction at k of block b: into its home if that is free,
-	// otherwise into a free register it may be in, one no other value has as its home if there is one.
-	function evict(mutates self, fn MirFunction, w Count, b Count, k Count)
+	// fixedAt is the registers the instruction at k fixes before or after it, or writes.
+	function fixedAt(k Count) returns RegMask
+		return (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+	end 'fixedAt'
+
+	function clearMoves(mutates self)
 		moveValue.clear()
 		moveDsts.clear()
 		moveSrcs.clear()
-		let keep = (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+	end 'clearMoves'
+
+	// evict moves w out of the register it holds before the instruction at k of block b: into its home if that is free,
+	// otherwise into a free register it may be in, one no other value has as its home if there is one.
+	function evict(mutates self, fn MirFunction, w Count, b Count, k Count)
+		self.clearMoves()
+		let keep = self.fixedAt(k)
 		let room = allocatable(arch, class: fn.classAt(w)) and not busy and not keep and not self.bracketMask(w, k: k)
 		if room == 0 'none'
 			panic("backend: in {fn.symbol}, virtual register {vregAt(w)} has nowhere to go out of a lent register before the restore at instruction {k}, which spilling rules out")
@@ -840,10 +849,8 @@ export type Colourer
 	// that, into the register of a value that dies at k, which moves to a free register or, with none, into the register
 	// vacated.
 	function relocate(mutates self, mutates fn MirFunction, b Count, k Count)
-		let keep = (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
-		moveValue.clear()
-		moveDsts.clear()
-		moveSrcs.clear()
+		let keep = self.fixedAt(k)
+		self.clearMoves()
 		var through = busy or keep
 		for i in 0 upto flagged.count() 'flagged'
 			let w = flagged.get(i)
@@ -934,10 +941,8 @@ export type Colourer
 	// reconcile puts every flagged value that is out of its home back in it, by one parallel copy before the branch at k
 	// of block b, moving out of the way, into a register no value has as its home, a value that gave its home up.
 	function reconcile(mutates self, mutates fn MirFunction, b Count, k Count)
-		moveValue.clear()
-		moveDsts.clear()
-		moveSrcs.clear()
-		var through = busy or (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+		self.clearMoves()
+		var through = busy or self.fixedAt(k)
 		for i in 0 upto flagged.count() 'flagged'
 			let w = try flagged.get(i) otherwise panic("flagged: index out of range")
 			if self.isPlaced(w) and self.isDisplaced(w) 'away'
@@ -1171,10 +1176,10 @@ export type Colourer
 		var dsts = project.CountList.create(0)
 		var srcs = project.CountList.create(0)
 		for i in 0 upto fn.edgeAt(edge).argCount 'args'
-			let param = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i)))
+			let param = vregIndex(fn.paramOf(fn.blockAt(target), i: i))
 			if not (try coloured.get(param) otherwise panic("coloured: index out of range")) then continue 'args'
 			dsts.push(try reg.get(param) otherwise panic("reg: index out of range"))
-			srcs.push(countOfMReg(self.physAt(fn.edgeArgAt(addCounts(fn.edgeAt(edge).args, b: i)), b: b, k: k)))
+			srcs.push(countOfMReg(self.physAt(fn.argOf(fn.edgeAt(edge), i: i), b: b, k: k)))
 		end 'args'
 		var through = 0 as RegMask
 		for i in lv.liveInStartAt(target) upto lv.liveInStartAt(nextCount(target)) 'live'

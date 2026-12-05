@@ -52,7 +52,7 @@ export type Rotator
 	// By parameter of the header being looked at and region, at parameter * regions + region: its reads there.
 	var readsIn as Array with Count
 	var latches as Array with Count
-	var stack as Array with Count
+	var segs as Array with Count
 	var regs as ir.RegList
 	var names as ir.RegList
 	var more as ir.RegList
@@ -61,7 +61,7 @@ export type Rotator
 	var exitParams as ir.RegList
 
 	export static function new() returns Rotator
-		return Rotator{rotated: 0, editor: Editor.new(), readCount: Array.create(0), counted: 0, readElsewhere: Array.create(0), paramMark: Array.create(0), readsIn: Array.create(0), latches: Array.create(0), stack: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), more: ir.RegList.create(0), copied: ir.RegList.create(0), loopParams: ir.RegList.create(0), exitParams: ir.RegList.create(0)}
+		return Rotator{rotated: 0, editor: Editor.new(), readCount: Array.create(0), counted: 0, readElsewhere: Array.create(0), paramMark: Array.create(0), readsIn: Array.create(0), latches: Array.create(0), segs: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), more: ir.RegList.create(0), copied: ir.RegList.create(0), loopParams: ir.RegList.create(0), exitParams: ir.RegList.create(0)}
 	end 'new'
 
 	// rotate rotates the loops of f whose header tests whether to leave, and says whether it rotated any. f is in SSA form
@@ -239,10 +239,9 @@ export type Rotator
 
 	// tallyRegion counts the reads of each marked parameter in the segments that root dominates as reads in region.
 	function tallyRegion(mutates self, f ir.IrFunction, root Count, region Count, analysis Analysis, facts LoopFacts)
-		stack.clear()
-		stack.push(root)
-		while stack.count() > 0 'walk'
-			let s = stack.pop()
+		analysis.dominatedSegs(root, out: segs)
+		for i in 0 upto segs.count() 'segs'
+			let s = try segs.get(i) otherwise panic("segs: index out of range")
 			regs.clear()
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				ir.instrReads(f, x: f.instrAt(k), out: regs)
@@ -253,18 +252,14 @@ export type Rotator
 				editor.appendedReads(f, b: b, out: regs)
 			end 'last'
 			self.tally(region)
-			for c in analysis.domStartAt(s) upto analysis.domStartAt(plusOne(s)) 'children'
-				stack.push(analysis.domChildAt(c))
-			end 'children'
-		end 'walk'
+		end 'segs'
 	end 'tallyRegion'
 
 	// renameRegion makes every read in the segments that root dominates read each register as names says.
 	function renameRegion(mutates self, mutates f ir.IrFunction, root Count, analysis Analysis, facts LoopFacts)
-		stack.clear()
-		stack.push(root)
-		while stack.count() > 0 'walk'
-			let s = stack.pop()
+		analysis.dominatedSegs(root, out: segs)
+		for i in 0 upto segs.count() 'segs'
+			let s = segs.get(i)
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				f.renameReadsAt(k, names: names)
 			end 'instrs'
@@ -273,10 +268,7 @@ export type Rotator
 				ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: names)
 				editor.renameAppended(f, b: b, names: names)
 			end 'last'
-			for c in analysis.domStartAt(s) upto analysis.domStartAt(plusOne(s)) 'children'
-				stack.push(analysis.domChildAt(c))
-			end 'children'
-		end 'walk'
+		end 'segs'
 	end 'renameRegion'
 
 	// exitOf is the target of the header's branch that is not into.

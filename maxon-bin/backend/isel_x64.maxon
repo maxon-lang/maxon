@@ -71,25 +71,16 @@ extension Selector
 	// (placeArgs): those on the stack pushed right to left, then the others copied into their registers, so that no value
 	// is pushed out of one. It is the registers they are in, and stacked how many are on the stack.
 	function passArgs(mutates self, sets stacked Count) returns RegMask
-		stacked = placeArgs(callFloats, places: places)
+		stacked = placeArgs(arch, floats: callFloats, places: places)
 		var i = callArgs.count()
 		while i > 0 'stack'
 			i = prevCount(i)
-			if isStackPlace(try places.get(i) otherwise panic("places: index out of range")) 'pushed'
+			if isStackPlace(arch, place: try places.get(i) otherwise panic("places: index out of range")) 'pushed'
 				let v = try callArgs.get(i) otherwise panic("callArgs: index out of range")
 				self.push(v)
 			end 'pushed'
 		end 'stack'
-		var argRegs = 0 as RegMask
-		for k in 0 upto callArgs.count() 'registers'
-			let place = try places.get(k) otherwise panic("places: index out of range")
-			if not isStackPlace(place) 'register'
-				let v = try callArgs.get(k) otherwise panic("callArgs: index out of range")
-				self.copy(placeRegister(place), src: v)
-				argRegs = argRegs or regBit(physicalNumber(placeRegister(place)))
-			end 'register'
-		end 'registers'
-		return argRegs
+		return self.passRegisterArgs()
 	end 'passArgs'
 
 	// call emits a call of the internal convention with the arguments of the call being selected, and takes those on the
@@ -128,13 +119,13 @@ extension Selector
 
 	function x64TakeParams(mutates self, f ir.IrFunction)
 		self.paramWords(f)
-		_ = placeArgs(paramFloats, places: places)
+		_ = placeArgs(arch, floats: paramFloats, places: places)
 		params.clear()
 		paramPlaces.clear()
 		for w in 0 upto wordPositions.count() 'params'
 			let place = try places.get(try wordPositions.get(w) otherwise panic("wordPositions: index out of range")) otherwise panic("places: index out of range")
 			paramPlaces.push(place)
-			if isStackPlace(place) 'stack'
+			if isStackPlace(arch, place: place) 'stack'
 				params.push(noMReg)
 			end 'stack' else 'register'
 				let v = self.newTempOf(classOfNumber(arch, number: physicalNumber(placeRegister(place))))
@@ -179,11 +170,7 @@ extension Selector
 			zeroing.placeAllInPrologue()
 			return
 		end 'string'
-		for i in 0 upto f.slots.count() 'inline'
-			if not zeroing.zeroesInPrologue(i) then continue 'inline'
-			self.store(fp, disp: slotDisp(i), src: zero)
-			if f.slots.get(i) == ir.IrKind.kindString then self.store(fp, disp: secondWordDisp(slotDisp(i)), src: zero)
-		end 'inline'
+		self.zeroSlotsInline(f, zero: zero)
 	end 'x64ZeroManagedSlots'
 
 	function x64Leave(mutates self)
@@ -349,28 +336,6 @@ function emitMulPair(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(vregOf(high), src: x64PhysReg(rdx))
 end 'emitMulPair'
 
-// emitCarry is a sum or a difference of words with a carry or a borrow in, or the carry or the borrow out of one. The
-// word's add or subtract leaves the carry or the borrow out in the carry flag, which gives the word of the out of the
-// same words after it in the block as well (carryPartner), which then selects nothing; one alone runs the add or the
-// subtract for its flag.
-function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	if not carryGivesWord(ir.carryOp(ins)) 'out'
-		if not sel.carryPaired(fn) 'alone'
-			_ = x64CarryFlag(sel, fn: fn, ins: ins, chained: false)
-			sel.x64FlagInto(ins.dst, cond: MCond.below)
-		end 'alone'
-		return
-	end 'out'
-	let chained = sel.carryChained(fn)
-	let word = x64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
-	let result = sel.resultOf(ins.dst)
-	sel.copy(result, src: word)
-	if sel.carryPairs(fn) 'paired'
-		let partner = sel.carryPartnerReg(fn)
-		sel.x64FlagInto(partner, cond: MCond.below)
-	end 'paired'
-end 'emitCarry'
-
 // x64CarryFlag is the word of the sum or the difference of the carry instruction's words, with the carry or the borrow
 // out in the carry flag: add or sub for an in of 0, adc or sbb of the flag a chained in left there (carryChained), and
 // else adc or sbb after the negation of a copy of the in has set the flag where the in is not 0.
@@ -390,52 +355,6 @@ end 'x64CarryFlag'
 // emitPairedHigh is the high half of a pair whose low half's multiply gave its word (emitMulPair).
 function emitPairedHigh(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitPairedHigh'
-
-// emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
-// sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,
-// leaves the word: shifting the result back must give the value.
-function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let left = ir.binOp(ins) == ir.BinOp.binShl
-	let unsigned = ir.binUnsigned(ins)
-	let checkLeft = left and ir.binHasFail(ins)
-	let x = vregOf(ir.binLeft(ins))
-	let count = vregOf(ir.binRight(ins))
-	let big = sel.mir.addBlock()
-	let done = sel.mir.addBlock()
-	sel.target(chooseCmpRegImm(shiftBitCount), a: count, b: noMReg, c: noMReg, aux: 0, imm: shiftBitCount)
-	sel.branchTo(MCond.greaterEqual, block: big)
-	if not sel.avx2() then sel.copy(x64PhysReg(rcx), src: count)
-	let shifted = shiftedBy(sel, left: left, unsigned: unsigned, x: x, count: count)
-	if checkLeft 'verify'
-		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
-		sel.target(X64Form.cmpRegReg, a: back, b: x, c: noMReg, aux: 0, imm: 0)
-		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
-	end 'verify'
-	sel.jumpWith(done, value: shifted)
-	sel.mir.writeBlock(big)
-	if checkLeft 'lost'
-		sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
-		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
-	end 'lost'
-	if not left and not unsigned 'sign'
-		let sign = sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
-		sel.jumpWith(done, value: sign)
-	end 'sign' else 'zero'
-		let zero = sel.constant(0)
-		sel.jumpWith(done, value: zero)
-	end 'zero'
-	sel.join(done, r: ins.dst)
-end 'emitShift'
-
-// shiftedBy is x shifted by the count, which is below the word's bits, left or right, as an unsigned word or a signed one:
-// shl, shr or sar by cl, which emitShift has put the count in, and at level avx2 shlx, shrx or sarx, which take it in any
-// register and leave the flags alone.
-function shiftedBy(mutates sel Selector, left bool, unsigned bool, x MReg, count MReg) returns MReg
-	let bmi2 = sel.avx2()
-	let form = shiftForm(left, unsigned: unsigned, bmi2: bmi2)
-	if bmi2 then return sel.define(form, b: x, c: count, aux: 0, imm: 0)
-	return sel.define(form, b: x, c: noMReg, aux: 0, imm: 0)
-end 'shiftedBy'
 
 // shiftForm is the form of the shift that a direction and a sign pick: by cl, or by any register with BMI2.
 function shiftForm(left bool, unsigned bool, bmi2 bool) returns X64Form
@@ -476,9 +395,7 @@ end 'emitCompareExchange'
 // stack above the shadow space the callee may write, rsp aligned at the call. A value holds rsp across the call, which
 // allocation keeps in a register the callee preserves or in the frame.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	if ast.systemReach(sel.system) != ast.SystemReach.imports 'imports'
-		panic("backend: the runtime calls the library function {ir.callImportName(fn, x: ins)} on a target whose programs reach the system by system calls: its source for the target lacks that function")
-	end 'imports'
+	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byName)
 	let slot = sel.mir.addSymbol(ir.callImportName(fn, x: ins))
 	emitHostCall(sel, fn: fn, ins: ins, start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins), form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
 end 'emitCallImport'
@@ -486,9 +403,7 @@ end 'emitCallImport'
 // emitCallHost calls the code at an address, the first of the arguments, by the host convention with the rest, as
 // emitCallImport calls an import: a DLL function that the runtime found by its name.
 function emitCallHost(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	if ast.systemReach(sel.system) != ast.SystemReach.imports 'host'
-		panic("backend: the runtime calls a library function by its address on a target whose programs reach the system by system calls: its source for the target lacks that function")
-	end 'host'
+	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byAddress)
 	let start = ir.callHostArgsStart(ins)
 	let count = try ir.callHostArgsCount(ins) - 1 otherwise panic("backend: a call of code with no address")
 	let code = argAt(fn, start: start, index: 0)
@@ -498,7 +413,7 @@ end 'emitCallHost'
 // emitHostCall calls by the host convention, Win64, with the count words of the pool from start: through the import slot
 // or the register that form, code, ref and aux name.
 function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, form X64Form, code MReg, ref MRef, aux Imm32)
-	let inRegisters = argsInRegisters(ConventionKind.host, system: sel.system, count: count)
+	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: count)
 	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
 	let frame = alignUp(try x64HostShadowBytes(sel.system) + stackWords * wordBytes otherwise panic("backend: more arguments than memory"), alignment: x64StackAlignment)
 	let sp = x64PhysReg(rsp)
@@ -512,34 +427,12 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 		sel.store(sp, disp: imm32Of(at), src: argAt(fn, start: start, index: i))
 	end 'stack'
 	for i in 0 upto inRegisters 'registers'
-		sel.copy(x64PhysReg(argRegister(ConventionKind.host, system: sel.system, index: i)), src: argAt(fn, start: start, index: i))
+		sel.copy(x64PhysReg(x64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
-	sel.emit(newCall(form, a: code, ref: ref, aux: aux, argRegs: wordArgRegs(ConventionKind.host, system: sel.system, count: inRegisters)))
+	sel.emit(newCall(form, a: code, ref: ref, aux: aux, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters)))
 	sel.target(X64Form.movRegReg, a: sp, b: saved, c: noMReg, aux: 0, imm: 0)
-	sel.takeFrom(ins.dst, r: resultRegister(ConventionKind.host, system: sel.system))
+	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
 end 'emitHostCall'
-
-// emitSyscall calls the kernel by Linux's system call convention: the number and the words in its registers, the result
-// in its result register. A system call takes no more words than the convention has registers for.
-function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	if ast.systemReach(sel.system) != ast.SystemReach.syscalls 'kernel'
-		panic("backend: the runtime makes a system call on a target whose programs reach the system through its libraries")
-	end 'kernel'
-	let start = ir.syscallArgsStart(ins)
-	let count = ir.syscallArgsCount(ins)
-	let words = try count - 1 otherwise panic("backend: a system call with no number")
-	if words > argRegisterCount(ConventionKind.syscall, system: sel.system) 'many'
-		panic("backend: a system call of more words than the system call convention has registers for")
-	end 'many'
-	let first = try start + 1 otherwise panic("backend: an argument past the pool")
-	for i in 0 upto words 'registers'
-		sel.copy(x64PhysReg(argRegister(ConventionKind.syscall, system: sel.system, index: i)), src: argAt(fn, start: first, index: i))
-	end 'registers'
-	sel.copy(x64PhysReg(x64SyscallNumber(sel.system)), src: argAt(fn, start: start, index: 0))
-	let reads = wordArgRegs(ConventionKind.syscall, system: sel.system, count: words) or regMaskOf(x64SyscallNumber(sel.system))
-	sel.emit(newCall(X64Form.syscall, a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
-	sel.takeFrom(ins.dst, r: resultRegister(ConventionKind.syscall, system: sel.system))
-end 'emitSyscall'
 
 // emitBounds goes to the failure block of a bounds check where the index is not below the length. The branch ends the
 // block: the failure block reads the index and the collection, which an edge in the middle of a block would keep live to
@@ -557,19 +450,6 @@ function emitBounds(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.branchTo(MCond.aboveEqual, block: blockOf(ir.boundsFail(ins)))
 end 'emitBounds'
 
-// emitFrameBox makes an interface value whose box is one of the function's frame boxes.
-function emitFrameBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let box = vregOf(ins.dst)
-	sel.target(X64Form.leaRegBaseDisp, a: box, b: x64PhysReg(rbp), c: noMReg, aux: frameBoxDisp(fn, box: ir.frameBoxBox(ins)), imm: 0)
-	sel.fillBox(fn, box: box, table: ir.frameBoxTable(fn, x: ins), value: ir.frameBoxValue(ins))
-end 'emitFrameBox'
-
-// emitFrameArea gives the address of a frame area, which starts at the word of its last frame box that is lowest, and lies
-// upward from there through the boxes before it, as a box's words do.
-function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.target(X64Form.leaRegBaseDisp, a: vregOf(ins.dst), b: x64PhysReg(rbp), c: noMReg, aux: frameAreaDisp(fn, box: ir.frameAreaBox(ins), words: ir.frameAreaWords(ins)), imm: 0)
-end 'emitFrameArea'
-
 // frameAreaDisp is where a frame area of words words from the frame box box starts below the frame pointer: at the lowest
 // word of its last box.
 function frameAreaDisp(fn ir.IrFunction, box Count, words Count) returns Imm32
@@ -577,22 +457,10 @@ function frameAreaDisp(fn ir.IrFunction, box Count, words Count) returns Imm32
 	return frameBoxDisp(fn, box: last)
 end 'frameAreaDisp'
 
-// emitFrameWipe writes zeros over a frame area, a word at a time.
-function emitFrameWipe(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let start = frameAreaDisp(fn, box: ir.frameWipeBox(ins), words: ir.frameWipeWords(ins))
-	for w in 0 upto ir.frameWipeWords(ins) 'words'
-		sel.storeImm(x64PhysReg(rbp), disp: frameWordDisp(start, word: w), value: 0)
-	end 'words'
-end 'emitFrameWipe'
-
-function emitDropSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.dropPlace(x64PhysReg(rbp), disp: slotDisp(ir.dropSlotSlot(ins)), ty: ir.dropSlotTy(fn, x: ins))
-end 'emitDropSlot'
-
 // paramDisp is where an argument on the stack sits above the frame pointer, by its place among those there: they are
 // pushed right to left, so the first is nearest.
 function paramDisp(place Count) returns Imm32
-	return imm32Of(try paramBase + wordBytes * stackSlotOf(place) otherwise panic("backend: a parameter past memory"))
+	return imm32Of(try paramBase + wordBytes * stackSlotOf(ast.TargetArch.x64, place: place) otherwise panic("backend: a parameter past memory"))
 end 'paramDisp'
 
 // emitLoadParam reads a parameter: one the internal convention passes in a register from where the prologue copied it,

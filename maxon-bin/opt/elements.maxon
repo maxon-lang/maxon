@@ -26,9 +26,10 @@ export type ElementSlots
 	var slot as Array with Count
 	var written as Array with bool
 	var mustRun as Array with bool
-	// The buffer and the shift of the loop's elements.
+	// The buffer and the shift of the loop's elements, and the block that alone enters the loop.
 	var data as ir.Reg
 	var shift as Count
+	var preheader as Count
 	// By instruction of the loop: the element plus 1 it reads (an ElemAt) or writes (a StoreAt), or 0.
 	var accessOf as Array with Count
 	var accesses as Array with Count
@@ -37,7 +38,7 @@ export type ElementSlots
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, accessOf: Array.create(0), accesses: Array.create(0), params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, accessOf: Array.create(0), accesses: Array.create(0), params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -65,13 +66,14 @@ export type ElementSlots
 		accesses.clear()
 		data = ir.noReg
 		shift = 0
-		if preheaderOf(f, l: l, analysis: analysis, facts: facts) == noPreheader then return false
+		let found = facts.existingPreheader(f, l: l, flow: analysis.flow)
+		if not found.isSome() then return false
+		preheader = found.unwrap()
+		if not facts.isInnermost(l) then return false
 		ir.resetCounts(noMoves, n: analysis.flow.segCount())
 		let must = mustRunSeg(l, analysis: analysis, facts: facts, movedLoop: noMoves, movedFail: noMoves)
 		for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
 			let s = facts.memberAt(m)
-			let inner = facts.headerOfAt(s)
-			if inner != ir.noLoop and loopIndex(inner) != l then return false
 			let runs = analysis.flow.dominates(s, b: must)
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
@@ -147,34 +149,13 @@ export type ElementSlots
 		return true
 	end 'access'
 
-	// preheaderOf is the block plus 1 that enters loop l of f, when one block alone does and only by a jump to its header,
-	// or noPreheader.
-	function preheaderOf(f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count
-		let head = facts.loops.headerAt(l)
-		var found = noPreheader
-		for e in analysis.flow.predStartAt(head) upto analysis.flow.predStartAt(plusOne(head)) 'preds'
-			let p = analysis.flow.predAt(e)
-			if analysis.flow.reachedAt(p) and not facts.loops.holds(l, node: p) 'entering'
-				if found != noPreheader then return noPreheader
-				if f.blockAt(analysis.flow.segBlockAt(p)).term.kind != ir.TermKind.termJump then return noPreheader
-				found = plusOne(analysis.flow.segBlockAt(p))
-			end 'entering'
-		end 'preds'
-		return found
-	end 'preheaderOf'
-
 	// rewrite keeps the elements decide found for loop l in slots: each read from memory at the end of the preheader, the
 	// loop's reads and writes of it those of its slot, and each one the loop writes stored back on every way out.
 	function rewrite(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
-		let found = preheaderOf(f, l: l, analysis: analysis, facts: facts)
-		let ph = try found - 1 otherwise panic("opt: a loop kept in slots with no preheader")
 		for i in 0 upto index.count() 'slots'
 			try slot.set(i, value: f.newSlot(ir.IrKind.kindScalar)) otherwise panic("slot: index out of range")
-			let at = f.newReg(ir.IrKind.kindScalar)
-			editor.append(ph, x: ir.newConst(at, value: index.get(i)), span: ir.noSpan)
-			let v = f.newReg(ir.IrKind.kindScalar)
-			editor.append(ph, x: ir.newElemAt(v, data: data, index: at, shift: shift, disp: ir.noDisplacement), span: ir.noSpan)
-			editor.append(ph, x: ir.newStoreSlot(try slot.get(i) otherwise panic("slot: index out of range"), src: v, borrow: false), span: ir.noSpan)
+			let v = self.elementAt(f, b: preheader, e: i, address: false)
+			editor.append(preheader, x: ir.newStoreSlot(try slot.get(i) otherwise panic("slot: index out of range"), src: v, borrow: false), span: ir.noSpan)
 		end 'slots'
 		for a in 0 upto accesses.count() 'accesses'
 			let k = accesses.get(a)
@@ -209,10 +190,7 @@ export type ElementSlots
 			let out = editor.addBlock(f, before: t, params: params, start: 0, count: 0, t: ir.newJumpWith(editor.edges.outAt(i), argsStart: ir.indexOf(editor.edges.argsStartAt(i)), argsCount: ir.indexOf(editor.edges.argsCountAt(i))))
 			for e in 0 upto index.count() 'elements'
 				if (try written.get(e) otherwise panic("written: index out of range")) 'written'
-					let at = f.newReg(ir.IrKind.kindScalar)
-					editor.append(out, x: ir.newConst(at, value: index.get(e)), span: ir.noSpan)
-					let addr = f.newReg(ir.IrKind.kindScalar)
-					editor.append(out, x: ir.newElemAddrAt(addr, data: data, index: at, shift: shift, disp: ir.noDisplacement), span: ir.noSpan)
+					let addr = self.elementAt(f, b: out, e: e, address: true)
 					let v = f.newReg(ir.IrKind.kindScalar)
 					editor.append(out, x: ir.newLoadSlot(v, slot: try slot.get(e) otherwise panic("slot: index out of range")), span: ir.noSpan)
 					editor.append(out, x: ir.newStoreAt(addr, src: v), span: ir.noSpan)
@@ -224,7 +202,12 @@ export type ElementSlots
 		end 'edges'
 		if any then editor.storeEdges(f, b: b)
 	end 'writeBackOnExits'
-end 'ElementSlots'
 
-// noPreheader is what preheaderOf gives for a loop that no one block enters by a jump.
-let noPreheader = 0 as Count
+	// elementAt appends to block b the read of element e of the buffer, or of its address where address says so.
+	function elementAt(mutates self, mutates f ir.IrFunction, b Count, e Count, address bool) returns ir.Reg
+		let at = editor.appendConst(f, b: b, v: try index.get(e) otherwise panic("index: index out of range"))
+		let r = f.newReg(ir.IrKind.kindScalar)
+		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement) if address else ir.newElemAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement), span: ir.noSpan)
+		return r
+	end 'elementAt'
+end 'ElementSlots'

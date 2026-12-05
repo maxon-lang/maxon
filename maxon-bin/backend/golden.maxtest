@@ -112,6 +112,10 @@ function goldenWord(words StringArray, at Count, line String) returns String
 	return (try words.get(at) otherwise panic("golden: {line} is not a key, \" = \" and bytes")).clone()
 end 'goldenWord'
 
+function goldenLineWord(line String, at Count) returns String
+	return goldenWord(line.split(" "), at: at, line: line)
+end 'goldenLineWord'
+
 // goldenLines are the lines of a golden file.
 function goldenLines(path String) returns GoldenLines
 	let file = try FilePath.from(path) otherwise panic("{path} is not a path")
@@ -159,22 +163,27 @@ end 'goldenKinds'
 function goldenNames(list StringArray) returns StringArray
 	var out = StringArray.create(0)
 	for line in list 'lines'
-		out.push(goldenWord(line.split(" "), at: 0, line: line))
+		out.push(goldenLineWord(line, at: 0))
 	end 'lines'
 	return out
 end 'goldenNames'
 
-function x64GoldenBytes(name String, vals GoldenValues) returns ByteArray
-	var code = ByteArray.create(0)
-	if not x64GoldenEncode(code, name: name, vals: vals) then panic("golden: x64 has no form, choice or sequence {name}")
-	return code
-end 'x64GoldenBytes'
+function goldenForms(arch ast.TargetArch) returns StringArray
+	return match arch 'arch'
+		x64 gives x64GoldenForms()
+		arm64 gives arm64GoldenForms()
+	end 'arch'
+end 'goldenForms'
 
-function arm64GoldenBytes(name String, vals GoldenValues) returns ByteArray
+function goldenBytes(arch ast.TargetArch, name String, vals GoldenValues) returns ByteArray
 	var code = ByteArray.create(0)
-	if not arm64GoldenEncode(code, name: name, vals: vals) then panic("golden: arm64 has no form {name}")
+	let found = match arch 'arch'
+		x64 gives x64GoldenEncode(code, name: name, vals: vals)
+		arm64 gives arm64GoldenEncode(code, name: name, vals: vals)
+	end 'arch'
+	if not found then panic("golden: the target has no form, choice or sequence {name}")
 	return code
-end 'arm64GoldenBytes'
+end 'goldenBytes'
 
 function expectGolden(code ByteArray, line GoldenLine, path String)
 	let got = hexOf(code)
@@ -193,105 +202,99 @@ function markTested(mutates tested StringArray, name String)
 	if not tested.contains(name) then tested.push(name.clone())
 end 'markTested'
 
-// x64CheckLines compares the encoder of each line of an x64 file with its bytes, and marks the forms it compared.
-function x64CheckLines(path String, mutates tested StringArray) returns Count
-	let forms = x64GoldenForms()
-	let choices = x64GoldenChoices()
-	let sequences = x64GoldenSequences()
+// checkGoldenLines compares arch's encoder of each line of a file with its bytes, and marks the forms it compared. Choices
+// and sequences are x64's alone.
+function checkGoldenLines(arch ast.TargetArch, path String, mutates tested StringArray) returns Count
+	let forms = goldenForms(arch)
 	var n = 0 as Count
 	for line in goldenLines(path) 'lines'
 		n = try n + 1 otherwise panic("golden: lines past a count")
 		if line.kind == "form" 'form'
 			if goldenKinds(forms, name: line.name).count() != line.vals.count() then panic("{path}: {line.text}: {line.name} takes other values")
-			expectGolden(x64GoldenBytes(line.name, vals: line.vals), line: line, path: path)
+			expectGolden(goldenBytes(arch, name: line.name, vals: line.vals), line: line, path: path)
 			markTested(tested, name: line.name)
-		end 'form' else if line.kind == "choice" 'choice'
-			expectGolden(x64GoldenBytes(line.name, vals: line.vals), line: line, path: path)
+		end 'form' else if line.kind == "branch" 'branch'
+			let kinds = goldenKinds(forms, name: line.name)
+			let vals = match arch 'arch'
+				x64 gives x64BranchValues(line, kinds: kinds)
+				arm64 gives arm64BranchValues(line, kinds: kinds)
+			end 'arch'
+			expectGolden(goldenBytes(arch, name: line.name, vals: vals), line: line, path: path)
+			markTested(tested, name: line.name)
+		end 'branch' else if arch == ast.TargetArch.x64 and line.kind == "choice" 'choice'
+			expectGolden(goldenBytes(arch, name: line.name, vals: line.vals), line: line, path: path)
 			// The alternative the value picks, the first whose immediate holds it, gives the same bytes.
-			let imm = goldenValue(line.vals, at: try line.vals.count() - 1 otherwise panic("golden: a choice of no values"))
-			let alternatives = goldenKinds(choices, name: line.name)
-			var picked = ""
-			for alt in alternatives 'alternatives'
-				let kinds = goldenKinds(forms, name: alt)
-				let kind = try kinds.last() otherwise panic("golden: the alternative {alt} has no immediate")
-				if immediateHolds(kind, v: imm) 'holds'
-					picked = alt.clone()
-					break 'alternatives'
-				end 'holds'
-			end 'alternatives'
-			if picked == "" then panic("{path}: {line.text}: no alternative of {line.name} holds {imm}")
-			expectGolden(x64GoldenBytes(picked, vals: line.vals), line: line, path: path)
+			let picked = x64PickedAlternative(forms, line: line, path: path)
+			expectGolden(goldenBytes(arch, name: picked, vals: line.vals), line: line, path: path)
 			markTested(tested, name: picked)
-		end 'choice' else if line.kind == "sequence" 'sequence'
-			expectGolden(x64GoldenBytes(line.name, vals: line.vals), line: line, path: path)
-			for step in goldenKinds(sequences, name: line.name) 'steps'
+		end 'choice' else if arch == ast.TargetArch.x64 and line.kind == "sequence" 'sequence'
+			expectGolden(goldenBytes(arch, name: line.name, vals: line.vals), line: line, path: path)
+			for step in goldenKinds(x64GoldenSequences(), name: line.name) 'steps'
 				markTested(tested, name: step)
 			end 'steps'
-		end 'sequence' else if line.kind == "branch" 'branch'
-			// A branch to a bound label is written relative to the end of its own field, whatever came before it.
-			let pad = goldenValue(line.vals, at: 0)
-			var vals = GoldenValues.create(0)
-			if goldenKinds(forms, name: line.name).contains("c") then vals.push(goldenValue(line.vals, at: 1))
-			vals.push(0)
-			let length = x64GoldenBytes(line.name, vals: vals).count() as FullRangeInt
-			_ = vals.pop()
-			vals.push(try 0 - pad - length otherwise panic("golden: a pad past a word"))
-			expectGolden(x64GoldenBytes(line.name, vals: vals), line: line, path: path)
-			markTested(tested, name: line.name)
-		end 'branch' else 'other'
+		end 'sequence' else 'other'
 			panic("{path}: {line.text}: no kind of line")
 		end 'other'
 	end 'lines'
 	return n
-end 'x64CheckLines'
+end 'checkGoldenLines'
+
+function x64PickedAlternative(forms StringArray, line GoldenLine, path String) returns String
+	let imm = goldenValue(line.vals, at: try line.vals.count() - 1 otherwise panic("golden: a choice of no values"))
+	for alt in goldenKinds(x64GoldenChoices(), name: line.name) 'alternatives'
+		let kinds = goldenKinds(forms, name: alt)
+		let kind = try kinds.last() otherwise panic("golden: the alternative {alt} has no immediate")
+		if immediateHolds(kind, v: imm) then return alt.clone()
+	end 'alternatives'
+	panic("{path}: {line.text}: no alternative of {line.name} holds {imm}")
+end 'x64PickedAlternative'
+
+// x64BranchValues are the values of an x64 branch to a bound label, which is written relative to the end of its own field,
+// whatever came before it.
+function x64BranchValues(line GoldenLine, kinds StringArray) returns GoldenValues
+	let pad = goldenValue(line.vals, at: 0)
+	var vals = GoldenValues.create(0)
+	if kinds.contains("c") then vals.push(goldenValue(line.vals, at: 1))
+	vals.push(0)
+	let length = goldenBytes(ast.TargetArch.x64, name: line.name, vals: vals).count() as FullRangeInt
+	_ = vals.pop()
+	vals.push(try 0 - pad - length otherwise panic("golden: a pad past a word"))
+	return vals
+end 'x64BranchValues'
+
+// arm64BranchValues are the values of an arm64 branch back over pad words to its label: a conditional one at each
+// condition, one of a register at x1.
+function arm64BranchValues(line GoldenLine, kinds StringArray) returns GoldenValues
+	let back = try 0 - goldenValue(line.vals, at: 0) * arm64WordLength otherwise panic("golden: a pad past a word")
+	var vals = GoldenValues.create(0)
+	let first = try kinds.get(0) otherwise panic("golden: a branch with no distance")
+	if first == "c" then vals.push(goldenValue(line.vals, at: 1))
+	if first == "r" then vals.push(1)
+	vals.push(back)
+	return vals
+end 'arm64BranchValues'
+
+// checkGoldenFiles compares arch's encoders with its golden file, which holds at least least lines, and its literal file,
+// and requires every form of the table but exempt to have been compared.
+function checkGoldenFiles(arch ast.TargetArch, golden String, literal String, least Count, exempt String)
+	var tested = StringArray.create(0)
+	if checkGoldenLines(arch, path: golden, tested: tested) < least then panic("{golden} has lost its lines")
+	_ = checkGoldenLines(arch, path: literal, tested: tested)
+	for name in goldenNames(goldenForms(arch)) 'forms'
+		if not tested.contains(name) and name != exempt then panic("the form {name} of {golden}'s target is compared with no golden or literal line")
+	end 'forms'
+end 'checkGoldenFiles'
 
 test 'the x64 encoders write the bytes of the Go assembler, the Intel manual and LLVM'
-	var tested = StringArray.create(0)
-	if x64CheckLines(x64GoldenPath, tested: tested) < 35000 then panic("{x64GoldenPath} has lost its lines")
-	_ = x64CheckLines(x64LiteralPath, tested: tested)
-	for name in goldenNames(x64GoldenForms()) 'forms'
-		// Exempt: TableEntry is no instruction but a successor of an indexed jump, which the encoder writes as a doubleword
-		// of the table after the jump, relative to a place it chooses, so no assembler has an encoding of it to compare.
-		if not tested.contains(name) and name != "TableEntry" then panic("the x64 form {name} is compared with no golden or literal line")
-	end 'forms'
+	// Exempt: TableEntry is no instruction but a successor of an indexed jump, which the encoder writes as a doubleword
+	// of the table after the jump, relative to a place it chooses, so no assembler has an encoding of it to compare.
+	checkGoldenFiles(ast.TargetArch.x64, golden: x64GoldenPath, literal: x64LiteralPath, least: 35000, exempt: "TableEntry")
 end 'the x64 encoders write the bytes of the Go assembler, the Intel manual and LLVM'
 
-// arm64CheckLines compares the encoder of each line of an arm64 file with its word, and marks the forms it compared.
-function arm64CheckLines(path String, mutates tested StringArray) returns Count
-	let forms = arm64GoldenForms()
-	var n = 0 as Count
-	for line in goldenLines(path) 'lines'
-		n = try n + 1 otherwise panic("golden: lines past a count")
-		if line.kind == "form" 'form'
-			if goldenKinds(forms, name: line.name).count() != line.vals.count() then panic("{path}: {line.text}: {line.name} takes other values")
-			expectGolden(arm64GoldenBytes(line.name, vals: line.vals), line: line, path: path)
-		end 'form' else if line.kind == "branch" 'branch'
-			// A branch back over pad words to its label: a conditional one at each condition, one of a register at x1.
-			let back = try 0 - goldenValue(line.vals, at: 0) * arm64WordLength otherwise panic("golden: a pad past a word")
-			let kinds = goldenKinds(forms, name: line.name)
-			var vals = GoldenValues.create(0)
-			let first = try kinds.get(0) otherwise panic("golden: a branch with no distance")
-			if first == "c" then vals.push(goldenValue(line.vals, at: 1))
-			if first == "r" then vals.push(1)
-			vals.push(back)
-			expectGolden(arm64GoldenBytes(line.name, vals: vals), line: line, path: path)
-		end 'branch' else 'other'
-			panic("{path}: {line.text}: no kind of line")
-		end 'other'
-		markTested(tested, name: line.name)
-	end 'lines'
-	return n
-end 'arm64CheckLines'
-
 test 'the arm64 encoders write the words of the Go assembler, the Arm manual and LLVM'
-	var tested = StringArray.create(0)
-	if arm64CheckLines(arm64GoldenPath, tested: tested) < 6000 then panic("{arm64GoldenPath} has lost its lines")
-	_ = arm64CheckLines(arm64LiteralPath, tested: tested)
-	for name in goldenNames(arm64GoldenForms()) 'forms'
-		// Exempt: MovRegWord is no instruction but a ladder of one to four moves, its words those of MovzRegImm, MovnRegImm
-		// and MovkRegImm, which are compared here; arm64.maxtest checks the ladder (encodeArm64MovImm) by its words.
-		if not tested.contains(name) and name != "MovRegWord" then panic("the arm64 form {name} is compared with no golden or literal line")
-	end 'forms'
+	// Exempt: MovRegWord is no instruction but a ladder of one to four moves, its words those of MovzRegImm, MovnRegImm
+	// and MovkRegImm, which are compared here; arm64.maxtest checks the ladder (encodeArm64MovImm) by its words.
+	checkGoldenFiles(ast.TargetArch.arm64, golden: arm64GoldenPath, literal: arm64LiteralPath, least: 6000, exempt: "MovRegWord")
 end 'the arm64 encoders write the words of the Go assembler, the Arm manual and LLVM'
 
 // The logical immediates of every element size, and words that are none: the cases the Go reference was held to.
@@ -390,9 +393,13 @@ type VexFields
 		return pp == other.pp and map == other.map and w == other.w and r == other.r and x == other.x and b == other.b and vvvv == other.vvvv and long == other.long and rest == other.rest
 	end 'same'
 
+	static function blank() returns VexFields
+		return VexFields{pp: 0, map: 1, w: false, r: 0, x: 0, b: 0, vvvv: 0, long: false, rest: ""}
+	end 'blank'
+
 	// legacy reads a legacy xmm encoding: its mandatory prefix, a REX prefix's bits, the 0F escape and its map.
 	static function legacy(code ByteArray) returns VexFields
-		var f = VexFields{pp: 0, map: 1, w: false, r: 0, x: 0, b: 0, vvvv: 0, long: false, rest: ""}
+		var f = VexFields.blank()
 		var at = 0 as Count
 		let first = goldenByte(code, at: 0)
 		if first == 0x66 then f.pp = 1
@@ -419,7 +426,7 @@ type VexFields
 
 	// vex reads a VEX encoding: the prefix of two or three bytes, R, X and B written inverted, and vvvv inverted.
 	static function vex(code ByteArray) returns VexFields
-		var f = VexFields{pp: 0, map: 1, w: false, r: 0, x: 0, b: 0, vvvv: 0, long: false, rest: ""}
+		var f = VexFields.blank()
 		let first = goldenByte(code, at: 0)
 		let second = goldenByte(code, at: 1)
 		var last = second
@@ -482,21 +489,20 @@ test 'the x64 VEX twins encode as their legacy forms'
 	let forms = x64GoldenForms()
 	var twins = 0 as Count
 	for line in x64GoldenTwins() 'twins'
-		let words = line.split(" ")
-		let legacy = goldenWord(words, at: 0, line: line)
-		let twin = goldenWord(words, at: 1, line: line)
-		let kind = goldenWord(words, at: 2, line: line)
+		let legacy = goldenLineWord(line, at: 0)
+		let twin = goldenLineWord(line, at: 1)
+		let kind = goldenLineWord(line, at: 2)
 		var others = GoldenValues from [0]
 		if kind == "other" then others = GoldenValues from [1, 6, 9, 15]
 		for other in others 'others'
 			var p = GoldenProduct.of(goldenKinds(forms, name: legacy))
 			var more = true
 			while more 'cases'
-				let want = VexFields.legacy(x64GoldenBytes(legacy, vals: p.vals))
+				let want = VexFields.legacy(goldenBytes(ast.TargetArch.x64, name: legacy, vals: p.vals))
 				let tv = twinValues(kind, vals: p.vals, other: other)
 				var expected = want.clone()
 				expected.vvvv = twinVvvv(kind, vals: p.vals, other: other)
-				let got = VexFields.vex(x64GoldenBytes(twin, vals: tv))
+				let got = VexFields.vex(goldenBytes(ast.TargetArch.x64, name: twin, vals: tv))
 				if not got.same(expected) then panic("{legacy} {goldenText(p.vals)} and its twin {twin} {goldenText(tv)}: {expected.text()}, {got.text()}")
 				more = p.next()
 			end 'cases'
@@ -511,18 +517,17 @@ test 'the x64 256-bit forms encode as their twins with the length bit'
 	let forms = x64GoldenForms()
 	var wides = 0 as Count
 	for line in x64GoldenWides() 'wides'
-		let words = line.split(" ")
-		let twin = goldenWord(words, at: 0, line: line)
-		let wide = goldenWord(words, at: 1, line: line)
+		let twin = goldenLineWord(line, at: 0)
+		let wide = goldenLineWord(line, at: 1)
 		let kinds = goldenKinds(forms, name: twin)
 		if kinds != goldenKinds(forms, name: wide) then panic("{twin} and {wide} have other parameters")
 		var p = GoldenProduct.of(kinds)
 		var more = true
 		while more 'cases'
-			var want = VexFields.vex(x64GoldenBytes(twin, vals: p.vals))
+			var want = VexFields.vex(goldenBytes(ast.TargetArch.x64, name: twin, vals: p.vals))
 			if want.long then panic("the twin {twin} {goldenText(p.vals)} is 256-bit")
 			want.long = true
-			let got = VexFields.vex(x64GoldenBytes(wide, vals: p.vals))
+			let got = VexFields.vex(goldenBytes(ast.TargetArch.x64, name: wide, vals: p.vals))
 			if not got.same(want) then panic("{twin} {goldenText(p.vals)} and {wide}: {want.text()}, {got.text()}")
 			more = p.next()
 		end 'cases'

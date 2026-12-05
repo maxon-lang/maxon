@@ -55,21 +55,16 @@ export type Converter
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then self.enter(fail)
+				if fail != ir.noBlock then addOne(entries, i: ir.blockIndex(fail))
 				if f.instrAt(k).dst != ir.noReg then try definedAt.set(regIndex(f.instrAt(k).dst), value: plusOne(k)) otherwise panic("definedAt: index out of range")
 			end 'instrs'
 			editor.loadEdges(f, b: b)
 			for e in 0 upto editor.edges.out.count() 'edges'
-				let target = editor.edges.outAt(e)
-				self.enter(target)
+				let target = ir.blockIndex(editor.edges.outAt(e))
+				addOne(entries, i: target)
 			end 'edges'
 		end 'blocks'
 	end 'facts'
-
-	function enter(mutates self, target ir.BlockID)
-		let t = ir.blockIndex(target)
-		try entries.set(t, value: plusOne(try entries.get(t) otherwise panic("entries: index out of range"))) otherwise panic("entries: index out of range")
-	end 'enter'
 
 	// convertSide converts the branch that ends block p when its side to block side, the one it takes where its condition
 	// is holds, only updates values that it passes to other, where the branch's other edge goes with the otherCount
@@ -150,13 +145,9 @@ export type Converter
 		if holds and at != 0 and (f.instrAt(minusOne(at)).op == ir.Opcode.opCmp or f.instrAt(minusOne(at)).op == ir.Opcode.opFCmp) 'comparison'
 			return cond
 		end 'comparison'
-		let zero = f.newReg(ir.IrKind.kindScalar)
-		editor.append(p, x: ir.newConst(zero, value: 0), span: ir.noSpan)
-		let mask = f.newReg(ir.IrKind.kindScalar)
 		var op = ir.CmpOp.cmpNe
 		if not holds then op = ir.CmpOp.cmpEq
-		editor.append(p, x: ir.newCmp(mask, op: op, left: cond, right: zero, unsigned: true), span: ir.noSpan)
-		return mask
+		return editor.appendCmpConst(f, b: p, op: op, left: cond, v: 0, unsigned: true)
 	end 'maskOf'
 
 	// amountOf is a register that holds the constant that update k applies where mask is 1 and 0 where it is 0, made by
@@ -167,11 +158,7 @@ export type Converter
 		if value == oneValue then return mask
 		let ones = f.newReg(ir.IrKind.kindScalar)
 		editor.append(p, x: ir.newNeg(ones, src: mask, fail: ir.noBlock), span: ir.noSpan)
-		let constant = f.newReg(ir.IrKind.kindScalar)
-		editor.append(p, x: ir.newConst(constant, value: value), span: ir.noSpan)
-		let amount = f.newReg(ir.IrKind.kindScalar)
-		editor.append(p, x: ir.newBin(amount, op: ir.BinOp.binAnd, left: ones, right: constant, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
-		return amount
+		return editor.appendBinConst(f, b: p, op: ir.BinOp.binAnd, left: ones, v: value, unsigned: true)
 	end 'amountOf'
 end 'Converter'
 

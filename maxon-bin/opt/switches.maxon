@@ -482,12 +482,18 @@ export type Switches
 			if wordAt(values, i: i) != expected then progression = false
 			expected = try expected + step otherwise wordAt(values, i: i)
 		end 'progression'
+		if not progression and not self.tableFits() then return false
+		var index as ir.Reg
+		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: values.count() as ir.Word, index: index)
+		let body = self.newBlock(f)
+		var result as ir.Reg
 		if progression 'affine'
-			self.emitAffine(f, block: block, tested: tested, fb: fb, low: low, step: step, first: wordAt(values, i: 0), span: span, yield: fallbackYield)
-			return true
-		end 'affine'
-		if not self.tableFits() then return false
-		self.emitValueTable(f, block: block, tested: tested, fb: fb, low: low, values: values, yield: fallbackYield)
+			result = self.affineOf(f, body: body, index: index, step: step, first: wordAt(values, i: 0))
+		end 'affine' else 'table'
+			result = self.tableAt(f, body: body, index: index, values: values)
+		end 'table'
+		self.yieldTo(f, block: body, v: result, yield: fallbackYield)
+		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
 		return true
 	end 'emitYielding'
 
@@ -520,9 +526,8 @@ export type Switches
 	function emitMasks(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
 		let low = runAt(runs, i: 0).lo
 		let span = plusOne(distanceOf(low, toward: runAt(runs, i: prevCount(runs.count())).hi))
-		let index = self.offsetBy(f, block: block, tested: tested, low: low)
-		let length = self.constReg(f, block: block, v: try span as ir.Word otherwise panic("opt: a span past the word"))
-		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
+		var index as ir.Reg
+		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: try span as ir.Word otherwise panic("opt: a span past the word"), index: index)
 		var cur = self.newBlock(f)
 		self.branchTo(f, block: block, cond: inside, yes: plainEdge(cur), no: fb)
 		var covered = 0 as Count
@@ -538,7 +543,7 @@ export type Switches
 				self.jumpTo(f, block: cur, e: yes)
 				return
 			end 'last'
-			if one == ir.noReg then one = self.constReg(f, block: cur, v: 1)
+			if one == ir.noReg then one = editor.appendConst(f, b: cur, v: 1)
 			var mask = 0 as SwitchMask
 			for run in runs 'runs'
 				if run.arm == arm 'own'
@@ -548,11 +553,9 @@ export type Switches
 					end 'bits'
 				end 'own'
 			end 'runs'
-			let bits = self.constReg(f, block: cur, v: ir.wordOfBits(mask as Count))
-			let shifted = f.newReg(ir.IrKind.kindScalar)
-			editor.append(cur, x: ir.newBin(shifted, op: ir.BinOp.binShr, left: bits, right: index, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
-			let bit = f.newReg(ir.IrKind.kindScalar)
-			editor.append(cur, x: ir.newBin(bit, op: ir.BinOp.binAnd, left: shifted, right: one, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+			let bits = editor.appendConst(f, b: cur, v: ir.wordOfBits(mask as Count))
+			let shifted = editor.appendBin(f, b: cur, op: ir.BinOp.binShr, left: bits, right: index, unsigned: true)
+			let bit = editor.appendBin(f, b: cur, op: ir.BinOp.binAnd, left: shifted, right: one, unsigned: true)
 			if plusOne(a) == each.count() 'end'
 				self.branchTo(f, block: cur, cond: bit, yes: yes, no: fb)
 			end 'end' else 'more'
@@ -575,37 +578,16 @@ export type Switches
 		return gap < top
 	end 'within'
 
-	// emitAffine ends block `block` with a test that the value is one of the span values from low up, whose constant is
-	// the step times the value less low, plus first, and gives it to where the arms go on; a value past them goes to the
-	// fallback.
-	function emitAffine(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge, low ir.Word, step ir.Word, first ir.Word, span Count, yield SwitchYield)
-		let index = self.offsetBy(f, block: block, tested: tested, low: low)
-		let length = self.constReg(f, block: block, v: try span as ir.Word otherwise panic("opt: a span past the word"))
-		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
-		let body = self.newBlock(f)
+	// affineOf is the step times index, plus first, made by instructions appended to block body.
+	function affineOf(mutates self, mutates f ir.IrFunction, body Count, index ir.Reg, step ir.Word, first ir.Word) returns ir.Reg
 		var result = index
-		if step != 1 'scale'
-			let factor = self.constReg(f, block: body, v: step)
-			result = f.newReg(ir.IrKind.kindScalar)
-			editor.append(body, x: ir.newBin(result, op: ir.BinOp.binMul, left: index, right: factor, unsigned: false, fail: ir.noBlock), span: ir.noSpan)
-		end 'scale'
-		if first != 0 'base'
-			let added = self.constReg(f, block: body, v: first)
-			let sum = f.newReg(ir.IrKind.kindScalar)
-			editor.append(body, x: ir.newBin(sum, op: ir.BinOp.binAdd, left: result, right: added, unsigned: false, fail: ir.noBlock), span: ir.noSpan)
-			result = sum
-		end 'base'
-		self.yieldTo(f, block: body, v: result, yield: yield)
-		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
-	end 'emitAffine'
+		if step != 1 then result = editor.appendBinConst(f, b: body, op: ir.BinOp.binMul, left: index, v: step, unsigned: false)
+		if first != 0 then result = editor.appendBinConst(f, b: body, op: ir.BinOp.binAdd, left: result, v: first, unsigned: false)
+		return result
+	end 'affineOf'
 
-	// emitValueTable is emitAffine for constants that no progression gives: the constant is the word at the value less
-	// low of a datum that holds them, the gaps' being the fallback's.
-	function emitValueTable(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge, low ir.Word, values ir.WordList, yield SwitchYield)
-		let index = self.offsetBy(f, block: block, tested: tested, low: low)
-		let length = self.constReg(f, block: block, v: values.count() as ir.Word)
-		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
-		let body = self.newBlock(f)
+	// tableAt is the word at index of a datum that holds values, read by instructions appended to block body.
+	function tableAt(mutates self, mutates f ir.IrFunction, body Count, index ir.Reg, values ir.WordList) returns ir.Reg
 		var datum = ir.Datum.make(tableSymbol(values))
 		datum.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: 0, count: values.count()))
 		for v in values 'words'
@@ -616,18 +598,21 @@ export type Switches
 		editor.append(body, x: ir.newDatum(base, item: item), span: ir.noSpan)
 		let element = f.newReg(ir.IrKind.kindScalar)
 		editor.append(body, x: ir.newElemAt(element, data: base, index: index, shift: tableEntryShift, disp: ir.noDisplacement), span: ir.noSpan)
-		self.yieldTo(f, block: body, v: element, yield: yield)
-		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
-	end 'emitValueTable'
+		return element
+	end 'tableAt'
 
 	// offsetBy is the register less low, in block `block`: the register itself where low is 0.
 	function offsetBy(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, low ir.Word) returns ir.Reg
 		if low == 0 then return tested
-		let first = self.constReg(f, block: block, v: low)
-		let index = f.newReg(ir.IrKind.kindScalar)
-		editor.append(block, x: ir.newBin(index, op: ir.BinOp.binSub, left: tested, right: first, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
-		return index
+		return editor.appendBinConst(f, b: block, op: ir.BinOp.binSub, left: tested, v: low, unsigned: true)
 	end 'offsetBy'
+
+	// rangeTest is whether the register is one of the length values from low up, in block `block`: the register less low,
+	// which index is set to, below length as an unsigned number.
+	function rangeTest(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, low ir.Word, length ir.Word, sets index ir.Reg) returns ir.Reg
+		index = self.offsetBy(f, block: block, tested: tested, low: low)
+		return editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: index, v: length, unsigned: true)
+	end 'rangeTest'
 
 	// yieldTo ends block `block` with what the arms end with, given the register v: a return of it, or a jump to the block
 	// they go on to, passing it.
@@ -701,8 +686,7 @@ export type Switches
 		let mid = sum(from, b: n / 2)
 		let left = self.newBlock(f)
 		let right = self.newBlock(f)
-		let pivot = self.constReg(f, block: block, v: runAt(runs, i: mid).lo.clone())
-		let below = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: tested, right: pivot, unsigned: false)
+		let below = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: tested, v: runAt(runs, i: mid).lo.clone(), unsigned: false)
 		self.branchTo(f, block: block, cond: below, yes: plainEdge(left), no: plainEdge(right))
 		self.emitTree(f, block: left, tested: tested, fb: fb, from: from, upTo: mid)
 		self.emitTree(f, block: right, tested: tested, fb: fb, from: mid, upTo: upTo)
@@ -713,18 +697,10 @@ export type Switches
 	function testRun(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, run SwitchRun, yes SwitchEdge, no SwitchEdge)
 		var cond as ir.Reg
 		if run.lo == run.hi 'single'
-			let c = self.constReg(f, block: block, v: run.lo)
-			cond = self.compare(f, block: block, op: ir.CmpOp.cmpEq, left: tested, right: c, unsigned: false)
+			cond = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpEq, left: tested, v: run.lo, unsigned: false)
 		end 'single' else 'range'
-			var offset = tested
-			if run.lo != 0 'shift'
-				let first = self.constReg(f, block: block, v: run.lo)
-				let sub = f.newReg(ir.IrKind.kindScalar)
-				editor.append(block, x: ir.newBin(sub, op: ir.BinOp.binSub, left: tested, right: first, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
-				offset = sub
-			end 'shift'
-			let length = self.constReg(f, block: block, v: try (run.hi - run.lo) + 1 otherwise panic("opt: a run longer than the word"))
-			cond = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: offset, right: length, unsigned: true)
+			var offset as ir.Reg
+			cond = self.rangeTest(f, block: block, tested: tested, low: run.lo, length: try (run.hi - run.lo) + 1 otherwise panic("opt: a run longer than the word"), index: offset)
 		end 'range'
 		self.branchTo(f, block: block, cond: cond, yes: yes, no: no)
 	end 'testRun'
@@ -746,58 +722,42 @@ export type Switches
 				next = try next + 1 otherwise panic("opt: a table past the largest word")
 			end 'values'
 		end 'runs'
-		let start = f.args.count()
-		self.pushArgs(f, e: fb)
-		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: fb.target, fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(fb.count))
+		let start = self.pushArgs(f, e: fb)
+		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: fb.target, fallbackArgsStart: start, fallbackArgsCount: ir.indexOf(fb.count))
 		editor.retarget(f, b: block, t: t)
 	end 'emitTable'
 
 	function pushCase(mutates self, mutates f ir.IrFunction, v ir.Word, e SwitchEdge)
-		let start = f.args.count()
-		self.pushArgs(f, e: e)
-		f.cases.push(ir.SwitchCase.make(v, target: e.target, args: ir.indexOf(start), argCount: ir.indexOf(e.count)))
+		let start = self.pushArgs(f, e: e)
+		f.cases.push(ir.SwitchCase.make(v, target: e.target, args: start, argCount: ir.indexOf(e.count)))
 	end 'pushCase'
 
-	// pushArgs gives an edge of the pool arguments of its own in f.
-	function pushArgs(mutates self, mutates f ir.IrFunction, e SwitchEdge)
+	// pushArgs gives an edge of the pool arguments of its own in f, and where they start.
+	function pushArgs(mutates self, mutates f ir.IrFunction, e SwitchEdge) returns ir.Index
+		let start = ir.indexOf(f.args.count())
 		for i in 0 upto e.count 'args'
 			f.args.push(regAt(pool, i: sum(e.start, b: i)))
 		end 'args'
+		return start
 	end 'pushArgs'
 
 	// branchTo ends block `block` with a branch on cond.
 	function branchTo(mutates self, mutates f ir.IrFunction, block Count, cond ir.Reg, yes SwitchEdge, no SwitchEdge)
-		let start = f.args.count()
-		self.pushArgs(f, e: yes)
-		self.pushArgs(f, e: no)
-		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: yes.target, trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(yes.count), ifFalse: no.target, falseArgsCount: ir.indexOf(no.count)))
+		let start = self.pushArgs(f, e: yes)
+		_ = self.pushArgs(f, e: no)
+		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: yes.target, trueArgsStart: start, trueArgsCount: ir.indexOf(yes.count), ifFalse: no.target, falseArgsCount: ir.indexOf(no.count)))
 	end 'branchTo'
 
 	// jumpTo ends block `block` with a jump along an edge.
 	function jumpTo(mutates self, mutates f ir.IrFunction, block Count, e SwitchEdge)
-		let start = f.args.count()
-		self.pushArgs(f, e: e)
-		editor.retarget(f, b: block, t: ir.newJumpWith(e.target, argsStart: ir.indexOf(start), argsCount: ir.indexOf(e.count)))
+		let start = self.pushArgs(f, e: e)
+		editor.retarget(f, b: block, t: ir.newJumpWith(e.target, argsStart: start, argsCount: ir.indexOf(e.count)))
 	end 'jumpTo'
 
 	// newBlock adds a block, laid out before the one the lowering is for, which the caller ends.
 	function newBlock(mutates self, mutates f ir.IrFunction) returns Count
 		return editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newTrap())
 	end 'newBlock'
-
-	// constant puts a const at the end of block `block` and gives its register.
-	function constReg(mutates self, mutates f ir.IrFunction, block Count, v ir.Word) returns ir.Reg
-		let r = f.newReg(ir.IrKind.kindScalar)
-		editor.append(block, x: ir.newConst(r, value: v), span: ir.noSpan)
-		return r
-	end 'constReg'
-
-	// compare puts a comparison at the end of block `block` and gives its register.
-	function compare(mutates self, mutates f ir.IrFunction, block Count, op ir.CmpOp, left ir.Reg, right ir.Reg, unsigned bool) returns ir.Reg
-		let r = f.newReg(ir.IrKind.kindScalar)
-		editor.append(block, x: ir.newCmp(r, op: op, left: left, right: right, unsigned: unsigned), span: ir.noSpan)
-		return r
-	end 'compare'
 end 'Switches'
 
 // sortByValue sorts the places from from up to upTo of order by the values they name, through scratch: a merge sort, stable.
@@ -918,6 +878,10 @@ end 'runAt'
 function setCount(mutates a Array with Count, i Count, v Count)
 	try a.set(i, value: v) otherwise panic("opt: a fact past its list")
 end 'setCount'
+
+function addOne(mutates a Array with Count, i Count)
+	setCount(a, i: i, v: plusOne(countAt(a, i: i)))
+end 'addOne'
 
 function setFlag(mutates a Array with bool, i Count, v bool)
 	try a.set(i, value: v) otherwise panic("opt: a fact past its list")

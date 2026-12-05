@@ -140,17 +140,19 @@ end 'holdsWideVector'
 // reportWideVectorTarget reports E5901 at the declaration of f, an instance's at its generic's: arm64 has no register for a
 // 256-bit vector, so a function that holds one is refused where it is compiled for arm64, before any code is selected.
 function reportWideVectorTarget(p ast.Project, ms ast.ModuleState, f ir.IrFunction, mutates errs diag.ErrorList)
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl)
-	let module = entry.module
-	let owner = try p.modules.get(ast.modIndex(module)) otherwise panic("backend: a function of a module that the project does not have")
-	let offset = owner.tree.startOf(entry.nodeID)
-	diag.pushSiteError(errs, code: diag.errWideVectorTarget, message: diag.wideVectorOnArm64(entry.name), module: module, offset: offset)
+	let site = declarationSite(p, ms: ms, f: f)
+	diag.pushSiteError(errs, code: diag.errWideVectorTarget, message: diag.wideVectorOnArm64(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).name), module: site.module, offset: site.offset)
 end 'reportWideVectorTarget'
 
 // reportVectorAcrossCall reports E5900 at the declaration of f, an instance's at its generic's, as E5001 is reported.
 function reportVectorAcrossCall(p ast.Project, ms ast.ModuleState, f ir.IrFunction, mutates errs diag.ErrorList)
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl)
-	let module = entry.module
-	let offset = p.moduleAt(ast.modIndex(module)).tree.startOf(entry.nodeID)
-	diag.pushSiteError(errs, code: diag.errVectorAcrossCall, message: "a vector of '{entry.name}' is still to be read after a call the function makes, and a call keeps no vector: the switch of a green thread in it keeps half of each vector register on arm64, and on x64 a call keeps at most the low 128 bits of one (vzeroupper clears the rest); make the vector after the call, or store it with __Raw.vectorStore (__Raw.vector256Store for a 256-bit vector) before the call and load it after", module: module, offset: offset)
+	let site = declarationSite(p, ms: ms, f: f)
+	diag.pushSiteError(errs, code: diag.errVectorAcrossCall, message: "a vector of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).name}' is still to be read after a call the function makes, and a call keeps no vector: the switch of a green thread in it keeps half of each vector register on arm64, and on x64 a call keeps at most the low 128 bits of one (vzeroupper clears the rest); make the vector after the call, or store it with __Raw.vectorStore (__Raw.vector256Store for a 256-bit vector) before the call and load it after", module: site.module, offset: site.offset)
 end 'reportVectorAcrossCall'
+
+// declarationSite is where the back end reports a refusal of f, whose IR keeps no finer place: f's declaration. An
+// instance's entry holds its generic's module, node and name.
+function declarationSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns diag.Site
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl)
+	return diag.Site.make(entry.module, offset: p.moduleAt(ast.modIndex(entry.module)).tree.startOf(entry.nodeID))
+end 'declarationSite'

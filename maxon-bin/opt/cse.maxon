@@ -168,6 +168,11 @@ export type Cse
 		return r != ir.noReg and regIndex(r) < constant.count() and (try constant.get(regIndex(r)) otherwise panic("constant: index out of range"))
 	end 'isConstant'
 
+	// isZero is whether the constant 0 gives the register of an operand field.
+	function isZero(r ir.Reg) returns bool
+		return self.isConstant(r) and (try constantValue.get(regIndex(r)) otherwise panic("constantValue: index out of range")) == 0
+	end 'isZero'
+
 	// sameOperand is whether two operand fields name one value: one register, or two that constants give the same number.
 	function sameOperand(a ir.Reg, b ir.Reg) returns bool
 		if a == b then return true
@@ -251,29 +256,12 @@ export type Cse
 			let s = analysis.flow.order.get(i)
 			let head = facts.headerOfAt(s)
 			let looped = head != ir.noLoop
-			var v = agreedVersion(s, exits: exit, loopWrites: looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end")), analysis: analysis, facts: facts)
-			if v == noVersion then v = self.newVersion()
-			try entry.set(s, value: v) otherwise panic("entry: index out of range")
-			try exit.set(s, value: v) otherwise panic("exit: index out of range")
-			if facts.clobberAt(s) != noClobber 'writes'
-				let after = self.newVersion()
-				try exit.set(s, value: after) otherwise panic("exit: index out of range")
-			end 'writes'
-			var w = agreedVersion(s, exits: outsideExit, loopWrites: looped and facts.clobbersOutsideAt(loopIndex(head)), analysis: analysis, facts: facts)
-			if w == noVersion then w = self.newVersion()
-			try outsideEntry.set(s, value: w) otherwise panic("outsideEntry: index out of range")
-			try outsideExit.set(s, value: w) otherwise panic("outsideExit: index out of range")
-			if facts.lastOutsideAt(s) != noClobber 'writesOutside'
-				let after = self.newVersion()
-				try outsideExit.set(s, value: after) otherwise panic("outsideExit: index out of range")
-			end 'writesOutside'
+			let loopWrites = looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end"))
+			settleVersion(s, entries: entry, exits: exit, versions: versions, loopWrites: loopWrites, writes: facts.clobberAt(s) != noClobber, analysis: analysis, facts: facts)
+			let loopWritesOutside = looped and facts.clobbersOutsideAt(loopIndex(head))
+			settleVersion(s, entries: outsideEntry, exits: outsideExit, versions: versions, loopWrites: loopWritesOutside, writes: facts.lastOutsideAt(s) != noClobber, analysis: analysis, facts: facts)
 		end 'order'
 	end 'version'
-
-	function newVersion(mutates self) returns Count
-		versions = plusOne(versions)
-		return versions
-	end 'newVersion'
 
 	// startTable makes the table room for f, empty.
 	function startTable(mutates self, f ir.IrFunction)
@@ -367,9 +355,9 @@ export type Cse
 			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
 			let m = motionOf(f.instrAt(k))
 			if m == Motion.clobber 'clobber'
-				v = (try exit.get(s) otherwise panic("exit: index out of range")) if plusOne(k) == last else self.newVersion()
+				v = (try exit.get(s) otherwise panic("exit: index out of range")) if plusOne(k) == last else nextVersion(versions)
 				if not storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) 'outside'
-					w = (try outsideExit.get(s) otherwise panic("outsideExit: index out of range")) if plusOne(k) == lastOutside else self.newVersion()
+					w = (try outsideExit.get(s) otherwise panic("outsideExit: index out of range")) if plusOne(k) == lastOutside else nextVersion(versions)
 				end 'outside'
 				continue 'instrs'
 			end 'clobber'
@@ -416,11 +404,9 @@ export type Cse
 		let holds = ir.blockIndex(ir.branchIfTrue(f.blockAt(from).term)) == b
 		try known.set(regIndex(cond), value: conditionHolds if holds else conditionFails) otherwise panic("known: index out of range")
 		learned.push(cond)
-		let below = self.comparedBelow(f, cond: cond, holds: holds, analysis: analysis)
-		if below.isSome() 'proves'
-			let pair = below.unwrap()
-			self.prove(pair.index, length: pair.length, slack: 1)
-		end 'proves'
+		var index as ir.Reg
+		var length as ir.Reg
+		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: index, high: length) then self.prove(index, length: length, slack: 1)
 		self.learnLeast(f, cond: cond, holds: holds, analysis: analysis)
 		self.learnFits(f, cond: cond, holds: holds, analysis: analysis)
 	end 'learnBranch'
@@ -462,22 +448,9 @@ export type Cse
 	// subtraction does not wrap and index + (constant - 1) is below the length, as the check of a read of a word at the
 	// index is.
 	function learnFits(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
-		let x = self.definition(f, r: cond, analysis: analysis)
-		if not x.isSome() then return
-		let c = x.unwrap()
-		if not ir.cmpUnsigned(c) then return
-		let op = ir.cmpOp(c)
-		var index = ir.noReg
-		var limit = ir.noReg
-		if (op == ir.CmpOp.cmpLe and holds) or (op == ir.CmpOp.cmpGt and not holds) 'leftAtMost'
-			index = ir.cmpLeft(c)
-			limit = ir.cmpRight(c)
-		end 'leftAtMost' else if (op == ir.CmpOp.cmpGe and holds) or (op == ir.CmpOp.cmpLt and not holds) 'rightAtMost'
-			index = ir.cmpRight(c)
-			limit = ir.cmpLeft(c)
-		end 'rightAtMost' else 'other'
-			return
-		end 'other'
+		var index as ir.Reg
+		var limit as ir.Reg
+		if not self.orders(f, cond: cond, holds: holds, strict: false, analysis: analysis, low: index, high: limit) then return
 		let d = self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis)
 		if not d.isSome() then return
 		let s = d.unwrap()
@@ -592,33 +565,36 @@ export type Cse
 	// boundAt is the length that the branch on cond proves index below, on its true side where holds says so and on its
 	// false side otherwise.
 	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns Option with ir.Reg
-		let below = self.comparedBelow(f, cond: cond, holds: holds, analysis: analysis)
-		if below.isSome() 'compared'
-			let pair = below.unwrap()
-			if self.sameOperand(self.canon(pair.index), b: self.canon(index)) then return Option.some(pair.length)
-		end 'compared'
-		if self.isConstant(index) and (try constantValue.get(regIndex(index)) otherwise panic("constantValue: index out of range")) == 0 'zero'
-			return self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
-		end 'zero'
+		var low as ir.Reg
+		var high as ir.Reg
+		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: low, high: high) and self.sameOperand(self.canon(low), b: self.canon(index)) then return Option.some(high)
+		if self.isZero(index) then return self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
 		return Option.none
 	end 'boundAt'
 
-	// comparedBelow is the index and the length that the comparison cond proves the one below the other, as unsigned
-	// words, where it holds, or fails when holds is false.
-	function comparedBelow(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns Option with BelowPair
+	// orders sets low and high to the operands of the unsigned comparison that defines cond, low below high where strict and
+	// at most high otherwise, and gives whether the comparison says so of them where it holds, or fails when holds is false.
+	function orders(f ir.IrFunction, cond ir.Reg, holds bool, strict bool, analysis Analysis, sets low ir.Reg, sets high ir.Reg) returns bool
+		low = ir.noReg
+		high = ir.noReg
 		let x = self.definition(f, r: cond, analysis: analysis)
-		if not x.isSome() then return Option.none
+		if not x.isSome() then return false
 		let c = x.unwrap()
-		if not ir.cmpUnsigned(c) then return Option.none
-		let op = ir.cmpOp(c)
-		if (op == ir.CmpOp.cmpLt and holds) or (op == ir.CmpOp.cmpGe and not holds) 'leftBelow'
-			return Option.some(BelowPair.make(ir.cmpLeft(c), length: ir.cmpRight(c)))
-		end 'leftBelow'
-		if (op == ir.CmpOp.cmpGt and holds) or (op == ir.CmpOp.cmpLe and not holds) 'rightBelow'
-			return Option.some(BelowPair.make(ir.cmpRight(c), length: ir.cmpLeft(c)))
-		end 'rightBelow'
-		return Option.none
-	end 'comparedBelow'
+		if not ir.cmpUnsigned(c) then return false
+		let op = ir.cmpOp(c) if holds else negatedCmp(ir.cmpOp(c))
+		let ascending = ir.CmpOp.cmpLt if strict else ir.CmpOp.cmpLe
+		if op == ascending 'ascending'
+			low = ir.cmpLeft(c)
+			high = ir.cmpRight(c)
+			return true
+		end 'ascending'
+		if op == mirroredCmp(ascending) 'descending'
+			low = ir.cmpRight(c)
+			high = ir.cmpLeft(c)
+			return true
+		end 'descending'
+		return false
+	end 'orders'
 
 	// nonZero is the register that the comparison cond proves is not 0, which 0 is below, where it holds, or fails when
 	// holds is false.
@@ -628,12 +604,8 @@ export type Cse
 		let c = x.unwrap()
 		let op = ir.cmpOp(c)
 		if not ((op == ir.CmpOp.cmpNe and holds) or (op == ir.CmpOp.cmpEq and not holds)) then return Option.none
-		if self.isConstant(ir.cmpRight(c)) and (try constantValue.get(regIndex(ir.cmpRight(c))) otherwise panic("constantValue: index out of range")) == 0 'rightZero'
-			return Option.some(ir.cmpLeft(c))
-		end 'rightZero'
-		if self.isConstant(ir.cmpLeft(c)) and (try constantValue.get(regIndex(ir.cmpLeft(c))) otherwise panic("constantValue: index out of range")) == 0 'leftZero'
-			return Option.some(ir.cmpRight(c))
-		end 'leftZero'
+		if self.isZero(ir.cmpRight(c)) then return Option.some(ir.cmpLeft(c))
+		if self.isZero(ir.cmpLeft(c)) then return Option.some(ir.cmpRight(c))
 		return Option.none
 	end 'nonZero'
 
@@ -695,13 +667,10 @@ export type Cse
 	function takeKnownSide(mutates self, mutates f ir.IrFunction, b Count)
 		if f.blockAt(b).term.kind != ir.TermKind.termBranch then return
 		let fact = try known.get(regIndex(ir.branchCond(f.blockAt(b).term))) otherwise panic("known: index out of range")
-		if fact == conditionHolds 'holds'
-			let jump = ir.newJumpWith(ir.branchIfTrue(f.blockAt(b).term), argsStart: ir.indexOf(ir.branchTrueArgsStart(f.blockAt(b).term)), argsCount: ir.indexOf(ir.branchTrueArgsCount(f.blockAt(b).term)))
+		if fact == conditionHolds or fact == conditionFails 'decided'
+			let jump = takenSide(f.blockAt(b).term, holds: fact == conditionHolds)
 			editor.retarget(f, b: b, t: jump)
-		end 'holds' else if fact == conditionFails 'fails'
-			let jump = ir.newJumpWith(ir.branchIfFalse(f.blockAt(b).term), argsStart: ir.indexOf(ir.branchFalseArgsStart(f.blockAt(b).term)), argsCount: ir.indexOf(ir.branchFalseArgsCount(f.blockAt(b).term)))
-			editor.retarget(f, b: b, t: jump)
-		end 'fails'
+		end 'decided'
 	end 'takeKnownSide'
 
 	// lookup is the instruction plus 1 in the table that computes what instruction k does with memory at version v, or
@@ -734,16 +703,6 @@ end 'Cse'
 // the branch that proves its value below a length: the preheader that loop-invariant code motion makes, and the block of
 // the branch's side.
 let maxProofSteps = 4 as Count
-
-// BelowPair is an index that a comparison proves below a length, as unsigned words.
-type BelowPair
-	var index as ir.Reg
-	var length as ir.Reg
-
-	static function make(index ir.Reg, length ir.Reg) returns BelowPair
-		return BelowPair{index: index, length: length}
-	end 'make'
-end 'BelowPair'
 
 // negatedCmp is the comparison that holds where op fails.
 function negatedCmp(op ir.CmpOp) returns ir.CmpOp
@@ -798,6 +757,21 @@ end 'leastAbove'
 // agreedVersion is the version that segment s starts with when every predecessor the entry reaches (for a loop's header,
 // every one outside the loop) ends with the same one in exits and loopWrites says the loop it heads leaves it as it is;
 // otherwise it is noVersion, and s starts a new one.
+// settleVersion gives segment s the version of one view of memory it starts with, in entries, and ends with, in exits: the
+// one the segments before it agree on, or a new one of versions, and a new one after it where writes says it changes it.
+function settleVersion(s Count, mutates entries Array with Count, mutates exits Array with Count, mutates versions Count, loopWrites bool, writes bool, analysis Analysis, facts LoopFacts)
+	var v = agreedVersion(s, exits: exits, loopWrites: loopWrites, analysis: analysis, facts: facts)
+	if v == noVersion then v = nextVersion(versions)
+	setCount(entries, i: s, v: v)
+	if writes then v = nextVersion(versions)
+	setCount(exits, i: s, v: v)
+end 'settleVersion'
+
+function nextVersion(mutates versions Count) returns Count
+	versions = plusOne(versions)
+	return versions
+end 'nextVersion'
+
 function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysis Analysis, facts LoopFacts) returns Count
 	if s == 0 or loopWrites then return noVersion
 	let head = facts.headerOfAt(s)

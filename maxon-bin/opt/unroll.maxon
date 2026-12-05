@@ -269,13 +269,11 @@ export type Unroller
 	// other edge leaves, and no failure to a block outside it.
 	function shape(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, sets size Count) returns bool
 		size = 0
+		if not facts.isInnermost(l) then return false
 		ir.resetFlags(inLoop, n: f.blocks.count())
 		loopBlocks.clear()
 		for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
-			let s = facts.memberAt(m)
-			let inner = facts.headerOfAt(s)
-			if inner != ir.noLoop and loopIndex(inner) != l then return false
-			let b = analysis.flow.segBlockAt(s)
+			let b = analysis.flow.segBlockAt(facts.memberAt(m))
 			if not (try inLoop.get(b) otherwise panic("inLoop: index out of range")) 'new'
 				if f.blockAt(b).term.kind == ir.TermKind.termSwitch then return false
 				try inLoop.set(b, value: true) otherwise panic("inLoop: index out of range")
@@ -329,16 +327,8 @@ export type Unroller
 		end 'blocks'
 		if not shifts then return false
 		findLowWordParams(f, defs: defs, params: fits, edges: editor.edges)
-		editor.loadEdges(f, b: entering)
-		var into = 0 as Count
-		var start = 0 as Count
-		for i in 0 upto editor.edges.out.count() 'edges'
-			if ir.blockIndex(editor.edges.outAt(i)) == head 'header'
-				into = plusOne(into)
-				start = editor.edges.argsStartAt(i)
-			end 'header'
-		end 'edges'
-		if into != 1 then return false
+		var start as Count
+		if not self.soleEntry(f, start: start) then return false
 		let t = f.blockAt(latch).term.clone()
 		var back = ir.branchFalseArgsStart(t)
 		if backOnTrue then back = ir.branchTrueArgsStart(t)
@@ -377,23 +367,9 @@ export type Unroller
 			values.push(0)
 			nextValues.push(0)
 		end 'words'
-		editor.loadEdges(f, b: entering)
-		var into = 0 as Count
-		var start = 0 as Count
-		for i in 0 upto editor.edges.out.count() 'edges'
-			if ir.blockIndex(editor.edges.outAt(i)) == head 'header'
-				into = plusOne(into)
-				start = editor.edges.argsStartAt(i)
-			end 'header'
-		end 'edges'
-		if into != 1 then return false
-		for i in 0 upto pc 'entry'
-			var v as ir.Word
-			let arg = f.argAt(sum(start, b: i))
-			try nextKnown.set(i, value: self.evaluate(f, defs: defs, r: arg, depth: 0, value: v)) otherwise panic("nextKnown: index out of range")
-			try nextValues.set(i, value: v) otherwise panic("nextValues: index out of range")
-		end 'entry'
-		self.advance(pc)
+		var start as Count
+		if not self.soleEntry(f, start: start) then return false
+		self.step(f, defs: defs, from: start)
 		let t = f.blockAt(latch).term.clone()
 		let cond = ir.branchCond(t)
 		var back = ir.branchFalseArgsStart(t)
@@ -405,24 +381,40 @@ export type Unroller
 			var c as ir.Word
 			if not self.evaluate(f, defs: defs, r: cond, depth: 0, value: c) then return false
 			if (c != 0) != backOnTrue then return true
-			for i in 0 upto pc 'next'
-				var v as ir.Word
-				let arg = f.argAt(sum(back, b: i))
-				try nextKnown.set(i, value: self.evaluate(f, defs: defs, r: arg, depth: 0, value: v)) otherwise panic("nextKnown: index out of range")
-				try nextValues.set(i, value: v) otherwise panic("nextValues: index out of range")
-			end 'next'
-			self.advance(pc)
+			self.step(f, defs: defs, from: back)
 		end 'runs'
 		return false
 	end 'count'
 
-	// advance makes the values the header's parameters get next the ones they have.
-	function advance(mutates self, pc Count)
+	// soleEntry is whether the entering block has one edge to the header, and sets start to where its arguments start.
+	function soleEntry(mutates self, f ir.IrFunction, sets start Count) returns bool
+		start = 0
+		editor.loadEdges(f, b: entering)
+		var into = 0 as Count
+		for i in 0 upto editor.edges.out.count() 'edges'
+			if ir.blockIndex(editor.edges.outAt(i)) == head 'header'
+				into = plusOne(into)
+				start = editor.edges.argsStartAt(i)
+			end 'header'
+		end 'edges'
+		return into == 1
+	end 'soleEntry'
+
+	// step gives the header's parameters the values of the arguments from pool place from on, evaluated with the values
+	// they have.
+	function step(mutates self, f ir.IrFunction, defs ir.Defs, from Count)
+		let pc = f.blockAt(head).paramCount
+		for i in 0 upto pc 'next'
+			var v as ir.Word
+			let arg = f.argAt(sum(from, b: i))
+			try nextKnown.set(i, value: self.evaluate(f, defs: defs, r: arg, depth: 0, value: v)) otherwise panic("nextKnown: index out of range")
+			try nextValues.set(i, value: v) otherwise panic("nextValues: index out of range")
+		end 'next'
 		for i in 0 upto pc 'params'
 			try known.set(i, value: try nextKnown.get(i) otherwise panic("nextKnown: index out of range")) otherwise panic("known: index out of range")
 			try values.set(i, value: try nextValues.get(i) otherwise panic("nextValues: index out of range")) otherwise panic("values: index out of range")
 		end 'params'
-	end 'advance'
+	end 'step'
 
 	// evaluate sets value to what r holds when the header's parameters hold values, and gives whether that is known: r is
 	// a known parameter, a constant, or an arithmetic operation or a comparison of known values that does not fail.
@@ -443,33 +435,24 @@ export type Unroller
 			value = ir.constValue(f.instrAt(k))
 			return true
 		end 'const'
-		if op == ir.Opcode.opBin 'bin'
-			var a as ir.Word
-			if not self.evaluate(f, defs: defs, r: ir.binLeft(f.instrAt(k)), depth: plusOne(depth), value: a) 'unknownLeft'
-				return false
-			end 'unknownLeft'
-			var b as ir.Word
-			if not self.evaluate(f, defs: defs, r: ir.binRight(f.instrAt(k)), depth: plusOne(depth), value: b) 'unknownRight'
-				return false
-			end 'unknownRight'
+		if op != ir.Opcode.opBin and op != ir.Opcode.opCmp then return false
+		let bin = op == ir.Opcode.opBin
+		var a as ir.Word
+		if not self.evaluate(f, defs: defs, r: ir.binLeft(f.instrAt(k)) if bin else ir.cmpLeft(f.instrAt(k)), depth: plusOne(depth), value: a) 'unknownLeft'
+			return false
+		end 'unknownLeft'
+		var b as ir.Word
+		if not self.evaluate(f, defs: defs, r: ir.binRight(f.instrAt(k)) if bin else ir.cmpRight(f.instrAt(k)), depth: plusOne(depth), value: b) 'unknownRight'
+			return false
+		end 'unknownRight'
+		if bin 'bin'
 			var result as ir.Word
 			let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: a, b: b, unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
 			value = result
 			return outcome == ir.Outcome.outcomeValue
 		end 'bin'
-		if op == ir.Opcode.opCmp 'cmp'
-			var a as ir.Word
-			if not self.evaluate(f, defs: defs, r: ir.cmpLeft(f.instrAt(k)), depth: plusOne(depth), value: a) 'unknownLeft'
-				return false
-			end 'unknownLeft'
-			var b as ir.Word
-			if not self.evaluate(f, defs: defs, r: ir.cmpRight(f.instrAt(k)), depth: plusOne(depth), value: b) 'unknownRight'
-				return false
-			end 'unknownRight'
-			if ir.evalCmp(ir.cmpOp(f.instrAt(k)), a: a, b: b, unsigned: ir.cmpUnsigned(f.instrAt(k))) then value = 1
-			return true
-		end 'cmp'
-		return false
+		if ir.evalCmp(ir.cmpOp(f.instrAt(k)), a: a, b: b, unsigned: ir.cmpUnsigned(f.instrAt(k))) then value = 1
+		return true
 	end 'evaluate'
 
 	// findOutside finds the registers the loop defines that code outside it reads, and gives whether each is a value that
@@ -573,8 +556,9 @@ export type Unroller
 		end 'copies'
 		self.carryOutside(f, regs: regs, defs: defs)
 		let first = ir.blockOf(sum(original, b: headAt))
+		// The test that the loop runs a number of times that its copies divide leaves no way out of a copy but the last.
 		if chained 'chain'
-			editor.retarget(f, b: latch, t: self.wayBack(f, t: f.blockAt(latch).term, target: first))
+			editor.retarget(f, b: latch, t: sideJump(f.blockAt(latch).term, holds: backOnTrue, target: first))
 			return
 		end 'chain'
 		editor.loadEdges(f, b: entering)
@@ -583,13 +567,6 @@ export type Unroller
 		end 'enter'
 		editor.storeEdges(f, b: entering)
 	end 'rewrite'
-
-	// wayBack is the jump that goes where the way back of the latch's branch t goes, to target, with its arguments: the test
-	// that the loop runs a number of times that its copies divide leaves no way out of a copy but the last.
-	function wayBack(f ir.IrFunction, t ir.Term, target ir.BlockID) returns ir.Term
-		if backOnTrue then return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t)))
-		return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t)))
-	end 'wayBack'
 
 	// copyBlock adds a copy of the loop's block b, its registers and blocks moved by at, with a store into its slot of each
 	// value it defines that code after the loop reads. A copy that does not leave the loop, the latch's test of a chain of
@@ -603,7 +580,7 @@ export type Unroller
 		for i in 0 upto f.blockAt(b).paramCount 'paramStores'
 			let r = f.blockParam(b, i: i)
 			if (try slotOf.get(regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
-				editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+				storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: at)
 			end 'carried'
 		end 'paramStores'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
@@ -614,14 +591,14 @@ export type Unroller
 			for i in 0 upto outside.count() 'stores'
 				let r = outside.get(i)
 				if defs.instrAt(regIndex(r)) == ir.indexOf(k) 'here'
-					editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+					storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: at)
 				end 'here'
 			end 'stores'
 		end 'instrs'
 		var t = f.blockAt(b).term.clone()
 		ir.relocateTerm(t, at: at)
 		self.copyEdgeArgs(f, t: t, at: at)
-		if b == latch and not leaves then t = self.wayBack(f, t: t, target: self.backTarget(t))
+		if b == latch and not leaves then t = sideJump(t, holds: backOnTrue, target: self.backTarget(t))
 		f.blockAt(nb).term = t
 	end 'copyBlock'
 
@@ -638,10 +615,7 @@ export type Unroller
 		var start as Count
 		var count as Count
 		if not ir.instrPool(x, start: start, count: count) then return
-		let placed = f.args.count()
-		for i in 0 upto count 'args'
-			f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
-		end 'args'
+		let placed = pushRenamed(f, start: start, count: count, at: at)
 		f.keepFloats(placed, mask: f.floatsAt(start))
 		if count > 0 then f.keepFailure(placed, text: f.failureAt(start))
 		ir.movePool(x, by: try placed - start otherwise panic("opt: a range of args past the pool"))
@@ -664,10 +638,7 @@ export type Unroller
 		end 'switch' else 'none'
 			return
 		end 'none'
-		let placed = f.args.count()
-		for i in 0 upto count 'args'
-			f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
-		end 'args'
+		let placed = pushRenamed(f, start: start, count: count, at: at)
 		t.args = ir.indexOf(placed)
 	end 'copyEdgeArgs'
 
@@ -766,6 +737,21 @@ end 'Unroller'
 
 // noInstr is the place of a block's terminator among its instructions, for loadCarried.
 let noInstr = 4294967295 as Count
+
+// storeCarried appends to block nb the store of the copy of r, a register the loop carries, to its slot.
+function storeCarried(mutates editor Editor, slotOf Array with Count, nb Count, r ir.Reg, at ir.Relocation)
+	editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+end 'storeCarried'
+
+// pushRenamed pushes the copies of the count arguments of f from place start, with the registers of the copy, and gives
+// where they start.
+function pushRenamed(mutates f ir.IrFunction, start Count, count Count, at ir.Relocation) returns Count
+	let placed = f.args.count()
+	for i in 0 upto count 'args'
+		f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
+	end 'args'
+	return placed
+end 'pushRenamed'
 
 // slotIn is the slot that slotOf says carries r.
 function slotIn(slotOf Array with Count, r ir.Reg) returns Count

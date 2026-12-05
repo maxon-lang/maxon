@@ -55,9 +55,7 @@ end 'newArm64Referring'
 
 // newArm64Conditional is an arm64 form with a condition: a branch along an edge, or a cset of a.
 export function newArm64Conditional(form Arm64Form, cond MCond, a MReg, ref MRef, aux Imm32) returns MInstr
-	var x = newMachineReferring(arm64FormID(form), a: a, ref: ref, aux: aux)
-	x.cond = cond
-	return x
+	return newMachineConditional(arm64FormID(form), cond: cond, a: a, ref: ref, aux: aux)
 end 'newArm64Conditional'
 
 // newArm64Call is a call of an arm64 form whose last field refers to ref and aux (none for a call through a register,
@@ -91,87 +89,6 @@ function arm64VectorOfNumber(n Count) returns Arm64Register
 	return arm64RegisterOf(try n as RegNum otherwise panic("backend: a d register past the register file"))
 end 'arm64VectorOfNumber'
 
-// arm64ArgRegisterCount is how many arguments a convention passes in registers on a system.
-function arm64ArgRegisterCount(kind ConventionKind, system ast.TargetSystem) returns Count
-	return match kind 'kind'
-		internal gives arm64InternalArgCount
-		host gives arm64HostArgCount(system)
-		syscall gives arm64SyscallArgCount(system)
-	end 'kind'
-end 'arm64ArgRegisterCount'
-
-// arm64ArgRegister is the register of an argument that a convention passes in one on a system.
-function arm64ArgRegister(kind ConventionKind, system ast.TargetSystem, index Count) returns Arm64Register
-	return match kind 'kind'
-		internal gives arm64InternalArg(index)
-		host gives arm64HostArg(system, index: index)
-		syscall gives arm64SyscallArg(system, index: index)
-	end 'kind'
-end 'arm64ArgRegister'
-
-// arm64WordArgRegs are the registers of the first count words that a convention passes in registers on a system.
-function arm64WordArgRegs(kind ConventionKind, system ast.TargetSystem, count Count) returns RegMask
-	var mask = 0 as RegMask
-	for i in 0 upto count 'args'
-		mask = mask or arm64RegMaskOf(arm64ArgRegister(kind, system: system, index: i))
-	end 'args'
-	return mask
-end 'arm64WordArgRegs'
-
-// arm64InternalArgRegs are the registers of the first count words that the internal convention passes in registers.
-function arm64InternalArgRegs(count Count) returns RegMask
-	return arm64WordArgRegs(ConventionKind.internal, system: ast.TargetSystem.linux, count: count)
-end 'arm64InternalArgRegs'
-
-// arm64ResultRegister is the register of a call's result on a system.
-function arm64ResultRegister(kind ConventionKind, system ast.TargetSystem) returns Arm64Register
-	return match kind 'kind'
-		internal gives arm64InternalResult
-		host gives arm64HostResult(system)
-		syscall gives arm64SyscallResult(system)
-	end 'kind'
-end 'arm64ResultRegister'
-
-// An argument's place is where a convention passes it: a register, by its number in the register file, or the stack, by
-// its place among the arguments there from arm64StackPlaceBase on, the first at the stack pointer of the call.
-let arm64StackPlaceBase = arm64RegisterFileSize
-
-function arm64StackPlace(slot Count) returns Count
-	return try arm64StackPlaceBase + slot otherwise panic("backend: an argument past memory")
-end 'arm64StackPlace'
-
-function arm64IsStackPlace(place Count) returns bool
-	return place >= arm64StackPlaceBase
-end 'arm64IsStackPlace'
-
-// arm64StackSlotOf is the place among the arguments on the stack of a place there.
-function arm64StackSlotOf(place Count) returns Count
-	return try place - arm64StackPlaceBase otherwise panic("backend: a register taken for a place on the stack")
-end 'arm64StackSlotOf'
-
-// arm64PlaceArgs gives each argument of a call of the internal convention its place, as placeArgs does on x64: each class
-// counts its own arguments into its own registers, and the rest go on the stack in the order of the arguments. It is how
-// many go on the stack.
-function arm64PlaceArgs(floats Array with bool, mutates places project.CountList) returns Count
-	places.clear()
-	var words = 0 as Count
-	var vectors = 0 as Count
-	var stacked = 0 as Count
-	for i in 0 upto floats.count() 'args'
-		if floats.get(i) and vectors < arm64InternalFloatArgCount 'vector'
-			places.push(arm64InternalFloatArg(vectors) as Count)
-			vectors = vectors + 1
-		end 'vector' else if not floats.get(i) and words < arm64InternalArgCount 'word'
-			places.push(arm64RegNumOf(arm64InternalArg(words)) as Count)
-			words = words + 1
-		end 'word' else 'stack'
-			places.push(arm64StackPlace(stacked))
-			stacked = try stacked + 1 otherwise panic("backend: more arguments than memory")
-		end 'stack'
-	end 'args'
-	return stacked
-end 'arm64PlaceArgs'
-
 // arm64ArgWord is the register of the first argument of the internal convention: the one argument of the routines and
 // the runtime entries that the routines and the entry stub call.
 function arm64ArgWord() returns Arm64Register
@@ -182,13 +99,3 @@ end 'arm64ArgWord'
 function arm64ResultWord() returns Arm64Register
 	return arm64InternalResult
 end 'arm64ResultWord'
-
-// arm64KeptBy is the registers a call of a convention keeps on a system: its host convention or its system call's, which a
-// system that does not have it keeps none of, since no call of it is ever made there.
-function arm64KeptBy(kind ConventionKind, system ast.TargetSystem) returns RegMask
-	return match kind 'kind'
-		internal gives arm64InternalCalleeSaved()
-		host gives arm64HostCalleeSaved(system) if ast.systemReach(system) == ast.SystemReach.imports else 0
-		syscall gives arm64SyscallCalleeSaved(system) if ast.systemReach(system) == ast.SystemReach.syscalls else 0
-	end 'kind'
-end 'arm64KeptBy'

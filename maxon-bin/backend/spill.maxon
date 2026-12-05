@@ -1019,8 +1019,7 @@ export function spillFunction(mutates fn MirFunction, mutates s Spiller, rule Ho
 	if fn.lengthened.count() > 0 then sweepRounds(fn, s: s, relief: Relief.lengthened)
 	if rule != HotLoops.spill 'test'
 		s.analyze(fn)
-		var over = BoolList.create(0)
-		ir.resetFlags(over, n: fn.blocks.count())
+		var over = BoolList.create(fn.blocks.count())
 		for b in 0 upto fn.blocks.count() 'over'
 			try over.set(b, value: s.graph.reachedAt(b) and s.graph.isHot(b) and s.overPool(b)) otherwise panic("over: index out of range")
 		end 'over'
@@ -1221,7 +1220,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		enter(fn, s: s, r: vregAt(v), owner: v, cursor: s.firstEntryFrom(v, at: first), out: s.outMarkAt(v) == s.blockMark)
 	end 'liveIn'
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
-		let r = fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))
+		let r = fn.paramOf(fn.blockAt(b), i: p)
 		enterDefined(fn, s: s, r: r, b: b, after: first)
 	end 'params'
 	for k in first upto endAt 'instrs'
@@ -1291,24 +1290,12 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			enterDefined(fn, s: s, r: r, b: b, after: nextCount(k))
 		end 'defined'
 		for j in 0 upto s.bracketedNow.count() 'close'
-			let v = vregIndex(s.bracketedNow.get(j))
-			try s.fwdOut.set(v, value: false) otherwise panic("Spiller.fwdOut: an index past the end")
-			let c = classIndex(fn.classAt(v))
-			let outCountValue = prevCount(s.outCountAt(c))
-			try s.outCount.set(c, value: outCountValue) otherwise panic("Spiller.outCount: an index past the end")
+			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(s.bracketedNow.get(j)), isOut: false)
 		end 'close'
 		if s.scan.openAt(i) 'opens'
-			let v = vregIndex(fn.instrAt(k).a)
-			try s.fwdOut.set(v, value: true) otherwise panic("Spiller.fwdOut: an index past the end")
-			let c = classIndex(fn.classAt(v))
-			let outCountValue = nextCount(s.outCountAt(c))
-			try s.outCount.set(c, value: outCountValue) otherwise panic("Spiller.outCount: an index past the end")
+			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(fn.instrAt(k).a), isOut: true)
 		end 'opens' else if fn.instrAt(k).kind == MKind.restore 'restore'
-			let v = vregIndex(fn.instrAt(k).a)
-			try s.fwdOut.set(v, value: false) otherwise panic("Spiller.fwdOut: an index past the end")
-			let c = classIndex(fn.classAt(v))
-			let outCountValue = prevCount(s.outCountAt(c))
-			try s.outCount.set(c, value: outCountValue) otherwise panic("Spiller.outCount: an index past the end")
+			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(fn.instrAt(k).a), isOut: false)
 		end 'restore'
 	end 'instrs'
 	while s.sReg.count() > 0 'clear'
@@ -1444,9 +1431,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 			let slot = s.slotFor(fn, rootReg: rootReg)
 			s.insertRanked(k, rank: rankFirst, x: newSpill(victim, slot: slot))
 			s.insertRanked(bracketClose(fn, s: s, k: k, until: fn.blockAt(b).endAt), rank: rankFirst, x: newRestore(victim, slot: slot))
-			try s.fwdOut.set(v, value: true) otherwise panic("Spiller.fwdOut: an index past the end")
-			let outCountValue = nextCount(s.outCountAt(c))
-			try s.outCount.set(c, value: outCountValue) otherwise panic("Spiller.outCount: an index past the end")
+			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: v, isOut: true)
 			s.bracketedNow.push(victim)
 			s.result.brackets = nextCount(s.result.brackets)
 			continue 'over'

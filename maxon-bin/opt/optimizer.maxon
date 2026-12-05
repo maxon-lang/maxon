@@ -117,6 +117,13 @@ function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
 	threadAndFold(o, f: f, raises: false)
 end 'optimizeFunction'
 
+// reanalyze finds the dominators and the loop facts of f again, after a pass changed it.
+function reanalyze(mutates o Optimizer, f ir.IrFunction)
+	o.analysis.dominators(f)
+	o.facts.find(f, flow: o.analysis.flow)
+	o.lap(OptPhase.analyses)
+end 'reanalyze'
+
 // threadAndFold threads the edges of f that pass a constant to a branch on it, and folds f, which removes the blocks and
 // the constants the threaded edges left.
 function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool)
@@ -163,28 +170,18 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction)
 	if o.analysis.flow.retreatFrom.count() > 0 'loops'
 		let rotated = o.rotator.rotate(f, analysis: o.analysis, facts: o.facts)
 		o.lap(OptPhase.rotation)
-		if rotated 'rotated'
-			o.analysis.dominators(f)
-			o.facts.find(f, flow: o.analysis.flow)
-			o.lap(OptPhase.analyses)
-		end 'rotated'
+		if rotated then reanalyze(o, f: f)
 		o.unroller.beginFunction()
 		while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
 			o.ssa.construct(f)
 			threadAndFold(o, f: f, raises: true)
 			o.lap(OptPhase.unrolling)
-			o.analysis.dominators(f)
-			o.facts.find(f, flow: o.analysis.flow)
-			o.lap(OptPhase.analyses)
+			reanalyze(o, f: f)
 		end 'unrolled'
 		o.lap(OptPhase.unrolling)
 		let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
 		o.lap(OptPhase.licm)
-		if hoisted 'hoisted'
-			o.analysis.dominators(f)
-			o.facts.find(f, flow: o.analysis.flow)
-			o.lap(OptPhase.analyses)
-		end 'hoisted'
+		if hoisted then reanalyze(o, f: f)
 	end 'loops'
 	let decidedBefore = o.cse.decided
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts)
@@ -192,9 +189,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
 	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true)
 	if o.analysis.flow.retreatFrom.count() > 0 'elements'
-		o.analysis.dominators(f)
-		o.facts.find(f, flow: o.analysis.flow)
-		o.lap(OptPhase.analyses)
+		reanalyze(o, f: f)
 		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'
 			o.ssa.construct(f)
 			threadAndFold(o, f: f, raises: true)

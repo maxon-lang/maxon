@@ -76,9 +76,11 @@ type LoopShape
 	var coldUse as bool
 	// keepsNothing spills the loop under an internal convention whose calls keep no register.
 	var keepsNothing as bool
+	// bracket holds the bound out of its register through the loop's updates, in a spill/restore bracket of the body.
+	var bracket as bool
 
 	static function make(accs Count, memory Count, idle Count) returns LoopShape
-		return LoopShape{accs: accs, memory: memory, idle: idle, call: false, coldCall: false, coldUse: false, keepsNothing: false}
+		return LoopShape{accs: accs, memory: memory, idle: idle, call: false, coldCall: false, coldUse: false, keepsNothing: false, bracket: false}
 	end 'make'
 end 'LoopShape'
 
@@ -146,6 +148,8 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	let rejoin = 5 as MBlockID
 	let registers = try shape.accs - shape.memory otherwise panic("more accumulators in memory than there are")
 	fn.spillSlots = shape.memory
+	let boundSlot = try shape.memory as SpillSlot otherwise panic("a slot past the frame")
+	if shape.bracket then fn.spillSlots = nextOf(shape.memory)
 	let idle = mirIdleValues(fn, count: shape.idle)
 	var coldValue = noMReg
 	if shape.coldUse then coldValue = mirValue(fn, n: coldUseValue)
@@ -166,6 +170,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
 	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0), other: body)
 	var current = acc.clone()
+	if shape.bracket then fn.emit(newSpill(bound, slot: boundSlot))
 	for j in 0 upto shape.accs 'update'
 		let next = nextAcc(j, accs: shape.accs)
 		let source = accRead(fn, current: current, j: next, registers: registers)
@@ -179,6 +184,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 		end 'memory'
 	end 'update'
 	let step = mirAddImm(fn, left: i, imm: 1)
+	if shape.bracket then fn.emit(newRestore(bound, slot: boundSlot))
 	if shape.call or shape.coldUse 'branches'
 		var through = mirListFrom(mirArgs1(step), rest: current, start: 0)
 		if shape.call and not shape.coldCall 'hotCall'
@@ -297,6 +303,13 @@ function refusalOfShape(label String, shape LoopShape) returns PressureRefusal
 	return result.refusals.get(0).clone()
 end 'refusalOfShape'
 
+function firstSpilled(fn MirFunction) returns MReg
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.instrAt(k).kind == MKind.spill then return fn.instrAt(k).a
+	end 'instrs'
+	panic("a function that spills nothing")
+end 'firstSpilled'
+
 // The fourteen general registers x64 gives values: rsp and rbp hold the stack and the frame.
 let x64Pool = 14
 
@@ -366,6 +379,23 @@ function testSpillRefusal(mutates p ast.Project)
 	expectCount("press6", what: "stores spilling added", got: fits.stores, want: 0)
 	expectCount("press6", what: "reloads spilling added", got: addCounts2(fits.reloads, b: fits.remats), want: 0)
 end 'testSpillRefusal'
+
+test 'a refusal counts no register for a value its loop holds in memory'
+	// The press loop with its bound held in memory through the updates, eighteen at the worst point. There the bound
+	// takes no register, so taking it out of registers frees one only in the header, where five accumulators out
+	// relieve the excess too: five accumulators must go, and not the bound.
+	var shape = LoopShape.make(16, memory: 0, idle: 0)
+	shape.bracket = true
+	let r = refusalOfShape("bracket", shape: shape)
+	expectCount("bracket", what: "registers held at the worst point", got: r.held, want: 18)
+	expectCount("bracket", what: "values the lower bound asks for", got: r.bound, want: 4)
+	expectCount("bracket", what: "values that must go", got: r.needed, want: 5)
+	expectCount("bracket", what: "values named", got: r.values.count(), want: 5)
+	let bound = firstSpilled(mirShapedLoop("refused", shape: shape))
+	for k in 0 upto r.values.count() 'values'
+		if r.values.get(k) == bound then panic("bracket: the bound, out of its register in the loop, is named among the values that must go")
+	end 'values'
+end 'a refusal counts no register for a value its loop holds in memory'
 
 // nestedAccs is how many accumulators the inner loop of the nested test carries: with its counter, the outer counter
 // it reads, the half in flight and the outer-only value, fifteen values, one over x64's pool.

@@ -176,13 +176,13 @@ test 'mach o re-signed with get-task-allow'
 	end 'resign'
 	let commands = machoCommandsOf(resigned)
 	let command = machoCommandOfKind(commands, kind: lcCodeSignature)
-	let at = readU32(resigned, at: sum(command.start, b: lcDataOffsetField))
-	let size = readU32(resigned, at: sum(command.start, b: lcDataSizeField))
+	let at = readLittle(resigned, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
+	let size = readLittle(resigned, at: sum(command.start, b: lcDataSizeField), width: machoU32Bytes)
 	let blobs = getTaskAllowBlobs()
 	expectValue(size, expected: codeSignatureSizeWith("minimaxon_macho_exit", codeLimit: at, blobs: blobs), label: "signature size")
 	expectValue(resigned.count() mod machoPageBytes, expected: 0, label: "file size in pages")
 	let linkedit = machoSegmentNamed(resigned, commands: commands, name: machoLinkeditSegment)
-	expectValue(sum(readU64(resigned, at: sum(linkedit.start, b: segFileoffField)), b: readU64(resigned, at: sum(linkedit.start, b: segFilesizeField))), expected: resigned.count(), label: "__LINKEDIT's end")
+	expectValue(sum(readLittle(resigned, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes), b: readLittle(resigned, at: sum(linkedit.start, b: segFilesizeField), width: machoU64Bytes)), expected: resigned.count(), label: "__LINKEDIT's end")
 	for i in 0 upto at 'kept'
 		if i < sum(command.start, b: lcDataSizeField) or i >= sum(command.start, b: 16) 'outsideTheCommand'
 			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(readU8(resigned, at: i), expected: readU8(file, at: i), label: "byte {i}")
@@ -244,10 +244,10 @@ end 'readU64BE'
 // the other in memory as in the file, its code where __text and LC_MAIN say, the chains of fixups that cover every rebase
 // and every bind once from the page starts, and the signature's hashes of the file.
 function checkMachO(file ByteArray, image Image, code ByteArray, imports NameList, pointers DataPointerList, identifier String)
-	expectValue(readU32(file, at: 0), expected: mhMagic64, label: "magic")
-	expectValue(readU32(file, at: 4), expected: cpuTypeArm64, label: "cpu type")
-	expectValue(readU32(file, at: 12), expected: mhExecute, label: "file type")
-	expectValue(readU32(file, at: 24), expected: mhDyldLink or mhTwoLevel or mhPie, label: "flags")
+	expectValue(readLittle(file, at: 0, width: machoU32Bytes), expected: mhMagic64, label: "magic")
+	expectValue(readLittle(file, at: 4, width: machoU32Bytes), expected: cpuTypeArm64, label: "cpu type")
+	expectValue(readLittle(file, at: 12, width: machoU32Bytes), expected: mhExecute, label: "file type")
+	expectValue(readLittle(file, at: 24, width: machoU32Bytes), expected: mhDyldLink or mhTwoLevel or mhPie, label: "flags")
 	let commands = machoCommandsOf(file)
 	var kinds = project.CountList.create(0)
 	kinds.push(lcSegment64)
@@ -271,79 +271,79 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 		expectValue((try commands.get(i) otherwise panic("commands: index out of range")).kind, expected: kinds.get(i), label: "load command {i}")
 		commandsEnd = sum(commandsEnd, b: (try commands.get(i) otherwise panic("commands: index out of range")).size)
 	end 'kinds'
-	expectValue(sum(machHeaderSize, b: readU32(file, at: 20)), expected: commandsEnd, label: "size of the load commands")
+	expectValue(sum(machHeaderSize, b: readLittle(file, at: 20, width: machoU32Bytes)), expected: commandsEnd, label: "size of the load commands")
 	let text = machoSegmentNamed(file, commands: commands, name: machoTextSegment)
 	let data = machoSegmentNamed(file, commands: commands, name: machoDataSegment)
 	let linkedit = machoSegmentNamed(file, commands: commands, name: machoLinkeditSegment)
-	let base = readU64(file, at: sum(text.start, b: 24))
-	expectValue(readU64(file, at: sum(text.start, b: segFileoffField)), expected: 0, label: "__TEXT's offset")
+	let base = readLittle(file, at: sum(text.start, b: 24), width: machoU64Bytes)
+	expectValue(readLittle(file, at: sum(text.start, b: segFileoffField), width: machoU64Bytes), expected: 0, label: "__TEXT's offset")
 	var segments = MachOCommands.create(0)
 	segments.push(text.clone())
 	segments.push(data.clone())
 	segments.push(linkedit.clone())
 	for i in 0 upto segments.count() 'segments'
 		let s = segments.get(i).clone()
-		let fileoff = readU64(file, at: sum(s.start, b: segFileoffField))
-		expectValue(readU64(file, at: sum(s.start, b: 24)), expected: sum(base, b: fileoff), label: "segment {i}'s address")
+		let fileoff = readLittle(file, at: sum(s.start, b: segFileoffField), width: machoU64Bytes)
+		expectValue(readLittle(file, at: sum(s.start, b: 24), width: machoU64Bytes), expected: sum(base, b: fileoff), label: "segment {i}'s address")
 		expectValue(fileoff mod machoPageBytes, expected: 0, label: "segment {i}'s offset in pages")
 		if i > 0 'follows'
 			let before = segments.get(i - 1).clone()
-			expectValue(fileoff, expected: sum(readU64(file, at: sum(before.start, b: segFileoffField)), b: readU64(file, at: sum(before.start, b: segFilesizeField))), label: "segment {i} follows the one before")
+			expectValue(fileoff, expected: sum(readLittle(file, at: sum(before.start, b: segFileoffField), width: machoU64Bytes), b: readLittle(file, at: sum(before.start, b: segFilesizeField), width: machoU64Bytes)), label: "segment {i} follows the one before")
 		end 'follows'
 	end 'segments'
-	let linkeditEnd = sum(readU64(file, at: sum(linkedit.start, b: segFileoffField)), b: readU64(file, at: sum(linkedit.start, b: segFilesizeField)))
+	let linkeditEnd = sum(readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes), b: readLittle(file, at: sum(linkedit.start, b: segFilesizeField), width: machoU64Bytes))
 	expectValue(linkeditEnd, expected: file.count(), label: "__LINKEDIT ends the file")
 	let textSection = sum(text.start, b: segmentCommandBaseSize)
 	table.assertEqStr(machoNameAt(file, at: textSection), expected: "__text", label: "__text")
-	let codeOffset = readU32(file, at: sum(textSection, b: sectOffsetField))
+	let codeOffset = readLittle(file, at: sum(textSection, b: sectOffsetField), width: machoU32Bytes)
 	expectValue(codeOffset, expected: image.codeOffset, label: "__text's offset")
-	expectValue(readU64(file, at: sum(textSection, b: sectSizeField)), expected: code.count(), label: "__text's size")
+	expectValue(readLittle(file, at: sum(textSection, b: sectSizeField), width: machoU64Bytes), expected: code.count(), label: "__text's size")
 	expectBytes(file, at: codeOffset, expected: code, count: code.count(), label: "code")
 	let entry = machoCommandOfKind(commands, kind: lcMain)
-	expectValue(readU64(file, at: sum(entry.start, b: lcDataOffsetField)), expected: codeOffset, label: "entry")
+	expectValue(readLittle(file, at: sum(entry.start, b: lcDataOffsetField), width: machoU64Bytes), expected: codeOffset, label: "entry")
 	let uuid = machoCommandOfKind(commands, kind: lcUuid)
 	let digest = sha256(code)
 	expectBytes(file, at: sum(uuid.start, b: uuidField), expected: digest, count: machoUuidBytes, label: "uuid")
-	let dataOffset = readU64(file, at: sum(data.start, b: segFileoffField))
+	let dataOffset = readLittle(file, at: sum(data.start, b: segFileoffField), width: machoU64Bytes)
 	expectValue(dataOffset, expected: image.dataRva, label: "__DATA's offset")
-	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: readU64(file, at: sum(data.start, b: segFilesizeField)), image: image, imports: imports, pointers: pointers)
-	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: readU64(file, at: sum(text.start, b: segFilesizeField)))
+	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: readLittle(file, at: sum(data.start, b: segFilesizeField), width: machoU64Bytes), image: image, imports: imports, pointers: pointers)
+	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes))
 end 'checkMachO'
 
 function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset Count, dataSize Count, image Image, imports NameList, pointers DataPointerList)
 	let fixupsCommand = machoCommandOfKind(commands, kind: lcDyldChainedFixups)
-	let cf = readU32(file, at: sum(fixupsCommand.start, b: lcDataOffsetField))
-	let startsAt = sum(cf, b: readU32(file, at: sum(cf, b: 4)))
-	let importsAt = sum(cf, b: readU32(file, at: sum(cf, b: 8)))
-	let symbolsAt = sum(cf, b: readU32(file, at: sum(cf, b: 12)))
-	expectValue(readU32(file, at: sum(cf, b: 16)), expected: imports.count(), label: "imports")
-	expectValue(readU32(file, at: sum(cf, b: 20)), expected: dyldChainedImportFormat, label: "import format")
+	let cf = readLittle(file, at: sum(fixupsCommand.start, b: lcDataOffsetField), width: machoU32Bytes)
+	let startsAt = sum(cf, b: readLittle(file, at: sum(cf, b: 4), width: machoU32Bytes))
+	let importsAt = sum(cf, b: readLittle(file, at: sum(cf, b: 8), width: machoU32Bytes))
+	let symbolsAt = sum(cf, b: readLittle(file, at: sum(cf, b: 12), width: machoU32Bytes))
+	expectValue(readLittle(file, at: sum(cf, b: 16), width: machoU32Bytes), expected: imports.count(), label: "imports")
+	expectValue(readLittle(file, at: sum(cf, b: 20), width: machoU32Bytes), expected: dyldChainedImportFormat, label: "import format")
 	for i in 0 upto imports.count() 'imports'
-		let entry = readU32(file, at: sum(importsAt, b: product(i, b: dyldChainedImportBytes)))
+		let entry = readLittle(file, at: sum(importsAt, b: product(i, b: dyldChainedImportBytes)), width: machoU32Bytes)
 		expectValue(entry and 0xFF, expected: machoLibSystemOrdinal, label: "import {i}'s dylib")
 		table.assertEqStr(readCString(file, at: sum(symbolsAt, b: entry shr dyldChainedImportNameShift)), expected: imports.get(i), label: "import {i}'s name")
 	end 'imports'
-	expectValue(readU32(file, at: startsAt), expected: machoSegmentCount, label: "segments with starts")
+	expectValue(readLittle(file, at: startsAt, width: machoU32Bytes), expected: machoSegmentCount, label: "segments with starts")
 	for segment in 0 upto machoSegmentCount 'segments'
 		if segment != machoDataSegmentIndex 'none'
-			expectValue(readU32(file, at: sum(startsAt, b: product(sum(segment, b: 1), b: 4))), expected: 0, label: "segment {segment}'s starts")
+			expectValue(readLittle(file, at: sum(startsAt, b: product(sum(segment, b: 1), b: 4)), width: machoU32Bytes), expected: 0, label: "segment {segment}'s starts")
 		end 'none'
 	end 'segments'
-	let seg = sum(startsAt, b: readU32(file, at: sum(startsAt, b: product(sum(machoDataSegmentIndex, b: 1), b: 4))))
-	expectValue(readU32(file, at: sum(seg, b: 4)) and 0xFFFF, expected: machoPageBytes, label: "page size")
+	let seg = sum(startsAt, b: readLittle(file, at: sum(startsAt, b: product(sum(machoDataSegmentIndex, b: 1), b: 4)), width: machoU32Bytes))
+	expectValue(readLittle(file, at: sum(seg, b: 4), width: machoU32Bytes) and 0xFFFF, expected: machoPageBytes, label: "page size")
 	expectValue(readU8(file, at: sum(seg, b: 6)), expected: dyldChainedPtr64Offset, label: "pointer format")
-	expectValue(readU64(file, at: sum(seg, b: 8)), expected: dataOffset, label: "segment offset")
-	let pages = (readU32(file, at: sum(seg, b: 20)) and 0xFFFF)
+	expectValue(readLittle(file, at: sum(seg, b: 8), width: machoU64Bytes), expected: dataOffset, label: "segment offset")
+	let pages = (readLittle(file, at: sum(seg, b: 20), width: machoU32Bytes) and 0xFFFF)
 	expectValue(pages, expected: dataSize / machoPageBytes, label: "pages")
 	var binds = project.CountList.create(0)
 	var rebases = DataPointerList.create(0)
 	for page in 0 upto pages 'pages'
-		let start = readU32(file, at: sum(seg, b: sum(22, b: product(page, b: 2)))) and 0xFFFF
+		let start = readLittle(file, at: sum(seg, b: sum(22, b: product(page, b: 2))), width: machoU32Bytes) and 0xFFFF
 		if start == dyldChainedPtrStartNone then continue 'pages'
 		var at = sum(sum(dataOffset, b: product(page, b: machoPageBytes)), b: start)
 		var next = 1 as Count
 		while next != 0 'chain'
-			let word = readU64(file, at: at)
+			let word = readLittle(file, at: at, width: machoU64Bytes)
 			next = (word shr dyldChainedNextShift) and 0xFFF
 			if word >= dyldChainedBind 'bind'
 				let ordinal = word and 0xFFFFFF
@@ -370,8 +370,8 @@ end 'checkChainedFixups'
 
 function checkSignature(file ByteArray, commands MachOCommands, identifier String, execSegLimit Count)
 	let command = machoCommandOfKind(commands, kind: lcCodeSignature)
-	let at = readU32(file, at: sum(command.start, b: lcDataOffsetField))
-	let size = readU32(file, at: sum(command.start, b: lcDataSizeField))
+	let at = readLittle(file, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
+	let size = readLittle(file, at: sum(command.start, b: lcDataSizeField), width: machoU32Bytes)
 	expectValue(size, expected: codeSignatureSize(identifier, codeLimit: at), label: "signature size")
 	expectValue(readU32BE(file, at: at), expected: csMagicEmbeddedSignature, label: "superblob magic")
 	expectValue(readU32BE(file, at: sum(at, b: 4)), expected: size, label: "superblob length")
