@@ -15,19 +15,37 @@ function goalOf(output String, options Options) returns Goal
 	return Goal.instances
 end 'goalOf'
 
+// PathBuild is how a build of a path ended: the code the process exits with, and its errors, located and unprinted, where the
+// build's options answer them (Options.answersErrors); where they do not, the errors were printed and none are kept.
+type PathBuild
+	var code as ExitCode
+	var errors as diag.ErrorList
+
+	static function ended(code ExitCode) returns PathBuild
+		return PathBuild{code: code, errors: diag.ErrorList.create(0)}
+	end 'ended'
+
+	// settled is how a build whose errors are errs ends for options: given back where the options answer them, printed otherwise.
+	static function settled(consumes errs diag.ErrorList, options Options) returns PathBuild
+		var found = errs
+		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found}
+		return PathBuild.ended(report(found))
+	end 'settled'
+end 'PathBuild'
+
 // buildPath is compilePath for the compiler's build and check commands, whose compile runs as messages of services
-// (startCompile), on every core: the last of them prints the diagnostics and answers the code the process exits with, or
-// exits there where nothing is left to do.
-function buildPath(path String, output String, options Options) returns ExitCode
+// (startCompile), on every core: the last of them settles the diagnostics (PathBuild.settled) and answers, or exits there
+// where nothing is left to do.
+function buildPath(path String, output String, options Options) returns PathBuild
 	let trace = Trace.start(options.trace)
 	var errs = diag.ErrorList.create(0)
 	var p = projectFor(options)
 	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
-	if errs.count() > 0 then return report(errs)
+	if errs.count() > 0 then return PathBuild.settled(errs, options: options)
 	let first = p.modules.count()
 	match consumes project.discoverProjectInto(p, rootPath: path, errs: errs) 'found'
 		some(memory) then return startDiscovered(p, memory: memory, first: first, output: output, options: options, ready: ready, errs: errs, trace: trace)
-		none then return report(errs)
+		none then return PathBuild.settled(errs, options: options)
 	end 'found'
 end 'buildPath'
 
@@ -35,11 +53,11 @@ end 'buildPath'
 // tests first reads the files of tests of the modules it tests, and its program starts in the entry that a run of `test`
 // staged beside them (testrun.maxon). A compile that mispredicted is done again, taking no summary before it
 // is made.
-function startDiscovered(consumes p ast.Project, consumes memory project.SourceFiles, first Count, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace) returns ExitCode
+function startDiscovered(consumes p ast.Project, consumes memory project.SourceFiles, first Count, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace) returns PathBuild
 	var held = p
 	if options.runsTests and project.addTestFiles(held, first: first, under: options.testsUnder, includesManual: options.includesManual or options.compilesTestsOnly) == 0 'noTests'
 		printError("test: no module under {options.testsUnder} has a file of tests (.maxtest)\n")
-		return diagnosticsExitCode
+		return PathBuild.ended(diagnosticsExitCode)
 	end 'noTests'
 	if options.checksTests then project.addEveryTestFile(held, first: first)
 	let root = held.root.clone()
@@ -57,7 +75,7 @@ function startDiscovered(consumes p ast.Project, consumes memory project.SourceF
 		again.speculates = false
 		return buildPath(root, output: output, options: again)
 	end 'again'
-	return finished.code
+	return finished.built.clone()
 end 'startDiscovered'
 
 // compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.

@@ -155,7 +155,7 @@ service ProjectStation
 			units.push(backend.CodeUnit.new())
 		end 'modules'
 		let earlier = errs.count()
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, trace: trace, ended: CompileEnd.of(0, tests: 0)}
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, trace: trace, ended: CompileEnd.of(PathBuild.ended(0), tests: 0)}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -170,7 +170,7 @@ service ProjectStation
 
 	// result is what the compile's last task gave, once the compile's signal has ended (answer).
 	export function result(mutates self) returns CompileEnd
-		return exchange(ended, value: CompileEnd.of(0, tests: 0))
+		return exchange(ended, value: CompileEnd.of(PathBuild.ended(0), tests: 0))
 	end 'result'
 
 	// answer keeps what the compile's caller does next, and tells it that the compile has ended by ending the compile's
@@ -326,8 +326,8 @@ service ProjectStation
 	end 'linkOrDrop'
 
 	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
-	// errors of the earliest phase that has any, in task order, places them, prints them and answers the compile's caller with
-	// the code the process exits with, or exits at once where nothing is left to do. The project holds every module's home, or, where the compile stopped at the order, the products of their stages that
+	// errors of the earliest phase that has any, in task order, places them, settles them (PathBuild.settled) and answers the
+	// compile's caller, or exits at once where nothing is left to do. The project holds every module's home, or, where the compile stopped at the order, the products of their stages that
 	// the order knew, from which the errors are placed.
 	function finishCompile(mutates self, ctx frozen with Context, known Known)
 		for t in 0 upto ctx.graph.tasks.count() 'reported'
@@ -359,13 +359,13 @@ service ProjectStation
 		if trace.enabled() then trace.write(timingNames(p), graph: ctx.graph)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		ast.locateAllErrors(p.modules, errs: errs)
-		let code = report(errs)
+		let built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
 		if ctx.compile.cache.enabled() then trimWhenDue(ctx.compile.cache)
-		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning 'atOnce'
+		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning and not ctx.compile.options.answersErrors 'atOnce'
 			// Every output is written and every diagnostic printed: dropping the compile's data would only cost time.
-			Process.exit(code)
+			Process.exit(built.code)
 		end 'atOnce'
-		answer(ctx, given: CompileEnd.of(code, tests: testsOf(known).count()))
+		answer(ctx, given: CompileEnd.of(built, tests: testsOf(known).count()))
 	end 'finishCompile'
 end 'ProjectStation'
 
@@ -404,25 +404,25 @@ service Signal
 	end 'create'
 end 'Signal'
 
-// CompileEnd is what the end of a compile gives its caller: whether the compile is to be done again (mispredicted), else the
-// code the process exits with and how many tests the executable it made holds, which the caller runs where it runs tests.
+// CompileEnd is what the end of a compile gives its caller: whether the compile is to be done again (mispredicted), else how
+// the build ended and how many tests the executable it made holds, which the caller runs where it runs tests.
 type CompileEnd
 	var again as bool
-	var code as ExitCode
+	var built as PathBuild
 	var tests as Count
 	// reachesAlso are the library modules a failed compile is to be done again with (hiddenModules), or none.
 	var reachesAlso as ast.StringList
 
-	static function of(code ExitCode, tests Count) returns CompileEnd
-		return CompileEnd{again: false, code: code, tests: tests, reachesAlso: ast.StringList.create(0)}
+	static function of(consumes built PathBuild, tests Count) returns CompileEnd
+		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0)}
 	end 'of'
 
 	static function redo() returns CompileEnd
-		return CompileEnd{again: true, code: 0, tests: 0, reachesAlso: ast.StringList.create(0)}
+		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0)}
 	end 'redo'
 
 	static function retry(consumes reaches ast.StringList) returns CompileEnd
-		return CompileEnd{again: false, code: 0, tests: 0, reachesAlso: reaches}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches}
 	end 'retry'
 end 'CompileEnd'
 

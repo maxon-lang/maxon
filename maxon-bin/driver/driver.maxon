@@ -107,6 +107,9 @@ type Options
 	// keepsRunning makes a build return to its caller when it ends, where it would exit at once: a build that a build of a
 	// project file runs before or after it.
 	var keepsRunning as bool
+	// answersErrors makes a build give its errors back to its caller, located and unprinted (PathBuild.settled), and return to it
+	// where it would exit: the build of a project file's program, whose errors are a refusal of its resolution.
+	var answersErrors as bool
 	// productVersion is the version's components that a described build stamps its executable with (backend.ImageStamp), none for an
 	// unversioned build; it changes only the link, so no key of the cache holds it.
 	var productVersion as project.CountList
@@ -118,7 +121,7 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
 	end 'new'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
@@ -262,7 +265,7 @@ export function run(args Array with String) returns ExitCode
 		return usageExitCode
 	end 'unnamed'
 	let path = rest.get(1).clone()
-	if command == commandline.checkCommandName then return buildPath(path, output: "", options: options)
+	if command == commandline.checkCommandName then return buildPath(path, output: "", options: options).code
 	if command == commandline.executeCommandName then return executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
 	if command == commandline.fmtCommandName then return formatCommand(rest)
 	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, home: options.home)
@@ -284,40 +287,58 @@ function buildCommand(rest StringArray, output String, options Options) returns 
 	end 'arguments'
 	let dir = Directory.currentPath().toString()
 	return match consumes projectfile.buildNamingOf(words, dir: dir) 'naming'
-		byProject gives buildThroughSteps(projectfile.projectStep(dir), output: output, options: options)
+		byProject gives buildThroughSteps(projectfile.directoryStep(dir, command: projectfile.DirectoryCommand.build, words: words), output: output, options: options)
 		byTarget(projectFile, name) gives buildThroughSteps(projectfile.targetStep(projectFile, target: name), output: output, options: options)
 		byPaths gives buildPaths(words, output: output, options: options)
-		refused gives projectfile.refusedExitCode
+		refused(refusal) gives printRefusal(refusal)
 	end 'naming'
 end 'buildCommand'
 
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
-	return match consumes describedThroughSteps(step, home: options.home) 'step'
-		run(_) panic("driver: the steps of a project file ended at a run")
+	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams()) 'step'
 		resolved(described) gives buildDescribed(described, output: output, options: options)
 		ended(code) gives code
+		refused(refusal, _) gives printRefusal(refusal)
 	end 'step'
 end 'buildThroughSteps'
 
-// describedThroughSteps compiles and runs the program of each run of a project file until one describes a build or the runs end.
-function describedThroughSteps(consumes step projectfile.Step, home ast.Home) returns projectfile.Step
+// StepsEnd is where the steps of a project file end: the build one described, an end that is no refusal, or the refusal
+// with what the resolution rested on.
+union StepsEnd
+	resolved(described projectfile.DescribedBuild)
+	ended(code ExitCode)
+	refused(refusal projectfile.Refusal, basis projectfile.Basis)
+end 'StepsEnd'
+
+// forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own three.
+function forwardedStreams() returns projectfile.ProgramStreams
+	return projectfile.ProgramStreams.forwarded(InputSource.inherit)
+end 'forwardedStreams'
+
+// describedThroughSteps compiles and runs the program of each run of a project file, with its standard streams where streams
+// says, until one describes a build or the runs end.
+function describedThroughSteps(consumes step projectfile.Step, home ast.Home, streams projectfile.ProgramStreams) returns StepsEnd
 	return match consumes step 'step'
-		run(request) gives describedThroughSteps(stepAfterRunner(request, home: home), home: home)
-		resolved(described) gives projectfile.Step.resolved(described)
-		ended(code) gives projectfile.Step.ended(code)
+		run(request) gives describedThroughSteps(stepAfterRunner(request, home: home, streams: streams), home: home, streams: streams)
+		resolved(described) gives StepsEnd.resolved(described)
+		ended(code) gives StepsEnd.ended(code)
+		refused(refusal, basis) gives StepsEnd.refused(refusal, basis: basis)
 	end 'step'
 end 'describedThroughSteps'
 
-// stepAfterRunner compiles the program of the run, with its target as the function it starts in, and runs it.
-function stepAfterRunner(request projectfile.RunRequest, home ast.Home) returns projectfile.Step
+// stepAfterRunner compiles the program of the run, with its target as the function it starts in, and runs it. The compile
+// gives its errors back, as the refusal of a program that could not be built.
+function stepAfterRunner(request projectfile.RunRequest, home ast.Home, streams projectfile.ProgramStreams) returns projectfile.Step
 	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
 	var options = Options.new(home.clone())
 	options.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
 	options.keepsRunning = true
-	if buildPath(request.manifest, output: runner, options: withCache(options)) != 0 then return projectfile.unbuiltRunner(request)
-	return projectfile.stepAfterRun(request, runner: runner)
+	options.answersErrors = true
+	var built = buildPath(request.manifest, output: runner, options: withCache(options))
+	if built.code != 0 then return projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0)))
+	return projectfile.stepAfterRun(request, runner: runner, streams: streams)
 end 'stepAfterRunner'
 
 // buildDescribed compiles the build a project file described. Either side can turn the debug info off and neither can force it
@@ -325,7 +346,7 @@ end 'stepAfterRunner'
 function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode
 	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
 		ready(source, exe, debugInfo, rebuild, version, defines) gives builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, options: options)
-		refused(code) gives code
+		refused(refusal) gives printRefusal(refusal)
 	end 'build'
 end 'buildDescribed'
 
@@ -338,9 +359,9 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.defines.append(options.defines.clone())
 	built.debugInfo = built.debugInfo and debugInfo
 	built.keepsRunning = rebuild
-	let code = buildPath(source, output: output, options: withCache(built))
+	let code = buildPath(source, output: output, options: withCache(built)).code
 	if code != 0 or not rebuild then return code
-	return projectfile.repeatedWithOutput(output, target: options.target)
+	return exitOf(projectfile.repeatedWithOutput(output, target: options.target))
 end 'builtAndRepeated'
 
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
@@ -356,7 +377,7 @@ function runCommand(rest StringArray, output String, options Options) returns Ex
 			words.push(arg.clone())
 		end 'word'
 	end 'arguments'
-	return buildThroughSteps(projectfile.taskStep(Directory.currentPath().toString(), words: words), output: output, options: options)
+	return buildThroughSteps(projectfile.directoryStep(Directory.currentPath().toString(), command: projectfile.DirectoryCommand.run, words: words), output: output, options: options)
 end 'runCommand'
 
 // buildPaths builds the program at the one path, to output or else to the executable named for the path. A program is one
@@ -369,8 +390,8 @@ function buildPaths(words ast.StringList, output String, options Options) return
 		return commandline.refusedExitCode
 	end 'several'
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
-		named(exe) gives buildPath(path, output: exe, options: withCache(options))
-		refused(code) gives code
+		named(exe) gives buildPath(path, output: exe, options: withCache(options)).code
+		refused(refusal) gives printRefusal(refusal)
 	end 'output'
 end 'buildPaths'
 
@@ -424,7 +445,7 @@ function executeProgram(path String, arguments StringArray, options Options) ret
 	let exe = temporaryExecutable(path, suffix: executableExtension(options.target))
 	let built = compilePath(path, output: exe, options: options)
 	if built != 0 then return built
-	let code = projectfile.forwarded(exe, arguments: arguments)
+	let code = exitOf(projectfile.forwarded(exe, arguments: arguments))
 	let exePath = try FilePath.from(exe) otherwise panic("driver: the temporary executable has no path")
 	try File.delete(exePath) otherwise panic("driver: cannot delete {exe}")
 	return code
@@ -455,6 +476,34 @@ function report(mutates errs diag.ErrorList) returns ExitCode
 	for i in 0 upto errs.count() 'each'
 		printError("{errs.get(i).format()}\n")
 	end 'each'
+	return exitCodeOf(errs)
+end 'report'
+
+// exitCodeOf is the code that a compile which found errs exits with.
+function exitCodeOf(errs diag.ErrorList) returns ExitCode
 	if errs.count() == 0 then return 0
 	return diagnosticsExitCode
-end 'report'
+end 'exitCodeOf'
+
+// printRefusal prints why a build of a project file, or a run of a program, went no further, on the compiler's own streams:
+// what a captured program wrote, the diagnostics, the sentences, and then the listed words on standard output. It is the one
+// place a refusal is printed, and is the code the process exits with.
+function printRefusal(consumes refusal projectfile.Refusal) returns ExitCode
+	var held = refusal
+	printError(held.retained)
+	_ = report(held.diagnostics)
+	printError(held.text)
+	for word in held.listed 'words'
+		print("{word}\n")
+	end 'words'
+	return held.code
+end 'printRefusal'
+
+// exitOf is the code that a run of a program the compiler forwards to ends the compiler with: the program's own, or that of
+// its refusal, printed.
+function exitOf(consumes ran projectfile.ProgramExit) returns ExitCode
+	return match consumes ran 'ran'
+		exited(code, _) gives code
+		refused(refusal) gives printRefusal(refusal)
+	end 'ran'
+end 'exitOf'

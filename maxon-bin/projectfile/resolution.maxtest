@@ -1,0 +1,223 @@
+let twoTargets = "export function first_target() returns ExitCode\n\treturn 0\nend 'first_target'\n\npublic function second_target() returns ExitCode\n\treturn 0\nend 'second_target'\n"
+
+let oneTarget = "export function app() returns ExitCode\n\treturn 0\nend 'app'\n"
+
+let listSeparator = "|"
+
+let failingRunnerCode = 3 as ExitCode
+
+let inputlessRunnerCode = 5 as ExitCode
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is not a path")
+end 'pathOf'
+
+function hostIsWindows() returns bool
+	return ast.Target.host().system == ast.TargetSystem.windows
+end 'hostIsWindows'
+
+function hostShell() returns String
+	if hostIsWindows() then return try Process.environmentVariable("ComSpec") otherwise panic("ComSpec names no shell")
+	return "/bin/sh"
+end 'hostShell'
+
+// shellRequest is a run for a build's sources of app.maxproj whose program is the host's shell, copied to the run's runner,
+// running the script that windowsWords or posixWords spell.
+function shellRequest(windowsWords StringArray, posixWords StringArray) returns RunRequest
+	var request = RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+	request.arguments = windowsWords.clone() if hostIsWindows() else posixWords.clone()
+	let shell = try File.readBinary(pathOf(hostShell())) otherwise panic("the host's shell cannot be read")
+	try File.writeBinary(pathOf(shellRunnerOf(request)), content: shell, mode: FilePermission.executable) otherwise panic("the shell cannot be copied to the runner")
+	return request
+end 'shellRequest'
+
+function shellRunnerOf(request RunRequest) returns String
+	return runnerPath(request, extension: ast.executableSuffix(ast.Target.host().system))
+end 'shellRunnerOf'
+
+function capturedStep(request RunRequest) returns Step
+	return stepAfterRun(request, runner: shellRunnerOf(request), streams: ProgramStreams.captured)
+end 'capturedStep'
+
+// Refused is a refused step's refusal and what the resolution rested on.
+type Refused
+	var refusal as Refusal
+	var basis as Basis
+
+	static function make(consumes refusal Refusal, consumes basis Basis) returns Refused
+		return Refused{refusal: refusal, basis: basis}
+	end 'make'
+end 'Refused'
+
+function refusedOf(consumes step Step) returns Refused
+	return match consumes step 'step'
+		refused(refusal, basis) gives Refused.make(refusal, basis: basis)
+		run or
+		resolved or
+		ended panic("the step is not a refusal")
+	end 'step'
+end 'refusedOf'
+
+function basisOfRun(consumes step Step) returns Basis
+	return match consumes step 'step'
+		run(request) gives request.basis.clone()
+		refused or
+		resolved or
+		ended panic("the step is not a run")
+	end 'step'
+end 'basisOfRun'
+
+function rosterRefusal(consumes roster Roster) returns Refusal
+	return match consumes roster 'roster'
+		refused(refusal) gives refusal
+		noProjectFile or
+		declared panic("the roster is not a refusal")
+	end 'roster'
+end 'rosterRefusal'
+
+function rosterTargets(consumes roster Roster) returns DeclaredTargets
+	return match consumes roster 'roster'
+		declared(_, targets) gives targets
+		noProjectFile or
+		refused panic("the roster declares no targets")
+	end 'roster'
+end 'rosterTargets'
+
+function choiceRefusal(consumes choice TargetChoice) returns Refusal
+	return match consumes choice 'choice'
+		refused(refusal) gives refusal
+		named(name) panic("the choice names {name}, not a refusal")
+	end 'choice'
+end 'choiceRefusal'
+
+function requireCode(refusal Refusal, expected ExitCode)
+	if refusal.code != expected then panic("the refusal exits {refusal.code}, not {expected}")
+end 'requireCode'
+
+function requireNoDiagnostics(refusal Refusal)
+	if refusal.diagnostics.count() != 0 then panic("the refusal carries {refusal.diagnostics.count()} diagnostics")
+end 'requireNoDiagnostics'
+
+// requireOneDiagnostic fails unless refusal carries the one diagnostic code at file, line and nothing else to say.
+function requireOneDiagnostic(refusal Refusal, code String, file String, line Count)
+	if refusal.diagnostics.count() != 1 then panic("the refusal carries {refusal.diagnostics.count()} diagnostics, not one")
+	let e = refusal.diagnostics.get(0)
+	table.assertEqStr(e.code, expected: code, label: "the diagnostic's code")
+	table.assertEqStr(e.file, expected: file, label: "the diagnostic's file")
+	if e.line != line then panic("the diagnostic is at line {e.line}, not {line}: {e.format()}")
+	table.assertEqStr(refusal.text, expected: "", label: "the sentences after the diagnostic")
+	requireCode(refusal, expected: refusedExitCode)
+end 'requireOneDiagnostic'
+
+function joined(list ast.StringList) returns String
+	return ast.joinNames(list, sep: listSeparator)
+end 'joined'
+
+function scratchDirectory(name String) returns String
+	let dir = ast.temporaryPath("minimaxon-resolution-{Process.id()}-{name}")
+	if not Directory.create(pathOf(dir)) then panic("{dir} cannot be made")
+	return dir
+end 'scratchDirectory'
+
+// delegatingProject is a scratch directory that holds inner/inner.maxproj, of one target.
+function delegatingProject(name String) returns String
+	let dir = scratchDirectory(name)
+	let inner = project.joinPath(dir, name: "inner")
+	if not Directory.create(pathOf(inner)) then panic("{inner} cannot be made")
+	try File.writeText(pathOf(project.joinPath(inner, name: "inner.maxproj")), content: oneTarget) otherwise panic("inner.maxproj cannot be written")
+	return dir
+end 'delegatingProject'
+
+function removeDelegatingProject(dir String)
+	let inner = project.joinPath(dir, name: "inner")
+	try File.delete(pathOf(project.joinPath(inner, name: "inner.maxproj"))) otherwise panic("inner.maxproj cannot be deleted")
+	try Directory.delete(pathOf(inner)) otherwise panic("{inner} cannot be deleted")
+	try Directory.delete(pathOf(dir)) otherwise panic("{dir} cannot be deleted")
+end 'removeDelegatingProject'
+
+function outerRequest(dir String) returns RunRequest
+	return RunRequest.make(project.joinPath(dir, name: "outer.maxproj"), entry: "app", base: ManifestBase.directory(dir.clone()), depth: 0, kind: RunKind.built, basis: Basis.none())
+end 'outerRequest'
+
+function builtRunner(manifest String, depth Count) returns String
+	return runnerPath(RunRequest.make(manifest.clone(), entry: "app", base: ManifestBase.workingDirectory, depth: depth, kind: RunKind.built, basis: Basis.none()), extension: ".exe")
+end 'builtRunner'
+
+test 'each project file and each level of a delegation is run from a runner of its own'
+	if builtRunner("left/app.maxproj", depth: 0) == builtRunner("right/app.maxproj", depth: 0) then panic("runner: two project files share one executable")
+	if builtRunner("app.maxproj", depth: 0) == builtRunner("app.maxproj", depth: 1) then panic("runner: two levels of a delegation share one executable")
+	if builtRunner("app.maxproj", depth: 1) != builtRunner("app.maxproj", depth: 1) then panic("runner: one level has two executables")
+end 'each project file and each level of a delegation is run from a runner of its own'
+
+test 'a captured run whose runner fails is refused with what the runner wrote on standard error'
+	let refused = refusedOf(capturedStep(shellRequest(["/c", "echo", "oops", "1>&2", "&", "exit", "3"], posixWords: ["-c", "echo oops >&2; exit 3"])))
+	if not refused.refusal.retained.contains("oops") then panic("the refusal does not carry the runner's standard error: '{refused.refusal.retained}'")
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited 3 and described no build\n", label: "the refusal's sentences")
+	requireCode(refused.refusal, expected: failingRunnerCode)
+	requireNoDiagnostics(refused.refusal)
+	table.assertEqStr(joined(refused.basis.projectFiles), expected: "app.maxproj", label: "the project files the refusal rested on")
+end 'a captured run whose runner fails is refused with what the runner wrote on standard error'
+
+test 'a captured run reads its standard input as none'
+	let refused = refusedOf(capturedStep(shellRequest(["/c", "set", "/p", "line=", "||", "exit", "5"], posixWords: ["-c", "read line || exit 5"])))
+	requireCode(refused.refusal, expected: inputlessRunnerCode)
+end 'a captured run reads its standard input as none'
+
+test 'a project file that cannot be read is refused as a source that cannot be read'
+	let path = project.joinPath("maxon-bin/projectfile", name: "no-such.maxproj")
+	let refusal = rosterRefusal(rosterOf(path))
+	requireOneDiagnostic(refusal, code: diag.errSourceUnreadable, file: path, line: 1)
+	table.assertEqStr(refusal.diagnostics.get(0).message, expected: diag.sourceUnreadable(path), label: "E1904's message")
+end 'a project file that cannot be read is refused as a source that cannot be read'
+
+test 'a project file that does not lex is refused with the lexer own diagnostic'
+	let text = "export function app() returns ExitCode\n\tprint(\"open\n\treturn 0\nend 'app'\n"
+	var errs = diag.ErrorList.create(0)
+	_ = try syntax.lexSource(syntax.sourceOf(text.clone(), path: "broken.maxproj"), errs: errs, lenient: false) otherwise syntax.Tokens.create(0)
+	let lexed = try errs.pop() otherwise panic("the lexer refused nothing")
+	requireOneDiagnostic(rosterRefusal(rosterOfText(text.clone(), path: "broken.maxproj")), code: lexed.code, file: "broken.maxproj", line: 2)
+end 'a project file that does not lex is refused with the lexer own diagnostic'
+
+test 'a bare build of a project file of two targets is refused listing their words'
+	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj"))
+	let refusal = choiceRefusal(soleTargetOf("app.maxproj", targets: targets))
+	table.assertEqStr(refusal.text, expected: "error: app.maxproj declares 2 targets. Name one:\n", label: "the refusal's sentences")
+	table.assertEqStr(joined(refusal.listed), expected: "first-target|second-target", label: "the listed words")
+	requireCode(refusal, expected: refusedExitCode)
+	requireNoDiagnostics(refusal)
+end 'a bare build of a project file of two targets is refused listing their words'
+
+test 'the roster holds the byte offset of each target name'
+	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj"))
+	if targets.count() != 2 then panic("the roster holds {targets.count()} targets, not two")
+	for target in targets 'targets'
+		table.assertEqStr(twoTargets.sliceBytes(target.offset, endPos: target.offset + target.name.byteLength()), expected: target.name, label: "the text at the offset of {target.name}")
+	end 'targets'
+end 'the roster holds the byte offset of each target name'
+
+// delegationFrom is the step after outer.maxproj of dir described a build that delegates to directory and declares
+// config.txt.
+function delegationFrom(dir String, directory String) returns Step
+	return resolveDescription("\{\"output\": \"\", \"sources\": [], \"directory\": \"{directory}\", \"inputs\": [\"config.txt\"]\}", request: outerRequest(dir))
+end 'delegationFrom'
+
+// requireDelegationBasis fails unless basis holds the project files that projectFiles joins, after dir's outer.maxproj, and
+// dir's config.txt.
+function requireDelegationBasis(basis Basis, dir String, projectFiles String)
+	table.assertEqStr(joined(basis.projectFiles), expected: "{project.joinPath(dir, name: "outer.maxproj")}{projectFiles}", label: "the project files run")
+	table.assertEqStr(joined(basis.inputs), expected: project.joinPath(dir, name: "config.txt"), label: "the inputs declared")
+end 'requireDelegationBasis'
+
+test 'a delegation rests on every project file it ran and every input declared along it'
+	let dir = delegatingProject("delegated")
+	let inner = project.joinPath(project.joinPath(dir, name: "inner"), name: "inner.maxproj")
+	requireDelegationBasis(basisOfRun(delegationFrom(dir, directory: "inner")), dir: dir, projectFiles: "{listSeparator}{inner}")
+	removeDelegatingProject(dir)
+end 'a delegation rests on every project file it ran and every input declared along it'
+
+test 'a refused delegation rests on what it got as far as'
+	let dir = delegatingProject("refused")
+	let refused = refusedOf(delegationFrom(dir, directory: "missing"))
+	requireDelegationBasis(refused.basis, dir: dir, projectFiles: "")
+	removeDelegatingProject(dir)
+end 'a refused delegation rests on what it got as far as'

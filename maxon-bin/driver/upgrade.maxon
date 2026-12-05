@@ -244,7 +244,7 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 		let installer = UpgradeStep.make(project.joinPath(windowsDir, name: powerShellUnderSystemRoot), arguments: argumentsEndingIn(powerShellOptions, last: script))
 		if dryRun then return printUpgradePlan(root, command: "{environment.rendered()} {installer.rendered()}")
 		announceUpgrade(root)
-		return projectfile.forwardedFrom(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, input: InputSource.none, speaker: upgradeAsTyped())
+		return runInstaller(installer, environment: environment, input: InputSource.none)
 	end 'windows'
 	let download = UpgradeStep.make(curlName.clone(), arguments: argumentsEndingIn(curlOptions, last: posixInstallScriptUrl))
 	let installer = UpgradeStep.make(shPath.clone(), arguments: [shReadsScriptFromStdin, scriptArgumentsFollow, noModifyPathFlag])
@@ -253,11 +253,16 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 	// Two steps rather than `curl | sh`: a pipeline's status is its last command's, so a download that failed would hand sh an
 	// empty script and report success.
 	match consumes downloadScript(download) 'download'
-		fetched(script) then return projectfile.forwardedFrom(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, input: InputSource.bytes(script), speaker: upgradeAsTyped())
+		fetched(script) then return runInstaller(installer, environment: environment, input: InputSource.bytes(script))
 		failed(reason) then return refuseUpgrade(reason)
 	end 'download'
 	return projectfile.refusedExitCode
 end 'upgradeScriptInstall'
+
+// runInstaller runs the installer under the environment, its standard input from input and its output the compiler's own.
+function runInstaller(installer UpgradeStep, environment UpgradeEnvironment, consumes input InputSource) returns ExitCode
+	return exitOf(projectfile.runProgram(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, streams: projectfile.ProgramStreams.forwarded(input), speaker: upgradeAsTyped()))
+end 'runInstaller'
 
 function printUpgradePlan(root String, command String) returns ExitCode
 	print("install root: {root}\n")

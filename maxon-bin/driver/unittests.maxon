@@ -16,11 +16,13 @@ end 'moduleTests'
 let testPositionalBudget = 2 as Count
 
 // TestPlace is what the words of `test` name, maxon's TestPlace: a directory with the target of its project file that a word
-// names or "", one file of tests, or nothing, with the reason.
+// names or "", one file of tests, or nothing, with the reason, or with the refusal of the project file whose targets would
+// have told the word apart from a path.
 union TestPlace
 	directory(dir String, target String)
 	file(path String)
 	refused(problem String)
+	unreadTargets(refusal projectfile.Refusal, word String)
 end 'TestPlace'
 
 // projectTests is `test [target] [dir|file.maxtest]`, as maxon's `maxon test` runs a project's tests: those of the modules
@@ -33,8 +35,14 @@ function projectTests(words ast.StringList, options Options, flags TestFlags) re
 		directory(dir, target) gives directoryTests(dir, target: target, options: options, flags: flags)
 		file(path) gives moduleTests(path, options: options, flags: flags)
 		refused(problem) gives refuseTestRun(problem)
+		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word)
 	end 'place'
 end 'projectTests'
+
+function refuseUnreadTargets(consumes refusal projectfile.Refusal, word String) returns ExitCode
+	_ = printRefusal(refusal)
+	return refuseTestRun("the targets of the `.maxproj` file here could not be read, so `{word}` could not be told apart from a path")
+end 'refuseUnreadTargets'
 
 // testPlaceOf is what the words of `test` name: a lone word is a target of the working directory's project file where it
 // declares one, and otherwise a path.
@@ -46,6 +54,7 @@ function testPlaceOf(words ast.StringList) returns TestPlace
 			directory(dir, _) gives TestPlace.directory(dir, target: first.clone())
 			file(path) gives TestPlace.refused("'{first}' names a target of a project, and {path} is a `.maxtest` file, which no target holds")
 			refused(problem) gives TestPlace.refused(problem)
+			unreadTargets(refusal, word) gives TestPlace.unreadTargets(refusal, word: word)
 		end 'location'
 	end 'targetAndPlace'
 	var lone = ast.StringList.create(0)
@@ -54,7 +63,7 @@ function testPlaceOf(words ast.StringList) returns TestPlace
 		byTarget(_, _) gives TestPlace.directory(".", target: first.clone())
 		byPaths gives testLocation(first)
 		byProject gives testLocation(first)
-		refused gives TestPlace.refused("the targets of the `.maxproj` file here could not be read, so `{first}` could not be told apart from a path")
+		refused(refusal) gives TestPlace.unreadTargets(refusal, word: first.clone())
 	end 'reading'
 end 'testPlaceOf'
 
@@ -71,24 +80,26 @@ end 'testLocation'
 // or of its one target where target is "" (projectfile.testPlan). A project file that gives no sources runs nothing.
 function directoryTests(dir String, target String, options Options, flags TestFlags) returns ExitCode
 	return match consumes projectfile.testPlan(dir, word: target) 'plan'
-		walk gives walkedTests(dir, options: options, flags: flags)
+		walk gives moduleTests(dir, options: options, flags: flags)
 		sources(step) gives describedTests(step, options: options, flags: flags)
-		ended(_) gives usageExitCode
+		refused(refusal) gives refusedTests(refusal)
 	end 'plan'
 end 'directoryTests'
 
 function describedTests(consumes step projectfile.Step, options Options, flags TestFlags) returns ExitCode
-	return match consumes describedThroughSteps(step, home: options.home) 'step'
-		run(_) panic("test: the steps of a project file ended at a run")
-		resolved(described) gives walkedTests(projectfile.sourceOf(described), options: options, flags: flags)
-		ended(_) gives usageExitCode
+	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams()) 'step'
+		resolved(described) gives moduleTests(projectfile.sourceOf(described), options: options, flags: flags)
+		ended(_) panic("test: the runs of a build's sources describe a build or are refused, and never end as a task does")
+		refused(refusal, _) gives refusedTests(refusal)
 	end 'step'
 end 'describedTests'
 
-// walkedTests runs the tests of the modules under the directory at path.
-function walkedTests(path String, options Options, flags TestFlags) returns ExitCode
-	return moduleTests(path, options: options, flags: flags)
-end 'walkedTests'
+// refusedTests prints the refusal of a project file whose tests `test` was to run, which it exits from as from a word it
+// cannot take.
+function refusedTests(consumes refusal projectfile.Refusal) returns ExitCode
+	_ = printRefusal(refusal)
+	return usageExitCode
+end 'refusedTests'
 
 // selftestCommand is `selftest [--compile-only] [--manual]`: the tests of the compiler's own modules (moduleTests of self). A file
 // of tests that is run by hand (project.isManualTestFile) is left out unless --manual.
