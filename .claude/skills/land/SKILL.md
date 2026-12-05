@@ -32,13 +32,6 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
    when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
 
-On the coordinator's Windows machine the landing is one script,
-`C:\Users\Eric\.claude\projects\c--Users-Eric-Dev-minimaxon\phase3\land.ps1 -tag <tag> -from <worktree>`, which does
-step 2, and then steps 3 to 5 by calling `gate land --squash --message-file=<file>`, in the one landing worktree (`-resume` after resolving a conflict there, `-abandon` to give the tree up,
-`-fixesRed` for the fix of a red main, `-full` for the full gate). Run it to its `LANDED` line; never end a turn while it
-runs, and never leave the landing tree held. When the script itself faults, fix nothing in it: abandon and report the
-exact error.
-
 ## The landing queue
 
 ```
@@ -125,14 +118,14 @@ to the rows of both sides.
 
 The lock replaces the old "landing in 1 minute" message: it is what tells another agent to wait.
 
-`--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message
-(the coordinator's `land.ps1` does this), `--dry-run` does everything but the push to main, the lock included, and
+`--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message,
+`--dry-run` does everything but the push to main, the lock included, and
 `--who=<name>` names the holder when the hostname is no good name. Never delete `land-lock` by hand while its holder's
 command runs (a lock whose command died is stale after 15 minutes), and never push to `main` around it.
 
 ## The focused gate
 
-One command, the same on every machine and from every script (`land.ps1`, the Mac's `focused-gate.sh`, a hand-run landing):
+One command, the same on every machine and from every script (`gate land`, the Mac's `focused-gate.sh`, a hand-run landing):
 
 ```
 .\tools\gate.ps1 check --focused [--since=<rev>]
