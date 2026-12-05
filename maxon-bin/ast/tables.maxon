@@ -632,12 +632,12 @@ export typealias FuncKindMap = table.IntMap with FuncID
 
 // unpolicedKindOf is the kind with no policy that the function f sends, as the typing tp of its module published, or noFunc.
 export function unpolicedKindOf(tp Typing, f FuncID) returns FuncID
-	return tp.unpoliced.getOr(f as Count, fallback: noFunc)
+	return tp.facts.unpoliced.getOr(f as Count, fallback: noFunc)
 end 'unpolicedKindOf'
 
 // publishUnpolicedKind keeps in tp that the function f sends kind, which names no policy.
 export function publishUnpolicedKind(mutates tp Typing, f FuncID, kind FuncID)
-	tp.unpoliced.insert(f as Count, value: kind)
+	tp.facts.unpoliced.insert(f as Count, value: kind)
 end 'publishUnpolicedKind'
 
 // expansionOf is the statements that the check made a destructuring or a tuple assignment out of, in the order they run.
@@ -647,7 +647,7 @@ end 'expansionOf'
 
 // A CountSource is where a use of the count of the own Self of an extension of FixedArray, which states none, reads it
 // (check/fixedarrays.maxon): the count that the type a call names states, the length of the receiver of the method the use is
-// written in, or the count parameter of the static it is written in (FuncEntry.takesCount), where the use is in a closure the
+// written in, or the count parameter of the static it is written in (FuncFacts.takesCount), where the use is in a closure the
 // local that closure captured of either.
 export union CountSource
 	stated(count Count)
@@ -657,9 +657,84 @@ end 'CountSource'
 
 export typealias NodeCountMap = table.IntMap with CountSource
 
-// countParamName is the name of the count parameter of a static that takes one (FuncEntry.takesCount), which no program can
+// countParamName is the name of the count parameter of a static that takes one (FuncFacts.takesCount), which no program can
 // write.
 export let countParamName = "countof(Self)"
+
+// CallFacts are what the check of a module infers of its functions from their bodies that the check of a module that calls
+// them reads, by the function. lendsPlace is proven after the declare sealed the entry's segment, so it is kept here and not
+// in FuncFacts.
+export type CallFacts
+	// lendsPlace are the methods, by the function, that lend a place in self at its address, as the module's check proved of
+	// each (check.lendsInSelf, ast.lendsByAddress).
+	export var lendsPlace as FuncFlagMap
+	// waiting is what each function whose body the module checked may wait for, by its body and every call it makes, which
+	// the check of a module that calls it reads (check/waits.maxon), by the function.
+	export var waiting as FuncWaitingMap
+	// boundCalls are, for each generic function whose body the module checked, the calls through the bounds of its type
+	// parameters that it makes, by its body and every call it makes, which waiting leaves out: the check of a module that
+	// calls an instance of it judges each at the instance's type arguments (check/waits.maxon), by the function.
+	export var boundCalls as FuncBoundCallsMap
+	// paramCalls are, for each function whose body the module checked that calls a function value it is given as a parameter,
+	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
+	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
+	export var paramCalls as FuncParamsMap
+	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
+	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
+	// interface that requires service is refused for each in its own words (check/requirements.maxon).
+	export var unseen as FuncFlagMap
+	// unpoliced is, for each function whose body the module checked that sends a message kind whose declaration names no
+	// policy, by its body or a call it makes, the first such kind found, which the check of a module whose posted kind's
+	// handler calls it reads (check/policies.maxon), by the function. A function that sends none has no entry.
+	export var unpoliced as FuncKindMap
+
+	export static function none() returns CallFacts
+		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new()}
+	end 'none'
+
+	// addTo adds each map to h as its count and its entries in the order of their keys' link names (exportedFacts).
+	export function addTo(mutates h table.Hasher, p Project, ms ModuleState, mutates names LinkNames)
+		h.addCount(lendsPlace.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(lendsPlace)) 'lends'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			h.addBool(lendsPlace.expect(fid as Count, what: "lent place"))
+		end 'lends'
+		h.addCount(waiting.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(waiting)) 'waiting'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			h.addCount(waiting.expect(fid as Count, what: "wait").ordinal)
+		end 'waiting'
+		h.addCount(boundCalls.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(boundCalls)) 'bound'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			let calls = boundCalls.expect(fid as Count, what: "bound call")
+			h.addCount(calls.count())
+			for call in calls 'calls'
+				addTypeLinkName(h, p: p, ms: ms, t: call.param)
+				h.addText(call.member)
+			end 'calls'
+		end 'bound'
+		h.addCount(paramCalls.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(paramCalls)) 'params'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			let indexes = paramCalls.expect(fid as Count, what: "parameter call")
+			h.addCount(indexes.count())
+			for index in indexes 'indexes'
+				h.addCount(index)
+			end 'indexes'
+		end 'params'
+		h.addCount(unseen.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(unseen)) 'unseen'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			h.addBool(unseen.expect(fid as Count, what: "unseen call"))
+		end 'unseen'
+		h.addCount(unpoliced.count())
+		for fid in names.inLinkOrder(p, ms: ms, fids: heldFuncs(unpoliced)) 'unpoliced'
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+			addFuncLinkName(h, p: p, ms: ms, names: names, fid: unpoliced.expect(fid as Count, what: "unpoliced kind"))
+		end 'unpoliced'
+	end 'addTo'
+end 'CallFacts'
 
 export type Typing
 	export var module as diag.ModuleID
@@ -689,9 +764,6 @@ export type Typing
 	export var funcUses as NodeUsesMap
 	export var fieldUses as NodeUsesMap
 	export var consumed as NodeBoolMap
-	// lendsPlace are the methods, by their declarations' nodes, that lend a place in self at its address, as the module's
-	// check proved of each (check.lendsInSelf, ast.lendsByAddress).
-	export var lendsPlace as NodeBoolMap
 	// lentTries are the tries over a call that lends a managed place that give a value on a failure (isLentTry): each lends
 	// the place on a success and its fallback on a failure, and copies neither.
 	export var lentTries as NodeBoolMap
@@ -716,25 +788,7 @@ export type Typing
 	// mergedBusy are those of the sends among them of a kind whose policy may refuse them, each with the index of the case busy
 	// there, which the send's failure for a refusal gives.
 	export var mergedBusy as NodeSlotMap
-	// waiting is what each function whose body the module checked may wait for, by its body and every call it makes, which
-	// the check of a module that calls it reads (check/waits.maxon), by the function.
-	export var waiting as FuncWaitingMap
-	// boundCalls are, for each generic function whose body the module checked, the calls through the bounds of its type
-	// parameters that it makes, by its body and every call it makes, which waiting leaves out: the check of a module that
-	// calls an instance of it judges each at the instance's type arguments (check/waits.maxon), by the function.
-	export var boundCalls as FuncBoundCallsMap
-	// paramCalls are, for each function whose body the module checked that calls a function value it is given as a parameter,
-	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
-	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
-	export var paramCalls as FuncParamsMap
-	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
-	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
-	// interface that requires service is refused for each in its own words (check/requirements.maxon).
-	export var unseen as FuncFlagMap
-	// unpoliced is, for each function whose body the module checked that sends a message kind whose declaration names no
-	// policy, by its body or a call it makes, the first such kind found, which the check of a module whose posted kind's
-	// handler calls it reads (check/policies.maxon), by the function. A function that sends none has no entry.
-	export var unpoliced as FuncKindMap
+	export var facts as CallFacts
 	// counts are the uses of the count of the own Self of an extension of FixedArray, which states none, each with where it
 	// reads it: a countof, a literal, and a call of a static that takes a count.
 	export var counts as NodeCountMap
@@ -766,14 +820,11 @@ export type Typing
 		let fdum = NodeUsesMap.new()
 		let con = NodeBoolMap.new()
 		let st = NodeBoolMap.new()
-		let lp = NodeBoolMap.new()
 		let lt = NodeBoolMap.new()
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeBoolMap.new()
-		let wt = FuncWaitingMap.new()
-		let up = FuncKindMap.new()
-		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, lendsPlace: lp, lentTries: lt, rebrands: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), waiting: wt, boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: up, counts: NodeCountMap.new(), declared: false}
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, lentTries: lt, rebrands: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), counts: NodeCountMap.new(), declared: false}
 	end 'new'
 
 	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID

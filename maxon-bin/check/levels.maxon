@@ -57,7 +57,7 @@ end 'refusesLevelMarker'
 // The marker is what puts a function there, never its use of a value of the type, so the fix is named; a closure, whose body is a
 // function of its own at the baseline, is refused whatever function it is in.
 function refusesVectorWithoutLevel(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if c.fn != ast.noFunc and not c.inClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).level == ast.CpuLevel.avx2 then return false
+	if c.fn != ast.noFunc and not c.inClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2 then return false
 	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' lines), which a value of the type does not imply", errs: errs)
 	return true
 end 'refusesVectorWithoutLevel'
@@ -66,14 +66,14 @@ end 'refusesVectorWithoutLevel'
 // function being checked is at that level itself, or the statement is in the then-branch of its `if` on the probe.
 function holdsLevel(c Checker, p ast.Project, ms ast.ModuleState) returns bool
 	if c.fn == ast.noFunc then return false
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).level == ast.CpuLevel.avx2 or c.guardFn == c.fn
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2 or c.guardFn == c.fn
 end 'holdsLevel'
 
 // refusesLevelCall refuses a call of the function target, at level avx2, that stands where the processor is not known to have
 // what it uses. Only a module that has such a function judges its calls (hasLevels): the marker is the runtime's, and no
 // other module names a function of it.
 function refusesLevelCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if not c.hasLevels or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).level == ast.CpuLevel.baseline then return false
+	if not c.hasLevels or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).facts.level == ast.CpuLevel.baseline then return false
 	if holdsLevel(c, p: p, ms: ms) then return false
 	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelCall, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is at level avx2: it uses instructions that fault on a processor without AVX2, BMI1 and BMI2, so it is called from a function at level avx2 (its first statement '__Raw.avx2Level()'), or inside the then-branch of 'if __Builtins.cpuHasAvx2()', the condition being that call alone: an 'else' branch, an early return and a stored result do not guard it", errs: errs)
 	return true
@@ -81,7 +81,7 @@ end 'refusesLevelCall'
 
 // refusesLevelValue refuses the function fid, at level avx2, named as a function value, whose calls no guard covers.
 function refusesLevelValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, name String, mutates errs diag.ErrorList) returns bool
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).level == ast.CpuLevel.baseline then return false
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.level == ast.CpuLevel.baseline then return false
 	failAt(c, p: p, ms: ms, node: e, code: diag.errLevelValue, msg: "'{name}' is at level avx2, which only a direct call can be shown to run on a processor with AVX2, BMI1 and BMI2, so it is not a function value: call it directly, from a function at level avx2 or inside the then-branch of 'if __Builtins.cpuHasAvx2()'", errs: errs)
 	return true
 end 'refusesLevelValue'

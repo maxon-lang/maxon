@@ -276,6 +276,10 @@ export typealias ParamFlags = bits(64)
 
 let noParamFlags = 0 as ParamFlags
 
+// inferredParamFlags are the bits of ParamSpec.flags that the check infers from a body rather than reads from a header, which
+// a module's exported facts hold (exportedFacts).
+let inferredParamFlags = ((1 as ParamFlags) shl ParamFlag.keepsTables.ordinal) or ((1 as ParamFlags) shl ParamFlag.storesNoKeys.ordinal)
+
 // paramFlag is the bit of the flag in ParamSpec.flags.
 function paramFlag(flag ParamFlag) returns ParamFlags
 	return (1 as ParamFlags) shl flag.ordinal
@@ -651,6 +655,34 @@ end 'RequireTerm'
 
 export typealias RequireTermList = Array with RequireTerm
 
+// FuncFacts are what the check infers of a function from its body that the check of a module that calls it reads, kept in one
+// record so that exportedFacts writes them whole: a fact added here enters every summary with no other edit. Its fields are
+// words, so the entry holds them in place.
+export type FuncFacts
+	// diverges is whether a call of the function never comes back, as maxon proves of a body: it has no throws clause, no return
+	// or throw anywhere in it, and its last statement is a panic. alwaysThrows is whether it can only throw: it has a throws
+	// clause, no return anywhere, and its last statement is a throw. A call statement of such a function ends its block.
+	export var diverges as bool
+	export var alwaysThrows as bool
+	// selfKeepsTables is, for a method that takes its receiver to change, whether it never replaces a table of the receiver,
+	// as ParamFlag.keepsTables says of a parameter.
+	export var selfKeepsTables as bool
+	// selfStoresNoKeys is, for a method that takes its receiver to change, whether it stores no table's key in the receiver, as
+	// ParamFlag.storesNoKeys says of a parameter.
+	export var selfStoresNoKeys as bool
+	// level is the CPU level of the function: avx2 where its body starts with the marker __Raw.avx2Level() (after its
+	// 'requires' lines), which the checker reads at the declaration so that a call of it, in any function, is judged against it.
+	export var level as CpuLevel
+	// takesCount is, for a static of an extension of FixedArray that reads the count of its own Self, which states none, whether
+	// it takes that count first, before its parameters: each call passes the count of the instance it names, or forwards the
+	// one of the function it is written in (check.declareCountParams). A static that reads none takes none.
+	export var takesCount as bool
+
+	export static function none() returns FuncFacts
+		return FuncFacts{diverges: false, alwaysThrows: false, selfKeepsTables: false, selfStoresNoKeys: false, level: CpuLevel.baseline, takesCount: false}
+	end 'none'
+end 'FuncFacts'
+
 export type FuncEntry
 	export var id as FuncID
 	export var name as String
@@ -679,7 +711,7 @@ export type FuncEntry
 	// lendsPlace is, for a built-in method with a let receiver that returns a borrowed place, whether the place lies in self
 	// and has a word of its own, as the table says: it lends that place with the access its caller has to the receiver, at
 	// its address (lendsByAddress). A function of a program or of the library is proven so by the checker instead, which
-	// records it in its module's typing (Typing.lendsPlace).
+	// records it in its module's typing (CallFacts.lendsPlace).
 	export var lendsPlace as bool
 	export var errTy as TypeID
 	// policy is, for a message of a service, the overload policy its kind names (`@policy T`), or noType for none and for
@@ -737,41 +769,24 @@ export type FuncEntry
 	// paramsKnown is whether params holds every parameter the declaration writes, where the signature is refused: a call is
 	// then judged against them, each refused one marked (ParamSpec.refused).
 	export var paramsKnown as bool
-	// diverges is whether a call of the function never comes back, as maxon proves of a body: it has no throws clause, no return
-	// or throw anywhere in it, and its last statement is a panic. alwaysThrows is whether it can only throw: it has a throws
-	// clause, no return anywhere, and its last statement is a throw. A call statement of such a function ends its block.
-	export var diverges as bool
-	export var alwaysThrows as bool
-	// selfKeepsTables is, for a method that takes its receiver to change, whether it never replaces a table of the receiver,
-	// as ParamFlag.keepsTables says of a parameter.
-	export var selfKeepsTables as bool
-	// selfStoresNoKeys is, for a method that takes its receiver to change, whether it stores no table's key in the receiver, as
-	// ParamFlag.storesNoKeys says of a parameter.
-	export var selfStoresNoKeys as bool
+	export var facts as FuncFacts
 	// throwsUndeclared is, for a requirement of an interface, whether its throws clause names no declared error, which maxon
 	// refuses at each conformer rather than at the requirement.
 	export var throwsUndeclared as bool
 	// preconditions are the comparisons of the function's precondition: its 'requires' lines, or for a method that meets an
 	// interface's requirement the requirement's, which it inherits. Every call proves them and the body knows them.
 	export var preconditions as RequireTermList
-	// level is the CPU level of the function: avx2 where its body starts with the marker __Raw.avx2Level() (after its
-	// 'requires' lines), which the checker reads at the declaration so that a call of it, in any function, is judged against it.
-	export var level as CpuLevel
-	// takesCount is, for a static of an extension of FixedArray that reads the count of its own Self, which states none, whether
-	// it takes that count first, before its parameters: each call passes the count of the instance it names, or forwards the
-	// one of the function it is written in (check.declareCountParams). A static that reads none takes none.
-	export var takesCount as bool
 
 	// selfMarked is whether the function's receiver has the flag of a parameter taken to change that it keeps in a field of its
 	// own (markSubject).
 	export function selfMarked(flag ParamFlag) returns bool
-		if flag == ParamFlag.keepsTables then return selfKeepsTables
-		if flag == ParamFlag.storesNoKeys then return selfStoresNoKeys
+		if flag == ParamFlag.keepsTables then return facts.selfKeepsTables
+		if flag == ParamFlag.storesNoKeys then return facts.selfStoresNoKeys
 		panic("a receiver has no field of the flag {flag.name}")
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, widens: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, diverges: false, alwaysThrows: false, selfKeepsTables: false, selfStoresNoKeys: false, throwsUndeclared: false, preconditions: RequireTermList.create(0), level: CpuLevel.baseline, takesCount: false}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, widens: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0)}
 	end 'make'
 
 	export function boundAt(at Count) returns borrowed ParamBound
@@ -2683,7 +2698,7 @@ end 'funcList'
 export function markDiverges(mutates ft FuncSlot, f FuncID)
 	let l = funcList(ft, f: f)
 	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).diverges = true
+	(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.diverges = true
 end 'markDiverges'
 
 // markSubject records whether the function f, of a list of the slot ft that the task writes, has the flag of a parameter
@@ -2694,11 +2709,11 @@ export function markSubject(mutates ft FuncSlot, f FuncID, index Count, flag Par
 	let i = funcIndex(ft, f: f)
 	if index == selfIndex 'receiver'
 		if flag == ParamFlag.keepsTables 'keeps'
-			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).selfKeepsTables = on
+			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.selfKeepsTables = on
 			return
 		end 'keeps'
 		if flag == ParamFlag.storesNoKeys 'stores'
-			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).selfStoresNoKeys = on
+			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.selfStoresNoKeys = on
 			return
 		end 'stores'
 		panic("a receiver has no field of the flag {flag.name}")
@@ -2863,7 +2878,7 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.errTy = funcEntry(ft, funcReads: funcReads, f: origin).errTy
 	inst.result = funcEntry(ft, funcReads: funcReads, f: origin).result
 	inst.genericOrigin = origin
-	inst.takesCount = funcEntry(ft, funcReads: funcReads, f: origin).takesCount
+	inst.facts.takesCount = funcEntry(ft, funcReads: funcReads, f: origin).facts.takesCount
 	inst.extendedIface = funcEntry(ft, funcReads: funcReads, f: origin).extendedIface
 	inst.typeArgs = cloneTypeArgs(args)
 	inst.witnesses = witnesses.clone()
@@ -3122,7 +3137,7 @@ let byteEnumCases = 256 as Count
 // leadingParams is how many words a call of the function passes before its parameters: the receiver of a method, the
 // closure that a closure's body reads its captures from, or the count a static of an extension of FixedArray takes.
 export function leadingParams(f FuncEntry) returns Count
-	if f.hasReceiver or f.isClosure or f.takesCount then return 1
+	if f.hasReceiver or f.isClosure or f.facts.takesCount then return 1
 	return 0
 end 'leadingParams'
 
@@ -3289,10 +3304,9 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	var origin = f
 	if entry.genericOrigin != noFunc then origin = entry.genericOrigin
 	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
-	let node = funcEntry(ft, funcReads: funcReads, f: origin).nodeID
-	if home == module then return typing.lendsPlace.has(node as Count)
+	if home == module then return typing.facts.lendsPlace.has(origin as Count)
 	// A built-in's module is none (below 0), and its table says what it lends (lendsPlace above).
-	return home >= 0 and modIndex(home) < p.typings.count() and p.typingAt(modIndex(home)).lendsPlace.has(node as Count)
+	return home >= 0 and modIndex(home) < p.typings.count() and p.typingAt(modIndex(home)).facts.lendsPlace.has(origin as Count)
 end 'lendsByAddress'
 
 // lendsAsView is whether a value of the type have, given to a let parameter of the type want, is lent as a view of the whole

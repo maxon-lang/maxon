@@ -138,7 +138,7 @@ function namesOwnSelf(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns 
 end 'namesOwnSelf'
 
 // declareCountParams gives each static of the module's extensions of FixedArray that reads the count of its own Self, which
-// states none, a count parameter before its own (ast.FuncEntry.takesCount), which each call fills: one that writes
+// states none, a count parameter before its own (ast.FuncFacts.takesCount), which each call fills: one that writes
 // countof(Self) or a literal of Self, or calls through Self a static that takes one, whose count it forwards. One body serves
 // every count, and a static that reads none takes none, so a call of it passes nothing.
 export function declareCountParams(c Checker, p ast.Project, mutates ms ast.ModuleState)
@@ -152,8 +152,8 @@ export function declareCountParams(c Checker, p ast.Project, mutates ms ast.Modu
 	while changed 'settle'
 		changed = false
 		for fid in statics 'statics'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).takesCount or not readsOwnCount(p, ms: ms, f: fid) then continue 'statics'
-			(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).takesCount = true
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.takesCount or not readsOwnCount(p, ms: ms, f: fid) then continue 'statics'
+			(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).facts.takesCount = true
 			changed = true
 		end 'statics'
 	end 'settle'
@@ -185,7 +185,7 @@ function callsCountingStatic(p ast.Project, ms ast.ModuleState, call ast.NodeID)
 	if t.kindOf(obj) != ast.NodeKind.nameExpr or not isOwnSelfName(p, ms: ms, name: ast.nameExprName(t, id: obj)) then return false
 	for i in 0 upto ms.tables.extMethodCount() 'each'
 		if ast.originOf(ms.types, reads: p.types, t: ms.tables.extMethod(i).owner) != p.builtins.fixedArrayOrigin or ms.tables.extMethod(i).name != ast.memberExprName(t, id: callee) then continue 'each'
-		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ms.tables.extMethod(i).func).takesCount
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ms.tables.extMethod(i).func).facts.takesCount
 	end 'each'
 	return false
 end 'callsCountingStatic'
@@ -219,12 +219,12 @@ function noCountParamMessage() returns String
 	return "Unsupported: countof of the sized container's own `Self`, in a function that carries no fixed-element-count parameter — the count of a countless `Self` is the RECEIVER's, and it reaches a shared body through a hidden argument every call site fills in from the instance it holds. A default argument is evaluated in a helper function of its own, which holds no such argument to read: read `countof(Self)` in the body of a method of the sized container"
 end 'noCountParamMessage'
 
-// checkCountedStaticCall records the count that a call of the static target, which takes one (ast.FuncEntry.takesCount),
+// checkCountedStaticCall records the count that a call of the static target, which takes one (ast.FuncFacts.takesCount),
 // passes through the type nt it names: the count nt states, or where the call names the container's own Self, the count of
 // the function it is written in. A runtime-sized fixed array names no count, nor does the container's name where the
 // function has none to forward: each is refused at the call, as maxon refuses it (E2015). It says whether the call passes.
 function checkCountedStaticCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).takesCount then return true
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).facts.takesCount then return true
 	if ast.statesCount(ms.types, reads: p.types, t: nt) 'stated'
 		c.typing.counts.insert(call as Count, value: ast.CountSource.stated(ast.statedCount(ms.types, reads: p.types, t: nt)))
 		return true

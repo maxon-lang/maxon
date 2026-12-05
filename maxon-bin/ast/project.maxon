@@ -1293,7 +1293,7 @@ export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID
 		primCString gives typeEntry(tt, reads: reads, t: t).name.clone()
 		primVoid gives typeEntry(tt, reads: reads, t: t).name.clone()
 		primNever gives typeEntry(tt, reads: reads, t: t).name.clone()
-		typeParam gives typeEntry(tt, reads: reads, t: t).name.clone()
+		typeParam gives typeParamLinkName(p, tt: tt, reads: reads, t: t)
 		interfaceTy gives typeEntry(tt, reads: reads, t: t).name.clone()
 		intRange gives intLinkName(tt, reads: reads, t: t)
 		constInt gives "integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}"
@@ -1318,6 +1318,16 @@ export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID
 		funcTy gives funcTypeLinkName(p, tt: tt, reads: reads, t: t)
 	end 'k'
 end 'typeLinkNameIn'
+
+// typeParamLinkName is the link name of a type parameter: its name, and for the Self of an extension of a primitive family the
+// family, so that the statics of the extensions of every integer and every float are told apart.
+function typeParamLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let family = typeEntry(tt, reads: reads, t: t).family
+	if family == noType then return typeEntry(tt, reads: reads, t: t).name.clone()
+	return "{typeEntry(tt, reads: reads, t: t).name}{familyLinkMark}{typeLinkNameIn(p, tt: tt, reads: reads, t: family)}"
+end 'typeParamLinkName'
+
+let familyLinkMark = " of "
 
 // funcTypeLinkName is the link name of a function type: its conventions, its parameters and its result.
 function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
@@ -1367,7 +1377,8 @@ end 'methodOwnArgs'
 // instance, and the type and the name of a method, in parentheses where the type is an instance; an instance given a
 // conformance outside its type argument's module ends with the modules of its conformances. A method that an extension of
 // an interface adds is named by its module and the interface, with the type it was made for among its type arguments,
-// so it never takes the name of a method of that type.
+// so it never takes the name of a method of that type. A lookup by raw value adds the type of its argument, as a module
+// makes one for each.
 export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, fid FuncID) returns String
 	let name = funcEntry(ft, funcReads: funcReads, f: fid).name.clone()
 	let owner = funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
@@ -1380,6 +1391,9 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 		let ownerName = typeLinkNameIn(p, tt: tt, reads: reads, t: owner)
 		var text = "{ownerName}.{name}"
 		if typeEntry(tt, reads: reads, t: owner).typeArgs.count() > 0 then text = "({ownerName}).{name}"
+		if funcEntry(ft, funcReads: funcReads, f: fid).intrinsic == Intrinsic.intrEnumFromRawValue 'byArgument'
+			text = "{text}({typeLinkNameIn(p, tt: tt, reads: reads, t: try funcEntry(ft, funcReads: funcReads, f: fid).paramTypes.get(0) otherwise panic("a lookup by raw value takes no argument"))})"
+		end 'byArgument'
 		let own = methodOwnArgs(tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)
 		if own.count() > 0 'own'
 			text = "{text}[{joinNames(typeLinkNamesIn(p, tt: tt, reads: reads, args: own), sep: ", ")}]"

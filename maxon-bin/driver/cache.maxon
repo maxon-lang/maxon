@@ -35,7 +35,7 @@ let moduleCacheFolder = "modules"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 2 as Count
+let entryFormat = 3 as Count
 
 let entryExtension = ".entry"
 
@@ -217,15 +217,17 @@ function cacheSetupOf(p ast.Project, first Count, options Options) returns Cache
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
 end 'cacheSetupOf'
 
-// ModuleDigests are what a module's key and summary are made from: its source and its public text, which its parse makes, and
-// its summary, which its lower makes or the entry it was compiled from holds.
+// ModuleDigests are what a module's key and summary are made from: its source and its public text, which its parse makes,
+// the facts its check inferred from bodies (ast.exportedFacts), which its verify makes, and its summary, which its lower makes
+// or the entry it was compiled from holds.
 type ModuleDigests
 	var source as table.Digest
 	var shown as table.Digest
 	var summary as table.Digest
+	var facts as table.Digest
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), summary: table.Digest.none()}
+		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none()}
 	end 'none'
 end 'ModuleDigests'
 
@@ -420,12 +422,14 @@ function summariesOf(known Known) returns Summaries
 	return summaries
 end 'summariesOf'
 
-// summaryOf is the summary of module m of p, whose digests are own, from its leaves' digest and the summaries of the modules it
-// names that the compile compiles.
+// summaryOf is the summary of module m of p, whose digests are own, from its public text, its facts, its leaves' digest and the
+// summaries of the modules it names that the compile compiles. The facts are what another module's check reads that the public
+// text leaves out, so a body's edit that changes one changes the summary.
 function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves table.Digest, summaries Summaries, shown Summaries) returns table.Digest
 	var h = table.Hasher.new()
 	h.addText("summary")
 	h.addDigest(own.shown)
+	h.addDigest(own.facts)
 	h.addDigest(leaves)
 	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
 	return h.digest()
@@ -634,7 +638,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
 			let key = keyOf(c, p: p, m: m, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, nameIds: try nameIds.get(slot) otherwise panic("nameIds: index out of range"))
 			(try plans.get(slot) otherwise panic("plans: index out of range")).key = key.clone()
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(c, p: p, m: m, key: key)
+			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(c, p: p, m: m, key: key, known: known)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, key: key)
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'hit'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
@@ -1018,9 +1022,10 @@ function failCacheCommand(message String) returns ExitCode
 	return diagnosticsExitCode
 end 'failCacheCommand'
 
-// The checked state of a module is kept beside its unit, under its key and the places of the modules whose handles it
-// holds (checkedKey): a handle names a module by its place, so a state is read back only where every place it names is the
-// same, and nothing in it is ever relocated.
+// The checked state of a module is kept beside its unit, under its key, the places of the modules whose handles it holds and
+// their sources (checkedKey): a handle names a module by its place, and a node of another module by its place in that
+// module's tree, which an edit of a body the module's summary does not show moves, so a state is read back only where every
+// place it names and every source it reached is the same, and nothing in it is ever relocated or checked after.
 let checkedExtension = ".checked"
 
 let checkedMagic = "maxon module cache checked state"
@@ -1028,8 +1033,9 @@ let checkedMagic = "maxon module cache checked state"
 let checkedFormat = 3 as Count
 
 // checkedKey is the key of the checked state of module m of p, whose key is key: the places of the modules that come before
-// the compiled ones and of m and every module it reaches, by their paths.
-function checkedKey(c Compile, p ast.Project, m Count, key table.Digest) returns table.Digest
+// the compiled ones and of m and every module it reaches, by their paths, and the source of each module the compile compiles
+// that m reaches, as its parse in known gave it; m's own is in key, and the base holds those before the compiled ones.
+function checkedKey(c Compile, p ast.Project, m Count, key table.Digest, known Known) returns table.Digest
 	var h = table.Hasher.new()
 	h.addDigest(key)
 	h.addText(checkedMagic)
@@ -1041,10 +1047,23 @@ function checkedKey(c Compile, p ast.Project, m Count, key table.Digest) returns
 		if reached.get(d) 'named'
 			h.addText(p.moduleAt(d).path)
 			h.addCount(d)
+			if d >= c.first and d != m then addSourceDigest(h, source: (try known.get(c.slotOf(d)) otherwise panic("known: index out of range")).digests.source)
 		end 'named'
 	end 'reached'
 	return h.digest()
 end 'checkedKey'
+
+// addSourceDigest adds source to h, or a mark of its own where the module's parse made no digest: a compile of modules parsed
+// already (compileLoaded) has none.
+function addSourceDigest(mutates h table.Hasher, source table.Digest)
+	if source.equals(table.Digest.none()) 'unparsed'
+		h.addText(unparsedSourceMark)
+		return
+	end 'unparsed'
+	h.addDigest(source)
+end 'addSourceDigest'
+
+let unparsedSourceMark = "unparsed"
 
 // reachedFrom is, by module of p, whether module m reaches it: m itself, and the modules it names, directly or through others.
 function reachedFrom(p ast.Project, m Count) returns Placed

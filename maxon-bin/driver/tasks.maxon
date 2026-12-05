@@ -853,6 +853,9 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	if stage != Stage.verify and errs.count() > 0 then check.noteErrorSites(work.checkState, errs: errs, mark: 0)
 	if stage == Stage.verify 'typed'
 		let typing = work.endCheck(view, keepsTests: c.options.runsTests)
+		// A refused module may hold two functions of one link name, and its facts are read only by a summary, which a compile
+		// that refused anything never makes.
+		if c.cache.enabled() and not failedBefore and errs.count() == 0 then work.digests.facts = ast.exportedFacts(view, ms: work.checkState.unit, typing: typing)
 		work.home.setTyping(freeze(typing))
 	end 'typed'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
@@ -1346,9 +1349,12 @@ function debugStreamNamesOf(p ast.Project) returns ast.StringList
 end 'debugStreamNamesOf'
 
 // linkUnits links the modules' units with the ready ones into the executable at the compile's output, and gives what the
-// link found of it (backend.LinkFacts). It reads the project whole, which holds the modules' homes.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, entry ast.FuncID) returns backend.LinkFacts
+// link found of it (backend.LinkFacts). It reads the project whole, which holds the modules' homes. A compile that mispredicted
+// links nothing: it is done again (finishCompile), and only the compile that did not writes the executable, so one that then
+// fails leaves the last one where it was.
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known) returns backend.LinkFacts
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
+	if mispredicted(known) then return backend.LinkFacts.none()
 	let out = try FilePath.from(c.output) otherwise 'unnamed'
 		ast.unwritablePath(c.output)
 		return backend.LinkFacts.none()
@@ -1360,7 +1366,7 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	options.countsBoundsTests = c.options.countsBoundsTests
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
-	return backend.compileProgram(p, modules: units, ready: ready, entry: entry, options: options, out: out, version: c.options.productVersion, symbolMap: symbolMap)
+	return backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, out: out, version: c.options.productVersion, symbolMap: symbolMap)
 end 'linkUnits'
 
 typealias ErrorLists = Array with diag.ErrorList

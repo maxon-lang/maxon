@@ -2,14 +2,14 @@
 // function value or an interface, or calls or starts with `async` a function that may; and it may wait on another party
 // when it keeps a reply of a service, starts a service whose factory throws, calls through a function value or an
 // interface, or calls or starts a function that may. A function of another module is judged by what the check of its
-// module published (ast.Typing.waiting), which the verify of a module reads of the modules it names; one whose module
+// module published (ast.CallFacts.waiting), which the verify of a module reads of the modules it names; one whose module
 // published nothing is an unknown, which may wait on another party. E3221 refuses a holder of a service that may wait on
 // another party, and an unknown makes it refuse what it cannot show sound. A call of a requirement of an interface that requires service
 // is none of the unknowns: it may wait but not on another party, since each method that meets such a requirement is held to a
 // message's rules where it meets it (requirements.maxon).
 //
 // A call through a bound of a type parameter (a Map's key.hash()) is judged at the instance's type arguments: a generic
-// function's facts keep its bound calls apart (WaitFact.bounds, published as ast.Typing.boundCalls with what its calls reach),
+// function's facts keep its bound calls apart (WaitFact.bounds, published as ast.CallFacts.boundCalls with what its calls reach),
 // and a call of an instance resolves each at its type argument, by that type's method, so `Map with String, String`'s upsert
 // waits where String's hash or equals does, which is never. A bound call that stays a type parameter is an unknown, as
 // before. The verdict of an instance of another module's function comes from that module's published typing, which the
@@ -20,7 +20,7 @@
 //
 // A call through a function value that is a parameter is judged at each call of the function, by the argument it passes
 // there, in the same way: the function's facts keep its calls of its function-valued parameters apart (WaitFact.params,
-// passes, published as ast.Typing.paramCalls), and the call judges its argument where it is written. A closure is the
+// passes, published as ast.CallFacts.paramCalls), and the call judges its argument where it is written. A closure is the
 // caller's own code, a named function one the caller calls, a parameter of the caller one it calls in turn, and any other
 // function value an unknown. A function judged on its own, as a holder or a requirement's method is, takes a parameter it
 // calls for an unknown.
@@ -287,7 +287,7 @@ function calledParams(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module
 	if module == diag.stdlibID then return ast.ParamIndexList.create(0)
 	if module != c.modID 'otherModule'
-		return typingOf(p, module: module).paramCalls.getOr(fid as Count, fallback: ast.ParamIndexList.create(0)).clone()
+		return typingOf(p, module: module).facts.paramCalls.getOr(fid as Count, fallback: ast.ParamIndexList.create(0)).clone()
 	end 'otherModule'
 	var knownSlot as Count
 	if walk.paramsCalled.find(fid as Count, slot: knownSlot) 'foundKnown'
@@ -496,8 +496,8 @@ function waitingAt(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID,
 	if visited.has(fid as Count) then return ast.Waiting.waitsNever
 	// A function of the module that is published already, and waits on no other party, waits for what it did when everything it
 	// reaches was judged, whichever way it is reached: it has no bound call left for a type argument to settle.
-	let published = c.typing.waiting.getOr(fid as Count, fallback: ast.Waiting.waitsOnParty)
-	if published != ast.Waiting.waitsOnParty and not c.typing.boundCalls.has(fid as Count) then return published
+	let published = c.typing.facts.waiting.getOr(fid as Count, fallback: ast.Waiting.waitsOnParty)
+	if published != ast.Waiting.waitsOnParty and not c.typing.facts.boundCalls.has(fid as Count) then return published
 	visited.insert(fid as Count, value: true)
 	var slot as Count
 	if not c.waits.find(fid as Count, slot: slot) then return ast.Waiting.waitsNever
@@ -535,8 +535,8 @@ function instanceVerdict(c Checker, p ast.Project, ms ast.ModuleState, f ast.Fun
 		return published
 	end 'known'
 	var slot as Count
-	if not typingOf(p, module: module).boundCalls.find(f as Count, slot: slot) then return published
-	let bounds = typingOf(p, module: module).boundCalls.valueAt(slot)
+	if not typingOf(p, module: module).facts.boundCalls.find(f as Count, slot: slot) then return published
+	let bounds = typingOf(p, module: module).facts.boundCalls.valueAt(slot)
 	let key = instanceKey(f, args: args)
 	let cacheable = roots.count() == 0 and args.count() == ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics.count()
 	if cacheable 'cached'
@@ -618,13 +618,13 @@ end 'instanceKey'
 // party, where it published nothing, as the standard library, whose functions with a body are the built-ins'.
 function publishedWaiting(p ast.Project, module diag.ModuleID, f ast.FuncID) returns ast.Waiting
 	if module == diag.stdlibID then return ast.Waiting.waitsOnParty
-	return typingOf(p, module: module).waiting.getOr(f as Count, fallback: ast.Waiting.waitsOnParty)
+	return typingOf(p, module: module).facts.waiting.getOr(f as Count, fallback: ast.Waiting.waitsOnParty)
 end 'publishedWaiting'
 
 // publishedCause is why the module of f published that f may wait on another party: a call the check cannot see, or
 // otherwise one of the other causes, which its module's words name.
 function publishedCause(p ast.Project, module diag.ModuleID, f ast.FuncID) returns PartyCause
-	if module != diag.stdlibID and typingOf(p, module: module).unseen.has(f as Count) then return PartyCause.callUnseen
+	if module != diag.stdlibID and typingOf(p, module: module).facts.unseen.has(f as Count) then return PartyCause.callUnseen
 	return PartyCause.otherModule
 end 'publishedCause'
 
@@ -644,13 +644,13 @@ function publishWaits(mutates c Checker, p ast.Project, ms ast.ModuleState, func
 			let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).generics)
 			walk.why = PartyWhy.none()
 			let w = waitingOf(c, p: p, ms: ms, f: functions.get(i), args: generics, roots: generics, walk: walk, unresolved: unresolved, visited: visited)
-			c.typing.waiting.insert(functions.get(i) as Count, value: w)
+			c.typing.facts.waiting.insert(functions.get(i) as Count, value: w)
 			if w == ast.Waiting.waitsOnParty and walk.why.cause == PartyCause.callUnseen 'unseen'
-				c.typing.unseen.insert(functions.get(i) as Count, value: true)
+				c.typing.facts.unseen.insert(functions.get(i) as Count, value: true)
 			end 'unseen'
 			let params = paramsCalledBy(c, p: p, ms: ms, f: functions.get(i), walk: walk)
-			if params.count() > 0 then c.typing.paramCalls.insert(functions.get(i) as Count, value: params)
-			if unresolved.count() > 0 then c.typing.boundCalls.insert(functions.get(i) as Count, value: unresolved)
+			if params.count() > 0 then c.typing.facts.paramCalls.insert(functions.get(i) as Count, value: params)
+			if unresolved.count() > 0 then c.typing.facts.boundCalls.insert(functions.get(i) as Count, value: unresolved)
 		end 'checked'
 	end 'functions'
 	giveWalk(c, walk: walk)

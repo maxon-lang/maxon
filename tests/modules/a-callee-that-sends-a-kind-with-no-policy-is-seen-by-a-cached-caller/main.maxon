@@ -1,0 +1,45 @@
+service Child
+	var id as lib.Amount
+
+	static function create(id lib.Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Sup
+	var log as lib.Log.handle
+
+	static function create(consumes log lib.Log.handle) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))
+	end 'watch'
+
+	export function childStopped(mutates self, id lib.Amount)
+		lib.tell(self.log, id: id)
+	end 'childStopped'
+
+	export function ping() returns lib.Amount
+		return 0
+	end 'ping'
+end 'Sup'
+
+function main() returns ExitCode
+	let log = spawn lib.Log.create()
+	let sup = spawn Sup.create(log.handle.clone())
+	let child = spawn Child.create(1)
+	try sup.watch(child.handle.clone()) otherwise ignore
+	_ = try await sup.ping() otherwise 0
+	child.handle.shutdown()
+	child.wait()
+	sup.handle.shutdown()
+	sup.wait()
+	log.handle.shutdown()
+	log.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+//> done

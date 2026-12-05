@@ -461,13 +461,25 @@ end 'compileLoaded'
 
 // compileFrom is the compile of compileDiscovered and compileLoaded: with an output, to the executable there, and without one
 // as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
+// A compile that mispredicted a summary linked nothing, and is done again from the project as it was, taking no summary
+// before it is made, as startDiscovered does a build.
 function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
 	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
+	let redoes = options.speculates and options.cacheDir != ""
 	var pristine = ast.Project.new("", home: ast.Home.none())
-	if retries then pristine = copyOfProject(p)
+	if retries or redoes then pristine = copyOfProject(p)
+	var earlier = diag.ErrorList.create(0)
+	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, first: first, goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	if redoes and run.mispredicted() 'redo'
+		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
+		errs = earlier
+		var again = options.clone()
+		again.speculates = false
+		return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again, errs: errs)
+	end 'redo'
 	if retries 'retry'
 		let reaches = hiddenModules(p, errs: errs, found: run.errors)
 		if not reaches.isEmpty() 'again'

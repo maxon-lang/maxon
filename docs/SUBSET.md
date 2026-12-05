@@ -364,7 +364,7 @@ end 'forms'
   second (`try abandon()`), ends its block as a `panic` does: a function that ends in one needs no `return` (`E3013`), a
   handler that ends in one leaves, and the statements after it are dead. A call of the first is also a value of any type,
   as a `panic` is, so it can be an `otherwise`'s value (`try parse(s) otherwise fail("not a number")`). The declare stage
-  sets the facts on the function's entry (`FuncEntry.diverges`, `alwaysThrows`): what the body shows alone, then, until a
+  sets the facts on the function's entry (`FuncFacts.diverges`, `alwaysThrows`): what the body shows alone, then, until a
   round finds no more, a function whose paths end in calls of ones already found (`check.inferDiverging`), reading a call
   written with a function's name, bare or after its module's; the check of the body marks the statement
   (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module summary and the build cache.
@@ -1511,7 +1511,7 @@ that takes the table, or a record that holds it, to change (a `mutates` argument
 that the table's growth cannot falsify, so a key known before it stays one after it, where the function it calls never replaces
 the table: a table shrinks only by being replaced whole. The declare stage infers that of each parameter and receiver taken
 `mutates` that holds a table to the depth the analysis follows (`check.inferKeptTables`, `ParamFlag.keepsTables`,
-`FuncEntry.selfKeepsTables`, carried to other modules in the entry, as `diverges` is): the body assigns no place of it that
+`FuncFacts.selfKeepsTables`, carried to other modules in the entry, as `diverges` is): the body assigns no place of it that
 holds a table, and gives such a place to no call but a table's own methods, a parameter or receiver taken to read, or one so
 marked, rounds unmarking until none changes, so functions that pass it to each other keep it. A method called on a table that a
 parameter or the receiver holds is named by the type its declaration gives that place (`check.calleeBeforeBodies`), so
@@ -1543,7 +1543,7 @@ proves it at each store into an owner and knows it at each read out of one:
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
 - **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
   `mutates` or `sets` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
-  path, as it infers whether it keeps its tables (`check.inferKeyStores`, `ParamFlag.storesNoKeys`, `FuncEntry.selfStoresNoKeys`,
+  path, as it infers whether it keeps its tables (`check.inferKeyStores`, `ParamFlag.storesNoKeys`, `FuncFacts.selfStoresNoKeys`,
   carried to other modules in the entry): a call that gives such a parameter or receiver a part of an owner that holds keys of
   its table is refused (`E3057`, naming the owner, whose own stores are proven), so a function that changes only what holds no
   key is given the part and one that may store a key is given the owner. A function of no body but a built-in, a call it cannot
@@ -2992,7 +2992,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   behind. A send made in the handler of a posted kind, or in a function of the module the handler calls, walked as the
   wait inference walks, is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
   `Keep` included when written (`E3957`, at the send, with the menu of the library's policies, one line each). A function
-  of another module is judged by what its module's check published (`ast.Typing.unpoliced`, beside `waiting`: a kind
+  of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `waiting`: a kind
   with no policy it sends, by its body or its calls), and refused at the call of it; the receiver's policy is read from
   its kind's declaration, so the rule is the same where the send is written in another module. A kind is posted where a post
   names it, as a case of the union (`Sup.Message.childStopped(id)`) or, for a value of any other form, every case of the
@@ -3011,7 +3011,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   spawns it. Only the methods that meet a requirement are held to the rules; the type's other methods are not, unless a
   requirement's method calls one. At each conformance, checked in the module that declares it once its bodies are checked,
   each such method (the type's own, or one that an extension adds; one of another module is judged at the conformance by
-  what its module published, `ast.Typing.waiting`, `unseen`, which says a wait on another party is a call the check cannot
+  what its module published, `ast.CallFacts.waiting`, `unseen`, which says a wait on another party is a call the check cannot
   see into, so that the method is refused for that in the words of the rule it breaks, and `unpoliced`):
   - waits on no other party: it keeps no reply, starts no service whose factory throws, and calls no function that may
     (`E3210`, maxon's code for a requirement that waits, which maxon refuses of every requirement), though it may sleep and do
@@ -3225,11 +3225,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a
   message's rules in their place (the bullet "An interface that requires service"). A function of
-  another module is judged by what its module's check published (`ast.Typing.waiting`), one that published nothing as one
+  another module is judged by what its module's check published (`ast.CallFacts.waiting`), one that published nothing as one
   that may wait; a `service` is held to the rule at its declaration, in its own module, and a `type` of another module that this one
   spawns here, at the spawn. **A function value passed as an argument is judged where it is written**, with no marker on
   function types: the check of a function records which of its function-valued parameters it calls, by its body or by
-  passing them to a call that does, and publishes them (`ast.Typing.paramCalls`) beside its `waiting`, which leaves those
+  passing them to a call that does, and publishes them (`ast.CallFacts.paramCalls`) beside its `waiting`, which leaves those
   calls out. At a call of it, a closure written as the argument is checked as code of the caller, which it is, a function
   named there is one the caller calls, a parameter of the caller is one the caller calls in turn, and a function value of
   any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So

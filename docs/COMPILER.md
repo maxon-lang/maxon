@@ -1754,6 +1754,8 @@ other:
 | an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
 | an instance given a conformance outside its type argument's module | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using` |
 | an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
+| a static of an extension of a primitive family | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
+| a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)` |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree` |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by` |
@@ -1792,13 +1794,22 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   *shown text*, the same without its comment lines and without the body of each function, method or test that no other module
   copies (`publicDigest`): one that has no `uses` and stands in no `uses` type, no `interface` and no `extension`. The layout is
   part of the language, so a header is one line and its body the lines below it to the `end` at the header's indentation.
-- **The summary** of a module, made by its inline, is the digest of its shown text, of the IR of its leaves (`opt.findLeaves`; the
+- **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module
+  that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
+  `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
+  whether it takes a count), the inferred bits of its parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's
+  `CallFacts` (the places its functions lend, what they wait on, their bound and parameter calls, the calls the check cannot
+  see, the kinds they send that have no policy). A digest names a function or a type by its link name, never by its handle,
+  which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries
+  in that order, so every compile of the same source makes the same digest at any place among the modules. Two functions of
+  one module with one link name stop the compile.
+- **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.findLeaves`; the
   IR printer's text, which names functions and types by link name) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
   module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
-  fold in). Editing any other body changes the module's key and not its summary.
+  fold in). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
 - **The key** of a module (`keyOf`) is the digest of the compile's base (the compiler's identity, the target,
   `--count-allocations`, and for a program the runtime's source), the module's path, its source and the summaries and shown
   texts the summary holds of other modules. Handles, the project's directory, the schedule and the number of workers are in no key.
@@ -1859,10 +1870,13 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   entries; an array, or a map's entries, of values that each take the same bytes (integers, flags, enums and records of only
   those) is one block that its load finds room for once and reads each value of at its place, `cacheLoadAt`, every field
   still checked against its type's range, into an array made with room for them all),
-  and loaded as the same frozen values the stages publish. A handle names a module by its place, so the key adds to the
-  module's key the paths of the modules before the compiled ones and the place and path of the module and of each module it
-  reaches (`checkedKey`): a state is read back only where every place it holds is the same, and nothing is relocated; adding
-  or removing a module moves the places after it, and a module whose layout moved runs its check again. Two fields are no
+  and loaded as the same frozen values the stages publish. A handle names a module by its place, and a node of another
+  module by its place in that module's tree, which an edit of a body that module's summary does not show moves, so the key
+  adds to the module's key the paths of the modules before the compiled ones, the place and path of the module and of each
+  module it reaches, and the source digest of each compiled module it reaches (`checkedKey`): a state is read back only where
+  every place it holds and every source it reached are the same, and it is never relocated or checked after it is read;
+  adding or removing a module moves the places after it, and a module whose layout moved, or one of whose reached modules'
+  source changed, runs its check again. Two fields are no
   part of the state, as their values are no function of the key: a slot's index of shapes and what it imported, which also
   hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes its own shapes
   (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
@@ -1871,7 +1885,8 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
 - **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
   were what they are (`speculationKey`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
-  lower then makes another summary (the IR of a leaf changed), the compile is done again without speculating (`finishCompile`),
+  lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
+  speculating (`finishCompile`, and `compileFrom` for the compiles of the test and spec runners),
   and its output is that second compile's.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
@@ -3512,7 +3527,7 @@ A function is compiled for a **level** of the processor (`ast.CpuLevel`): `basel
 or `avx2`, one with AVX2, BMI1 and BMI2. The runtime's source puts a function at level avx2 by making the **marker**
 `__Raw.avx2Level()` the first statement of its own body (after its `requires` lines): a call that makes no code, which the checker
 reads at the function's declaration (`levelOfBody`, `maxon-bin/check/levels.maxon`, as `newFuncEntry` makes the entry) into
-`FuncEntry.level`, so that a call of the function in any function of the module is judged against it whatever the order of the
+`FuncFacts.level`, so that a call of the function in any function of the module is judged against it whatever the order of the
 functions. The marker is refused (`E3979`) anywhere but there: after another statement, in a method, a message, a closure or a
 generic function (a method may be called through an interface and a closure anywhere, and a caller reads the level of what it calls from
 the declaration alone). Only a module of the runtime can write it (`__Raw`), so only the runtime has such a function.

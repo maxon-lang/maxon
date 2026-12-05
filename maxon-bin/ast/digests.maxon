@@ -1,0 +1,83 @@
+// exportedFacts is the digest of what the check of a module that names the module of ms reads of it that its public text
+// does not show: what its check inferred from bodies (FuncFacts, inferredParamFlags, CallFacts). It names each function and
+// type by its link name, which no place among the modules enters, so every compile of the same source makes the same digest.
+export function exportedFacts(p Project, ms ModuleState, typing Typing) returns table.Digest
+	var names = LinkNames.new()
+	var own = FuncIDList.create(0)
+	for l in 0 upto ms.funcs.listCount() 'lists'
+		for i in 0 upto ms.funcs.listLength(l) 'functions'
+			own.push(try handleWord(ms.funcs.slot, list: l, index: i) as FuncID otherwise panic("a function handle past its bits"))
+		end 'functions'
+	end 'lists'
+	var h = table.Hasher.new()
+	var w = table.CacheWriter.new()
+	h.addCount(own.count())
+	for fid in names.inLinkOrder(p, ms: ms, fids: own) 'functions'
+		addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
+		let f = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+		storeFuncFacts(w, v: f.facts)
+		for param in f.params 'params'
+			w.word64((param.flags and inferredParamFlags) as Word64)
+		end 'params'
+	end 'functions'
+	h.addBytes(w.finish())
+	typing.facts.addTo(h, p: p, ms: ms, names: names)
+	return h.digest()
+end 'exportedFacts'
+
+// addFuncLinkName and addTypeLinkName are how a digest names a function or a type: by its link name, never its handle, which
+// names its module by its place among the compile's modules.
+export function addFuncLinkName(mutates h table.Hasher, p Project, ms ModuleState, mutates names LinkNames, fid FuncID)
+	h.addText(names.of(p, ms: ms, fid: fid))
+end 'addFuncLinkName'
+
+export function addTypeLinkName(mutates h table.Hasher, p Project, ms ModuleState, t TypeID)
+	h.addText(typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t))
+end 'addTypeLinkName'
+
+typealias FuncsByName = table.StringMap with FuncID
+
+// LinkNames are the link names of the functions a digest named, each made once.
+export type LinkNames
+	var made as table.IntMap with String
+
+	static function new() returns LinkNames
+		return LinkNames{made: table.IntMap.new()}
+	end 'new'
+
+	function of(mutates self, p Project, ms ModuleState, fid FuncID) returns String
+		if not made.has(fid as Count) then made.insert(fid as Count, value: funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid))
+		return made.expect(fid as Count, what: "link name").clone()
+	end 'of'
+
+	// inLinkOrder is fids in the byte order of their link names, which no two of them share.
+	function inLinkOrder(mutates self, p Project, ms ModuleState, fids FuncIDList) returns FuncIDList
+		var byName = FuncsByName.new()
+		var sorted = StringList.create(0)
+		for fid in fids 'named'
+			let name = self.of(p, ms: ms, fid: fid)
+			match byName.copied(name) 'held'
+				some(other) then panic("functions {other as Count} and {fid as Count} share the link name {name}, by which a digest names each")
+				none then byName.insert(name.clone(), value: fid)
+			end 'held'
+			sorted.push(name)
+		end 'named'
+		sorted.sort()
+		var ordered = FuncIDList.create(0)
+		for name in sorted 'ordered'
+			match byName.copied(name) 'found'
+				some(fid) then ordered.push(fid)
+				none then panic("a sorted link name that no function has")
+			end 'found'
+		end 'ordered'
+		return ordered
+	end 'inLinkOrder'
+end 'LinkNames'
+
+function heldFuncs(map table.IntMap with V) uses V returns FuncIDList
+	var held = FuncIDList.create(0)
+	for i in 0 upto map.capacity() 'slots'
+		if table.mapSlotOccupied(map.stateAt(i)) then held.push(try map.keyAt(i) as FuncID otherwise panic("a map keyed by function holds a key past a handle's bits"))
+	end 'slots'
+	return held
+end 'heldFuncs'

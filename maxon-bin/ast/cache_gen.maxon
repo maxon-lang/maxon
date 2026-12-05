@@ -686,6 +686,27 @@ extension BoundCall
 	end 'cacheLoad'
 end 'BoundCall'
 
+function storeCallFacts(mutates w table.CacheWriter, v CallFacts)
+	storeIntMapOfBool(w, v: v.lendsPlace)
+	storeIntMapOfWaiting(w, v: v.waiting)
+	storeIntMapOfArrayOfBoundCall(w, v: v.boundCalls)
+	storeIntMapOfArrayOfCount(w, v: v.paramCalls)
+	storeIntMapOfBool(w, v: v.unseen)
+	storeIntMapOfFuncID(w, v: v.unpoliced)
+end 'storeCallFacts'
+
+extension CallFacts
+	static function cacheLoad(mutates r table.CacheReader) returns CallFacts
+		let theLendsPlace = loadIntMapOfBool(r)
+		let theWaiting = loadIntMapOfWaiting(r)
+		let theBoundCalls = loadIntMapOfArrayOfBoundCall(r)
+		let theParamCalls = loadIntMapOfArrayOfCount(r)
+		let theUnseen = loadIntMapOfBool(r)
+		let theUnpoliced = loadIntMapOfFuncID(r)
+		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced}
+	end 'cacheLoad'
+end 'CallFacts'
+
 function storeCallInfo(mutates w table.CacheWriter, v CallInfo)
 	w.word8(v.kind.ordinal as Word64)
 	w.word64(v.fn as Word64)
@@ -1010,14 +1031,9 @@ function storeFuncEntry(mutates w table.CacheWriter, v FuncEntry)
 	w.word64(v.widenedFrom as Word64)
 	w.flag(v.refused)
 	w.flag(v.paramsKnown)
-	w.flag(v.diverges)
-	w.flag(v.alwaysThrows)
-	w.flag(v.selfKeepsTables)
-	w.flag(v.selfStoresNoKeys)
+	storeFuncFacts(w, v: v.facts)
 	w.flag(v.throwsUndeclared)
 	storeArrayOfRequireTerm(w, v: v.preconditions)
-	w.word8(v.level.ordinal as Word64)
-	w.flag(v.takesCount)
 end 'storeFuncEntry'
 
 extension FuncEntry
@@ -1068,17 +1084,43 @@ extension FuncEntry
 		let theWidenedFrom = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theRefused = r.flag()
 		let theParamsKnown = r.flag()
+		let theFacts = FuncFacts.cacheLoad(r)
+		let theThrowsUndeclared = r.flag()
+		let thePreconditions = loadArrayOfRequireTerm(r)
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, policy: thePolicy, policyWritten: thePolicyWritten, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, deferredTy: theDeferredTy, deferredErrTy: theDeferredErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, widens: theWidens, widenedFrom: theWidenedFrom, refused: theRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions}
+	end 'cacheLoad'
+end 'FuncEntry'
+
+function storeFuncFacts(mutates w table.CacheWriter, v FuncFacts)
+	w.flag(v.diverges)
+	w.flag(v.alwaysThrows)
+	w.flag(v.selfKeepsTables)
+	w.flag(v.selfStoresNoKeys)
+	w.word8(v.level.ordinal as Word64)
+	w.flag(v.takesCount)
+end 'storeFuncFacts'
+
+extension FuncFacts
+	static function cacheLoad(mutates r table.CacheReader) returns FuncFacts
 		let theDiverges = r.flag()
 		let theAlwaysThrows = r.flag()
 		let theSelfKeepsTables = r.flag()
 		let theSelfStoresNoKeys = r.flag()
-		let theThrowsUndeclared = r.flag()
-		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theLevel = try CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored CpuLevel is out of its range")
 		let theTakesCount = r.flag()
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, policy: thePolicy, policyWritten: thePolicyWritten, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, deferredTy: theDeferredTy, deferredErrTy: theDeferredErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, widens: theWidens, widenedFrom: theWidenedFrom, refused: theRefused, paramsKnown: theParamsKnown, diverges: theDiverges, alwaysThrows: theAlwaysThrows, selfKeepsTables: theSelfKeepsTables, selfStoresNoKeys: theSelfStoresNoKeys, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, level: theLevel, takesCount: theTakesCount}
+		return FuncFacts{diverges: theDiverges, alwaysThrows: theAlwaysThrows, selfKeepsTables: theSelfKeepsTables, selfStoresNoKeys: theSelfStoresNoKeys, level: theLevel, takesCount: theTakesCount}
 	end 'cacheLoad'
-end 'FuncEntry'
+
+	static function cacheLoadAt(r table.CacheReader, at Count) returns FuncFacts
+		let theDiverges = r.flagAt(at, offset: 0)
+		let theAlwaysThrows = r.flagAt(at, offset: 1)
+		let theSelfKeepsTables = r.flagAt(at, offset: 2)
+		let theSelfStoresNoKeys = r.flagAt(at, offset: 3)
+		let theLevel = try CpuLevel.fromRawValue(r.word8At(at, offset: 4) as Count) otherwise panic("cache: a stored CpuLevel is out of its range")
+		let theTakesCount = r.flagAt(at, offset: 5)
+		return FuncFacts{diverges: theDiverges, alwaysThrows: theAlwaysThrows, selfKeepsTables: theSelfKeepsTables, selfStoresNoKeys: theSelfStoresNoKeys, level: theLevel, takesCount: theTakesCount}
+	end 'cacheLoadAt'
+end 'FuncFacts'
 
 function storeFuncLocals(mutates w table.CacheWriter, v FuncLocals)
 	w.word32(v.receiver as Word64)
@@ -2681,7 +2723,6 @@ export function storeTyping(mutates w table.CacheWriter, v Typing)
 	storeIntMapOfArrayOfNodeID(w, v: v.funcUses)
 	storeIntMapOfArrayOfNodeID(w, v: v.fieldUses)
 	storeIntMapOfBool(w, v: v.consumed)
-	storeIntMapOfBool(w, v: v.lendsPlace)
 	storeIntMapOfBool(w, v: v.lentTries)
 	storeIntMapOfBool(w, v: v.rebrands)
 	storeIntMapOfTypeID(w, v: v.boxes)
@@ -2690,11 +2731,7 @@ export function storeTyping(mutates w table.CacheWriter, v Typing)
 	storeIntMapOfBool(w, v: v.rawReads)
 	storeIntMapOfCount(w, v: v.mergedStops)
 	storeIntMapOfCount(w, v: v.mergedBusy)
-	storeIntMapOfWaiting(w, v: v.waiting)
-	storeIntMapOfArrayOfBoundCall(w, v: v.boundCalls)
-	storeIntMapOfArrayOfCount(w, v: v.paramCalls)
-	storeIntMapOfBool(w, v: v.unseen)
-	storeIntMapOfFuncID(w, v: v.unpoliced)
+	storeCallFacts(w, v: v.facts)
 	storeIntMapOfCountSource(w, v: v.counts)
 	w.flag(v.declared)
 end 'storeTyping'
@@ -2723,7 +2760,6 @@ extension Typing
 		let theFuncUses = loadIntMapOfArrayOfNodeID(r)
 		let theFieldUses = loadIntMapOfArrayOfNodeID(r)
 		let theConsumed = loadIntMapOfBool(r)
-		let theLendsPlace = loadIntMapOfBool(r)
 		let theLentTries = loadIntMapOfBool(r)
 		let theRebrands = loadIntMapOfBool(r)
 		let theBoxes = loadIntMapOfTypeID(r)
@@ -2732,14 +2768,10 @@ extension Typing
 		let theRawReads = loadIntMapOfBool(r)
 		let theMergedStops = loadIntMapOfCount(r)
 		let theMergedBusy = loadIntMapOfCount(r)
-		let theWaiting = loadIntMapOfWaiting(r)
-		let theBoundCalls = loadIntMapOfArrayOfBoundCall(r)
-		let theParamCalls = loadIntMapOfArrayOfCount(r)
-		let theUnseen = loadIntMapOfBool(r)
-		let theUnpoliced = loadIntMapOfFuncID(r)
+		let theFacts = CallFacts.cacheLoad(r)
 		let theCounts = loadIntMapOfCountSource(r)
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, lendsPlace: theLendsPlace, lentTries: theLentTries, rebrands: theRebrands, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, counts: theCounts, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, lentTries: theLentTries, rebrands: theRebrands, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, counts: theCounts, declared: theDeclared}
 	end 'cacheLoad'
 end 'Typing'
 

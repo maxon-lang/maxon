@@ -1,8 +1,16 @@
-// gate cache holds the build cache to the executable an uncached build makes. A project whose main inlines a leaf of the module
-// it names is built cold and warm, then the leaf's body is edited: the order takes the leaf's module to make the summary it made
-// before, main's entry is linked, the leaf's lower finds another summary and the compile is done again, and the executable must
-// be the uncached one of the edited source and print what that source prints. All of it runs on the machine's workers and again
-// on one, each with a cache of its own. The gate's step cache runs it.
+// gate cache holds the build cache to what an uncached build makes. A project whose main inlines a leaf of the module it names is
+// built cold and warm, then the leaf's body is edited: the order takes the leaf's module to make the summary it made before,
+// main's entry is linked, the leaf's lower finds another summary and the compile is done again, and the executable must be the
+// uncached one of the edited source and print what that source prints. Then each project of editCases is built with the cache,
+// edited and built again, each build after an edit held to the uncached build of the same source: the same exit status, the same
+// diagnostics, the same executable, and where the build fails the previous executable left as it was. Their edits change a
+// body another module cannot copy, so no summary changes, while what the check infers from that body (a call that never comes
+// back or always throws, a table kept, a key stored, a place lent in self, what a function waits for or sends) does change what
+// a calling module's check or code must be; and the restored cases edit a module whose node positions a generic of the module
+// above it reaches, around edits of main that make that module's checked state kept and then loaded. Last, a project and a copy
+// of it with a module that sorts before the others are built on one cache, the copy with --verify-cache, so that the modules
+// they share, at other places among the compile's modules, are held to the summaries of the first build. All of it runs on the
+// machine's workers and again on one, each with a cache of its own. The gate's step cache runs it.
 
 let testCase = "a-leaf-of-a-named-module-is-inlined"
 
@@ -25,16 +33,46 @@ let editsOfMain = 2
 
 let firstProbe = 999990
 
+let editsDirectory = "edits"
+
+let projectDirectory = "project"
+
+let cacheDirectory = "cache"
+
+let cachedName = "cached"
+
+let uncachedName = "uncached"
+
+let mainFile = "main.maxon"
+
+let libModule = "lib"
+
+let leafModule = "leaf"
+
+let sourceSuffix = ".maxon"
+
+// uncopiedBodyLines is how many times an edited body repeats its filler line, so that the body is over what another module
+// copies and its IR is in no summary; copiedBodyLines leaves it a body another module copies, whose edit changes the summary
+// and has the compile redone.
+let uncopiedBodyLines = 400
+
+let copiedBodyLines = 120
+
 // run is the test, on all workers and then on one.
 export function run(compiler String) throws sys.Failure
-	let project = sys.joined(sys.joined("tests", rel: "modules"), rel: testCase)
+	var failures = StringArray.create(0)
 	for procs in ["", "1"] 'procs'
-		try runWith(compiler, testCase: project, procs: procs) otherwise (error) 'failed'
+		try runWith(compiler, testCase: casePath(testCase), procs: procs) otherwise (error) 'failed'
 			let workers = "all workers" if procs == "" else "{procs} worker"
-			throw sys.fail("cache ({workers}): {error.text()}")
+			failures.push("cache ({workers}): {error.text()}")
 		end 'failed'
 	end 'procs'
+	if failures.count() > 0 then throw sys.fail(failures.joined(separator: "\n"))
 end 'run'
+
+function casePath(name String) returns String
+	return sys.joined(sys.joined("tests", rel: "modules"), rel: name)
+end 'casePath'
 
 // Run is one run of the test: the copy of the project, its cache and the environments of its builds.
 type Run
@@ -54,16 +92,23 @@ type Run
 		return sys.joined(sys.joined(root, rel: name), rel: "program{hosts.executableSuffix()}")
 	end 'exeOf'
 
-	// built is what the compiler wrote building the project with the flags in the environment, to exeOf(name).
-	function built(buildEnv EnvMap, name String, flags StringArray) returns String throws sys.Failure
-		let exe = exeOf(name)
-		try sys.makeDirectories(try sys.directoryOf(exe))
+	function buildArgs(name String, flags StringArray) returns StringArray throws sys.Failure
 		var args = StringArray.create(0)
 		args.push(project.clone())
 		args.append(flags.clone())
-		let all = try compilers.buildArgs(compiler, path: exe, args: args)
-		let out = try sys.ran("", env: buildEnv, name: compiler, args: all)
-		if not out.succeeded then throw sys.fail("the {name} build failed: {out.output}{sys.commandText(compiler, args: all)}: {out.ending}")
+		return try compilers.buildArgs(compiler, path: exeOf(name), args: args)
+	end 'buildArgs'
+
+	// attempt is how the build of the project with the flags in the environment, to exeOf(name), ended, failed or not.
+	function attempt(buildEnv EnvMap, name String, flags StringArray) returns sys.Ran throws sys.Failure
+		try sys.makeDirectories(try sys.directoryOf(exeOf(name)))
+		return try sys.ran("", env: buildEnv, name: compiler, args: try self.buildArgs(name, flags: flags))
+	end 'attempt'
+
+	// built is what the compiler wrote building the project with the flags in the environment, to exeOf(name).
+	function built(buildEnv EnvMap, name String, flags StringArray) returns String throws sys.Failure
+		let out = try self.attempt(buildEnv, name: name, flags: flags)
+		if not out.succeeded then throw sys.fail("the {name} build failed: {out.output}{sys.commandText(compiler, args: try self.buildArgs(name, flags: flags))}: {out.ending}")
 		return out.output.clone()
 	end 'built'
 
@@ -86,6 +131,26 @@ type Run
 		if got != want then throw sys.fail(what)
 	end 'same'
 
+	// heldToUncached builds the project with the cache, over the executable of its previous cached build, and holds it to the
+	// uncached build of the same source: a failed build must leave that executable untouched, its time included, since a
+	// caller of the compiler takes the file that is there for what the source compiles to.
+	function heldToUncached(what String) throws sys.Failure
+		let noFlags = StringArray.create(0)
+		let uncached = try self.attempt(uncachedEnv, name: uncachedName, flags: noFlags)
+		let exe = exeOf(cachedName)
+		let previous = try sys.readBytes(exe)
+		let previousTime = try modifiedTime(exe)
+		let cached = try self.attempt(env, name: cachedName, flags: noFlags)
+		if cached.ending != uncached.ending or cached.output != uncached.output 'differs'
+			throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
+		end 'differs'
+		if uncached.succeeded 'succeeded'
+			if (try sys.readBytes(exe)) != (try sys.readBytes(exeOf(uncachedName))) then throw sys.fail("after {what} the cached build's executable differs from the uncached one")
+			return
+		end 'succeeded'
+		if (try sys.readBytes(exe)) != previous or (try modifiedTime(exe)) != previousTime then throw sys.fail("after {what} the cached build failed, as the uncached one does, and still wrote the executable")
+	end 'heldToUncached'
+
 	// runtimeNotCompiled holds a warm build to find the runtime's code in the cache under the key its source's digest makes, with
 	// no stage of the runtime run: its timings report no compile of the runtime, where an uncached build's report one, so that
 	// the check would fail if the report were renamed.
@@ -99,6 +164,11 @@ type Run
 	end 'runtimeNotCompiled'
 end 'Run'
 
+function modifiedTime(path String) returns String throws sys.Failure
+	let info = try File.info(try sys.pathOf(path)) otherwise throw sys.fail("cannot read the times of {path}")
+	return "{info.modifiedTime}"
+end 'modifiedTime'
+
 function runWith(compiler String, testCase String, procs String) throws sys.Failure
 	let root = try sys.temporaryDirectory("minimaxon-cache-test-")
 	try runIn(root, compiler: compiler, testCase: testCase, procs: procs) otherwise (error) 'failed'
@@ -109,10 +179,10 @@ function runWith(compiler String, testCase String, procs String) throws sys.Fail
 end 'runWith'
 
 function runIn(root String, compiler String, testCase String, procs String) throws sys.Failure
-	let project = sys.joined(root, rel: "project")
+	let project = sys.joined(root, rel: projectDirectory)
 	try sys.copyTree(testCase, to: project)
 	var env = EnvMap.create()
-	env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: "cache"))
+	env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
 	if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
 	var uncachedEnv = env.clone()
 	uncachedEnv.upsert(selftouch.cacheVariable.clone(), value: cacheOff.clone())
@@ -133,7 +203,7 @@ function runIn(root String, compiler String, testCase String, procs String) thro
 	if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
 	// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
 	// state instead.
-	let mainPath = sys.joined(project, rel: "main.maxon")
+	let mainPath = sys.joined(project, rel: mainFile)
 	let mainText = try sys.readText(mainPath)
 	for n in 1 upto editsOfMain + 1 'edits'
 		let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
@@ -141,10 +211,9 @@ function runIn(root String, compiler String, testCase String, procs String) thro
 		let mainUncached = try r.uncached("main{n}-uncached")
 		try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
 	end 'edits'
-	if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: "cache")))) then throw sys.fail("no checked state was kept")
-	var verify = StringArray.create(0)
-	verify.push("--verify-cache")
-	_ = try r.built(r.env, name: "verified", flags: verify)
+	if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: cacheDirectory)))) then throw sys.fail("no checked state was kept")
+	_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
+	try runEditCases(sys.joined(root, rel: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
 end 'runIn'
 
 let checkedSuffix = ".checked"
@@ -157,3 +226,212 @@ function keptCheckedState(cache String) returns bool throws sys.Failure
 	end 'entries'
 	return false
 end 'keptCheckedState'
+
+// Edit changes the first place of before in a file of a test project, by its path in the project, to after.
+type Edit
+	var file as String
+	var before as String
+	var after as String
+
+	static function make(file String, before String, after String) returns Edit
+		return Edit{file: file.clone(), before: before.clone(), after: after.clone()}
+	end 'make'
+
+	function apply(project String) throws sys.Failure
+		let path = sys.joined(project, rel: file)
+		let text = try sys.readText(path)
+		let edited = text.replaceFirst(before, with: after)
+		if edited == text then throw sys.fail("the text to edit is not in {path}: \"{before}\"")
+		try sys.writeText(path, text: edited)
+	end 'apply'
+end 'Edit'
+
+typealias Edits = Array with Edit
+
+// Step is edits made together, after which the cached build is held to the uncached one.
+type Step
+	var what as String
+	var edits as Edits
+
+	static function make(what String, consumes edits Edits) returns Step
+		return Step{what: what.clone(), edits: edits}
+	end 'make'
+end 'Step'
+
+typealias Steps = Array with Step
+
+// EditCase is a project of tests/modules, the edit that grows a body of it before its first build, and its steps.
+type EditCase
+	var label as String
+	var project as String
+	var grown as Edit
+	var steps as Steps
+
+	static function make(label String, project String, consumes grown Edit, consumes steps Steps) returns EditCase
+		return EditCase{label: label.clone(), project: project.clone(), grown: grown, steps: steps}
+	end 'make'
+end 'EditCase'
+
+typealias EditCases = Array with EditCase
+
+function moduleFile(module String) returns String
+	return sys.joined(module, rel: "{module}{sourceSuffix}")
+end 'moduleFile'
+
+// grownLine repeats a line of a body copies times.
+function grownLine(file String, line String, copies Count) returns Edit
+	var lines = ""
+	for _ in 0 upto copies 'copies'
+		lines = "{lines}{line}"
+	end 'copies'
+	return Edit.make(file, before: line, after: lines)
+end 'grownLine'
+
+function oneEdit(what String, file String, before String, after String) returns Step
+	var edits = Edits.create(0)
+	edits.push(Edit.make(file, before: before, after: after))
+	return Step.make(what, edits: edits)
+end 'oneEdit'
+
+// factCase is a project whose lib module's body, grown by the line, is edited once.
+function factCase(label String, project String, line String, copies Count, before String, after String) returns EditCase
+	var steps = Steps.create(0)
+	steps.push(oneEdit("the edit of lib's body", file: moduleFile(libModule), before: before, after: after))
+	return EditCase.make(label, project: project, grown: grownLine(moduleFile(libModule), line: line, copies: copies), steps: steps)
+end 'factCase'
+
+let divergesProject = "a-callee-that-stops-diverging-is-seen-by-a-cached-caller"
+
+let restoredProject = "a-restored-generic-calls-a-default-of-a-module-whose-nodes-moved"
+
+let chatterLine = "\tchatter(n)\n"
+
+let noteLine = "\tnote()\n"
+
+let methodNoteLine = "\t\tnote()\n"
+
+function editOfMain(before String, after String) returns Edit
+	return Edit.make(mainFile, before: before, after: after)
+end 'editOfMain'
+
+// leafNodesMoved adds statements to a body of leaf above its defaulted function, which moves that function's nodes and no line
+// of leaf's public text.
+function leafNodesMoved() returns Edit
+	return Edit.make(moduleFile(leafModule), before: "\treturn n\nend 'noise'", after: "\tvar m = n\n\tm = try m + 1 otherwise m\n\tm = try m - 1 otherwise m\n\treturn m\nend 'noise'")
+end 'leafNodesMoved'
+
+let firstMainEdit = "\tprint(\"one\")\n\treturn 0\n"
+
+function firstEditOfMain() returns Step
+	var edits = Edits.create(0)
+	edits.push(editOfMain("\treturn 0\n", after: firstMainEdit))
+	return Step.make("the first edit of main", edits: edits)
+end 'firstEditOfMain'
+
+function restoredCase(label String, consumes steps Steps) returns EditCase
+	return EditCase.make(label, project: restoredProject, grown: grownLine(moduleFile(leafModule), line: noteLine, copies: uncopiedBodyLines), steps: steps)
+end 'restoredCase'
+
+function editCases() returns EditCases
+	var cases = EditCases.create(0)
+	cases.push(factCase("diverges", project: divergesProject, line: chatterLine, copies: uncopiedBodyLines, before: "\tpanic(\"stopped\")\n", after: ""))
+	cases.push(factCase("diverges-redone", project: divergesProject, line: chatterLine, copies: copiedBodyLines, before: "\tpanic(\"stopped\")\n", after: ""))
+	cases.push(factCase("alwaysThrows", project: "a-callee-that-stops-always-throwing-is-seen-by-a-cached-caller", line: chatterLine, copies: uncopiedBodyLines, before: "\tthrow Fault.bad\n", after: "\tif n > 0 then throw Fault.bad\n"))
+	cases.push(factCase("keepsTables", project: "a-callee-that-replaces-a-table-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\t_ = t.push(w)\n", after: "\tt = Weights.create()\n\t_ = t.push(w)\n"))
+	cases.push(factCase("selfKeepsTables", project: "a-method-that-replaces-its-table-is-seen-by-a-cached-caller", line: methodNoteLine, copies: uncopiedBodyLines, before: "\t\t_ = self.weights.push(w)\n", after: "\t\tself.weights = Weights.create()\n\t\t_ = self.weights.push(w)\n"))
+	cases.push(factCase("storesNoKeys", project: "a-callee-that-stores-a-key-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\tn.weight = w\n", after: "\tn.parent = Option.none\n\tn.weight = w\n"))
+	cases.push(factCase("selfStoresNoKeys", project: "a-method-that-stores-a-key-is-seen-by-a-cached-caller", line: methodNoteLine, copies: uncopiedBodyLines, before: "\t\tself.weight = w\n", after: "\t\tself.parent = Option.none\n\t\tself.weight = w\n"))
+	cases.push(factCase("lendsPlace", project: "a-method-that-stops-lending-in-self-is-seen-by-a-cached-caller", line: methodNoteLine, copies: uncopiedBodyLines, before: "\t\treturn self.front\n", after: "\t\treturn spare\n"))
+	cases.push(factCase("waiting", project: "a-callee-that-waits-on-a-party-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\treturn n\nend 'settle'", after: "\treturn try await peer.value() otherwise n\nend 'settle'"))
+	cases.push(factCase("paramCalls", project: "a-callee-that-calls-its-function-parameter-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\treturn n\nend 'apply'", after: "\treturn step(n)\nend 'apply'"))
+	cases.push(factCase("unseen", project: "a-callee-that-passes-an-unseen-function-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\treturn n\nend 'run'", after: "\treturn apply(b.step, n: n)\nend 'run'"))
+	cases.push(factCase("unpoliced", project: "a-callee-that-sends-a-kind-with-no-policy-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\tnote()\nend 'tell'", after: "\tnote()\n\ttry log.record(id) otherwise ignore\nend 'tell'"))
+	var together = Steps.create(0)
+	together.push(firstEditOfMain())
+	var both = Edits.create(0)
+	both.push(leafNodesMoved())
+	both.push(editOfMain("print(\"one\")", after: "print(\"two\")"))
+	together.push(Step.make("the edit of leaf's body and of main", edits: both))
+	cases.push(restoredCase("restored", steps: together))
+	var apart = Steps.create(0)
+	apart.push(firstEditOfMain())
+	var leafAlone = Edits.create(0)
+	leafAlone.push(leafNodesMoved())
+	apart.push(Step.make("the edit of leaf's body", edits: leafAlone))
+	var mainAlone = Edits.create(0)
+	mainAlone.push(editOfMain("print(\"one\")", after: "print(\"two\")"))
+	apart.push(Step.make("the edit of main after leaf's", edits: mainAlone))
+	cases.push(restoredCase("restored-after-leaf", steps: apart))
+	return cases
+end 'editCases'
+
+// runEditCases runs every case, so that one failure names every case that fails.
+function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	var failures = StringArray.create(0)
+	for c in editCases() 'cases'
+		try runEditCase(c, root: sys.joined(root, rel: c.label), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'failed'
+			failures.push("{c.label} ({c.project}): {error.text()}")
+		end 'failed'
+	end 'cases'
+	try runMovedModules(sys.joined(root, rel: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
+		failures.push("{movedLabel} ({movedProject}): {error.text()}")
+	end 'moved'
+	if failures.count() > 0 then throw sys.fail("{failures.count()} cases of edits failed:\n{failures.joined(separator: "\n")}")
+end 'runEditCases'
+
+function verifyCacheFlags() returns StringArray
+	var flags = StringArray.create(0)
+	flags.push("--verify-cache")
+	return flags
+end 'verifyCacheFlags'
+
+// cacheUnder gives a case a cache of its own: the cases share files of one text under one path in their projects, whose
+// entries one case would otherwise find of another's.
+function cacheUnder(root String, env EnvMap) returns EnvMap
+	var own = env.clone()
+	own.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
+	return own
+end 'cacheUnder'
+
+let movedLabel = "moved"
+
+let movedProject = "a-module-s-facts-make-one-summary-at-any-place-among-modules"
+
+let earlyModule = "early"
+
+let earlyModuleText = "export function first() returns Count\n\treturn 1\nend 'first'\n"
+
+// runMovedModules builds the project, and then on the same cache a copy of it with a module whose name sorts before the others,
+// which gives the modules they share other places among the compile's modules. Those modules' entries serve both compiles, keyed
+// by their text and path alone, so what their summaries hold, the facts their checks inferred from bodies among them, must not
+// depend on a module's place: --verify-cache makes every summary again and holds it to the entry.
+function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let shared = cacheUnder(root, env: env)
+	let firstRoot = sys.joined(root, rel: "first")
+	let first = Run.make(compiler, root: firstRoot, project: sys.joined(firstRoot, rel: projectDirectory), env: shared.clone(), uncachedEnv: uncachedEnv.clone())
+	try sys.copyTree(casePath(movedProject), to: first.project)
+	_ = try first.cached(cachedName)
+	let secondRoot = sys.joined(root, rel: "second")
+	let second = Run.make(compiler, root: secondRoot, project: sys.joined(secondRoot, rel: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
+	try sys.copyTree(casePath(movedProject), to: second.project)
+	try sys.makeDirectories(sys.joined(second.project, rel: earlyModule))
+	try sys.writeText(sys.joined(second.project, rel: moduleFile(earlyModule)), text: earlyModuleText)
+	try editOfMain("\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
+	_ = try second.built(second.env, name: cachedName, flags: verifyCacheFlags())
+	if (try sys.readBytes(second.exeOf(cachedName))) != (try second.uncached(uncachedName)) then throw sys.fail("the build with --verify-cache of the project with a module before the others differs from its uncached build")
+end 'runMovedModules'
+
+function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let project = sys.joined(root, rel: projectDirectory)
+	try sys.copyTree(casePath(c.project), to: project)
+	try c.grown.apply(project)
+	let r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	_ = try r.cached(cachedName)
+	_ = try r.cached(cachedName)
+	for step in c.steps 'steps'
+		for e in step.edits 'edits'
+			try e.apply(project)
+		end 'edits'
+		try r.heldToUncached(step.what)
+	end 'steps'
+end 'runEditCase'
