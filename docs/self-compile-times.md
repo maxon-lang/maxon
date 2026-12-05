@@ -620,6 +620,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-04 | 9679ca59 | stringReplace and stringMapCase write their result once, into a room of its exact length | 211374 | 3767 | 3594 | 3594 | 8947253 | 824.8 | 857.5 | eric-pc x64-windows |  | 2473 |
 | 2026-12-04 | 1f2226a9 | Every cached build matches an uncached one: a module's summary holds the facts its check infers from bodies | 211600 | 3750 | 3586 | 3573 | 8957877 | 826.8 | 855.4 | eric-pc x64-windows |  | 2470 |
 | 2026-12-05 | dba48ef0 | The converter makes only token-decidable rewrites, and `maxon fix` applies only the change that keeps a program's meaning | 211872 | 2880 | 2903 | 2856 | 8967093 | 839.8 | 869.8 | desky x64-windows | C2 +7.1%, ms per 1000 lines +6.6% | 1843 |
+| 2026-12-05 | df17bce2 | A temporary path joins its parts through FilePath, so a directory of temporary files named with a trailing separator doubles none | 213114 | 1828 | 1846 | 1795 | 8793604 | 843.9 | — | joyces-macbook-pro.local arm64-macos |  | 1154 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
