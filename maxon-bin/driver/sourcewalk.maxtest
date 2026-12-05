@@ -1,0 +1,37 @@
+// The walk of the commands that are given a directory (fmt, fix, rewrite, dupescan) leaves out the directories discovery
+// leaves out of a program, and walks whatever path it is given.
+
+let walkedSource = "let one = 1\n"
+
+// walkedTree is a directory of the temporary files, made empty, whose name is the process's and the test's, holding a source
+// file, and one more in each directory named, which it makes.
+function walkedTree(test String, dirs Array with String) returns String
+	let root = emptyTemporaryDirectory("source-walk", of: test).toString()
+	writeFixed(project.joinPath(root, name: "kept.maxon"), text: walkedSource)
+	for name in dirs 'dirs'
+		let dir = project.joinPath(root, name: name)
+		if not Directory.create(try FilePath.from(dir) otherwise panic("{dir} is not a path")) then panic("the directory {dir} cannot be made")
+		writeFixed(project.joinPath(dir, name: "inside.maxon"), text: walkedSource)
+	end 'dirs'
+	return root
+end 'walkedTree'
+
+test 'a walk leaves out the directories below its path that discovery leaves out'
+	let root = walkedTree("below", dirs: [".maxon", ".claude", "bin", "obj", "module"])
+	var files = ast.StringList.create(0)
+	collectSourceFiles(root, files: files)
+	files.sort()
+	if files.count() != 2 then panic("the walk found {files.count()} files, not kept.maxon and module's: {files.joined(separator: ", ")}")
+	if files.get(0) != project.joinPath(root, name: "kept.maxon") then panic("the walk found {files.get(0)}")
+	if files.get(1) != project.joinPath(project.joinPath(root, name: "module"), name: "inside.maxon") then panic("the walk found {files.get(1)}")
+	removeTree(root)
+end 'a walk leaves out the directories below its path that discovery leaves out'
+
+test 'a walk reads the directory it is given whatever its name'
+	let root = walkedTree("named", dirs: [".maxon"])
+	let named = project.joinPath(root, name: ".maxon")
+	var files = ast.StringList.create(0)
+	collectSourceFiles(named, files: files)
+	if files.count() != 1 or files.get(0) != project.joinPath(named, name: "inside.maxon") then panic("the walk of a named directory found {files.count()} files")
+	removeTree(root)
+end 'a walk reads the directory it is given whatever its name'
