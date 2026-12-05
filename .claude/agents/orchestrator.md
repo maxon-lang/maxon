@@ -151,7 +151,10 @@ owner you have already sent a `PING`:
 2. `main-red`: a red lane on main is a `ci-red` issue (the `fleet-worker` skill's `ci-red.md`). Ask the
    culprit (the same file) with one `send` to every live session in `status`
    rather than `SendMessage`, and assign it — to the culprit if one answers by the next wake, otherwise
-   to the next free worker, ahead of everything else.
+   to the next free worker, ahead of everything else. Main's CI is yours to watch, and how a red is
+   dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
+   revert its commit, or start a one-task cloud worker on it, whichever clears main soonest. CI holds
+   up no landing: no worker waits for a run before it pushes, and `fleet.mjs land` checks none.
 3. `budget`: resize the fleet ("Sizing", below).
 4. `silent`: a `task` whose owner's heartbeat is over 60 minutes old gets a `PING`; still silent at the
    next wake, the task returns to open with a note of what the owner last reported.
