@@ -323,18 +323,18 @@ a change of the size of `maxon-bin/` the rows before it are of another size, so 
 rows that have it (at least three), and the words say which tripped (`C2 took ...`, `the cached rebuild after a touch took ...`; the Watch cell `C2 +x%`, `Cached +x%`). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
 
 `selftime` (`.\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`, `.\selftime.ps1` on Windows) builds `maxon-bin/` of the tree (the repository's own by default) with the host's seed (which makes C1),
-with C1 (which makes C2) and with C2 once more, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
+with C1 (which makes C2) and with C2, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
 writes one row to `docs/self-compile-times.md` (`--table` names another file, `--commit` the revision the row is for, HEAD by default, `--note` its text, that commit's subject by
-default). The seed and C1 build once, and the time of C2 is the best of three builds, with its memory. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the
+default). The seed and C1 build once, and the time of C2 is the faster of two builds, with its memory; when the two are more than three percent apart, which is what the watch marks a row for, C2 builds a third time and the time is the fastest of the three. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the
 times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
 of C2's memory, the host, which is the machine's name and its target (`eric-pc x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
-cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the best of three, in a copy of the tree with a cache of its own
+cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the fastest of its rebuilds, which are counted as C2's builds are, in a copy of the tree with a cache of its own
 (`gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. The machine's name is the
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
-machine: just before and just after each timed build it lists the machine's processes with the processor time of each (`gate/selftime/quiet.maxon`,
-`Process.list`), and when the processes that are not the timing, its children or theirs used more than half a core on average over the
-build's wall time (a build or a test run by hand or by a tool that does not take the machine's lock), the build is timed again, three
-times in all; when every attempt was on a busy machine its figure is kept, the row's Watch cell is `busy machine`, the output and the
+machine: just before and just after each build of C2's and each rebuild it lists the machine's processes with the processor time of each (`gate/selftime/quiet.maxon`,
+`Process.list`), and when the processes that are not the timing, its children or theirs used more than a third of the machine's processors on average over the
+build's wall time (a build or a test run by hand or by a tool that does not take the machine's lock), the build is timed once
+more; when that attempt was on a busy machine too its figure is kept, the row's Watch cell is `busy machine`, the output and the
 `Landed:` line say which processes used how much, and the row is neither compared nor counted in the medians of later rows. Rows with no Host cell (written by `selftime.ps1`) or with a target alone are the coordinator's machine and are read as `coordinator x64-windows`
 (or `coordinator <target>`). The watch's medians and the one row of a commit are by the whole Host cell, machine and target. The row replaces an earlier row of the same commit and host, and goes where its date puts it
 in the table. The gate lowers its own priority class, as it does for every command, and the build inherits it.

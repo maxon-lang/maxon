@@ -107,7 +107,7 @@ the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
 the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(best of three C2 builds, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
+(the fastest of two or three C2 builds, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\selftime.ps1` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`eric-pc x64-windows`): the

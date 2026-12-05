@@ -6,6 +6,29 @@
 // directory moduleCacheIn names, or turns the build cache off with the value off (maxon-bin/driver/cache.maxon).
 export let cacheVariable = "MAXON_RUN_CACHE_ROOT"
 
+// cacheOff is the value of cacheVariable that turns the build cache off.
+export let cacheOff = "off"
+
+// Timed is a run of the compiler with the wall time it took.
+export type Timed
+	export var elapsed as sys.Nanos
+	export var out as sys.Ran
+
+	static function make(elapsed sys.Nanos, consumes out sys.Ran) returns Timed
+		return Timed{elapsed: elapsed, out: out}
+	end 'make'
+end 'Timed'
+
+// timedBuild runs the compiler in dir with the root of its caches at cache, or with no build cache when cache is cacheOff, and
+// times it. The caller judges how the run ended.
+export function timedBuild(dir String, cache String, compiler String, args StringArray) returns Timed throws sys.Failure
+	var env = EnvMap.create()
+	env.upsert(cacheVariable.clone(), value: cache.clone())
+	let start = sys.now()
+	let out = try sys.ran(dir, env: env, name: compiler, args: args)
+	return Timed.make(sys.since(start), out: out)
+end 'timedBuild'
+
 // moduleCacheIn is the directory of the build cache under the root of maxon's caches named root.
 export function moduleCacheIn(root String) returns String
 	return sys.joined(sys.joined(root, rel: "maxon"), rel: "modules")
@@ -81,14 +104,10 @@ export type Copy
 		args.push("build")
 		args.push("maxon-bin")
 		args.append(hosts.outputArgs(spelling, path: output))
-		var env = EnvMap.create()
-		env.upsert(cacheVariable.clone(), value: sys.joined(dir, rel: cacheName))
-		let start = sys.now()
-		let out = try sys.ran(dir, env: env, name: compiler, args: args)
-		let elapsed = sys.since(start)
-		log = "{log}{out.output}"
-		if not out.succeeded then throw sys.fail("{compiler} build maxon-bin: {out.ending}")
-		return elapsed
+		let timed = try timedBuild(dir, cache: sys.joined(dir, rel: cacheName), compiler: compiler, args: args)
+		log = "{log}{timed.out.output}"
+		if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}")
+		return timed.elapsed
 	end 'build'
 
 	// touch is the wall time of the rebuild after the file of the module of index m is written as its original and one comment

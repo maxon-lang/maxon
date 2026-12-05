@@ -1,10 +1,10 @@
 // `gate selftime` records how long the compiler takes to build maxon-bin/, so that the cost of the compiler's own build is on record at
 // every landing (`gate land` runs it after a push that changes the compiler) and not only when somebody remembers. It builds maxon-bin/
-// with the seed (C1), with C1 (C2) and with C2 once more, each without the build cache, and appends a row to
+// with the seed (C1), with C1 (C2) and with C2, each without the build cache, and appends a row to
 // docs/self-compile-times.md. A row holds the lines of maxon-bin/, the three wall times, the size of C2's code, the peak of the memory of
 // C2's build, the host and C2's rebuild with a warm cache after one module is touched (cachedRebuild); the host is the machine's
 // name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
-// itself. The numbers are a record and not a benchmark, except that C2's time is the best of runs builds.
+// itself. The numbers are a record and not a benchmark, except C2's time and its cached rebuild, each the fastest of its runs (Runs).
 
 let treeFlag = "--tree="
 
@@ -20,9 +20,39 @@ let usage = "selftime: it takes --tree=<dir> --commit=<rev> --note=<text> --tabl
 // hostname is different every time, is `cloud` in every row.
 let machineVariable = "MAXON_SELFTIME_MACHINE"
 
-// runs is how many times C2 builds maxon-bin/, of which the fastest is the row's C2 time, and how many times it rebuilds it after a
-// touch, of which the fastest is the Cached column's.
-let runs = 3
+// agreedRuns is how many times a watched figure is timed when its runs agree: C2's build of maxon-bin/, and its rebuild after a touch.
+let agreedRuns = 2
+
+// mostRuns is how many times it is timed when they do not: two runs further apart than the watch marks a row for would decide the
+// mark by which of them came out, so one more is made.
+let mostRuns = 3
+
+// Runs are the timings of one watched figure so far, of which the fastest is the row's.
+type Runs
+	var made as Count
+	var fastest as sys.Nanos
+	var slowest as sys.Nanos
+
+	static function none() returns Runs
+		return Runs{made: 0, fastest: 0, slowest: 0}
+	end 'none'
+
+	function wantsAnother() returns bool
+		if made < agreedRuns then return true
+		if made >= mostRuns then return false
+		return percentOver(slowest as FullRangeFloat, base: fastest as FullRangeFloat) > watchPercent
+	end 'wantsAnother'
+
+	// add counts a run, and gives whether it is the fastest so far.
+	function add(mutates self, elapsed sys.Nanos) returns bool
+		let first = made == 0
+		made = try made + 1 otherwise panic("selftime: too many runs")
+		if elapsed > slowest then slowest = elapsed
+		if not first and elapsed >= fastest then return false
+		fastest = elapsed
+		return true
+	end 'add'
+end 'Runs'
 
 // cachedModule is the module whose touch the Cached column times: one in the middle of the graph, which the back end and the driver
 // name and which names the front end, so that the rebuild compiles it again and links every module.
@@ -248,10 +278,11 @@ function markBusy(mutates record Record, busy String)
 	if record.busy == "" then record.busy = busy.clone()
 end 'markBusy'
 
-// timeBuilds is the seed's build of maxon-bin/ into C1, C1's into C2, and C2's runs builds of it, the fastest of which is the row's, and
-// C2's cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
-// them, except the seed, whose failure is the repository's. A build on a busy machine is timed again (build), and the record keeps the
-// first busy verdict that stayed.
+// timeBuilds is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
+// cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
+// them, except the seed, whose failure is the repository's. The seed's and C1's builds exist to make C2 and no watch reads their
+// times, so each runs once whatever the machine does beside it; only C2's figures are timed again on a busy machine (watchedBuild),
+// and the record keeps the first busy verdict that stayed.
 function timeBuilds(tree String, work String, log Log) returns Record throws sys.Failure
 	var record = Record.empty()
 	let exe = hosts.executableSuffix()
@@ -259,28 +290,28 @@ function timeBuilds(tree String, work String, log Log) returns Record throws sys
 	let c1 = sys.joined(work, rel: "c1{exe}")
 	let c2 = sys.joined(work, rel: "c2{exe}")
 	let c3 = sys.joined(work, rel: "c3{exe}")
-	let bySeed = try build(tree, compiler: seed, output: c1, log: log) otherwise (error) 'seed'
+	let bySeed = try build(tree, compiler: seed, output: c1) otherwise (error) 'seed'
 		throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
 	end 'seed'
 	record.seed = bySeed.elapsed
-	markBusy(record, busy: bySeed.busy)
 	say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
-	let byC1 = try build(tree, compiler: c1, output: c2, log: log) otherwise (error) 'c1'
+	let byC1 = try build(tree, compiler: c1, output: c2) otherwise (error) 'c1'
 		say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
 		return record
 	end 'c1'
 	record.c1 = byC1.elapsed
-	markBusy(record, busy: byC1.busy)
 	say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 	var best = Build.make(0, busy: "")
-	for run in 1 upto try runs + 1 otherwise panic("selftime: too many runs") 'runs'
-		let byC2 = try build(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
+	var runs = Runs.none()
+	while runs.wantsAnother() 'runs'
+		let byC2 = try watchedBuild(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
 			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return record
 		end 'c2'
 		markBusy(record, busy: byC2.busy)
-		say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {run} of {runs})")
-		if run == 1 or byC2.elapsed < best.elapsed then best = byC2
+		let fastest = runs.add(byC2.elapsed)
+		say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {runs.made})")
+		if fastest then best = byC2
 	end 'runs'
 	record.c2 = best.elapsed
 	noteMemory(record, build: best)
@@ -288,7 +319,7 @@ function timeBuilds(tree String, work String, log Log) returns Record throws sys
 		throw sys.fail("selftime: {error.text()}")
 	end 'size'
 	var rebuildLog = ""
-	let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, times: runs, log: rebuildLog, said: log) otherwise (error) 'cached'
+	let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, log: rebuildLog, said: log) otherwise (error) 'cached'
 		say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
 		return record
 	end 'cached'
@@ -298,35 +329,36 @@ function timeBuilds(tree String, work String, log Log) returns Record throws sys
 end 'timeBuilds'
 
 // build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time and the peak of
-// its memory, timed again on a busy machine up to busyAttempts times in all.
-function build(tree String, compiler String, output String, log Log) returns Build throws sys.Failure
+// its memory.
+function build(tree String, compiler String, output String) returns Build throws sys.Failure
 	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: StringArray.create(0))
-	var env = EnvMap.create()
-	env.upsert(selftouch.cacheVariable.clone(), value: "off")
+	let timed = try selftouch.timedBuild(tree, cache: selftouch.cacheOff, compiler: compiler, args: args)
+	if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}\n{timed.out.output}")
+	if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
+	return Build.measured(timed.elapsed, usage: timed.out.usage, busy: "")
+end 'build'
+
+// watchedBuild is build with what the machine did beside it, timed again on a busy machine up to busyAttempts times in all.
+function watchedBuild(tree String, compiler String, output String, log Log) returns Build throws sys.Failure
 	var last = Build.make(0, busy: "")
 	for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
 		let bracket = try Bracket.open()
-		let start = sys.now()
-		let out = try sys.ran(tree, env: env, name: compiler, args: args)
-		let elapsed = sys.since(start)
-		let busy = try bracket.verdict(elapsed)
-		if not out.succeeded then throw sys.fail("{compiler} build maxon-bin: {out.ending}\n{out.output}")
-		if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
-		last = Build.measured(elapsed, usage: out.usage, busy: busy)
-		if busy == "" then return last
-		say(log, line: busyWords("the build of maxon-bin/ by {compiler}", busy: busy, attempt: attempt))
+		last = try build(tree, compiler: compiler, output: output)
+		last.busy = try bracket.verdict(last.elapsed)
+		if last.busy == "" then return last
+		say(log, line: busyWords("the build of maxon-bin/ by {compiler}", busy: last.busy, attempt: attempt))
 	end 'attempts'
 	return last
-end 'build'
+end 'watchedBuild'
 
 // cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
-// touched, times times, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module
-// and rebuilds, and says each rebuild.
-function cachedRebuild(tree String, compiler String, module String, times Count, mutates log String, said Log) returns Build throws sys.Failure
+// touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
+// and says each rebuild.
+function cachedRebuild(tree String, compiler String, module String, mutates log String, said Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
 	var copied = try selftouch.Copy.make(tree, compiler: compiler, modules: modules)
-	let best = try timedRebuilds(copied, module: module, times: times, log: log, said: said) otherwise (error) 'failed'
+	let best = try timedRebuilds(copied, module: module, log: log, said: said) otherwise (error) 'failed'
 		copied.remove()
 		throw error
 	end 'failed'
@@ -334,13 +366,13 @@ function cachedRebuild(tree String, compiler String, module String, times Count,
 	return best
 end 'cachedRebuild'
 
-// timedRebuilds is the best of the rebuilds after a touch, each timed again on a busy machine as build's are, with the first busy
+// timedRebuilds is the best of the rebuilds after a touch, each timed again on a busy machine as watchedBuild's are, with the first busy
 // verdict that stayed.
-function timedRebuilds(mutates copied selftouch.Copy, module String, times Count, mutates log String, said Log) returns Build throws sys.Failure
+function timedRebuilds(mutates copied selftouch.Copy, module String, mutates log String, said Log) returns Build throws sys.Failure
 	_ = try copied.build(log)
-	var best = 0 as sys.Nanos
+	var runs = Runs.none()
 	var busy = ""
-	for run in 1 upto try times + 1 otherwise panic("selftime: too many runs") 'runs'
+	while runs.wantsAnother() 'runs'
 		var rebuilt = 0 as sys.Nanos
 		for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
 			let bracket = try Bracket.open()
@@ -350,10 +382,10 @@ function timedRebuilds(mutates copied selftouch.Copy, module String, times Count
 			say(said, line: busyWords("the rebuild after a touch of {module}", busy: verdict, attempt: attempt))
 			if attempt == busyAttempts and busy == "" then busy = verdict.clone()
 		end 'attempts'
-		say(said, line: "C2 rebuilds maxon-bin/ with its cache after a touch of {module} in {rebuilt / sys.millisecond} ms (run {run} of {times})")
-		if run == 1 or rebuilt < best then best = rebuilt
+		_ = runs.add(rebuilt)
+		say(said, line: "C2 rebuilds maxon-bin/ with its cache after a touch of {module} in {rebuilt / sys.millisecond} ms (run {runs.made})")
 	end 'runs'
-	return Build.make(best, busy: busy)
+	return Build.make(runs.fastest, busy: busy)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.
