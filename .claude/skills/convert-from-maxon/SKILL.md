@@ -91,7 +91,7 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
 
 - A stdlib file or a self-contained `maxon-bin/` piece goes under `maxon-bin/<package>/` (for example the PE writer and x64
   tables to `maxon-bin/backend/`, the diagnostic messages to `maxon-bin/diag/`, `stdlib/Map.maxon` in place of `maxon-bin/table/`).
-- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon` of the old compiler, `git show 385da0e54d^:<path>`) must be
+- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon` of the old compiler, in the reference checkout `../maxon-old` that `maxon-bin/AGENTS.md` describes) must be
   rewritten into plain runtime source, so convert, then adapt in the tool or the compiler, not in the output.
 - Convert into a scratch directory with `--out`, read the warnings, and copy into `maxon-bin/` only a file that converts
   without a warning (or whose warnings are all for features the plan lands before that package is used).

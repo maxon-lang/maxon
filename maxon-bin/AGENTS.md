@@ -19,6 +19,13 @@ root `AGENTS.md` says otherwise, this file wins for them.
   error codes, and runtime behaviour such as Win32 calls and command-line splitting. A new difference is a language
   change made on purpose and recorded in `docs/DIFFERENCES.md`, never an accident of implementation. A language change
   gets no shim and no deprecation period.
+- **Until parity, keep the old compiler checked out beside the repository, to read.** One command, run in
+  the checkout: `git worktree add --detach ../maxon-old 3837104a4e348df9326f118d2c2bd5b880d32ef8` (the
+  cutover's parent; a shallow clone runs `git fetch --depth 1 origin` with that id first). It is a
+  reference and nothing else: never edit it, never build or test in it, and bring code across only
+  through `convert/`. Where its behaviour and `docs/DIFFERENCES.md` disagree, the differences file is
+  right. The final survey of skipped specs (#451) ends it: that landing deletes this rule, and each
+  machine runs `git worktree remove ../maxon-old`.
 - **Reuse the old compiler's code and tests.** Pull code from the old compiler (git history, the cutover's parent) with the
   converter (`convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
   file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends
