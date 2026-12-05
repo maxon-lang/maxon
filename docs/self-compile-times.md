@@ -629,6 +629,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 9af47ffd | The repository's tools and scripts live under tools/ | 213144 | 3033 | 2822 | 2746 | 9076853 | 848.3 | 878.9 | desky x64-windows |  | 1824 |
 | 2026-12-05 | 901e039e | A member that does not parse is abandoned alone, and its type keeps the rest | 213411 | 2894 | 3250 | 2939 | 9086965 | 840.0 | 872.8 | desky x64-windows | C2 +8.0%, ms per 1000 lines +7.9% | 1850 |
 | 2026-12-05 | f228b1bd | A macOS end of a process's descendants skips what predates the tracker, and sends a stop again until it takes | 213411 | 1853 | 1886 | 1873 | 8806660 | 844.7 | — | joyces-macbook-pro.local arm64-macos | C2 +4.0% | 1180 |
+| 2026-12-05 | 18c67deb | A project file's resolution returns its refusals and lets its caller own the runner's streams | 213505 | 2752 | 2737 | 2711 | 9089909 | 846.0 | 880.1 | desky x64-windows |  | 1848 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
