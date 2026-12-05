@@ -29,13 +29,6 @@ export function compilerPath() returns String
 	return sys.joined(compilerDirectory, rel: "{compilerName}{hosts.executableSuffix()}")
 end 'compilerPath'
 
-// seed is the host's seed, relative to the repository's root.
-export function seed() returns String throws sys.Failure
-	let path = hosts.seedPath(hosts.target())
-	if path == "" then throw sys.fail("gate: {hosts.target()} has no seed to build the compiler from (arm64 Linux runs only `tools/gate.sh suites <compiler>`)")
-	return path
-end 'seed'
-
 let seedPinFile = "tools/scripts/seed-tag"
 
 let seedRecordSuffix = ".tag"
@@ -45,9 +38,9 @@ let fetchSeedScript = "tools/scripts/fetch-seed.sh"
 // seedFor is the seed that builds the tree, as an absolute path: the repository's for the repository (the gate's working directory), else
 // the one in the tree's own .bootstrap/, because a seed resolves runtime/, stdlib/ and maxon-bin/ from its own location.
 export function seedFor(tree String) returns String throws sys.Failure
-	let rootSeed = try seed()
+	let rootSeed = try hosts.seedPath(hosts.target())
 	if (try physicalPath(tree)) == (try physicalPath(".")) then return try sys.absolute(rootSeed)
-	return try seedCopiedInto(tree, rootSeed: rootSeed)
+	return try seedCopiedInto(tree, target: hosts.target(), rootSeed: rootSeed)
 end 'seedFor'
 
 // physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
@@ -57,15 +50,15 @@ function physicalPath(path String) returns String throws sys.Failure
 	return physical.toString()
 end 'physicalPath'
 
-// seedCopiedInto is the seed in the tree's .bootstrap/: the one it holds of the release it pins, else a copy of the repository's when that is
-// the release, else the tree is refused.
-function seedCopiedInto(tree String, rootSeed String) returns String throws sys.Failure
+// seedCopiedInto is the tree's seed for the target, in its .bootstrap/: the one it holds of the release it pins, else a copy of the
+// repository's when that is the release, else the tree is refused.
+function seedCopiedInto(tree String, target String, rootSeed String) returns String throws sys.Failure
+	let ownSeed = sys.joined(tree, rel: try hosts.seedPath(target))
 	let pinPath = sys.joined(tree, rel: seedPinFile)
 	if not File.exists(try sys.pathOf(pinPath)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag): pass a compiler of your own (gate selfab: --base-compiler)")
 	let pin = (try sys.readText(pinPath)).trim().clone()
 	if pin == "" then throw sys.fail("gate: {pinPath} is empty, so there is no seed to build {tree} with: pass a compiler of your own (gate selfab: --base-compiler)")
-	let expected = "{pin} {hosts.target()}"
-	let ownSeed = sys.joined(tree, rel: hosts.seedPath(hosts.target()))
+	let expected = "{pin} {target}"
 	if (try seedHolds(ownSeed, record: expected)) then return try sys.absolute(ownSeed)
 	if not (try seedHolds(rootSeed, record: expected)) 'differs'
 		throw sys.fail("gate: {tree} pins the seed {pin}, which the repository's seed is not ({try seedRecordOf(rootSeed)}), and a seed finds the library of its own location: run {fetchSeedScript} in {tree}, or pass a compiler of your own (gate selfab: --base-compiler)")
@@ -111,7 +104,7 @@ end 'cacheOffEnvironment'
 function compilerSources() returns StringArray throws sys.Failure
 	var sources = StringArray.create(0)
 	sources.append(["maxon-bin", "runtime", "stdlib"])
-	sources.push(try seed())
+	sources.push(try hosts.seedPath(hosts.target()))
 	return sources
 end 'compilerSources'
 
@@ -157,7 +150,7 @@ export type Builder
 		let before = try self.compilerStampOf(method)
 		sys.remove(compilerStampPath())
 		let compiler = compilerPath()
-		let seedPath = try seed()
+		let seedPath = try hosts.seedPath(hosts.target())
 		match method 'method'
 			bySeed then try self.buildSelfWith(try sys.absolute(seedPath), path: compiler, env: cacheOffEnvironment())
 			throughC1 then try self.buildThroughC1(seedPath, compiler: compiler)
