@@ -9,7 +9,9 @@
 // interpreter, which keeps none, as false) has one byte to each grapheme cluster and to each code point, so the operations
 // that walk clusters or code points take the byte at a time, or answer by its length, there. The search of a text for one byte
 // is strFindByte, which each module defines as well: the runtime on the target's vectors (runtime/bytesearch.maxon), the
-// interpreter and the parser, which have no vectors, by strFindByteWords.
+// interpreter and the parser, which have no vectors, by strFindByteWords. The renderers fill a room (strRoomNew,
+// strRoomPut, strRoomCopy, strRoomText), defined by each module too: the runtime's is raw memory that strRoomText
+// takes over; the interpreter's and the parser's, a byte array.
 
 let strAsciiLimit = 0x80 as Byte
 
@@ -720,31 +722,63 @@ let fmtReturn = 13 as Byte
 
 let fmtFirstPrintable = 32 as Byte
 
-// formatRepeated is the unit written count times, built by doubling.
-function formatRepeated(unit String, count Count) returns String
-	var text = ""
-	var block = unit.clone()
-	var remaining = count
-	while remaining > 0 'halve'
-		if remaining mod 2 == 1 then text = "{text}{block}"
-		remaining = remaining / 2
-		if remaining > 0 then block = "{block}{block}"
-	end 'halve'
-	return text
-end 'formatRepeated'
+let fmtNewlineLetter = 110 as Byte
 
-// formatField is a sign and the digits of a number in a field of at least width columns, which zeros fill after the sign
-// and spaces fill before it.
-function formatField(sign String, digits String, width Count, zeroFill bool) returns String
-	let used = strAdd(sign.byteLength(), right: digits.byteLength())
-	if width <= used then return "{sign}{digits}"
-	let fill = strSub(width, right: used)
-	if zeroFill then return "{sign}{formatRepeated("0", count: fill)}{digits}"
-	return "{formatRepeated(" ", count: fill)}{sign}{digits}"
-end 'formatField'
+let fmtReturnLetter = 114 as Byte
 
-// formatInteger is the word n in the base radix, in a field of at least width columns. A signed number that has its top
-// bit set is negative and writes a sign before its magnitude; any other word is the pattern of its bits.
+let fmtTabLetter = 116 as Byte
+
+let fmtUnicodeLetter = 117 as Byte
+
+let fmtOneDigit = 49 as Byte
+
+let fmtShortEscapeBytes = 2 as Count
+
+let fmtUnicodeEscapeBytes = 6 as Count
+
+let fmtHexDigitSpan = 16 as Count
+
+let fmtQuoteMarkBytes = 2 as Count
+
+let fmtUnicodeLeadZeros = 2 as Count
+
+function fmtPutByte(mutates room StrRoom, at Count, byte Byte) returns Count
+	strRoomPut(room, at: at, byte: byte)
+	return strAdd(at, right: 1)
+end 'fmtPutByte'
+
+function fmtPutRepeated(mutates room StrRoom, at Count, byte Byte, count Count) returns Count
+	var next = at
+	for _ in 0 upto count 'each'
+		next = fmtPutByte(room, at: next, byte: byte)
+	end 'each'
+	return next
+end 'fmtPutRepeated'
+
+function fmtPutSpan(mutates room StrRoom, at Count, text String, from Count, until Count) returns Count
+	strRoomCopy(room, at: at, text: text, from: from, until: until)
+	return strAdd(at, right: strSub(until, right: from))
+end 'fmtPutSpan'
+
+function fmtSealed(room StrRoom, length Count, written Count) returns String
+	if written != length then panic("a rendered text does not fill its room")
+	return strRoomText(room, length: length)
+end 'fmtSealed'
+
+function fmtFieldLength(width Count, used Count) returns Count
+	if width > used then return width
+	return used
+end 'fmtFieldLength'
+
+function fmtPutLead(mutates room StrRoom, length Count, used Count, negative bool, zeroFill bool) returns Count
+	let fill = strSub(length, right: used)
+	var at = 0 as Count
+	if not zeroFill then at = fmtPutRepeated(room, at: at, byte: strSpace, count: fill)
+	if negative then at = fmtPutByte(room, at: at, byte: fmtMinus)
+	if zeroFill then at = fmtPutRepeated(room, at: at, byte: fmtZeroDigit, count: fill)
+	return at
+end 'fmtPutLead'
+
 function formatInteger(n Count, radix Count, flags Count, width Count) returns String
 	var negative = false
 	var magnitude = n
@@ -754,128 +788,177 @@ function formatInteger(n Count, radix Count, flags Count, width Count) returns S
 	end 'negative'
 	var letters = fmtDigitsLower
 	if (flags and fmtUppercase) != 0 then letters = fmtDigitsUpper
-	var digits = ""
-	var rest = magnitude
-	var more = true
-	while more 'places'
-		let digit = try rest mod radix otherwise panic("a radix is not 0")
-		digits = "{letters.sliceBytes(digit, endPos: strAdd(digit, right: 1))}{digits}"
+	var places = 1 as Count
+	var rest = try magnitude / radix otherwise panic("a radix is not 0")
+	while rest > 0 'count'
+		places = strAdd(places, right: 1)
 		rest = try rest / radix otherwise panic("a radix is not 0")
-		more = rest > 0
+	end 'count'
+	let used = strAdd(places, right: 1 if negative else 0)
+	let length = fmtFieldLength(width, used: used)
+	var room = strRoomNew(length)
+	let stop = strAdd(fmtPutLead(room, length: length, used: used, negative: negative, zeroFill: (flags and fmtZeroFill) != 0), right: places)
+	var at = stop
+	rest = magnitude
+	for _ in 0 upto places 'places'
+		at = strSub(at, right: 1)
+		strRoomPut(room, at: at, byte: letters.byteAt(try rest mod radix otherwise panic("a radix is not 0")))
+		rest = try rest / radix otherwise panic("a radix is not 0")
 	end 'places'
-	var sign = ""
-	if negative then sign = "-"
-	return formatField(sign, digits: digits, width: width, zeroFill: (flags and fmtZeroFill) != 0)
+	return fmtSealed(room, length: length, written: stop)
 end 'formatInteger'
 
-// formatPadded is the text of a number, which may start with a minus, in a field of at least width columns.
 function formatPadded(text String, width Count, zeroFill bool) returns String
 	let size = text.byteLength()
-	if size > 0 and text.byteAt(0) == fmtMinus 'signed'
-		return formatField("-", digits: text.sliceBytes(1, endPos: size), width: width, zeroFill: zeroFill)
-	end 'signed'
-	return formatField("", digits: text, width: width, zeroFill: zeroFill)
+	let negative = size > 0 and text.byteAt(0) == fmtMinus
+	let length = fmtFieldLength(width, used: size)
+	var room = strRoomNew(length)
+	let at = fmtPutLead(room, length: length, used: size, negative: negative, zeroFill: zeroFill)
+	let written = fmtPutSpan(room, at: at, text: text, from: 1 if negative else 0, until: size)
+	return fmtSealed(room, length: length, written: written)
 end 'formatPadded'
 
-// formatEscape is how a quoted text spells the byte b, or "" for a byte that is written as it is.
-function formatEscape(b Byte, single bool) returns String
-	if b == fmtBackslash then return "\\\\"
-	if single and b == fmtSingleQuote then return "\\'"
-	if not single and b == fmtDoubleQuote then return "\\\""
-	if not single and b == fmtOpenBrace then return "\\\{"
-	if not single and b == fmtCloseBrace then return "\\\}"
-	if b == fmtNewline then return "\\n"
-	if b == fmtReturn then return "\\r"
-	if b == fmtTab then return "\\t"
-	if b < fmtFirstPrintable or b == fmtDelete 'control'
-		let high = (b as Count) / 16
-		let low = (b as Count) mod 16
-		return "\\u00{fmtDigitsUpper.sliceBytes(high, endPos: strAdd(high, right: 1))}{fmtDigitsUpper.sliceBytes(low, endPos: strAdd(low, right: 1))}"
-	end 'control'
-	return ""
-end 'formatEscape'
+function fmtIsEscaped(b Byte, single bool) returns bool
+	if b == fmtBackslash or b < fmtFirstPrintable or b == fmtDelete then return true
+	if single then return b == fmtSingleQuote
+	return b == fmtDoubleQuote or b == fmtOpenBrace or b == fmtCloseBrace
+end 'fmtIsEscaped'
 
-// formatQuoted is the text written as a literal, between double quotes, or single quotes where single, with the escapes a
-// literal spells, in a field of at least width columns that spaces fill before it.
+function fmtEscapeLetter(b Byte) returns Byte
+	if b == fmtNewline then return fmtNewlineLetter
+	if b == fmtReturn then return fmtReturnLetter
+	if b == fmtTab then return fmtTabLetter
+	if b < fmtFirstPrintable or b == fmtDelete then return fmtUnicodeLetter
+	if b == fmtBackslash or b == fmtSingleQuote or b == fmtDoubleQuote or b == fmtOpenBrace or b == fmtCloseBrace then return b
+	panic("a byte that a quoted text writes as it is has no escape")
+end 'fmtEscapeLetter'
+
+function fmtEscapeLength(b Byte) returns Count
+	if fmtEscapeLetter(b) == fmtUnicodeLetter then return fmtUnicodeEscapeBytes
+	return fmtShortEscapeBytes
+end 'fmtEscapeLength'
+
+function fmtPutEscape(mutates room StrRoom, at Count, b Byte) returns Count
+	let letter = fmtEscapeLetter(b)
+	var next = fmtPutByte(room, at: at, byte: fmtBackslash)
+	next = fmtPutByte(room, at: next, byte: letter)
+	if letter != fmtUnicodeLetter then return next
+	let code = b as Count
+	let high = fmtDigitsUpper.byteAt(code / fmtHexDigitSpan)
+	let low = fmtDigitsUpper.byteAt(code mod fmtHexDigitSpan)
+	next = fmtPutRepeated(room, at: next, byte: fmtZeroDigit, count: fmtUnicodeLeadZeros)
+	next = fmtPutByte(room, at: next, byte: high)
+	return fmtPutByte(room, at: next, byte: low)
+end 'fmtPutEscape'
+
 function formatQuoted(text String, single bool, width Count) returns String
-	var mark = "\""
-	if single then mark = "'"
+	let mark = fmtSingleQuote if single else fmtDoubleQuote
 	let size = text.byteLength()
-	var quoted = ""
+	var length = strAdd(size, right: fmtQuoteMarkBytes)
+	for i in 0 upto size 'measure'
+		let b = text.byteAt(i)
+		if fmtIsEscaped(b, single: single) then length = strAdd(length, right: strSub(fmtEscapeLength(b), right: 1))
+	end 'measure'
+	var room = strRoomNew(length)
+	var at = fmtPutByte(room, at: 0, byte: mark)
 	var done = 0 as Count
 	for i in 0 upto size 'each'
-		let escape = formatEscape(text.byteAt(i), single: single)
-		if escape.byteLength() > 0 'escaped'
-			quoted = "{quoted}{text.sliceBytes(done, endPos: i)}{escape}"
+		let b = text.byteAt(i)
+		if fmtIsEscaped(b, single: single) 'escaped'
+			at = fmtPutSpan(room, at: at, text: text, from: done, until: i)
+			at = fmtPutEscape(room, at: at, b: b)
 			done = strAdd(i, right: 1)
 		end 'escaped'
 	end 'each'
-	quoted = "{mark}{quoted}{text.sliceBytes(done, endPos: size)}{mark}"
+	at = fmtPutSpan(room, at: at, text: text, from: done, until: size)
+	at = fmtPutByte(room, at: at, byte: mark)
+	let quoted = fmtSealed(room, length: length, written: at)
 	let columns = stringCount(quoted)
 	if width <= columns then return quoted
-	return "{formatRepeated(" ", count: strSub(width, right: columns))}{quoted}"
+	let padded = strAdd(length, right: strSub(width, right: columns))
+	var field = strRoomNew(padded)
+	let start = fmtPutLead(field, length: padded, used: length, negative: false, zeroFill: false)
+	let written = fmtPutSpan(field, at: start, text: quoted, from: 0, until: length)
+	return fmtSealed(field, length: padded, written: written)
 end 'formatQuoted'
 
-// fmtDigitValue is the value of a byte that is a decimal digit.
 function fmtDigitValue(digit Byte) returns Count
 	return try (digit - fmtZeroDigit) as Count otherwise panic("a digit is not below 0")
 end 'fmtDigitValue'
 
-// formatIncremented is the decimal digits one greater, which has one more digit where they were all 9.
-function formatIncremented(digits String) returns String
-	var at = digits.byteLength()
-	while at > 0 'carry'
+function fmtLastBelowNine(magnitude String, point Count, after Count, until Count) returns Count
+	var at = until
+	while at > after 'fraction'
 		at = strSub(at, right: 1)
-		let digit = digits.byteAt(at)
-		if digit != fmtNine 'stops'
-			let next = strAdd(fmtDigitValue(digit), right: 1)
-			return "{digits.sliceBytes(0, endPos: at)}{fmtDigitsLower.sliceBytes(next, endPos: strAdd(next, right: 1))}{formatRepeated("0", count: strSub(digits.byteLength(), right: strAdd(at, right: 1)))}"
-		end 'stops'
-	end 'carry'
-	return "1{formatRepeated("0", count: digits.byteLength())}"
-end 'formatIncremented'
+		if magnitude.byteAt(at) != fmtNine then return strAdd(at, right: 1)
+	end 'fraction'
+	at = point
+	while at > 0 'whole'
+		at = strSub(at, right: 1)
+		if magnitude.byteAt(at) != fmtNine then return strAdd(at, right: 1)
+	end 'whole'
+	return 0
+end 'fmtLastBelowNine'
 
-// formatFixed is a float written with exactly precision places after the point, from the exact decimal of its magnitude
-// (ftoaExact) rounded half to even, with a minus where it is negative. An infinity and a NaN have no places.
+function fmtPutRounded(mutates room StrRoom, at Count, magnitude String, from Count, until Count, up bool, bumpPlace Count) returns Count
+	if not up then return fmtPutSpan(room, at: at, text: magnitude, from: from, until: until)
+	if bumpPlace <= from then return fmtPutRepeated(room, at: at, byte: fmtZeroDigit, count: strSub(until, right: from))
+	if bumpPlace > until then return fmtPutSpan(room, at: at, text: magnitude, from: from, until: until)
+	let bump = strSub(bumpPlace, right: 1)
+	let raised = fmtDigitsLower.byteAt(strAdd(fmtDigitValue(magnitude.byteAt(bump)), right: 1))
+	var next = fmtPutSpan(room, at: at, text: magnitude, from: from, until: bump)
+	next = fmtPutByte(room, at: next, byte: raised)
+	return fmtPutRepeated(room, at: next, byte: fmtZeroDigit, count: strSub(until, right: bumpPlace))
+end 'fmtPutRounded'
+
 function formatFixed(magnitude String, negative bool, precision Count) returns String
 	if magnitude == "nan" then return "nan"
-	var sign = ""
-	if negative then sign = "-"
-	if magnitude == "inf" then return "{sign}inf"
+	if magnitude == "inf" then return "-inf" if negative else "inf"
 	let size = magnitude.byteLength()
 	var point = size
 	for i in 0 upto size 'find'
 		if magnitude.byteAt(i) == fmtPoint and point == size then point = i
 	end 'find'
-	let whole = magnitude.sliceBytes(0, endPos: point)
 	var after = size
 	if point < size then after = strAdd(point, right: 1)
-	let fraction = magnitude.sliceBytes(after, endPos: size)
-	let places = fraction.byteLength()
-	if places <= precision 'exact'
-		if precision == 0 then return "{sign}{whole}"
-		return "{sign}{whole}.{fraction}{formatRepeated("0", count: strSub(precision, right: places))}"
-	end 'exact'
-	let kept = fraction.sliceBytes(0, endPos: precision)
-	let next = fraction.byteAt(precision)
-	var up = next > fmtFive
-	if next == fmtFive 'tie'
-		for i in strAdd(precision, right: 1) upto places 'below'
-			if fraction.byteAt(i) != fmtZeroDigit then up = true
-		end 'below'
-		if not up 'even'
-			var last = fmtZeroDigit
-			if precision > 0 'keptDigit'
-				last = kept.byteAt(strSub(precision, right: 1))
-			end 'keptDigit' else if whole.byteLength() > 0 'wholeDigit'
-				last = whole.byteAt(strSub(whole.byteLength(), right: 1))
-			end 'wholeDigit'
-			up = fmtDigitValue(last) mod 2 == 1
-		end 'even'
-	end 'tie'
-	var digits = "{whole}{kept}"
-	if up then digits = formatIncremented(digits)
-	if precision == 0 then return "{sign}{digits}"
-	let cut = strSub(digits.byteLength(), right: precision)
-	return "{sign}{digits.sliceBytes(0, endPos: cut)}.{digits.sliceBytes(cut, endPos: digits.byteLength())}"
+	let places = strSub(size, right: after)
+	var kept = places
+	var up = false
+	if places > precision 'rounds'
+		kept = precision
+		let next = magnitude.byteAt(strAdd(after, right: precision))
+		up = next > fmtFive
+		if next == fmtFive 'tie'
+			for i in strAdd(strAdd(after, right: precision), right: 1) upto size 'below'
+				if magnitude.byteAt(i) != fmtZeroDigit then up = true
+			end 'below'
+			if not up 'even'
+				var last = fmtZeroDigit
+				if precision > 0 'keptDigit'
+					last = magnitude.byteAt(strSub(strAdd(after, right: precision), right: 1))
+				end 'keptDigit' else if point > 0 'wholeDigit'
+					last = magnitude.byteAt(strSub(point, right: 1))
+				end 'wholeDigit'
+				up = fmtDigitValue(last) mod 2 == 1
+			end 'even'
+		end 'tie'
+	end 'rounds'
+	let keptEnd = strAdd(after, right: kept)
+	var bumpPlace = 0 as Count
+	if up then bumpPlace = fmtLastBelowNine(magnitude, point: point, after: after, until: keptEnd)
+	let carried = up and bumpPlace == 0
+	var length = strAdd(point, right: 1 if negative else 0)
+	if carried then length = strAdd(length, right: 1)
+	if precision > 0 then length = strAdd(length, right: strAdd(precision, right: 1))
+	var room = strRoomNew(length)
+	var at = 0 as Count
+	if negative then at = fmtPutByte(room, at: at, byte: fmtMinus)
+	if carried then at = fmtPutByte(room, at: at, byte: fmtOneDigit)
+	at = fmtPutRounded(room, at: at, magnitude: magnitude, from: 0, until: point, up: up, bumpPlace: bumpPlace)
+	if precision > 0 'fraction'
+		at = fmtPutByte(room, at: at, byte: fmtPoint)
+		at = fmtPutRounded(room, at: at, magnitude: magnitude, from: after, until: keptEnd, up: up, bumpPlace: bumpPlace)
+		at = fmtPutRepeated(room, at: at, byte: fmtZeroDigit, count: strSub(precision, right: kept))
+	end 'fraction'
+	return fmtSealed(room, length: length, written: at)
 end 'formatFixed'
