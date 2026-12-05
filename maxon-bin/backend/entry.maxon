@@ -60,51 +60,100 @@ type EntryCalls
 	end 'make'
 end 'EntryCalls'
 
-// emitRuntime is the unit with the entry point, the start of a thread the runtime makes, and the globals the runtime's
-// source reads, for the target the executable runs on. calls are the functions the entry calls. The stub is code of the
-// processor's and the system's interfaces, written for each by hand.
-function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
+// EntryStub is a target the entry stub is written for: the stub is code of the processor's and the system's interfaces,
+// written for each by hand.
+enum EntryStub
+	x64Windows
+	x64Linux
+	arm64Linux
+	arm64Macos
+end 'EntryStub'
+
+function entryStubOf(target ast.Target) returns EntryStub
 	return match target.arch 'arch'
-		x64 gives emitX64Runtime(calls, options: options, system: target.system)
-		arm64 gives emitArm64Runtime(calls, options: options, system: target.system)
+		x64 gives match target.system 'x64'
+			windows gives EntryStub.x64Windows
+			linux gives EntryStub.x64Linux
+			macos gives panic("backend: x64 has no entry stub for macOS")
+		end 'x64'
+		arm64 gives match target.system 'arm64'
+			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+			linux gives EntryStub.arm64Linux
+			macos gives EntryStub.arm64Macos
+		end 'arm64'
 	end 'arch'
-end 'emitRuntime'
+end 'entryStubOf'
 
-function emitX64Runtime(calls EntryCalls, options RuntimeOptions, system ast.TargetSystem) returns CodeUnit
-	return match system 'system'
-		windows gives emitWindowsRuntime(calls, options: options)
-		linux gives emitLinuxRuntime(calls, options: options)
-		macos gives panic("backend: x64 has no entry stub for macOS")
-	end 'system'
-end 'emitX64Runtime'
+typealias RuntimeGlobals = Array with ir.Rt
 
-// emitWindowsRuntime is the Windows unit of the entry: the globals the runtime's source reads, the process heap and the
-// standard handles, which the entry sets, and the thread-local slot; the entry, the start of a thread, and the vectored
-// exception handler.
-function emitWindowsRuntime(calls EntryCalls, options RuntimeOptions) returns CodeUnit
+// runtimeGlobals are the globals of the runtime's source that a stub defines and its entry sets, in the order of the
+// unit's data.
+function runtimeGlobals(stub EntryStub) returns RuntimeGlobals
+	return match stub 'stub'
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext] as RuntimeGlobals
+		x64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as RuntimeGlobals
+		arm64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as RuntimeGlobals
+		arm64Macos gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset] as RuntimeGlobals
+	end 'stub'
+end 'runtimeGlobals'
+
+// emitRuntime is the unit with the entry point, the start of a thread the runtime makes, the fault handler, the green
+// threads' code and the globals the runtime's source reads, for the target the executable runs on. calls are the
+// functions the entry calls.
+function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
+	let stub = entryStubOf(target)
+	let count = options.countAllocations
 	var u = CodeUnit.new()
-	u.defineData(ir.rtSymbol(ir.Rt.rtHeap), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtStdout), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtStderr), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtTlsSlot), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtTlsOffset), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
+	for rt in runtimeGlobals(stub) 'globals'
+		u.defineData(ir.rtSymbol(rt), size: contextBytes if rt == ir.Rt.rtMainContext else wordBytes)
+	end 'globals'
 	emitStartData(u, options: options)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
-	keepDebugStreamNames(u, options: options, a: ast.TargetArch.x64)
-	emitEntry(u, count: options.countAllocations)
-	emitStartRoutines(u, a: ast.TargetArch.x64, calls: calls, count: options.countAllocations)
+	keepDebugStreamNames(u, options: options, a: target.arch)
+	match stub 'entry'
+		x64Windows then emitEntry(u, count: count)
+		x64Linux then emitLinuxEntry(u, count: count)
+		arm64Linux then emitArm64LinuxEntry(u, count: count)
+		arm64Macos then emitArm64MacosEntry(u, count: count)
+	end 'entry'
+	emitStartRoutines(u, a: target.arch, calls: calls, count: count)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtThreadStart))
-	emitThreadStart(u)
+	match stub 'threadStart'
+		x64Windows then emitThreadStart(u)
+		x64Linux then emitLinuxThreadStart(u)
+		arm64Linux then emitArm64ThreadStart(u)
+		arm64Macos then emitArm64MacosThreadStart(u)
+	end 'threadStart'
 	u.beginSection()
 	u.defineCode(faultSymbol)
-	emitFaultHandler(u)
-	emitGreenRoutines(u, system: ast.TargetSystem.windows)
-	emitWindowsInterruptHandler(u)
+	match stub 'faultHandler'
+		x64Windows then emitFaultHandler(u)
+		x64Linux then emitLinuxFaultHandler(u)
+		arm64Linux then emitArm64FaultHandler(u, system: ast.TargetSystem.linux)
+		arm64Macos then emitArm64FaultHandler(u, system: ast.TargetSystem.macos)
+	end 'faultHandler'
+	// Windows's handler returns to the system, and macOS's sigaction supplies the trampoline a handler returns through.
+	if target.system == ast.TargetSystem.linux 'restorer'
+		u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
+		match target.arch 'arch'
+			x64 then stubSyscall(u, number: linuxSysRtSigreturn)
+			arm64 then arm64StubSyscall(u, number: arm64LinuxSysRtSigreturn)
+		end 'arch'
+	end 'restorer'
+	match target.arch 'green'
+		x64 then emitGreenRoutines(u, system: target.system)
+		arm64 then emitArm64GreenRoutines(u, system: target.system)
+	end 'green'
+	match stub 'interrupt'
+		x64Windows then emitWindowsInterruptHandler(u)
+		x64Linux then emitLinuxInterruptHandler(u)
+		arm64Linux then emitArm64InterruptHandler(u, system: ast.TargetSystem.linux)
+		arm64Macos then emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
+	end 'interrupt'
 	return u
-end 'emitWindowsRuntime'
+end 'emitRuntime'
 
 // emitGreenRoutines writes the stub's code of green threads, each a section that the link keeps only when the runtime's
 // code that names it is kept (green.maxon).
@@ -114,6 +163,8 @@ function emitGreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitAsyncPreempt(u, system: system)
 	emitStackWipe(u)
 	emitVectorRegistersStore(u)
+	// Windows's monitor stops a thread by suspending it, with no signal to handle.
+	if system == ast.TargetSystem.linux then emitPreemptHandler(u)
 end 'emitGreenRoutines'
 
 // callRuntime calls an entry of the runtime by the internal convention with the word a register holds as its one
@@ -125,8 +176,7 @@ end 'callRuntime'
 
 // emitEntry writes the executable's entry point: it sets up the heap, the standard handles, the fault handler and the main
 // thread's context, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
-// process when it returns (start.maxon), and exits with what main returns (0 after the tests). In an executable that counts its allocations, the runtime's checkLeaks sees the exit code first, and exits with a
-// leak report in its place when a box is still live.
+// process when it returns (start.maxon), and exits with what main returns (0 after the tests).
 function emitEntry(mutates u CodeUnit, count bool)
 	u.asm.subImm(rsp, imm: windowsShadowSize)
 	u.asm.callImport("GetProcessHeap")
@@ -141,15 +191,45 @@ function emitEntry(mutates u CodeUnit, count bool)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
 	emitX64InterruptAddress(u, context: rax, handler: rcx)
+	emitRunMainAndExit(u, system: ast.TargetSystem.windows, count: count)
+	emitStubPanic(u, at: pastTheTeb, message: tlsSlotPastTheTeb)
+end 'emitEntry'
+
+// emitRunMainAndExit runs main by rt.runMain and exits with what it returns. In an executable that counts its allocations,
+// the runtime's checkLeaks sees the exit code first, and exits with a leak report in its place when a box is still live.
+function emitRunMainAndExit(mutates u CodeUnit, system ast.TargetSystem, count bool)
 	u.asm.callSymbol(runMainSymbol)
 	if count then callRuntime(u, entry: ir.Rt.rtCheckLeaks, arg: resultWord())
-	u.asm.mov(x64WindowsHostArg(0), src: resultWord())
-	u.asm.callImport("ExitProcess")
-	u.asm.bind(pastTheTeb)
-	u.asm.leaData(argWord(), dataOffset: u.data.textOffset(tlsSlotPastTheTeb))
-	u.asm.movImm(x64InternalArg(1), imm: literalWord(tlsSlotPastTheTeb))
+	u.asm.mov(x64SystemArg(system, index: 0), src: resultWord())
+	emitExit(u, system: system)
+end 'emitRunMainAndExit'
+
+// x64SystemArg is the register of a word of a call of the system that the stub makes: a DLL function's on Windows, a
+// system call's on Linux.
+function x64SystemArg(system ast.TargetSystem, index Count) returns X64Register
+	return match system 'system'
+		windows gives x64WindowsHostArg(index)
+		linux gives x64LinuxSyscallArg(index)
+		macos gives panic("backend: x64 has no entry stub for macOS")
+	end 'system'
+end 'x64SystemArg'
+
+// emitExit ends the process with the exit code in the first word of the system's call.
+function emitExit(mutates u CodeUnit, system ast.TargetSystem)
+	match system 'system'
+		windows then u.asm.callImport("ExitProcess")
+		linux then stubSyscall(u, number: linuxSysExitGroup)
+		macos then panic("backend: x64 has no entry stub for macOS")
+	end 'system'
+end 'emitExit'
+
+// emitStubPanic writes, at a label, the panic of a step of the entry that failed.
+function emitStubPanic(mutates u CodeUnit, at LabelID, message String)
+	u.asm.bind(at)
+	u.asm.leaData(argWord(), dataOffset: u.data.textOffset(message))
+	u.asm.movImm(x64InternalArg(1), imm: literalWord(message))
 	callRuntime(u, entry: ir.Rt.rtPanic, arg: argWord())
-end 'emitEntry'
+end 'emitStubPanic'
 
 // emitTlsSetup takes the thread-local slot every thread keeps its context in, goes to pastTheTeb when the slot is not
 // inline in the TEB (TLS_OUT_OF_INDEXES among them), and stores the main thread's context in it.
@@ -297,6 +377,8 @@ let faultDigitsSlot = 48
 
 let addressDigits = 16
 
+let faultLastDigitSlot = faultDigitsSlot + addressDigits - 1
+
 let faultNewlineSlot = 64
 
 let faultAddressSlot = 72
@@ -350,17 +432,25 @@ function emitFaultHandler(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: continueSearch)
 	u.asm.ret()
 	u.asm.bind(report)
-	u.asm.load(r8, base: rax, disp: 0)
-	u.asm.lea(rdx, base: rax, disp: wordBytes)
-	emitStderrWrite(u)
-	emitAddressDigits(u)
-	u.asm.lea(rdx, base: rsp, disp: faultDigitsSlot)
-	u.asm.movImm(r8, imm: addressDigits + 1)
-	emitStderrWrite(u)
+	emitFaultReport(u, system: ast.TargetSystem.windows)
 	emitExitClaim(u)
-	u.asm.movImm(rcx, imm: faultExitCode)
-	u.asm.callImport("ExitProcess")
+	u.asm.movImm(x64SystemArg(ast.TargetSystem.windows, index: 0), imm: faultExitCode)
+	emitExit(u, system: ast.TargetSystem.windows)
 end 'emitFaultHandler'
+
+// emitFaultReport writes the panic line whose opening rax holds, counted, and the faulting address after it to standard
+// error.
+function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
+	let bytes = x64SystemArg(system, index: 1)
+	let length = x64SystemArg(system, index: 2)
+	u.asm.load(length, base: rax, disp: 0)
+	u.asm.lea(bytes, base: rax, disp: wordBytes)
+	emitStderrWrite(u, system: system)
+	emitAddressDigits(u)
+	u.asm.lea(bytes, base: rsp, disp: faultDigitsSlot)
+	u.asm.movImm(length, imm: addressDigits + 1)
+	emitStderrWrite(u, system: system)
+end 'emitFaultReport'
 
 // emitExitClaim takes the exit claim of the scheduler for the faulting thread before it ends the process, as the runtime's
 // exitProcess does (runtime/monitor.maxon), waiting out a suspension the monitor has under way, so that ExitProcess never
@@ -370,11 +460,9 @@ function emitExitClaim(mutates u CodeUnit)
 	let claimed = u.asm.newLabel()
 	let retry = u.asm.newLabel()
 	emitLoadContext(u, system: ast.TargetSystem.windows, dst: rdx)
-	u.asm.test(rdx, right: rdx)
-	u.asm.jcc(MCond.equal, label: claimed)
+	u.asm.jumpIfZero(rdx, label: claimed)
 	u.asm.load(r10, base: rdx, disp: imm32Of(contextSchedulerOffset))
-	u.asm.test(r10, right: r10)
-	u.asm.jcc(MCond.equal, label: claimed)
+	u.asm.jumpIfZero(r10, label: claimed)
 	u.asm.bind(retry)
 	u.asm.movImm(rax, imm: 0)
 	u.asm.lockCmpxchg(r10, disp: imm32Of(schedExitClaimOffset), src: rdx)
@@ -393,12 +481,11 @@ function emitAddressDigits(mutates u CodeUnit)
 	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(hexDigits))
 	u.asm.movImm(rcx, imm: nibbleBits)
 	for i in 0 upto addressDigits 'digits'
-		let lastDigit = try faultDigitsSlot + addressDigits - 1 otherwise panic("backend: the fault frame is past 2 GiB")
 		u.asm.mov(rdx, src: rax)
 		u.asm.andImm(rdx, imm: nibbleMask)
 		u.asm.add(rdx, src: r10)
 		u.asm.loadByte(r11, base: rdx, disp: wordBytes)
-		u.asm.storeByte(rsp, disp: imm32Of(lastDigit - i), src: r11)
+		u.asm.storeByte(rsp, disp: imm32Of(faultLastDigitSlot - i), src: r11)
 		u.asm.shrCl(rax)
 	end 'digits'
 	u.asm.movImm(r11, imm: newlineByte)
@@ -416,11 +503,20 @@ function emitFaultArm(mutates u CodeUnit, code FullRangeInt, words String, repor
 	u.asm.bind(next)
 end 'emitFaultArm'
 
-// emitStderrWrite writes the r8 bytes at rdx to standard error with WriteFile.
-function emitStderrWrite(mutates u CodeUnit)
+// emitStderrWrite writes to standard error the bytes that the second and third words of the system's write give.
+function emitStderrWrite(mutates u CodeUnit, system ast.TargetSystem)
+	match system 'system'
+		windows then emitWriteFile(u)
+		linux then emitStderrSyscall(u)
+		macos then panic("backend: x64 has no entry stub for macOS")
+	end 'system'
+end 'emitStderrWrite'
+
+// emitWriteFile writes the r8 bytes at rdx to standard error with WriteFile.
+function emitWriteFile(mutates u CodeUnit)
 	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtStderr))
 	u.asm.lea(r9, base: rsp, disp: faultWrittenSlot)
 	u.asm.movImm(r10, imm: 0)
 	u.asm.store(rsp, disp: faultFifthArgSlot, src: r10)
 	u.asm.callImport("WriteFile")
-end 'emitStderrWrite'
+end 'emitWriteFile'

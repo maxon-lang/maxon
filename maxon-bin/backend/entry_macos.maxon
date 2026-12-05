@@ -21,34 +21,6 @@ let macosThreadExitCode = 0
 // runtime's panic could read is anywhere.
 let keyRefused = "panic: the runtime could not make the thread-specific key of the threads' contexts\n"
 
-// emitArm64MacosRuntime is the arm64 macOS unit of the entry: the standard handles, the main thread's context, where the
-// arguments start and the thread-specific key, which the runtime's source reads; the entry, the routine a thread starts
-// in, and the fault handler.
-function emitArm64MacosRuntime(calls EntryCalls, options RuntimeOptions) returns CodeUnit
-	var u = CodeUnit.new()
-	u.defineData(ir.rtSymbol(ir.Rt.rtStdout), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtStderr), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtProcessStart), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtTlsOffset), size: wordBytes)
-	emitStartData(u, options: options)
-	u.beginSection()
-	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
-	keepDebugStreamNames(u, options: options, a: arm64Arch)
-	emitArm64MacosEntry(u, count: options.countAllocations)
-	emitStartRoutines(u, a: arm64Arch, calls: calls, count: options.countAllocations)
-	u.beginSection()
-	u.defineCode(ir.rtSymbol(ir.Rt.rtThreadStart))
-	emitArm64MacosThreadStart(u)
-	u.beginSection()
-	u.defineCode(faultSymbol)
-	emitArm64FaultHandler(u, system: ast.TargetSystem.macos)
-	emitArm64GreenRoutines(u, system: ast.TargetSystem.macos)
-	emitArm64PreemptHandler(u, system: ast.TargetSystem.macos)
-	emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
-	return u
-end 'emitArm64MacosRuntime'
-
 // emitArm64MacosEntry writes the executable's entry point. The kernel lays out the argument count, the arguments, a null
 // and the environment as it does on Linux, and dyld passes the address of the first argument, so the word before it is
 // the count, and that word is where the process's start is, as the runtime reads it on Linux (processStart).
@@ -75,14 +47,9 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool)
 	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
 	emitArm64MainStack(u, system: host, unmapped: unmapped)
 	emitArm64SignalStack(u, system: host)
-	emitArm64MacosFaultActions(u)
-	u.asm.arm64CallSymbol(runMainSymbol)
-	if count then u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtCheckLeaks))
-	emitArm64StubCall(u, system: host, call: Arm64StubCall.stubExit)
-	u.asm.bind(unmapped)
-	u.asm.arm64AddressData(arm64ArgWord(), dataOffset: u.data.textOffset(stackUnmapped))
-	u.asm.arm64MovImm(arm64InternalArg(1), value: literalWord(stackUnmapped))
-	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtPanic))
+	emitArm64FaultActions(u, system: host)
+	emitArm64RunMainAndExit(u, system: host, count: count)
+	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
 	u.asm.bind(refused)
 	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset(keyRefused))
 	u.asm.arm64Load(arm64StubArg(2), base: stubSecond, disp: 0)
@@ -137,33 +104,16 @@ function emitArm64MacosWorkerGuard(mutates u CodeUnit)
 	u.asm.arm64Store(stubReserve, disp: contextStackGuardOffset, src: stubTemp)
 end 'emitArm64MacosWorkerGuard'
 
-// emitArm64MacosFaultActions makes the fault handler the action of each signal of a hardware fault, for every thread,
-// through the struct sigaction of libSystem's sigaction below the stack pointer, which supplies the trampoline the
-// handler would return through.
-function emitArm64MacosFaultActions(mutates u CodeUnit)
-	let room = alignUp(macosSigactionBytes, alignment: arm64StackAlignment)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
-	u.asm.arm64Address(stubTemp, symbol: faultSymbol)
-	u.asm.arm64Store(Arm64Register.sp, disp: macosSigactionHandlerOffset, src: stubTemp)
+// emitArm64MacosSigactionFields writes the fields of the struct sigaction of libSystem's sigaction past its handler; the
+// trampoline the handler would return through is libSystem's.
+function emitArm64MacosSigactionFields(mutates u CodeUnit)
 	// The mask, 32 bits, and the flags, the 32 bits after it, are one word.
 	u.asm.arm64MovImm(stubTemp, value: macosFaultActionFlags shl macosSigactionMaskBits)
 	u.asm.arm64Store(Arm64Register.sp, disp: macosSigactionMaskOffset, src: stubTemp)
-	emitArm64MacosFaultAction(u, signal: macosSigsegv)
-	emitArm64MacosFaultAction(u, signal: macosSigbus)
-	emitArm64MacosFaultAction(u, signal: macosSigfpe)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(room))
-end 'emitArm64MacosFaultActions'
+end 'emitArm64MacosSigactionFields'
 
 // macosSigactionMaskBits is the width of a struct sigaction's mask, which its flags follow.
 let macosSigactionMaskBits = 32
-
-function emitArm64MacosFaultAction(mutates u CodeUnit, signal FullRangeInt)
-	let host = ast.TargetSystem.macos
-	u.asm.arm64MovImm(arm64HostArg(host, index: 0), value: signal)
-	u.asm.arm64Mov(arm64HostArg(host, index: 1), src: Arm64Register.sp)
-	u.asm.arm64MovImm(arm64HostArg(host, index: 2), value: noOldAction)
-	u.asm.arm64CallImport("sigaction")
-end 'emitArm64MacosFaultAction'
 
 // macosStubImport is the libSystem function of a call the stub makes on every arm64 system.
 function macosStubImport(call Arm64StubCall) returns String
@@ -173,6 +123,7 @@ function macosStubImport(call Arm64StubCall) returns String
 		stubMap gives "mmap"
 		stubProtect gives "mprotect"
 		stubSignalStack gives "sigaltstack"
+		stubSignalAction gives "sigaction"
 	end 'call'
 end 'macosStubImport'
 
