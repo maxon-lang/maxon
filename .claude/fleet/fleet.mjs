@@ -670,7 +670,8 @@ function budgetPlan(fleet = readFleet()) {
   const now = nowSeconds();
   const rows = heartbeats.map(entry => entry.data);
   const live = rows.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
-  const accounts = [...new Set(rows.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]))].sort();
+  const heard = rows.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
+  const accounts = [...new Set([...heard, ...histories.map(entry => entry.key), ...names.keys()])].sort();
   const plan = [];
 
   for (const acct of accounts) {
