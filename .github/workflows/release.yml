@@ -1,8 +1,10 @@
 # Build, test and publish a release — one job per target, each on its own architecture.
 #
-# ⭐⭐ EVERY TARGET IS BUILT AND ITS WHOLE SUITE RUN ON THE ARCHITECTURE IT SHIPS FOR. Cross-compiling
-# from one host and marking three lanes SKIP produces four archives and one tested compiler; this
-# produces four tested compilers. The one thing worse than not testing arm64 is believing you did.
+# ⭐⭐ EVERY TARGET IS BUILT ON THE ARCHITECTURE IT SHIPS FOR, AND ITS SUITES HAVE RUN THERE: in CI, on the
+# tagged commit. The `ci` job below refuses a commit whose latest `ci.yml` run is not green, so the package
+# jobs do not run the suites a second time (ten to twenty-five minutes each for the same answer). Cross-compiling
+# from one host and marking three lanes SKIP produces four archives and one tested compiler; CI's lanes run
+# natively, so this produces four tested compilers. The one thing worse than not testing arm64 is believing you did.
 #
 # ⚠ THE SEED IS THE PINNED SEED RELEASE. Maxon compiles Maxon, so each runner needs a compiler before it
 # can build one, and it takes the `seed-*` pre-release that `scripts/seed-tag` names, for its own target.
@@ -77,6 +79,26 @@ jobs:
         if: steps.ref.outputs.publish == 'yes'
         run: ./scripts/extension-release-gate.sh >/dev/null
 
+  # ⛔ **THE PACKAGE JOBS SKIP THE SUITES BECAUSE THIS JOB PROVES CI RAN THEM.** A tag on a commit CI never
+  # ran (a `release/X.Y.Z` fix pushed before `ci.yml` ran there, or a `main` commit a batched run skipped) or
+  # ran red would otherwise ship untested. It waits for a run still going, and the latest run must be `success`.
+  ci:
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci-green.sh
+          sparse-checkout-cone-mode: false
+      - name: CI is green for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/ci-green.sh "${{ github.sha }}" "${{ github.repository }}"
+
   targets:
     runs-on: ubuntu-latest
     outputs:
@@ -97,7 +119,7 @@ jobs:
           echo "release=$matrix" >> "$GITHUB_OUTPUT"
 
   package:
-    needs: [guard, targets]
+    needs: [guard, targets, ci]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.release) }}
@@ -143,19 +165,12 @@ jobs:
         if: steps.seed.outputs.seeded == 'yes'
         run: ./scripts/build-from-seed.sh
 
-      # `specs/tls-interop.md` handshakes with a live `openssl`, which the suite below runs.
-      - name: OpenSSL for the TLS interop cases
+      # The suites are not run here: the `ci` job proved CI's green run of this very commit, on this
+      # architecture. What stays is what only packaging can check: the archive's layout and the `upgrade`
+      # probe below, which runs the packaged compiler.
+      - name: Package
         if: steps.seed.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          openssl="$(./scripts/openssl-for-interop.sh)"
-          echo "MAXON_OPENSSL=$openssl" >> "$GITHUB_ENV"
-
-      # The suite runs inside --package, before the archive exists: a packaged compiler nobody ran is
-      # a claim, and this is the step that makes it a fact.
-      - name: Package (runs the suite first)
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./scripts/release.sh --package
+        run: ./scripts/release.sh --package --skip-tests
 
       # ⭐ THE ONE PLACE `maxon upgrade`'s SUCCESS PATH RUNS BEFORE A RELEASE: `tests/cli` spawns `dev`
       # builds, and this is the versioned compiler about to ship, laid out as the install script lays it
@@ -183,16 +198,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      # ⛔ A RED SUITE IS EXACTLY WHEN THE LOG IS WORTH HAVING, and it is the one case the upload above
-      # never reaches. `release.sh` writes `dist/spec-test-<target>.log` and then FAILS the step, so
-      # without this the only record of which cases went red dies with the runner.
-      - name: Keep the suite log when it fails
-        if: failure() && steps.seed.outputs.seeded == 'yes'
-        uses: actions/upload-artifact@v6
-        with:
-          name: spec-test-log-${{ matrix.target }}
-          path: dist/spec-test-*.log
-          if-no-files-found: ignore
 
   publish:
     needs: [guard, package]

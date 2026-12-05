@@ -95,8 +95,8 @@ packaging without the rebuild still publishes whatever the binary already said.
 
 `release.yml`'s **`guard` job refuses any other ref before a runner starts**, because the two checks
 that would otherwise catch it are both late: a compiler built on `main` reports `dev` and is refused
-by `--publish` only after four runners have each built and suite-tested it. A `release/X.Y.Z` branch
-**builds and tests but publishes nothing** — that is what rehearsing a release is — and only a
+by `--publish` only after four runners have each built it. A `release/X.Y.Z` branch
+**builds but publishes nothing** — that is what rehearsing a release is — and only a
 `vX.Y.Z` tag publishes, since a branch has no tag and could only invent a version.
 
 The runtime is Maxon source (`runtime/`) loaded as a module of every program, so a change to it reaches the compiler and
@@ -115,7 +115,7 @@ scripts/release.sh --package                      # this host's target
 scripts/release.sh --package --target=arm64-linux # cross-build another
 ```
 
-It builds, **runs the whole suite**, stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and every document they link, transitively) + both
+It builds, **runs the whole suite** (unless `--skip-tests`, which `release.yml` passes: see below), stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and every document they link, transitively) + both
 licences + a generated `INSTALL.md`, and archives the result into `dist/`.
 
 ⛔ **`stdlib/` AND `runtime/` BOTH SHIP, AS SIBLINGS OF THE BINARY.** The compiler resolves `stdlib/` by
@@ -126,7 +126,16 @@ the other installs a compiler that cannot compile anything.
   is not, and says so on stderr; it leaves a `<archive>.untested` marker beside the archive, and
   `--publish` flags that archive in the release notes' asset list. Use it for a target you
   have no hardware for, never as a shortcut past a runner you do have.
-- `--skip-tests` exists for iterating on the packaging itself. It is not a release path.
+- ⭐ **CI'S GREEN RUN OF THE TAGGED COMMIT IS THE PROOF THE SUITES PASSED.** `release.yml`'s `ci` job runs
+  `scripts/ci-green.sh` on the tag's commit and fails the release unless the latest `ci.yml` run for that
+  exact sha concluded `success`; it waits (up to 75 minutes) for a run still going, and a missing, red or
+  cancelled run fails with the commit named. The package jobs then run `release.sh --package --skip-tests`,
+  which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` the
+  script still runs the suites, which is what a local run wants.
+- ⛔ **A FIX PUSHED TO `release/X.Y.Z` NEEDS GREEN CI BEFORE (OR WHILE) IT IS TAGGED.** `ci.yml` runs on
+  pushes to `release/**`, so pushing the branch starts it; tagging at once is fine, since `ci` waits for it.
+  A commit CI never ran (for example a `main` commit a batched run skipped) has no run to find: dispatch
+  one with `gh workflow run ci.yml --ref <branch>` and tag when it is green.
 
 ### `--publish` — once, anywhere, over what the first half left
 
@@ -370,8 +379,8 @@ git checkout -b release/0.1.1
 ⭐ **The branch is what makes preparation possible.** A release usually takes more than one commit to
 get right — the release notes entry, a last documentation fix, a version-sensitive correction — and a
 compiler built on `release/X.Y.Z` already reports `X.Y.Z`, so everything can be rehearsed at the real
-version before anything is public. On such a branch `release.yml` builds and suite-tests all four
-targets and **publishes nothing**.
+version before anything is public. On such a branch `release.yml` builds all four targets, after CI's
+run of the branch tip is green, and **publishes nothing**.
 
 ⚠ **Pushing the branch does not start it** — `release.yml` triggers on `v*` tags and
 `workflow_dispatch` only. Rehearse with `gh workflow run release.yml --ref release/X.Y.Z`.
@@ -431,7 +440,8 @@ the maxon.dev post and release notes page take their text from `RELEASE_NOTES.md
 builds the site from there. A fix committed after the tag is a fix nothing ships.
 
 `release.yml` then fans out over `windows-latest`, `ubuntu-latest`, `macos-15` and
-`ubuntu-24.04-arm`, builds and **natively suite-tests** each target, and publishes. The `publish` job
+`ubuntu-24.04-arm`, builds each target natively once CI's run of the tagged commit is green (that run is the suite
+proof), and publishes. The `publish` job
 then starts the workflows that update Homebrew, the Docker image, the VS Code extension, maxon.dev
 and the install-script check, at the tag — so the download links go live only once the downloads exist.
 ⚠ It has to start them itself: a release created with `GITHUB_TOKEN` fires no `release: published`,
