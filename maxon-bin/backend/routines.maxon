@@ -1172,15 +1172,15 @@ function moveReceiverWordThroughFrame(mutates u CodeUnit, p ast.Project, ms ast.
 	end 'caller'
 	var methodPlaces = project.CountList.create(0)
 	var callerPlaces = project.CountList.create(0)
-	_ = rPlaceArgs(a, floats: methodFloats, places: methodPlaces)
-	_ = rPlaceArgs(a, floats: callerFloats, places: callerPlaces)
+	_ = placeArgs(a, floats: methodFloats, places: methodPlaces)
+	_ = placeArgs(a, floats: callerFloats, places: callerPlaces)
 	let methodWords = wordIndices(methodFloats, places: methodPlaces, a: a)
 	let callerWords = wordIndices(callerFloats, places: callerPlaces, a: a)
 	var moved = project.CountList.create(0)
 	for k in 0 upto count 'moves'
 		let from = callerArgOf(k, count: count)
 		if (try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")) != (try callerPlaces.get(from) otherwise panic("callerPlaces: index out of range")) 'differs'
-			if methodFloats.get(k) and not rIsStackPlace(a, place: try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")) 'vector'
+			if methodFloats.get(k) and not isStackPlace(a, place: try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")) 'vector'
 				panic("routines: a float argument of a String method changes register through an interface value")
 			end 'vector'
 			moved.push(k)
@@ -1190,7 +1190,7 @@ function moveReceiverWordThroughFrame(mutates u CodeUnit, p ast.Project, ms ast.
 	routinePrologue(u, a: a, locals: moved.count())
 	for i in 0 upto moved.count() 'keep'
 		let from = callerArgOf(moved.get(i), count: count)
-		if rIsStackPlace(a, place: try callerPlaces.get(from) otherwise panic("callerPlaces: index out of range")) 'stack'
+		if isStackPlace(a, place: try callerPlaces.get(from) otherwise panic("callerPlaces: index out of range")) 'stack'
 			rLoad(u, a: a, dst: rThunkWord, base: rFrame, disp: incomingArgDisp(a, place: try callerPlaces.get(from) otherwise panic("callerPlaces: index out of range")))
 		end 'stack' else 'register'
 			rRoleOfArg(u, a: a, dst: rThunkWord, index: try callerWords.get(from) otherwise panic("callerWords: index out of range"))
@@ -1199,7 +1199,7 @@ function moveReceiverWordThroughFrame(mutates u CodeUnit, p ast.Project, ms ast.
 	end 'keep'
 	for i in 0 upto moved.count() 'write'
 		let k = moved.get(i)
-		if rIsStackPlace(a, place: try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")) 'stack'
+		if isStackPlace(a, place: try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")) 'stack'
 			rLoad(u, a: a, dst: rThunkWord, base: rFrame, disp: frameLocal(i))
 			rStore(u, a: a, base: rFrame, disp: incomingArgDisp(a, place: try methodPlaces.get(k) otherwise panic("methodPlaces: index out of range")), src: rThunkWord)
 		end 'stack' else 'register'
@@ -1223,7 +1223,7 @@ function wordIndices(floats Array with bool, places project.CountList, a ast.Tar
 	var indices = project.CountList.create(0)
 	var words = 0 as Count
 	for i in 0 upto floats.count() 'args'
-		if floats.get(i) or rIsStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'other'
+		if floats.get(i) or isStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'other'
 			indices.push(0)
 		end 'other' else 'word'
 			indices.push(words)
@@ -1235,7 +1235,7 @@ end 'wordIndices'
 
 // incomingArgDisp is where a routine's frame finds the argument its caller passed at a place on the stack.
 function incomingArgDisp(a ast.TargetArch, place Count) returns Imm32
-	return imm32Of(try incomingArgsDisp + rStackSlotOf(a, place: place) * wordBytes otherwise panic("routines: an argument past memory"))
+	return imm32Of(try incomingArgsDisp + stackSlotOf(a, place: place) * wordBytes otherwise panic("routines: an argument past memory"))
 end 'incomingArgDisp'
 
 // frameLocal is where a routine's frame holds its local i.
@@ -1334,7 +1334,7 @@ export function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms
 	u.defineFunction(symbol, instance: instance)
 	routinePrologue(u, a: a, locals: 1 as Count if posted else 0 as Count)
 	let words = parameterWords(body.paramCount, strings: body.stringParams)
-	let inRegisters = rInternalArgsInRegisters(a, count: words)
+	let inRegisters = internalArgsInRegisters(a, count: words)
 	requireThunkScratch(a, count: words)
 	rLoad(u, a: a, dst: rThunkBase, base: rFrame, disp: routineArg)
 	let pushed = try words - inRegisters otherwise panic("routines: more arguments in registers than a body takes")
@@ -1454,7 +1454,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	end 'inPlace'
 	let words = floats.count()
 	var places = project.CountList.create(0)
-	let stacked = rPlaceArgs(a, floats: floats, places: places)
+	let stacked = placeArgs(a, floats: floats, places: places)
 	u.beginSection()
 	u.defineFunction(symbol, instance: true)
 	routinePrologue(u, a: a, locals: 3)
@@ -1465,13 +1465,13 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	var w = words
 	while w > 0 'stack'
 		w = prevCount(w)
-		if rIsStackPlace(a, place: try places.get(w) otherwise panic("places: index out of range")) 'pushed'
+		if isStackPlace(a, place: try places.get(w) otherwise panic("places: index out of range")) 'pushed'
 			rLoad(u, a: a, dst: rThunkWord, base: rThunkBase, disp: coroutineWordDisp(w))
-			rPassArg(u, a: a, slot: rStackSlotOf(a, place: try places.get(w) otherwise panic("places: index out of range")), src: rThunkWord)
+			rPassArg(u, a: a, slot: stackSlotOf(a, place: try places.get(w) otherwise panic("places: index out of range")), src: rThunkWord)
 		end 'pushed'
 	end 'stack'
 	for i in 0 upto words 'registers'
-		if not rIsStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'inRegister'
+		if not isStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'inRegister'
 			rLoadPlace(u, a: a, place: try places.get(i) otherwise panic("places: index out of range"), float: floats.get(i), base: rThunkBase, disp: coroutineWordDisp(i))
 		end 'inRegister'
 	end 'registers'

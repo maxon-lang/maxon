@@ -30,6 +30,195 @@ enum ConventionKind
 	syscall
 end 'ConventionKind'
 
+// conventionArgCount is how many arguments a convention passes in registers on a system.
+function conventionArgCount(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem) returns Count
+	if arch == ast.TargetArch.x64 'x64'
+		return match kind 'kind'
+			internal gives internalArgCount(arch)
+			host gives x64HostArgCount(system)
+			syscall gives x64SyscallArgCount(system)
+		end 'kind'
+	end 'x64'
+	return match kind 'kind'
+		internal gives internalArgCount(arch)
+		host gives arm64HostArgCount(system)
+		syscall gives arm64SyscallArgCount(system)
+	end 'kind'
+end 'conventionArgCount'
+
+// conventionArg is the register of an argument that a convention passes in one on a system.
+function conventionArg(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem, index Count) returns RegNum
+	if arch == ast.TargetArch.x64 'x64'
+		let r = match kind 'kind'
+			internal gives x64InternalArg(index)
+			host gives x64HostArg(system, index: index)
+			syscall gives x64SyscallArg(system, index: index)
+		end 'kind'
+		return regNumOf(r)
+	end 'x64'
+	let r = match kind 'kind'
+		internal gives arm64InternalArg(index)
+		host gives arm64HostArg(system, index: index)
+		syscall gives arm64SyscallArg(system, index: index)
+	end 'kind'
+	return arm64RegNumOf(r)
+end 'conventionArg'
+
+// conventionResult is the register of a call's result on a system.
+function conventionResult(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem) returns RegNum
+	if arch == ast.TargetArch.x64 'x64'
+		let r = match kind 'kind'
+			internal gives x64InternalResult
+			host gives x64HostResult(system)
+			syscall gives x64SyscallResult(system)
+		end 'kind'
+		return regNumOf(r)
+	end 'x64'
+	let r = match kind 'kind'
+		internal gives arm64InternalResult
+		host gives arm64HostResult(system)
+		syscall gives arm64SyscallResult(system)
+	end 'kind'
+	return arm64RegNumOf(r)
+end 'conventionResult'
+
+// argsInRegisters is how many of a call's words, count of them, a convention passes in registers on a system.
+function argsInRegisters(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem, count Count) returns Count
+	let registers = conventionArgCount(arch, kind: kind, system: system)
+	return count if count < registers else registers
+end 'argsInRegisters'
+
+// wordArgRegs are the registers of the first count words that a convention passes in registers on a system.
+function wordArgRegs(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem, count Count) returns RegMask
+	var mask = 0 as RegMask
+	for i in 0 upto count 'args'
+		mask = mask or regBit(conventionArg(arch, kind: kind, system: system, index: i))
+	end 'args'
+	return mask
+end 'wordArgRegs'
+
+// conventionKeptBy is the registers a call of a convention keeps on a system: its host convention or its system call's, which a
+// system that does not have it keeps none of, since no call of it is ever made there.
+function conventionKeptBy(arch ast.TargetArch, kind ConventionKind, system ast.TargetSystem) returns RegMask
+	let reach = ast.systemReach(system)
+	if arch == ast.TargetArch.x64 'x64'
+		return match kind 'kind'
+			internal gives x64InternalCalleeSaved()
+			host gives x64HostCalleeSaved(system) if reach == ast.SystemReach.imports else 0
+			syscall gives x64SyscallCalleeSaved(system) if reach == ast.SystemReach.syscalls else 0
+		end 'kind'
+	end 'x64'
+	return match kind 'kind'
+		internal gives arm64InternalCalleeSaved()
+		host gives arm64HostCalleeSaved(system) if reach == ast.SystemReach.imports else 0
+		syscall gives arm64SyscallCalleeSaved(system) if reach == ast.SystemReach.syscalls else 0
+	end 'kind'
+end 'conventionKeptBy'
+
+// syscallNumber is the register a system call takes its number in on a system.
+function syscallNumber(arch ast.TargetArch, system ast.TargetSystem) returns RegNum
+	return match arch 'arch'
+		x64 gives regNumOf(x64SyscallNumber(system))
+		arm64 gives arm64RegNumOf(arm64SyscallNumber(system))
+	end 'arch'
+end 'syscallNumber'
+
+// kernelCallForm is the instruction that makes a system call.
+function kernelCallForm(arch ast.TargetArch) returns FormID
+	return match arch 'arch'
+		x64 gives x64FormID(X64Form.syscall)
+		arm64 gives arm64FormID(Arm64Form.svc)
+	end 'arch'
+end 'kernelCallForm'
+
+// An argument's place is where the internal convention passes it: a register, by its number in the register file, or
+// the stack, by its place among the arguments there from the size of the register file on.
+function stackPlaceBase(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives x64RegisterFileSize
+		arm64 gives arm64RegisterFileSize
+	end 'arch'
+end 'stackPlaceBase'
+
+function stackPlace(arch ast.TargetArch, slot Count) returns Count
+	return try stackPlaceBase(arch) + slot otherwise panic("backend: an argument past memory")
+end 'stackPlace'
+
+function isStackPlace(arch ast.TargetArch, place Count) returns bool
+	return place >= stackPlaceBase(arch)
+end 'isStackPlace'
+
+// stackSlotOf is the place among the arguments on the stack of a place there, the first nearest the call's stack pointer.
+function stackSlotOf(arch ast.TargetArch, place Count) returns Count
+	return try place - stackPlaceBase(arch) otherwise panic("backend: a register taken for a place on the stack")
+end 'stackSlotOf'
+
+// placeArgs gives each argument of a call of the internal convention, in the order the convention passes them, its place
+// in places, by whether it is a float (floats), as maxon's convention does: each class counts its own arguments into its
+// own registers, so the first float is in the first float register however many words come before it, and the arguments
+// past a class's registers go on the stack in one run, in the order of the arguments. It is how many go on the stack.
+function placeArgs(arch ast.TargetArch, floats Array with bool, mutates places project.CountList) returns Count
+	let wordRegisters = internalArgCount(arch)
+	let floatRegisters = match arch 'arch'
+		x64 gives x64InternalFloatArgCount
+		arm64 gives arm64InternalFloatArgCount
+	end 'arch'
+	places.clear()
+	var words = 0 as Count
+	var vectors = 0 as Count
+	var stacked = 0 as Count
+	for i in 0 upto floats.count() 'args'
+		if floats.get(i) and vectors < floatRegisters 'vector'
+			places.push(internalFloatArg(arch, index: vectors) as Count)
+			vectors = vectors + 1
+		end 'vector' else if not floats.get(i) and words < wordRegisters 'word'
+			places.push(internalArg(arch, index: words) as Count)
+			words = words + 1
+		end 'word' else 'stack'
+			places.push(stackPlace(arch, slot: stacked))
+			stacked = try stacked + 1 otherwise panic("backend: more arguments than memory")
+		end 'stack'
+	end 'args'
+	return stacked
+end 'placeArgs'
+
+function internalFloatArg(arch ast.TargetArch, index Count) returns RegNum
+	return match arch 'arch'
+		x64 gives x64InternalFloatArg(index)
+		arm64 gives arm64InternalFloatArg(index)
+	end 'arch'
+end 'internalFloatArg'
+
+// internalArgCount and internalArg are the internal convention's word registers, the same on every system.
+function internalArgCount(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives x64InternalArgCount
+		arm64 gives arm64InternalArgCount
+	end 'arch'
+end 'internalArgCount'
+
+function internalArg(arch ast.TargetArch, index Count) returns RegNum
+	return match arch 'arch'
+		x64 gives regNumOf(x64InternalArg(index))
+		arm64 gives arm64RegNumOf(arm64InternalArg(index))
+	end 'arch'
+end 'internalArg'
+
+// internalArgRegs are the registers of the first count words that the internal convention passes in registers.
+function internalArgRegs(arch ast.TargetArch, count Count) returns RegMask
+	var mask = 0 as RegMask
+	for i in 0 upto count 'args'
+		mask = mask or regBit(internalArg(arch, index: i))
+	end 'args'
+	return mask
+end 'internalArgRegs'
+
+// internalArgsInRegisters is how many of a call's words, count of them, the internal convention passes in registers.
+function internalArgsInRegisters(arch ast.TargetArch, count Count) returns Count
+	let registers = internalArgCount(arch)
+	return count if count < registers else registers
+end 'internalArgsInRegisters'
+
 // CallConvention is what a call of a convention keeps. Arguments past its registers go on the stack, the first of them
 // nearest the return address.
 type CallConvention
@@ -43,14 +232,6 @@ type CallConvention
 	end 'make'
 end 'CallConvention'
 
-// keptByConvention is the registers a call of a convention keeps on a target.
-function keptByConvention(target ast.Target, kind ConventionKind) returns RegMask
-	return match target.arch 'arch'
-		x64 gives x64KeptBy(kind, system: target.system)
-		arm64 gives arm64KeptBy(kind, system: target.system)
-	end 'arch'
-end 'keptByConvention'
-
 // Conventions are the tables of the conventions of the target compiled for, and the registers of its architecture that
 // no value is given, which the allocator makes once.
 export type Conventions
@@ -62,7 +243,7 @@ export type Conventions
 
 	export static function make(target ast.Target) returns Conventions
 		let arch = target.arch
-		return Conventions{arch: arch, reserved: reservedMask(arch), internal: CallConvention.make(arch, calleeSaved: keptByConvention(target, kind: ConventionKind.internal)), host: CallConvention.make(arch, calleeSaved: keptByConvention(target, kind: ConventionKind.host)), syscall: CallConvention.make(arch, calleeSaved: keptByConvention(target, kind: ConventionKind.syscall))}
+		return Conventions{arch: arch, reserved: reservedMask(arch), internal: CallConvention.make(arch, calleeSaved: conventionKeptBy(arch, kind: ConventionKind.internal, system: target.system)), host: CallConvention.make(arch, calleeSaved: conventionKeptBy(arch, kind: ConventionKind.host, system: target.system)), syscall: CallConvention.make(arch, calleeSaved: conventionKeptBy(arch, kind: ConventionKind.syscall, system: target.system))}
 	end 'make'
 
 	// keeping is the conventions of a target with an internal one that keeps calleeSaved across a call instead of the

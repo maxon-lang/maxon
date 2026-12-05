@@ -696,6 +696,21 @@ export type Selector
 	end 'loadInto'
 
 	// store stores the word src at base plus disp.
+	// passRegisterArgs copies the arguments of the call being selected that the internal convention passes in registers
+	// into them (placeArgs), after those on the stack, so that none is pushed or stored out of one. It is those registers.
+	function passRegisterArgs(mutates self) returns RegMask
+		var argRegs = 0 as RegMask
+		for k in 0 upto callArgs.count() 'registers'
+			let place = try places.get(k) otherwise panic("places: index out of range")
+			if not isStackPlace(arch, place: place) 'register'
+				let v = try callArgs.get(k) otherwise panic("callArgs: index out of range")
+				self.copy(placeRegister(place), src: v)
+				argRegs = argRegs or regBit(physicalNumber(placeRegister(place)))
+			end 'register'
+		end 'registers'
+		return argRegs
+	end 'passRegisterArgs'
+
 	function store(mutates self, base MReg, disp Imm32, src MReg)
 		match arch 'arch'
 			x64 then self.x64Store(base, disp: disp, src: src)
@@ -1018,6 +1033,186 @@ function carryAdds(op ir.CarryOp) returns bool
 		carryBorrowOut gives false
 	end 'op'
 end 'carryAdds'
+
+// emitCarry is a sum or a difference of words with a carry or a borrow in, or the carry or the borrow out of one. The
+// word's add or subtract leaves the carry or the borrow out in the carry flag, which gives the word of the out of the
+// same words after it in the block as well (carryPartner), which then selects nothing; one alone runs the add or the
+// subtract for its flag.
+function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let outCond = carryOutCond(sel.arch, adds: carryAdds(ir.carryOp(ins)))
+	if not carryGivesWord(ir.carryOp(ins)) 'out'
+		if not sel.carryPaired(fn) 'alone'
+			_ = carryFlag(sel, fn: fn, ins: ins, chained: false)
+			sel.flagInto(ins.dst, cond: outCond)
+		end 'alone'
+		return
+	end 'out'
+	let chained = sel.carryChained(fn)
+	let word = carryFlag(sel, fn: fn, ins: ins, chained: chained)
+	let result = sel.resultOf(ins.dst)
+	sel.copy(result, src: word)
+	if sel.carryPairs(fn) 'paired'
+		let partner = sel.carryPartnerReg(fn)
+		sel.flagInto(partner, cond: outCond)
+	end 'paired'
+end 'emitCarry'
+
+// carryOutCond is the condition of the carry flag that an out is set in: x64's sub sets the flag for a borrow, and
+// arm64's subs clears it.
+function carryOutCond(a ast.TargetArch, adds bool) returns MCond
+	return match a 'arch'
+		x64 gives MCond.below
+		arm64 gives MCond.aboveEqual if adds else MCond.below
+	end 'arch'
+end 'carryOutCond'
+
+function carryFlag(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, chained bool) returns MReg
+	return match sel.arch 'arch'
+		x64 gives x64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
+		arm64 gives arm64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
+	end 'arch'
+end 'carryFlag'
+
+// HostCall is how the runtime calls the system: a library function by its name or by its address, or a system call.
+enum HostCall
+	byName
+	byAddress
+	kernel
+end 'HostCall'
+
+// requireSystemReach refuses a call that the target's programs do not reach the system by: the runtime's source for the
+// target lacks it.
+function requireSystemReach(system ast.TargetSystem, fn ir.IrFunction, ins ir.Instr, call HostCall)
+	let wanted = match call 'wanted'
+		byName or
+		byAddress gives ast.SystemReach.imports
+		kernel gives ast.SystemReach.syscalls
+	end 'wanted'
+	if ast.systemReach(system) == wanted then return
+	match call 'call'
+		byName then panic("backend: the runtime calls the library function {ir.callImportName(fn, x: ins)} on a target whose programs reach the system by system calls: its source for the target lacks that function")
+		byAddress then panic("backend: the runtime calls a library function by its address on a target whose programs reach the system by system calls: its source for the target lacks that function")
+		kernel then panic("backend: the runtime makes a system call on a target whose programs reach the system through its libraries")
+	end 'call'
+end 'requireSystemReach'
+
+// emitSyscall calls the kernel by the system call convention: the number and the words in its registers, the kernel
+// call, and the result in its result register.
+function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.kernel)
+	let start = ir.syscallArgsStart(ins)
+	let count = ir.syscallArgsCount(ins)
+	let words = try count - 1 otherwise panic("backend: a system call with no number")
+	if words > conventionArgCount(sel.arch, kind: ConventionKind.syscall, system: sel.system) 'many'
+		panic("backend: a system call of more words than the system call convention has registers for")
+	end 'many'
+	let first = try start + 1 otherwise panic("backend: an argument past the pool")
+	for i in 0 upto words 'registers'
+		sel.copy(physOfCount(conventionArg(sel.arch, kind: ConventionKind.syscall, system: sel.system, index: i) as Count), src: argAt(fn, start: first, index: i))
+	end 'registers'
+	let number = syscallNumber(sel.arch, system: sel.system)
+	sel.copy(physOfCount(number as Count), src: argAt(fn, start: start, index: 0))
+	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(number)
+	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
+	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
+	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
+end 'emitSyscall'
+
+// emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
+// sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,
+// leaves the word: shifting the result back must give the value.
+function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let left = ir.binOp(ins) == ir.BinOp.binShl
+	let unsigned = ir.binUnsigned(ins)
+	let checkLeft = left and ir.binHasFail(ins)
+	let x = vregOf(ir.binLeft(ins))
+	let count = vregOf(ir.binRight(ins))
+	let big = sel.mir.addBlock()
+	let done = sel.mir.addBlock()
+	sel.compareWith(count, value: shiftBitCount)
+	sel.branchTo(MCond.greaterEqual, block: big)
+	// x64's shift without BMI2 reads its count in cl, once for the shift and its check.
+	if sel.arch == ast.TargetArch.x64 and not sel.avx2() then sel.copy(x64PhysReg(rcx), src: count)
+	let shifted = shiftedBy(sel, left: left, unsigned: unsigned, x: x, count: count)
+	if checkLeft 'verify'
+		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
+		sel.compare(back, b: x)
+		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+	end 'verify'
+	sel.jumpWith(done, value: shifted)
+	sel.mir.writeBlock(big)
+	if checkLeft 'lost'
+		match sel.arch 'arch'
+			x64 then sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
+			arm64 then sel.arm64CompareWith(x, value: 0)
+		end 'arch'
+		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+	end 'lost'
+	if not left and not unsigned 'sign'
+		let sign = match sel.arch 'arch'
+			x64 gives sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
+			arm64 gives sel.arm64Define(Arm64Form.sbfmRegReg, b: x, c: noMReg, aux: arm64SignShift, imm: arm64SignShift)
+		end 'arch'
+		sel.jumpWith(done, value: sign)
+	end 'sign' else 'zero'
+		let zero = sel.constant(0)
+		sel.jumpWith(done, value: zero)
+	end 'zero'
+	sel.join(done, r: ins.dst)
+end 'emitShift'
+
+// shiftedBy is x shifted by count, a direction and a sign picking the shift.
+function shiftedBy(mutates sel Selector, left bool, unsigned bool, x MReg, count MReg) returns MReg
+	if sel.arch == ast.TargetArch.arm64 'arm64'
+		var form = Arm64Form.asrvRegReg
+		if left 'left'
+			form = Arm64Form.lslvRegReg
+		end 'left' else if unsigned 'unsignedRight'
+			form = Arm64Form.lsrvRegReg
+		end 'unsignedRight'
+		return sel.arm64Define(form, b: x, c: count, aux: 0, imm: 0)
+	end 'arm64'
+	let bmi2 = sel.avx2()
+	let form = shiftForm(left, unsigned: unsigned, bmi2: bmi2)
+	if bmi2 then return sel.define(form, b: x, c: count, aux: 0, imm: 0)
+	return sel.define(form, b: x, c: noMReg, aux: 0, imm: 0)
+end 'shiftedBy'
+
+// emitSlotAddr gives the address of a slot of the frame.
+function emitSlotAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let result = sel.resultOf(ins.dst)
+	let disp = sel.slotOffset(ir.slotAddrSlot(ins))
+	sel.frameAddressInto(result, disp: disp)
+end 'emitSlotAddr'
+
+// emitFrameBox makes an interface value whose box is one of the function's frame boxes.
+function emitFrameBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let box = vregOf(ins.dst)
+	let disp = sel.frameBoxAt(fn, box: ir.frameBoxBox(ins))
+	sel.frameAddressInto(box, disp: disp)
+	sel.fillBox(fn, box: box, table: ir.frameBoxTable(fn, x: ins), value: ir.frameBoxValue(ins))
+end 'emitFrameBox'
+
+// emitFrameArea gives the address of a frame area, which lies upward from where frameAreaAt puts it.
+function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let disp = sel.frameAreaAt(fn, box: ir.frameAreaBox(ins), words: ir.frameAreaWords(ins))
+	sel.frameAddressInto(vregOf(ins.dst), disp: disp)
+end 'emitFrameArea'
+
+// emitFrameWipe writes zeros over a frame area, a word at a time.
+function emitFrameWipe(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let start = sel.frameAreaAt(fn, box: ir.frameWipeBox(ins), words: ir.frameWipeWords(ins))
+	let base = sel.frameBase()
+	for w in 0 upto ir.frameWipeWords(ins) 'words'
+		sel.storeImm(base, disp: frameWordDisp(start, word: w), value: 0)
+	end 'words'
+end 'emitFrameWipe'
+
+function emitDropSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let base = sel.frameBase()
+	let disp = sel.slotOffset(ir.dropSlotSlot(ins))
+	sel.dropPlace(base, disp: disp, ty: ir.dropSlotTy(fn, x: ins))
+end 'emitDropSlot'
 
 // carryGivesWord is whether a carry instruction of op gives the word of its sum or difference, and not the carry or
 // borrow out of it.

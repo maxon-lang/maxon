@@ -375,7 +375,8 @@ function arm64EncodeCopy(mutates u CodeUnit, x MInstr)
 end 'arm64EncodeCopy'
 
 // arm64FrameAccess loads or stores the register r, of either class, at a displacement from the frame pointer: by the scaled
-// offset where it holds the displacement, and otherwise at the address the address scratch register is given.
+// offset where it holds the displacement, and otherwise at the address the address scratch register is given. It does
+// not take arm64OffsetWay: a vector's field is scaled by 16, and both fields must hold the displacement.
 function arm64FrameAccess(mutates u CodeUnit, load bool, r MReg, disp FullRangeInt)
 	var base = arm64FramePointer
 	var offset = disp
@@ -386,27 +387,16 @@ function arm64FrameAccess(mutates u CodeUnit, load bool, r MReg, disp FullRangeI
 		offset = 0
 	end 'far'
 	let field = try offset as Imm32 otherwise panic("backend: a frame past 2 GiB")
-	match classOfNumber(arm64Arch, number: physicalNumber(r)) 'class'
-		gpr then arm64EncodeWordAccess(u, load: load, r: arm64GeneralRegister(r), base: base, disp: field)
-		xmm then arm64EncodeVectorAccess(u, load: load, r: arm64VectorRegister(r), base: base, disp: field)
-	end 'class'
+	if load and not isVector 'loadWord'
+		encodeArm64Ldr64Off(u.asm.code, dest: arm64GeneralRegister(r), base: base, disp: field)
+	end 'loadWord' else if not isVector 'storeWord'
+		encodeArm64Str64Off(u.asm.code, src: arm64GeneralRegister(r), base: base, disp: field)
+	end 'storeWord' else if load 'loadVector'
+		encodeArm64LdrQOff(u.asm.code, dest: arm64VectorRegister(r), base: base, disp: field)
+	end 'loadVector' else 'storeVector'
+		encodeArm64StrQOff(u.asm.code, src: arm64VectorRegister(r), base: base, disp: field)
+	end 'storeVector'
 end 'arm64FrameAccess'
-
-function arm64EncodeWordAccess(mutates u CodeUnit, load bool, r Arm64Register, base Arm64Register, disp Imm32)
-	if load 'load'
-		encodeArm64Ldr64Off(u.asm.code, dest: r, base: base, disp: disp)
-	end 'load' else 'store'
-		encodeArm64Str64Off(u.asm.code, src: r, base: base, disp: disp)
-	end 'store'
-end 'arm64EncodeWordAccess'
-
-function arm64EncodeVectorAccess(mutates u CodeUnit, load bool, r Arm64Register, base Arm64Register, disp Imm32)
-	if load 'load'
-		encodeArm64LdrQOff(u.asm.code, dest: r, base: base, disp: disp)
-	end 'load' else 'store'
-		encodeArm64StrQOff(u.asm.code, src: r, base: base, disp: disp)
-	end 'store'
-end 'arm64EncodeVectorAccess'
 
 // arm64OperandRegister is register operand i of a form as its encoder takes it, of the class the form names it, or x0
 // for one the form does not have, which its encoder does not read.
