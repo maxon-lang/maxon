@@ -78,9 +78,21 @@ skill and never this one.
   - `sonnet` for a simple, clear piece whose approach is settled and whose change is contained;
   - `opus` for a harder piece, such as one that is cross-pass, soundness-sensitive, involves
     performance or concurrency, or leaves design choices open.
-- **Design rulings come from the orchestrator, not the user.** Every halt that `/land` and
-  `/plan-and-land` send "to the user" for a design ruling or an approval is a `QUESTION` to it; wait for
-  its `RULING`.
+- **Design rulings come from a `planner` you dispatch yourself, not the user, and you do not wait for
+  one.** Every halt that `/land` and `/plan-and-land` send "to the user" for a design ruling or an
+  approval, and every design question your task raises, goes to a `planner` agent of your own. Tell it
+  to load the `fleet-planner` skill, and brief it with the task's goal, the rulings it touches, what the
+  code shows, the options and your recommendation. Batch the questions you know together into one
+  dispatch. Carry on with its ruling at once, and send it as
+  `PROGRESS <task> RULED: <the question in a line, the ruling, the option it refused>`: the
+  orchestrator records it and corrects it only if it contradicts a recorded ruling.
+  - **A plan the task's issue already carries settles the approach:** there is no approval halt for it.
+  - **Send a `QUESTION` and wait only for what a planner cannot give:** whether work is inside your
+    scope or another task's area, a ruling that would contradict a recorded one, or an action a rule
+    reserves for the user. A worker that cannot dispatch a planner sends a `QUESTION`.
+- **Land as few times as the task allows.** Until a landing, run only the cases your change wrote or
+  touched, `--filter`ed; the focused gate runs once per landing. A task that is a series batches its
+  work into a few large landings, each still one coherent change that its self-compile row can name.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
   An unrelated defect is a `FOUND` carrying the issue's fields (`ci-red.md`, beside this file); you fix

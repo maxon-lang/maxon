@@ -74,7 +74,8 @@ the panel and `fleet.mjs` find the owner. The body holds:
 1. `Owner: <worker> (account)`;
 2. the goal, one line;
 3. the process: `/land <goal>`, or `/plan-and-land <problem>` when the approach still needs the worker's
-   survey;
+   survey. Where the issue already carries a plan, name it and say there is no approval halt. For a task
+   that is a series, say how few landings it should take;
 4. **the area**: the passes, directories or files it will change, as tightly as you can state them;
 5. every Roadmap ruling it touches, quoted with its issue number;
 6. what it must not touch, naming the tasks that own neighbouring areas;
@@ -98,6 +99,8 @@ ASSIGN <task> /land maxon-lang/maxon#<n> — <one-line goal>
 
 Your scope is this task as written. If a ruling or a finding adds work your red set does not need,
 send it as FOUND or QUESTION and do not do it.
+A design question goes to a planner you dispatch yourself: carry on with its ruling and report it as
+PROGRESS <task> RULED. Land as few times as the task allows.
 Split the /land into pieces and pick each piece's model (AGENTS.md). Heartbeat with --task <task>.
 Test only what your change touches: `--filter`ed specs while you work, the focused gate (`gate land`) once at the end.
 The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's.

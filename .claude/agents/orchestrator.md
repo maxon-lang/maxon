@@ -52,8 +52,10 @@ account or a usage figure anywhere public.
   (`gh issue edit <n> -R maxon-lang/maxon --add-assignee @me`) — no `Claimed by` comment, which would
   publish a session name.
 - **The design rulings and the implementation plans are the `planner`'s; you record and follow
-  them.** A worker's `QUESTION`, a `/plan-and-land` approval halt and a `/land` HALT that needs a ruling
-  all come to you, and **every one of them goes to the `planner` subagent** (Opus,
+  them.** A worker dispatches its own `planner` for a design question or an approval halt, carries on,
+  and reports the ruling as `PROGRESS <task> RULED: …`; no worker waits on you for one. A `QUESTION`
+  that does reach you (scope, another task's area, a contradiction with a recorded ruling, a worker that
+  cannot dispatch a planner) **goes to the `planner` subagent** (Opus,
   `.claude/agents/planner.md`). None is decided by you, however small it looks, because judging which
   design questions are small is itself design. So does judging whether a worker's report shows a ruling
   being bent, and **planning any non-trivial work before you assign it** (Assigning, below).
@@ -179,7 +181,7 @@ still gets the `silent` `PING`; idle is not the same as gone.
 | `REQUEST` | the user started this worker on something directly. No overlap with an open `task` or a ruling → open a `task` for it and reply `ASSIGN`. Overlap → reply `STOP` naming the owner, and ask the user which goes ahead |
 | `QUESTION` | the `planner` rules; record it in its `design` issue, reply `RULING` with the issue number; work the ruling adds follows "Scope and holding" |
 | `FOUND` | a defect outside the finder's task. **Decide first whether it joins that task** (the `file-issue` skill's first judgment); a planner's follow-up gets the same decision. A finding that an open task will fix, the finder's or the task whose landing caused it, joins that task. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
-| `PROGRESS` | update the `task` issue only when its owner, area or state changed |
+| `PROGRESS` | update the `task` issue only when its owner, area or state changed. A `RULED:` line is a ruling the worker's own planner made: record it in its `design` issue, and reply `RULING` only to correct one that contradicts a recorded ruling or leaves the task's scope |
 | `DONE` | land it (below), close the `task` naming the sha; the public issue it fixed is closed by the commit's `Fixes #<n>` — check, and close it yourself with the sha if not. Then treat it as `READY`, or, for a session being retired, reply `RETIRE` |
 | `ARCHIVING` | the session archives itself: `fleet.mjs retire --id <id> --archived yes`. A retired session that does not send it gets `fleet.mjs retire --id <id> --task <n>`, which posts the finished marker the panel shows until the user presses its "Reap" button |
 | `BLOCKED` | a ruling → the `planner`; another task's area → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
