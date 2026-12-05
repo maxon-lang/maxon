@@ -3268,6 +3268,10 @@ A source file is UTF-8, by Zig's rules and two more, each refused where it is:
   could make the code read otherwise than it compiles (`E1902`).
 - It does not start with a byte order mark (`E1903`).
 
+A file that the compile is asked to read, the path it is given or a source file of the project, that does not exist or cannot
+be read holds no source to refuse, so it is refused as an input, at line 1, column 1 (`E1904`): name a file that exists
+and that the compiler may read.
+
 A literal or a token that the source leaves unfinished is refused as maxon refuses it: a string literal, or an
 interpolation in one, that its line or the file ends (`E1002`, at the quote, or at the brace of the interpolation), and
 an interpolation whose brace a quote follows on its line, which was meant as text and is written `\{` (`E1006`, at the

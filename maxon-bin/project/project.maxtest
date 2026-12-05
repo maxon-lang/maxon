@@ -106,6 +106,41 @@ test 'a last name that two library modules have names neither, and the whole pat
 	table.assertEqStr(ast.joinNames(ast.libraryPathsEnding(p.modules, leaf: "shared"), sep: " "), expected: "left.shared right.shared", label: "the paths that end so")
 end 'a last name that two library modules have names neither, and the whole paths name them'
 
+// requireUnreadable fails unless errs is the one refusal E1904 of the file named by the last component of path.
+function requireUnreadable(errs diag.ErrorList, name String)
+	var unreadable = 0 as Count
+	for e in errs 'errs'
+		if e.code != "E1904" then panic("expected only E1904, got {e.format()}")
+		if not e.message.contains("cannot read '") or not e.message.contains(name) then panic("E1904 does not name the file {name}: {e.message}")
+		unreadable = try unreadable + 1 otherwise panic("project: more errors than memory")
+	end 'errs'
+	if unreadable != 1 then panic("expected one E1904 for {name}, got {errs.count()} errors")
+end 'requireUnreadable'
+
+test 'a path that names no file or directory is refused as a source that cannot be read'
+	var errs = diag.ErrorList.create(0)
+	let missing = joinPath("maxon-bin", name: "no-such-input.maxon")
+	if loadProject(missing, home: ast.Home.none(), errs: errs).isSome() then panic("loadProject of a missing path returned a project")
+	requireUnreadable(errs, name: "no-such-input.maxon")
+end 'a path that names no file or directory is refused as a source that cannot be read'
+
+test 'a file of tests that cannot be read is refused as a source that cannot be read'
+	var errs = diag.ErrorList.create(0)
+	let missing = joinPath("maxon-bin/project", name: "no-such-tests.maxtest")
+	if loadProject(missing, home: ast.Home.none(), errs: errs).isSome() then panic("loadProject of a missing file of tests returned a project")
+	requireUnreadable(errs, name: "no-such-tests.maxtest")
+end 'a file of tests that cannot be read is refused as a source that cannot be read'
+
+test 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
+	var files = SourceFiles.create(0)
+	files.push(SourceFile.make(joinPath("<project>", name: "gone.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("<project>", home: ast.Home.none())
+	discoverFilesInto(p, rootPath: "<project>", files: files, errs: errs)
+	parseModules(p, first: 0, memory: SourceFiles.create(0), errs: errs)
+	requireUnreadable(errs, name: "gone.maxon")
+end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
+
 test 'a name joined to a root stays under the root'
 	table.assertEqStr(joinPath("/", name: "stdlib"), expected: "/stdlib", label: "joinPath(\"/\")")
 	table.assertEqStr(joinPath("C:\\", name: "stdlib"), expected: "C:\\stdlib", label: "joinPath(\"C:\\\\\")")

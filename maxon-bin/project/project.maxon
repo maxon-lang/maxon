@@ -972,9 +972,15 @@ end 'readFileText'
 function readOneFile(fp String, mutates fTexts ast.StringList, mutates errs diag.ErrorList)
 	match consumes readTextFile(fp) 'rf'
 		some(txt) then fTexts.push(txt)
-		none then diag.pushLocatedError(errs, code: diag.errUnexpectedToken, message: "cannot read '{fp}'", file: fp.clone(), line: 1 as Count, col: 1 as Count)
+		none then pushUnreadableSource(errs, path: fp)
 	end 'rf'
 end 'readOneFile'
+
+// pushUnreadableSource reports the input file at path, which does not exist or cannot be read. Every report of one goes
+// through it: such a file has no syntax, so it is refused as an input and never as a token.
+function pushUnreadableSource(mutates errs diag.ErrorList, path String)
+	diag.pushLocatedError(errs, code: diag.errSourceUnreadable, message: diag.sourceUnreadable(path), file: path.clone(), line: 1 as Count, col: 1 as Count)
+end 'pushUnreadableSource'
 
 function copyParsedIntoModule(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest)
 	ms.parsed = parsedMod
@@ -1052,11 +1058,8 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, muta
 		return Option.some(SourceFiles.create(0))
 	end 'dir'
 	if endsWithMaxtest(rootPath) 'tests'
-		let found = testFileProject(rootPath)
-		if not found.isSome() 'unread'
-			_ = failMissingInput(rootPath, errs: errs)
-			return Option.none
-		end 'unread'
+		let found = testFileProject(rootPath, errs: errs)
+		if not found.isSome() then return Option.none
 		var held = found.unwrap()
 		discoverFilesInto(p, rootPath: held.root, files: held.files, errs: errs)
 		p.root = rootPath.clone()
@@ -1064,7 +1067,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, muta
 	end 'tests'
 	match consumes readTextFile(rootPath) 'rf'
 		some(text) then return Option.some(discoverSingleFile(p, path: rootPath, text: text, errs: errs))
-		none then _ = failMissingInput(rootPath, errs: errs)
+		none then pushUnreadableSource(errs, path: rootPath)
 	end 'rf'
 	return Option.none
 end 'discoverProjectInto'
@@ -1283,23 +1286,29 @@ export type TestFileProject
 end 'TestFileProject'
 
 // testFileProject is the project of the file of tests at path, with the text of each file as read, or none when a file of it
-// cannot be read.
-export function testFileProject(path String) returns Option with TestFileProject
+// cannot be read, which errs then names.
+export function testFileProject(path String, mutates errs diag.ErrorList) returns Option with TestFileProject
 	let file = absolutePath(path)
 	let root = projectRootOf(parentDir(file))
 	var files = SourceFiles.create(0)
 	for source in sourceFilesUnder(root) 'sources'
 		match consumes readTextFile(source) 'source'
 			some(text) then files.push(SourceFile.make(source.clone(), text: text))
-			none then return Option.none
+			none then return refuseTestFileProject(errs, unread: source)
 		end 'source'
 	end 'sources'
 	match consumes readTextFile(file) 'tests'
 		some(text) then files.push(SourceFile.make(file.clone(), text: text))
-		none then return Option.none
+		none then return refuseTestFileProject(errs, unread: file)
 	end 'tests'
 	return Option.some(TestFileProject.make(root, file: file, files: files))
 end 'testFileProject'
+
+// refuseTestFileProject is the absence of a test file project whose file at unread cannot be read.
+function refuseTestFileProject(mutates errs diag.ErrorList, unread String) returns Option with TestFileProject
+	pushUnreadableSource(errs, path: unread)
+	return Option.none
+end 'refuseTestFileProject'
 
 // mayChangeFile is whether a command that changes the files of the project loaded from root may change the file at path: any
 // file of a project, and of one named by a file of tests that file alone, the source around it being read to check it.
@@ -1365,8 +1374,3 @@ function addModuleTestFiles(mutates p ast.Project, m Count, includesManual bool)
 	p.moduleAt(m).filePaths.append(tests.clone())
 	return tests.count()
 end 'addModuleTestFiles'
-
-function failMissingInput(rootPath String, mutates errs diag.ErrorList) returns bool
-	diag.pushLocatedError(errs, code: diag.errUnexpectedToken, message: "no such file or directory", file: rootPath.clone(), line: 1 as Count, col: 1 as Count)
-	return false
-end 'failMissingInput'
