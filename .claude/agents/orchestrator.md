@@ -205,8 +205,9 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 
 ## Sizing the fleet to the plans
 
-**The user's budget is the whole of both plans**: every usage window an account has may be spent to
-~95% by the time it resets, and no further. Both accounts are on Ultra plans, which have no 5-hour window,
+**The user's budget is the whole of every plan**: each account keeps at least one worker on a task until
+one of its usage windows reaches 99%, and further workers are paced so that the window is spent to ~95%
+by the time it resets. Both accounts are on Ultra plans, which have no 5-hour window,
 so the binding window is each account's weekly one — and the two reset on different days. An account
 whose reset is near can carry more workers, because what it does not spend by then is lost; `budget`
 already weighs that, since each account is paced against its own reset. `budget` reads every heartbeat's usage sample, keeps
@@ -216,13 +217,21 @@ window's reset, and prints for each account an `action`. Only account-wide windo
 the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the output and never pace the
 account. Nothing is tracked per worker or per model.
 
-- **`start 1`** — the projection at the reset is at or under 85%, or no burn rate is measured yet:
-  assign a task to one of that account's idle or paused workers. `budget` proposes one worker per wake,
-  so the rate it measures keeps up with the change; ramp over several wakes.
-- **`pause 1`** or **`pause (start nothing)`** — the projection passes 95%, or a window is at 95%. Start
-  no new worker and assign no new task on it; a worker already on a task finishes it. Pause a working
-  session only when the user asks: a paused worker keeps its task and its tree, stops at its next step
-  boundary, and waits at no cost until `RESUME`, never in the middle of its §8 gates or its push.
+- **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
+  85%, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
+  `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
+  several wakes. An account with no session to take the task is a question to the user.
+- **`pause 1`** — the projection passes 95%, or a window is at 95%, and a worker is on a task. Start
+  no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
+  one, since the account keeps one working.
+- **`stop <n>`** or **`stop (start nothing)`** — a window is at 99%. Send every working session on the
+  account a `PAUSE` whose body says `handover`: at its next step boundary, never inside its §8 gates or
+  its push, the worker commits its work to `wip/<task>`, pushes that branch, and answers with a
+  `PROGRESS` that gives the branch's commit, what is done and what is next. Put that `PROGRESS` on the
+  fleet task issue as a comment. The task is then resumed in one of two ways: a `RESUME` to the same
+  session once the window has reset, or, when another account reads `start` first, an `ASSIGN` of the
+  same task to a worker there that names the branch and the handover comment, after a `STOP` to the
+  paused session.
 - **`hold`** — the projection lies between 85% and 95%: change nothing. `hold (no usage sample)` means
   no live session on that account has reported usage yet, and `hold (no open account-wide window)` that
   the sample lists none; neither is a licence to start workers there.
@@ -232,7 +241,7 @@ the machine's `claude` login reads, which can be the other account; cloud sessio
 live sampler, `budget` paces on the account's last recorded sample and says how old it is. Ask the user
 to keep one desktop session on each account when its sample grows stale.
 
-A window at its target takes no new work on that account until it resets; the other account carries
+A window at 99% takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
 on that account. The fleet can only grow into sessions the user has started: when `budget` wants more
 workers than an account has, ask the user once whether to start more sessions on it.

@@ -10,11 +10,13 @@ and no issue is assigned twice.
 
 ## 1. May this worker take a task?
 
-- Run `node .claude/fleet/fleet.mjs budget`. If the worker's account reads `pause`, start nothing on it:
-  reply `PAUSE` and stop here. A worker already on a task finishes it. An account the user is burning
+- Run `node .claude/fleet/fleet.mjs budget`. If the worker's account reads `pause` or `stop`, start nothing on it:
+  reply `PAUSE` and stop here. An account with no worker on a task reads `start 1` until a window reaches
+  99%, so each account always has one. A resumed task (the orchestrator's "Sizing") goes before any new
+  issue. An account the user is burning
   down to a reset (a standing ruling on the fleet issue) is the exception: it takes work whatever its
   pacing says.
-- `fleet.mjs send` enforces this: it refuses an `ASSIGN` to a worker whose account reads `pause`. Pass
+- `fleet.mjs send` enforces this: it refuses an `ASSIGN` to a worker whose account reads `pause` or `stop`. Pass
   `--over-budget yes` only on the user's explicit word, such as the burn-down exception. A worker with no
   heartbeat yet needs `--account <label>`.
 - Never reuse a long-running session the user has retired.

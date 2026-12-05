@@ -52,6 +52,11 @@ skill and never this one.
 - **`PAUSE`:** stop at the next step boundary, keeping your task and your tree — never inside the `land` skill's
   gates or the push. `step --state paused --task <n>` and wait (below) for `RESUME`. With no task, a
   `PAUSE` only means no task is coming yet: stay `--state idle` and wait for an `ASSIGN`.
+- **A `PAUSE` that says `handover`** means your account is out of usage and another session may finish
+  the task. Before you step to `paused`: commit the work to `wip/<task>`, push that branch, and send a
+  `PROGRESS` giving its commit, what is done and what is next, complete enough to carry on from with
+  nothing else. An `ASSIGN` that names such a branch is a task to resume: start from the branch and its
+  handover, not from `main`.
 - **Waiting** — for an `ASSIGN`, a `RULING` or a `RESUME` — is `fleet.mjs wait --as <id>` run with
   `run_in_background`: it polls GitHub, not you, so it costs no usage, and its exit wakes you and prints
   the messages that arrived. `step --state idle` (or `paused`) before you start it. It heartbeats for you

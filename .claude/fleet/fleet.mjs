@@ -23,6 +23,8 @@ const WAIT_TIMEOUT_EXIT = 3;
 const ACCOUNT_LABEL_LENGTH = 8;
 const SCOPE_SEPARATOR = ':';
 const PAUSE_ACTION = 'pause';
+const STOP_ACTION = 'stop';
+const STOP_PERCENT = 99;
 const PACE = { start: 'start', hold: 'hold', pause: 'pause' };
 const ACCOUNT_NAME_KIND = 'account';
 const ACCOUNT_NAME_WIDTH = 12;
@@ -472,7 +474,7 @@ function recipient(to, options) {
 function requireBudgetRoom(to, options) {
   const acct = recipient(to, options);
   const entry = budgetPlan().find(row => row.account === acct);
-  if (!entry || !entry.action.startsWith(PAUSE_ACTION)) return;
+  if (!entry || !(entry.action.startsWith(PAUSE_ACTION) || entry.action.startsWith(STOP_ACTION))) return;
 
   const reason = `account ${acct} reads "${entry.action}"`;
   if (options[OVER_BUDGET_OPTION] === OVER_BUDGET_CONSENT) {
@@ -480,7 +482,7 @@ function requireBudgetRoom(to, options) {
     return;
   }
   const windows = entry.windows.map(window => `${window.key} ${window.used}% (${window.why})`).join('; ');
-  fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). A paused account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
+  fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). Such an account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
 }
 
 function commandSend(options) {
@@ -652,10 +654,10 @@ function windowPace(current, rate, now) {
   return { pace: projected <= START_BELOW_PERCENT ? PACE.start : PACE.hold, projected, why };
 }
 
-function paceAction(pace, working) {
-  if (pace === PACE.start) return 'start 1';
-  if (pace === PACE.hold) return 'hold';
-  return working > 0 ? `${PAUSE_ACTION} 1` : `${PAUSE_ACTION} (start nothing)`;
+function paceAction(pace, working, spent) {
+  if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : `${STOP_ACTION} (start nothing)`;
+  if (working === 0 || pace === PACE.start) return 'start 1';
+  return pace === PACE.hold ? 'hold' : `${PAUSE_ACTION} 1`;
 }
 
 function slowest(paces) {
@@ -711,7 +713,7 @@ function budgetPlan(fleet = readFleet()) {
 
     const paced = !sample ? 'hold (no usage sample)'
       : windows.length === 0 ? 'hold (no open account-wide window)'
-        : paceAction(slowest(windows.map(window => window.pace)), working);
+        : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= STOP_PERCENT));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
