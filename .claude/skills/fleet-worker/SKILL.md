@@ -24,6 +24,11 @@ Claude account, so every message goes through the private fleet repository with
 - `fleet.mjs` reads plan usage through the Claude Agent SDK: run `npm ci --prefix .claude/fleet` once per
   checkout.
 
+- **A session that does not run on a Claude account says so:** set `MAXON_FLEET_PROVIDER=agy` (or pass
+  `--provider agy` to every `fleet.mjs` command) when the session runs in the `agy` CLI. Its heartbeat then
+  names the `agy` account and carries the quota `agy usage` reports, in place of this machine's Claude
+  login. Such a session reads this file and follows it; it has no `Skill` tool to invoke it with.
+
 **A class plan under `plans/` is not fleet work.** A session the user hands one follows the `work-plan`
 skill and never this one.
 

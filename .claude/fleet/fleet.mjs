@@ -323,15 +323,32 @@ const ACCOUNT_LABEL_PATTERN = new RegExp(`^[0-9a-f]{${ACCOUNT_LABEL_LENGTH}}$`);
 const ACCOUNT_ENV = 'MAXON_FLEET_ACCOUNT';
 const SESSION_ORG_ENV = 'CLAUDE_CODE_ORGANIZATION_UUID';
 const UNKNOWN_PLAN_TIER = 'unknown';
+const PROVIDER_ENV = 'MAXON_FLEET_PROVIDER';
+const PROVIDER = { claude: 'claude', agy: 'agy' };
+const PROVIDERS = Object.values(PROVIDER);
+const AGY_USAGE_COMMAND = 'agy usage --json';
+const AGY_PACED_GROUP = 'Gemini Models';
+const AGY_WINDOW_KINDS = { weekly: 'weekly_all', '5h': 'session' };
 const ACCOUNT_OPTION_HINT = `pass --account <label> or set ${ACCOUNT_ENV}, the account's label as \`fleet.mjs status\` shows it`;
 
 function accountLabel(orgId) {
   return createHash('sha256').update(orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
 }
 
+function provider(options) {
+  const given = options.provider ?? process.env[PROVIDER_ENV] ?? PROVIDER.claude;
+  if (!PROVIDERS.includes(given)) fail(`--provider must be one of ${PROVIDERS.join(', ')}`);
+  return given;
+}
+
 function account(options) {
   const given = options.account ?? process.env[ACCOUNT_ENV];
   if (given !== undefined && !ACCOUNT_LABEL_PATTERN.test(given)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits; ${ACCOUNT_OPTION_HINT}`);
+
+  if (provider(options) === PROVIDER.agy) {
+    const label = given ?? accountLabel(PROVIDER.agy);
+    return { label, planTier: UNKNOWN_PLAN_TIER, sampled: label };
+  }
 
   const result = spawnSync('claude auth status', { encoding: 'utf8', shell: true });
   const login = result.status === 0 ? JSON.parse(result.stdout) : {};
@@ -390,7 +407,31 @@ function statusLineUsage() {
   };
 }
 
-async function usageSample(session, sampled) {
+function agyUsage() {
+  const result = spawnSync(AGY_USAGE_COMMAND, { encoding: 'utf8', shell: true });
+  if (result.status !== 0) throw new Error(`${AGY_USAGE_COMMAND} exited ${result.status}`);
+
+  const groups = JSON.parse(result.stdout).command?.data?.groups;
+  if (!Array.isArray(groups)) throw new Error(`${AGY_USAGE_COMMAND} returned no quota groups`);
+
+  const limits = [];
+  for (const group of groups) {
+    for (const bucket of group.buckets) {
+      const kind = AGY_WINDOW_KINDS[bucket.window];
+      if (kind === undefined) throw new Error(`${AGY_USAGE_COMMAND} names a window this tool does not know: ${bucket.window}`);
+      limits.push({
+        key: group.name === AGY_PACED_GROUP ? kind : `${kind}${SCOPE_SEPARATOR}${group.name}`,
+        used: Math.round((1 - bucket.remaining_fraction) * 100),
+        resetsAt: Math.round(Date.parse(bucket.reset_time) / 1000),
+      });
+    }
+  }
+  return { at: Math.round(nowSeconds()), source: PROVIDER.agy, limits };
+}
+
+async function usageSample(session, sampled, from) {
+  if (from === PROVIDER.agy) return { ...agyUsage(), account: sampled };
+
   try {
     return { ...await sdkUsage(), account: sampled };
   } catch (error) {
@@ -517,7 +558,7 @@ async function commandHeartbeat(options) {
   if (state === STATE.paused && options.task === undefined) fail('--state paused needs --task: a session paused with no task is idle (--state idle)');
   const model = required(options, 'model');
   const { label, planTier, sampled } = account(options);
-  const usage = await usageSample(label, sampled);
+  const usage = await usageSample(label, sampled, provider(options));
   const context = contextTokens();
   const data = {
     id,
