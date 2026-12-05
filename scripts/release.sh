@@ -28,6 +28,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 . scripts/lib/host-binaries.sh
+. scripts/lib/selfargs.sh
 . scripts/lib/archive.sh
 . scripts/lib/checksums.sh
 . scripts/lib/docs-closure.sh
@@ -91,10 +92,8 @@ package_one() {
 	if [ "$native" -eq 1 ]; then
 		cp "$maxon" "$stage/maxon$exe_ext"
 	else
-		local build_args=()
-		mapfile -t build_args < <(sh ./gate.sh selfargs "$maxon" "$stage/maxon$exe_ext" --target="$tgt" | tr -d '\r')
-		[ "${#build_args[@]}" -gt 0 ] || { echo "release.sh: gate selfargs gave no arguments" >&2; return 1; }
-		"$maxon" "${build_args[@]}" >/dev/null \
+		maxon_selfargs release.sh sh ./gate.sh selfargs "$maxon" "$stage/maxon$exe_ext" --target="$tgt" || return 1
+		"$maxon" "${maxon_selfargs_out[@]}" >/dev/null \
 			|| { echo "release.sh: cross-build failed for $tgt" >&2; return 1; }
 	fi
 	chmod +x "$stage/maxon$exe_ext"
