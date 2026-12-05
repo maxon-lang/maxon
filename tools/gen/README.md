@@ -152,6 +152,6 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
 - **lineif's one home is the library's `writeLineIfs`** (`stdlib/text/lineif`), which `tools/convert/` and `tools/gen/output` share;
   `maxon-bin/syntax/lineif.maxon` holds the compiler's own rule over the tree, which `gen`'s output is held to by the step
   `single-line ifs`.
-- **The listing's readers.** `stdlib/files.txt` is read by `gate/listing`, by `tools/convert/listing.maxon`
+- **The listing's readers.** `stdlib/files.txt` is read by `tools/convert/listing.maxon`
   and by `library/`: two programs cannot share a module, and the listing is no part of the library, so the two Maxon readers
   stay apart until a module can be shared by the repository's programs, proposed as such.
