@@ -117,7 +117,7 @@ member at a time, on one machine at a time, in its own queue's order at any proc
 processor's free list and is pinned to one. **Work stealing, the head
 CAS under contention and the Dekker
 fence on the ring publish are out of reach from a case pinned to one P**; the multi-processor gate is
-`scripts/multicore-stress/pin-matrix.sh`, which drives the `multicore-stress` programs across
+`tools/scripts/multicore-stress/pin-matrix.sh`, which drives the `multicore-stress` programs across
 `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and asserts `workers=1 steals=0` at one processor of every COROUTINE-only
 program whose `monitor=` reading is 0 — at one processor a second M comes to such a program only from the
 system monitor, and above one its readings are reported and not judged — and
@@ -138,7 +138,7 @@ sum or a `steals=0` do not, because those hold whoever runs when.
 PROGRAM SPAWNS.** It needs a second M popping the thread out of the dropper's queue while the dropper is
 still spawning. A coroutine's queue is its strand's, and only the machine holding the strand pops it — the
 machine running the dropper — so no processor count exposes it.
-`scripts/multicore-stress/drop-running-torture.maxon` measures the shape a `spawn` DOES expose.
+`tools/scripts/multicore-stress/drop-running-torture.maxon` measures the shape a `spawn` DOES expose.
 
 ⚠ **NO CASE HERE CARRIES AN `unsupported-targets:` MARKER, AND NONE MAY.** They are all green-thread
 programs, and the green-thread substrate exists on exactly the lanes that have written it — all four native

@@ -110,35 +110,35 @@ in this repo to fall back on — a frozen seed compiler, pinned in the repositor
 - OpenSSL 1.1.1 or later, for the suite's `specs/tls-interop.md` cases, which handshake with a live
   `openssl`. Git for Windows includes one and Linux distributions install one. macOS ships LibreSSL, which
   lacks the options they use: install `openssl@3` with Homebrew and set `MAXON_OPENSSL` to its `openssl`
-  (`scripts/openssl-for-interop.sh` prints the path CI uses).
+  (`tools/scripts/openssl-for-interop.sh` prints the path CI uses).
 
-> Every command of the repository is a command of the gate, a Maxon program in `gate/`: `.\gate.ps1 <command>` in PowerShell
-> on Windows and `./gate.sh <command>` on Linux and macOS. The scripts that call it (`build.ps1`, `check.ps1`, `check.sh`, ...)
-> only name a command, so every host runs the same steps. On Windows, `seed.ps1` and the `scripts/*.sh` it runs need the
+> Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>` in PowerShell
+> on Windows and `./tools/gate.sh <command>` on Linux and macOS. The scripts that call it (`tools/gate.ps1 build`, `tools/gate.ps1 check`, `tools/gate.sh check`, ...)
+> only name a command, so every host runs the same steps. On Windows, `tools/seed.ps1` and the `tools/scripts/*.sh` it runs need the
 > `bash` of Git for Windows, not WSL's.
 
 ### Build and test
 
-`gate.ps1` and `gate.sh` run `scripts/fetch-seed.sh --if-stale` on every start, downloading the `seed-*` pre-release pinned
-by `scripts/seed-tag` into `.bootstrap/maxon` (`.exe` on Windows) alongside its `<seed>.tag` (`<tag> <target>`) record
-whenever the slot is absent or stale, then build `gate/` with it and run the command. Only the binary and its `.tag` record
+`tools/gate.ps1` and `tools/gate.sh` run `tools/scripts/fetch-seed.sh --if-stale` on every start, downloading the `seed-*` pre-release pinned
+by `tools/scripts/seed-tag` into `.bootstrap/maxon` (`.exe` on Windows) alongside its `<seed>.tag` (`<tag> <target>`) record
+whenever the slot is absent or stale, then build `tools/gate/` with it and run the command. Only the binary and its `.tag` record
 are placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and released
-ones left beside it would be compiled in place of this tree's. `scripts/fetch-seed.sh` refuses a non-host target without
-`--output=PATH`, and build-only scripts (`scripts/build-from-seed.sh`, `scripts/cross-target-gate.sh`) refuse a missing,
-unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `scripts/fetch-seed.sh`.
+ones left beside it would be compiled in place of this tree's. `tools/scripts/fetch-seed.sh` refuses a non-host target without
+`--output=PATH`, and build-only scripts (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing,
+unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`.
 
 ```powershell
-.\build.ps1                      # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
-.\check.ps1                      # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
+.\tools\gate.ps1 build                      # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 check                      # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 
 ```bash
-./gate.sh build                  # maxon-bin/.maxon/maxon
-./check.sh                       # the gate on Linux and macOS
+./tools/gate.sh build                  # maxon-bin/.maxon/maxon
+./tools/gate.sh check                       # the gate on Linux and macOS
 ```
 
 The gate is the one list of steps (`docs/COMPILER.md`, "Tests"); a step is added or changed there, never in a script. Before a
-commit, `.\check.ps1` (`./check.sh`) passes. `.\gate.ps1 generate` runs the generators of `gen/`, and the files they write
+commit, `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes. `.\tools\gate.ps1 generate` runs the generators of `tools/gen/`, and the files they write
 (`*_gen.*`) are never edited by hand: the table or grammar they come from is.
 
 ⛔ **Run a compiler that lives INSIDE this checkout — never one installed on your PATH.** The
@@ -161,8 +161,8 @@ maxon-bin/.maxon/maxon build examples/basic.maxon
 ```
 
 The Unicode General Category tables — `stdlib/helpers/string/unicodeCategory.maxon`, `ucd_bmp.bin` and
-`ucd_supp.bin` — are generated from `scripts/unicode/DerivedGeneralCategory.txt`. After editing that file
-or the generator, run `python scripts/unicode/generate_unicode_category.py`. CI runs it with `--check`
+`ucd_supp.bin` — are generated from `tools/scripts/unicode/DerivedGeneralCategory.txt`. After editing that file
+or the generator, run `python tools/scripts/unicode/generate_unicode_category.py`. CI runs it with `--check`
 and fails on a table that differs from what it generates.
 
 See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, [docs/COMPILER.md](docs/COMPILER.md) for how the
@@ -170,7 +170,7 @@ compiler is built and gated, and [docs/RELEASING.md](docs/RELEASING.md) for how 
 
 ### Landing a change
 
-A change reaches `main` with `.\gate.ps1 land` (`./gate.sh land`), run in the worktree of your branch with the work committed.
+A change reaches `main` with `.\tools\gate.ps1 land` (`./tools/gate.sh land`), run in the worktree of your branch with the work committed.
 It runs the focused gate on the branch, rebases onto `origin/main`, repeats as much of the gate as what `main` gained calls
 for, takes the landing lock (the branch `land-lock` of the origin, so that agents on several machines push one at a time) and
 pushes fast-forward only. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on
@@ -190,7 +190,7 @@ Maxon's tests are of four kinds, all run by the gate:
 - **Fuzz** — `maxon fuzz`.
 
 When you change behaviour, add the case that covers it (a test is added when a bug would otherwise come back, or nothing in the
-corpus covers a feature) and make sure `.\check.ps1` passes before opening a pull request.
+corpus covers a feature) and make sure `.\tools\gate.ps1 check` passes before opening a pull request.
 
 ## Pull requests
 
@@ -198,7 +198,7 @@ corpus covers a feature) and make sure `.\check.ps1` passes before opening a pul
   [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the design can be
   agreed on.
 - Keep each pull request focused on one logical change.
-- Make sure the compiler builds cleanly and `.\check.ps1` (`./check.sh`) passes.
+- Make sure the compiler builds cleanly and `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes.
 - Format Maxon source with `maxon fmt` and match the style of the surrounding code. Maxon favors
   explicit, readable code — no implicit coercions, no silent failures, meaningful error
   messages.

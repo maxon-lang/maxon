@@ -100,7 +100,7 @@ Your scope is this task as written. If a ruling or a finding adds work your red 
 send it as FOUND or QUESTION and do not do it.
 Split the /land into pieces and pick each piece's model (AGENTS.md). Heartbeat with --task <task>.
 Test only what your change touches: `--filter`ed specs while you work, the focused gate (`gate land`) once at the end.
-The full gate (`.\check.ps1`, `./check.sh`) is CI's.
+The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's.
 Push to a branch of your own if you cannot push main, then DONE <task> <sha> <branch>.
 ```
 

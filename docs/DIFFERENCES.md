@@ -97,7 +97,7 @@
   - a root's console sinks outlive its `end`, since the streams are the process's.
 
   maxon's spec tests that name its log types are skipped with the reason "logging has no program-wide default"
-  (`convert/droppedlibrary.maxon`); one that names only `LogLevel` converts.
+  (`tools/convert/droppedlibrary.maxon`); one that names only `LogLevel` converts.
 - **`__line__` and `__file__` are only a parameter's whole default.** Anywhere else, inside a larger default such as
   `__line__ + 1` and in a module-level `let` included, they are `E2060`, where maxon says "unsupported" or `E2004`.
 - **A caller-location default of the wrong type is refused at the declaration.** `at String = __line__` is `E3005` where
@@ -299,7 +299,7 @@
 - **`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch.** maxon's runtime reads both in every program; here a
   program reads them only when it was built with `--hash-env`, a flag of `build`, `execute` and `interp` that usage does not
   list, and which the runners imply for every program they build or interpret (`corpus`, `spec-test`, `test`, `selftest`,
-  `fuzz` and `benchrun/`). A program built without it reads neither: it draws its secret from the system's entropy (under
+  `fuzz` and `tools/benchrun/`). A program built without it reads neither: it draws its secret from the system's entropy (under
   `interp`, from the run's own random numbers) and takes the best tier its processor runs. The runtime's
   `hashEnvironmentHonoured` (`runtime/hash.maxon`) guards both reads; its body is `return true`, and the link puts
   `hashEnvironmentIgnored`, `return false`, in its place where the build was not given the flag (`ir.hashEnvironmentSwaps`,
@@ -360,7 +360,7 @@
   (see "Exclusivity" in SUBSET.md).
 - **A String is built by interpolation.** There is no `StringBuilder` and no `String.append`: an interpolation assigned
   back to the String it starts with, `s = "{s}{x}"`, appends in place, and an interpolation is one allocation with each
-  part written into place (see "Text" in SUBSET.md). `fix` (which `specs.ps1` and `stdlib.ps1` run) writes a statement `place.append(x)`
+  part written into place (see "Text" in SUBSET.md). `fix` (which `gate specs --record` and `gate stdlib` run) writes a statement `place.append(x)`
   of maxon's String, on its own line or as a match arm's action, as that interpolation, and the converter writes a builder that only gathers text (made by
   `StringBuilder.create()`, then statements `b.append(x)` and one `b.build()`, its last use) as that String.
 - **Source text follows Zig's rules and two more** (see "Source text" in SUBSET.md). As in maxon, a name is ASCII and a non-ASCII
@@ -1121,7 +1121,7 @@
   When the work finishes first, the alarm's end fails the request that `interrupted` waits on, which then gives 0 at once; when Ctrl-C
   comes first, the work is cancelled where it waits (or awaited, for a graceful stop). The program is a test
   (`tests/library/an-interrupt-alarm-lets-main-wait-for-a-signal-or-its-work.maxon`, which runs it along both paths, its main named
-  `sampleMain` there), and `gate/suites/readme.maxtest` holds this block to it. A simple command-line tool with one piece of work
+  `sampleMain` there), and `tools/gate/suites/readme.maxtest` holds this block to it. A simple command-line tool with one piece of work
   may instead keep the watch and call `next` with a deadline in a loop, looking at `promise.isComplete()` between the calls; a program
   whose only wait is the signal calls `next`. The interpreter halts on the rows, so a program that watches is `// native-only`; the
   watch runs (`tests/library/an-interrupt-watch-takes-the-signals-it-watches-through-the-library.maxon`,
@@ -1401,7 +1401,7 @@
 - An empty format specifier (`{x:}`) is no specifier, so a `FormattedStringable` is not given it.
 - A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count, and a `first`, a
   `last` or a `pop` of an array it proves is not empty, needs no `try` and runs with no check, where maxon's throws and needs one; a `try` around such an access alone is `E3944`, as is any `try` that covers nothing that can fail, whose
-  `fix` (and so the conversion of maxon's code, `specs.ps1` and `stdlib.ps1`) removes the `try` with its handler: maxon's
+  `fix` (and so the conversion of maxon's code, `gate specs --record` and `gate stdlib`) removes the `try` with its handler: maxon's
   `E3055` (a `try` on a call that does not throw) and `E3083` (a `try` block with nothing that throws) are two cases of it, and an
   operation the range analysis proves cannot fail, which maxon traps and so never covers, is another. `E3057` for an access that is not
   proven says what the access needs and how to give it, not maxon's text (see "Proven accesses" in COMPILER.md).
@@ -1809,7 +1809,7 @@
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
 - **`coverage`.** minimaxon has neither the command nor the build option (#412).
-- **`profile`.** minimaxon has no `profile` command; the library's sampler is in `stdlib/system/sampler` and the repository profiles the compiler with its own `sample/` (#417).
+- **`profile`.** minimaxon has no `profile` command; the library's sampler is in `stdlib/system/sampler` and the repository profiles the compiler with its own `tools/sampler/` (#417).
 - **maxon's diagnostic and measurement options of `build`.** `--timings`, `--trace=<file>`, `--emit-ir`, `--reverse-modules` and `--count-allocations` exist; the others have no counterpart (#418).
 - **The up-to-date build and its locks.** `build` always compiles, linking unchanged modules from the build cache and writing the executable in place under no lock (#419).
 - **maxon's corpora of its driver's commands, and `ir-specs/`.** The gate runs none of them; it carries the cases of `tests/buildManifest` and of the `run` and `test` commands that apply, as `tests/modules` cases (see "Modules" in COMPILER.md) (#421).
@@ -1824,7 +1824,7 @@
   itself` holds C2 and C3 to the same bytes; its checks of maxon-bin's parse store and in-process memos have nothing here to
   test. `verify-recheck`: it tests the in-process re-check of maxon's language server, and every `check` here is a fresh
   process with the build cache as its only memory, until `lsp-server` ("`lsp-server`"). maxon's lint of
-  its own compiler (`scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
+  its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
   ground nothing here covers: nothing measures how compile time and memory grow with the size of a program; `gate selftime`
   times the build of `maxon-bin/` alone (see "Tests" in COMPILER.md).
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and
@@ -2195,7 +2195,7 @@
   reports an error, the socket closed all the same). A read, a send, an accept and a deadline's set take the socket `mutates`, so
   no two calls wait on one socket in one mode. `TcpClient.maxon` and `TcpListener.maxon` were converted from maxon's, and are edited by hand since they
   graduated (see "Modules" in COMPILER.md). `__ManagedSocket.tcpConnect(host, port:)` waits with no limit, as maxon's two-argument form
-  does: its `milliseconds` defaults to 0. A spec test's program is written as maxon's runs it (`convert/sockets.maxon`): a socket it lets
+  does: its `milliseconds` defaults to 0. A spec test's program is written as maxon's runs it (`tools/convert/sockets.maxon`): a socket it lets
   die is closed where it dies, a discarded one at once, one that a try makes and no one takes after the try's handler where that exits, and an
   open one before a try of its scope that passes its failure on (a handler that closes it and throws the failure on), one that an element
   store moves into a collection is left to it, a
@@ -2288,12 +2288,12 @@
     (`tlsSuiteOrder.maxon`); a server on the default order serves a client that puts ChaCha20 first with ChaCha20, as Go's
     does. `TlsClientOptions.setCipherSuites` and `TlsServerOptions.setCipherSuites` (a `TlsCipherSuiteArray`, at least one)
     set the suites and their order, which maxon's options cannot; a spec test that prints the suite its handshake settled on
-    is given maxon's order so (`convert/tls.maxon`'s `pinMaxonSuites`).
+    is given maxon's order so (`tools/convert/tls.maxon`'s `pinMaxonSuites`).
   - A `TlsStream` and a `TlsListener` hold a socket, and are linear values as a socket is: `close()` ends them (`destructs
     self`), and throws nothing, as maxon's. A stream holds its socket in a slot it can empty (`TlsTransport`, `open` or
     `closed`), takes it out for each use and puts it back, and closes it at once where maxon's does (a refusal, a failed
     handshake), the slot left closed; a constructor closes the socket it was given before it throws. A spec test's program
-    closes a stream or a listener as it closes a socket (`convert/sockets.maxon`).
+    closes a stream or a listener as it closes a socket (`tools/convert/sockets.maxon`).
   A stream that maxon lets die is closed by its close here, which sends close_notify, where maxon's dropped stream closes
   its socket without one, so a peer that maxon's test shows a truncation sees a clean end instead.
   - maxon's stream reads why the peer refused the other side's chain from the `TlsX509Peer` it shares with its handshake;

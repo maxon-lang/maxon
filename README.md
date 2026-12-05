@@ -102,24 +102,24 @@ to fall back on — a frozen seed compiler, pinned in the repository, is what se
 **Prerequisites**
 
 - Git (on Windows, **Git for Windows**, whose `bash` runs the scripts)
-- An authenticated [`gh`](https://cli.github.com/), which `scripts/fetch-seed.sh` uses to download the seed
+- An authenticated [`gh`](https://cli.github.com/), which `tools/scripts/fetch-seed.sh` uses to download the seed
 - Node.js 20+ (only needed to build the VS Code extension)
 
-**Build and run.** `gate.ps1` (Windows) and `gate.sh` (Linux and macOS) run `scripts/fetch-seed.sh --if-stale` to ensure
-`.bootstrap/maxon` holds the seed `scripts/seed-tag` pins for this host (checked via `<seed>.tag`), build the gate, and run
-the command. Every command of the repository is `.\gate.ps1 <command>` (`./gate.sh <command>`):
+**Build and run.** `tools/gate.ps1` (Windows) and `tools/gate.sh` (Linux and macOS) run `tools/scripts/fetch-seed.sh --if-stale` to ensure
+`.bootstrap/maxon` holds the seed `tools/scripts/seed-tag` pins for this host (checked via `<seed>.tag`), build the gate, and run
+the command. Every command of the repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`):
 
 ```powershell
-.\build.ps1                                                  # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 build                                                  # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
 .\maxon-bin\.maxon\maxon.exe execute examples/basic.maxon    # compile if needed, then run it
 .\maxon-bin\.maxon\maxon.exe build examples/basic.maxon      # or produce a binary to keep
-.\check.ps1                                                  # the gate: every check before a commit
+.\tools\gate.ps1 check                                                  # the gate: every check before a commit
 ```
 
 ```bash
-./gate.sh build                                              # builds maxon-bin/.maxon/maxon
+./tools/gate.sh build                                              # builds maxon-bin/.maxon/maxon
 ./maxon-bin/.maxon/maxon execute examples/basic.maxon
-./check.sh                                                   # the gate on Linux and macOS
+./tools/gate.sh check                                                   # the gate on Linux and macOS
 ```
 
 ⛔ **Run a compiler that lives INSIDE this checkout — never one installed on your PATH.** The
@@ -133,7 +133,7 @@ step-by-step walkthrough.
 
 ## Tests
 
-The gate (`.\check.ps1`, `./check.sh`) runs the compiler's own tests, the corpus of whole programs, diagnostics and claims
+The gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) runs the compiler's own tests, the corpus of whole programs, diagnostics and claims
 about the optimized IR under [`tests/`](tests/), and every spec test of [`specs/`](specs/) (see
 [docs/SPECS.md](docs/SPECS.md)); [docs/COMPILER.md](docs/COMPILER.md) ("Tests") lists them. Run one program or directory of
 the corpus with the compiler you built:

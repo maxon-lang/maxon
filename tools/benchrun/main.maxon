@@ -1,0 +1,231 @@
+// benchrun compares minimaxon with Go on every target: it builds the programs of tests/bench with the compiler and their Go
+// counterparts (tests/bench/go) into a batch that a script runs (anywhere, arm64 hardware included), and reports the results
+// (docs/benchmarks.md). The Go counterparts are the subjects of the comparison, built with the go command where Go is installed.
+
+// usageText is what a refused command line is told.
+function usageText() returns String
+	var lines = StringArray.create(0)
+	lines.push("usage:")
+	lines.push("  benchrun build --target=<arch>-<os> --out=<dir> [--compiler=maxon-bin/.maxon/maxon.exe] [--root=.]")
+	lines.push("      Builds each program of tests/bench with the compiler and its Go counterpart (tests/bench/go) for the target into <dir>,")
+	lines.push("      with a manifest and run.sh (POSIX sh) and run.ps1 (Windows) that run them and write one results file.")
+	lines.push("  benchrun run --target=x64-windows|x64-linux [--rounds=7] [--results=bench-<target>.txt] [--compiler=...] [--root=.]")
+	lines.push("      Builds the batch, runs it on this machine (x64-linux through WSL on Windows) and reports. An arm64 target is refused:")
+	lines.push("      emulated timings mean nothing, so ship the batch to arm64 hardware.")
+	lines.push("  benchrun report [--cpu=<name>] <results-file>...")
+	lines.push("      Writes the Markdown report of the results of one or more targets, side by side. A machine that cannot tell its CPU")
+	lines.push("      (a Linux VM on a Mac) leaves it out of its results file; --cpu names it for the files that have none.")
+	lines.push("")
+	lines.push("Run from the repository's root. Times are the best of the rounds, and a ratio below 1 means minimaxon is faster.")
+	return lines.joined(separator: "\n")
+end 'usageText'
+
+let exitError = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let defaultRounds = 7 as Count
+
+// defaultCompilerName is the compiler that tools/gate.ps1 check builds, without its extension.
+let defaultCompilerName = "maxon-bin/.maxon/maxon"
+
+function main() returns ExitCode
+	var args = StringArray.create(0)
+	for (i, arg) in CommandLine.args().enumerated() 'args'
+		if i > 1 then args.push(arg.clone())
+	end 'args'
+	let all = CommandLine.args()
+	if all.count() < 2 then return usage()
+	let command = all.get(1).clone()
+	if command == "-h" or command == "-help" or command == "--help" or command == "help" 'help'
+		print("{usageText()}\n")
+		return 0
+	end 'help'
+	let parsed = parseFlags(args)
+	let flags = match consumes parsed 'parsed'
+		flags(f) gives f
+		refused gives Flags.empty()
+	end 'parsed'
+	if flags.refused then return usage()
+	if command == "build" then return finished(buildCommand(flags))
+	if command == "run" then return finished(runCommandLine(flags))
+	if command == "report" then return finished(reportCommand(flags))
+	return usage()
+end 'main'
+
+function usage() returns ExitCode
+	printError("{usageText()}\n")
+	return exitUsage
+end 'usage'
+
+// finished is the exit code of a command that ended as outcome says.
+function finished(outcome Outcome) returns ExitCode
+	return match outcome 'outcome'
+		done gives 0 as ExitCode
+		failed(message) gives failedWith(message)
+	end 'outcome'
+end 'finished'
+
+function failedWith(message String) returns ExitCode
+	printError("benchrun: {message}\n")
+	return exitError
+end 'failedWith'
+
+// Outcome is how a command ended.
+union Outcome
+	done
+	failed(message String)
+end 'Outcome'
+
+function outcomeOf(failure Failure) returns Outcome
+	return Outcome.failed(failure.text())
+end 'outcomeOf'
+
+// Flags are the flags of a command line, by name, and the arguments after them.
+type Flags
+	var names as StringArray
+	var values as StringArray
+	var rest as StringArray
+	var refused as bool
+
+	static function empty() returns Self
+		return Self{names: StringArray.create(0), values: StringArray.create(0), rest: StringArray.create(0), refused: true}
+	end 'empty'
+
+	static function accepted() returns Self
+		return Self{names: StringArray.create(0), values: StringArray.create(0), rest: StringArray.create(0), refused: false}
+	end 'accepted'
+
+	// value is the value of the flag of that name, or fallback when the line does not give it.
+	function value(name String, fallback String) returns String
+		var found = fallback.clone()
+		for (i, n) in names.enumerated() 'names'
+			if n == name then found = (try values.get(i as Count) otherwise panic("Flags: a name with no value")).clone()
+		end 'names'
+		return found
+	end 'value'
+
+	// only is whether the line gives no flag but those named.
+	function only(allowed StringArray) returns bool
+		for n in names 'names'
+			if not allowed.contains(n) then return false
+		end 'names'
+		return true
+	end 'only'
+end 'Flags'
+
+union ParsedFlags
+	flags(f Flags)
+	refused
+end 'ParsedFlags'
+
+let dashByte = 45 as Byte
+
+let equalsByte = 61 as Byte
+
+// indexOfByte is the place of the first such byte of text, or its length where it has none.
+function indexOfByte(text String, byte Byte) returns Count
+	var i = 0 as Count
+	while i < text.byteLength() and text.byteAt(i) != byte 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'indexOfByte'
+
+// parseFlags reads the flags as Go's flag package does: -name=value, --name=value or -name value, up to the first argument
+// that is not a flag or a lone `--`.
+function parseFlags(args StringArray) returns ParsedFlags
+	var f = Flags.accepted()
+	var at = 0 as Count
+	while at < args.count() 'flags'
+		let arg = args.get(at).clone()
+		if arg.byteLength() < 2 or arg.byteAt(0) != dashByte then break 'flags'
+		at = at + 1
+		if arg == "--" then break 'flags'
+		var start = 1 as Count
+		if arg.byteAt(1) == dashByte then start = 2
+		let body = arg.sliceBytes(start, endPos: arg.byteLength()).clone()
+		let eq = indexOfByte(body, byte: equalsByte)
+		if eq < body.byteLength() 'assigned'
+			let name = body.sliceBytes(0, endPos: eq).clone()
+			f.names.push(name)
+			f.values.push(body.sliceBytes(eq + 1, endPos: body.byteLength()).clone())
+			continue 'flags'
+		end 'assigned'
+		if at >= args.count() then return ParsedFlags.refused
+		f.names.push(body)
+		f.values.push(args.get(at).clone())
+		at = at + 1
+	end 'flags'
+	while at < args.count() 'rest'
+		f.rest.push(args.get(at).clone())
+		at = at + 1
+	end 'rest'
+	return ParsedFlags.flags(f)
+end 'parseFlags'
+
+// defaultCompiler is the compiler that the gate builds for this system.
+function defaultCompiler() returns String
+	#if os(Windows)
+		return "{defaultCompilerName}.exe"
+	#else
+		return defaultCompilerName.clone()
+	#endif
+end 'defaultCompiler'
+
+// buildOptionsOf are the flags that say what a batch is made from and for, and the target they name.
+function buildOptionsOf(flags Flags, out String) returns BuildOptions throws Failure
+	let t = try findTarget(flags.value("target", fallback: ""))
+	return BuildOptions.make(flags.value("root", fallback: "."), compiler: flags.value("compiler", fallback: defaultCompiler()), target: t, out: out)
+end 'buildOptionsOf'
+
+function buildCommand(flags Flags) returns Outcome
+	if not flags.only(["compiler", "root", "target", "out"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
+	let out = flags.value("out", fallback: "")
+	if out == "" then return Outcome.failed("build needs --out=<dir>")
+	let o = try buildOptionsOf(flags, out: out) otherwise (e) 'options'
+		return outcomeOf(e)
+	end 'options'
+	try buildBatch(o) otherwise (e) 'built'
+		return outcomeOf(e)
+	end 'built'
+	return Outcome.done
+end 'buildCommand'
+
+function runCommandLine(flags Flags) returns Outcome
+	if not flags.only(["compiler", "root", "target", "rounds", "results"]) or flags.rest.count() > 0 then return Outcome.failed(usageText())
+	let o = try buildOptionsOf(flags, out: "") otherwise (e) 'options'
+		return outcomeOf(e)
+	end 'options'
+	let roundsText = flags.value("rounds", fallback: "{defaultRounds}")
+	let rounds = try Count.fromString(roundsText) otherwise 0
+	if rounds < 1 then return Outcome.failed("--rounds must be at least 1")
+	var file = flags.value("results", fallback: "")
+	if file == "" then file = "bench-{o.target.name}.txt"
+	try runLocal(RunOptions.make(o, rounds: rounds, results: file)) otherwise (e) 'ran'
+		return outcomeOf(e)
+	end 'ran'
+	var files = StringArray.create(0)
+	files.push(file)
+	return reportFiles(files, unknownCPU: "")
+end 'runCommandLine'
+
+function reportCommand(flags Flags) returns Outcome
+	if not flags.only(["cpu"]) then return Outcome.failed(usageText())
+	if flags.rest.count() == 0 then return Outcome.failed("report needs one or more results files")
+	return reportFiles(flags.rest, unknownCPU: flags.value("cpu", fallback: ""))
+end 'reportCommand'
+
+// reportFiles writes the report of the results files; unknownCPU, when it is not empty, is the CPU of each that records none.
+function reportFiles(files StringArray, unknownCPU String) returns Outcome
+	var all = ResultsArray.create(0)
+	for file in files 'files'
+		var r = try readResults(file) otherwise (e) 'read'
+			return outcomeOf(e)
+		end 'read'
+		if unknownCPU != "" and r.metaValue("cpu") == missing then r.setMeta("cpu", value: unknownCPU)
+		all.push(r)
+	end 'files'
+	print(report(all))
+	return Outcome.done
+end 'reportFiles'

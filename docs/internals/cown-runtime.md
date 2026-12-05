@@ -193,7 +193,7 @@ there because it needs no processor.
 ## Where to look when it breaks
 
 - A message handled twice, or never: the gate's `queued` arithmetic and the compare-and-swap that sets
-  FinishClaimed. `scripts/multicore-stress/cown-close-race-torture.maxon` races `shutdown()` against a burst.
+  FinishClaimed. `tools/scripts/multicore-stress/cown-close-race-torture.maxon` races `shutdown()` against a burst.
 - A send delivered out of order: the tail swap and next-pointer pairing.
   `cown-handoff-torture.maxon` checks per-sender order across a handoff.
 - One service starving another at one processor: the batch of 64 and the `__gt_resched` after it.

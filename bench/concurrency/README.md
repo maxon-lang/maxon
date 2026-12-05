@@ -3,7 +3,7 @@
 An instrument for one question: how do Maxon's coroutines (`async` / `await`) and services (`spawn`)
 compare with goroutines, channels and mutexes in Go, on the same work, on the same machine? Seven
 workloads exist as one Maxon program (`<workload>.maxon`) and one Go program (`<workload>/main.go`) that
-print the same line, `<workload> <value>`. `scripts/bench-concurrency.py` builds both sides, verifies that
+print the same line, `<workload> <value>`. `tools/scripts/bench-concurrency.py` builds both sides, verifies that
 the outputs agree, runs them interleaved at matched processor counts and reports wall time, CPU time and
 peak working set with the Maxon/Go ratio of each. The ratio is the number the optimization loop drives
 at 1.0; rows are logged in `docs/concurrency-benchmark-log.md`.
@@ -114,29 +114,29 @@ service or coroutine costs about 9 KB of stack, so a million of either asks for 
 | coroutine-churn | 200000 |
 | shared-counter | 200000 (64 incrementers, 12.8 million sends) |
 
-The sizes live in `WORKLOADS` in `scripts/bench-concurrency.py`; the log row for a measurement records
+The sizes live in `WORKLOADS` in `tools/scripts/bench-concurrency.py`; the log row for a measurement records
 the arguments it used.
 
 ## The harness
 
 ```
-python scripts/bench-concurrency.py                        # every workload, the slot compiler, 5 runs
-python scripts/bench-concurrency.py --runs 3 --filter ping-pong --filter fan-in
-python scripts/bench-concurrency.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler and programs vs slot
-python scripts/bench-concurrency.py --host wsl             # the x64-linux lane, inside WSL (Windows host)
-python scripts/bench-concurrency.py --host orb             # the arm64-linux lane, inside OrbStack (macOS host)
-python scripts/bench-concurrency.py --json                 # also out/<host>/last-run.json
+python tools/scripts/bench-concurrency.py                        # every workload, the slot compiler, 5 runs
+python tools/scripts/bench-concurrency.py --runs 3 --filter ping-pong --filter fan-in
+python tools/scripts/bench-concurrency.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler and programs vs slot
+python tools/scripts/bench-concurrency.py --host wsl             # the x64-linux lane, inside WSL (Windows host)
+python tools/scripts/bench-concurrency.py --host orb             # the arm64-linux lane, inside OrbStack (macOS host)
+python tools/scripts/bench-concurrency.py --json                 # also out/<host>/last-run.json
 ```
 
 The script runs on Python 3.9 or newer and needs only the standard library.
 
 | Lane | Run | Maxon target | Go | `host` in the log |
 |---|---|---|---|---|
-| x64-windows | `python scripts/bench-concurrency.py` on Windows | `x64-windows` | Windows `amd64` | `windows` |
+| x64-windows | `python tools/scripts/bench-concurrency.py` on Windows | `x64-windows` | Windows `amd64` | `windows` |
 | x64-linux | `--host wsl` on Windows | `x64-linux`, cross-built by the Windows compiler | built and run inside WSL | `wsl` |
-| arm64-macos | `python3 scripts/bench-concurrency.py` on a Mac | `arm64-macos`, built by the Mac's compiler | macOS `arm64` | `macos` |
-| arm64-linux | `python3 scripts/bench-concurrency.py --host orb` on a Mac | `arm64-linux`, cross-built by the Mac's compiler | built and run inside an OrbStack machine | `orb` |
-| Linux host | `python3 scripts/bench-concurrency.py` on Linux | the host's own target, built by the host's compiler | Linux | `linux` |
+| arm64-macos | `python3 tools/scripts/bench-concurrency.py` on a Mac | `arm64-macos`, built by the Mac's compiler | macOS `arm64` | `macos` |
+| arm64-linux | `python3 tools/scripts/bench-concurrency.py --host orb` on a Mac | `arm64-linux`, cross-built by the Mac's compiler | built and run inside an OrbStack machine | `orb` |
+| Linux host | `python3 tools/scripts/bench-concurrency.py` on Linux | the host's own target, built by the host's compiler | Linux | `linux` |
 
 - **Go is located** through `MAXON_GO`, then `go` on `PATH`, then `C:\Program Files\Go\bin\go.exe` on
   Windows or `~/.local/go/bin/go` everywhere else (inside WSL and inside an OrbStack machine included).
@@ -148,20 +148,20 @@ The script runs on Python 3.9 or newer and needs only the standard library.
   `GOARCH`, `GOAMD64`, `GOARM64`, `GOEXPERIMENT`, `CGO_ENABLED`) and the build flags.
 - **Maxon is built once per arm** into `out/<host>/maxon/<arm>/`: `slot` (the compiler in
   `maxon-bin/.maxon`), `--ref <sha>` (a compiler built from that commit in a worktree,
-  `out/ref-<sha>/tree/`, by `scripts/bench_common.py`, which every bench harness shares), or
+  `out/ref-<sha>/tree/`, by `tools/scripts/bench_common.py`, which every bench harness shares), or
   `--compiler <path> --label <name>`. The worktree is deleted as soon as the compiler is built; what
   stays in `out/ref-<sha>/` is the binary and the `stdlib/`, `runtime/` and `scriptlib/` directories it
   finds by walking up from itself, and a later run with the same sha reuses it. `--keep-refs N`
   (default 8) bounds the cache: each run keeps N refs, its own among them, and deletes the least
   recently used beyond that with their arm directories, and any entry that holds no compiler. `out/` carries a
   `.maxonignore`, which the VS Code Test Explorer, the language server and `maxon build` skip;
-  `python scripts/bench_common.py bench/concurrency/out` marks a directory and prunes it without a run.
+  `python tools/scripts/bench_common.py bench/concurrency/out` marks a directory and prunes it without a run.
   A run holds an OS lock on `out/` for its whole life; a second run on the same `out/` is refused,
   naming the holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout (a directory
   holding `.git`) or this repository's root or one of its parents. A ref is built the way CI builds it,
-  from the seed its `scripts/seed-tag` pins. When the invoking tree's `.bootstrap/maxon` carries a `.tag` record matching
+  from the seed its `tools/scripts/seed-tag` pins. When the invoking tree's `.bootstrap/maxon` carries a `.tag` record matching
   the ref's pin and host target, both binary and record are copied into the worktree; otherwise the worktree's own
-  `scripts/fetch-seed.sh` downloads it, which needs an authenticated `gh`. The worktree's own `scripts/build-from-seed.sh`
+  `tools/scripts/fetch-seed.sh` downloads it, which needs an authenticated `gh`. The worktree's own `tools/scripts/build-from-seed.sh`
   then builds `C1` and then `C2`, so the control carries its own runtime.
   It is always built on the host the harness runs on — Windows for `--host wsl`, the Mac for `--host orb` —
   with Git for Windows' `bash` on Windows, and any failure is a build failure (exit 2).

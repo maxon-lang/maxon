@@ -26,7 +26,7 @@ async function main() {
             : slotCompilerOf(workspacePath, compilerBinaryName);
 
         if (!fs.existsSync(compiler)) {
-            console.error(`No compiler at ${compiler}. The end-to-end suite drives the language server, which IS the compiler; build it first (scripts/build-from-seed.sh, or \`maxon build maxon-bin\`).`);
+            console.error(`No compiler at ${compiler}. The end-to-end suite drives the language server, which IS the compiler; build it first (tools/scripts/build-from-seed.sh, or \`maxon build maxon-bin\`).`);
             process.exit(1);
         }
 

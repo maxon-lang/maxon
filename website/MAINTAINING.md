@@ -152,16 +152,16 @@ This is the one map of where the site's documentation comes from.
 | A runtime environment variable | `docs/CLI_REFERENCE.md`, Commands › Environment Variables |
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
 | Language server, VS Code or MCP behaviour | `website/src/content/docs/docs/cli/editor.md` and `mcp-server.md`, which say "returns in a later release" until the feature does |
-| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
+| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `tools/scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
 | The install scripts | `public/install.sh` / `public/install.ps1`, and the pages listed under [Install and build instructions](#install-and-build-instructions-follow-the-scripts-and-the-repository) |
 | The syntax grammar | `src/grammars/maxon.tmLanguage.json`, by hand, from the keywords of `maxon-bin/syntax/Maxon.g4` |
 | How the compiler is built, gated and landed | `website/src/content/docs/docs/cli/compiler-development.md`, from `docs/COMPILER.md`, `docs/RELEASING.md` and `CONTRIBUTING.md` |
 | An example program | `examples/*.maxon`, which the Examples page and the tour import directly — re-range the tour's `TourStep`s when `examples/wc.maxon`'s lines move |
 
 The grammar is a manual copy: nothing checks it against its source. The `getting-started/`, `contributing` and `about` pages are written for this site
-and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `scripts/announce.sh` when a release is cut.
+and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.
 
-**The samples of the documents are compiled by the gate** (the step `samples`, `gate/suites/samples.maxon`): every ` ```maxon ` block of
+**The samples of the documents are compiled by the gate** (the step `samples`, `tools/gate/suites/samples.maxon`): every ` ```maxon ` block of
 `docs/*.md` is a program checked with `maxon check`, so a page of the site never teaches what the compiler refuses. A block that is not a
 whole program is marked ` ```maxon fragment `, and one that shows an error ` ```maxon error `. The Maxon blocks are also held to
 `maxon fmt --check`.
@@ -202,8 +202,8 @@ to a page or file that does not exist.
 The install commands and paths on this site are the ones `public/install.sh` and
 `public/install.ps1` implement: `~/.maxon/bin` and `~/.maxon/stdlib`, `MAXON_INSTALL`, and the
 options each script's usage lists. The build-from-source steps are the repository's own
-(`README.md`, `CONTRIBUTING.md`): seed `.bootstrap/` with `scripts/fetch-seed.sh`, then
-`scripts/build-from-seed.sh`.
+(`README.md`, `CONTRIBUTING.md`): seed `.bootstrap/` with `tools/scripts/fetch-seed.sh`, then
+`tools/scripts/build-from-seed.sh`.
 
 When either changes, the pages to update are `src/install.ts` (the install commands, which the home
 page and `installation.mdx` both render from), `getting-started/installation.mdx`,
@@ -211,7 +211,7 @@ page and `installation.mdx` both render from), `getting-started/installation.mdx
 
 ⛔ **Release posts and GitHub release notes link to the installation page and carry no install
 commands.** Both are published once and never revised, and the commands change between releases.
-`scripts/announce.sh` and `scripts/release.sh` write them that way.
+`tools/scripts/announce.sh` and `tools/scripts/release.sh` write them that way.
 
 ⚠ **The compiler prints the install commands too.** `maxon upgrade` gives this host's one-liner when it
 refuses an install it does not manage, from `maxon-bin/Upgrade/UpgradeCommand.maxon`. Change it on the

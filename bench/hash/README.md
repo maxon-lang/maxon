@@ -3,7 +3,7 @@
 An instrument for one question: how fast are the stdlib's seeded hash (`Hasher`, `KeyedHasher`, `String.hash()`,
 `Array.hash()`, and the `Map` and `Set` built on them) and `sha256` against Go's, on the same work, on the same
 machine, on each of Maxon's hash tiers? One Maxon program (`hash.maxon`) and one Go program (`go/`) run the same
-fourteen workloads and print the same lines. `scripts/bench-hash.py` builds both, verifies that every arm prints
+fourteen workloads and print the same lines. `tools/scripts/bench-hash.py` builds both, verifies that every arm prints
 the same iteration counts and digests, runs the arms interleaved and reports each workload's time with the
 Maxon/Go ratio for every tier. The ratios are the numbers the hash work drives to 1.0 or below; rows are logged in
 `docs/hash-benchmark-log.md`.
@@ -171,18 +171,18 @@ names the Go arm it divides by. `go-software` is the knob that makes Go's own ha
 ## The harness
 
 ```
-python scripts/bench-hash.py                                 # the slot compiler on every tier, 5 runs
-python scripts/bench-hash.py --tiers aes                     # only these tiers
-python scripts/bench-hash.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
-python scripts/bench-hash.py --check-go                      # locate Go and print its version
+python tools/scripts/bench-hash.py                                 # the slot compiler on every tier, 5 runs
+python tools/scripts/bench-hash.py --tiers aes                     # only these tiers
+python tools/scripts/bench-hash.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
+python tools/scripts/bench-hash.py --check-go                      # locate Go and print its version
 ```
 
 The script needs Python 3 and only the standard library. It shares its Go location, arm planning, ref compilers,
 output-directory lock, output parsing, verification, tables, session header and log-row prefix with
-`scripts/bench-aes.py` through `scripts/bench_common.py`, which holds their description; this section covers what
+`tools/scripts/bench-aes.py` through `tools/scripts/bench_common.py`, which holds their description; this section covers what
 differs.
 
-- **Go is located** by `scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
+- **Go is located** by `tools/scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
   `C:\Program Files\Go\bin\go.exe` on Windows or `~/.local/go/bin/go` elsewhere. It builds with `GOTOOLCHAIN=local`
   into `out/go/`, cached by a hash of the sources of `go/` and `bench/common/go`, the `go version` line, the target
   settings and the build flags.

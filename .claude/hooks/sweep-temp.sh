@@ -2,7 +2,7 @@
 
 max_age_days=3
 minutes_per_day=1440
-temp_names_table_path=scripts/lib/temp-names.tsv
+temp_names_table_path=tools/scripts/lib/temp-names.tsv
 uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 unix_path() {

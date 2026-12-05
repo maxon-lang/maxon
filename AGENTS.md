@@ -50,14 +50,14 @@ This file holds what binds EVERY tree in the repository. The compiler is a proje
 own build, gates and traps, and those rules load with it:
 
 - **`maxon-bin/AGENTS.md`** — the compiler (`maxon-bin/`, written in Maxon and compiling itself) and every tree it
-  builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/`, `gen/`, `convert/`, `gate/` and the root scripts.
-  It says how to build it (`.\build.ps1`, `./gate.sh build`: the fetched seed builds C1, C1 builds
-  `maxon-bin/.maxon/maxon`), the gate (`.\check.ps1`, `./check.sh`), landing (`gate land`), the seed (the `seed-*`
-  pre-release `scripts/seed-tag` pins, renewed by `seed.ps1`) and the targets. **Where it and this file differ, it wins
+  builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/` and `tools/`.
+  It says how to build it (`.\tools\gate.ps1 build`, `./tools/gate.sh build`: the fetched seed builds C1, C1 builds
+  `maxon-bin/.maxon/maxon`), the gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`), landing (`gate land`), the seed (the `seed-*`
+  pre-release `tools/scripts/seed-tag` pins, renewed by `tools/seed.ps1`) and the targets. **Where it and this file differ, it wins
   for those trees**: its rules on comments, `match` arms, tests and landing replace the ones below there.
 - **the compiler's skills** — `land` (the gate and `gate land`), `write-self` (writing `maxon-bin/` and `runtime/`),
   `language-change` (a keyword, syntax, rule or diagnostic), `convert-from-maxon` (bringing code and tests of the old
-  compiler, from git history, through `convert/`) and `run-stage`.
+  compiler, from git history, through `tools/convert/`) and `run-stage`.
 - **the skills** — each named skill is `.claude/skills/<name>/SKILL.md`. An agent that cannot invoke a
   skill reads that file and follows it.
 

@@ -63,11 +63,11 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   (`singleLineIfEditsOfFile` is the one place that decides, for the rewrite and for the check) and writes nothing: it prints
   `block if  <file>:<line>` for each if the rewrite would write and exits 1 when there is one. It is not a part of `fmt
   --check`, since `fmt` keeps either form as written and the corpus under `tests/` is laid out in both. The gate's step
-  `single-line ifs` (`gate/suites`, in the focused gate too) runs it over `self runtime stdlib` and fails with
+  `single-line ifs` (`tools/gate/suites`, in the focused gate too) runs it over `self runtime stdlib` and fails with
   the command that fixes it, `maxon-bin\.maxon\maxon.exe rewrite --single-line-if maxon-bin runtime stdlib`; the converted files of
   `stdlib/` are checked like the rest, since the converter writes their ifs by the same rule.
   The converter writes a converted source file's ifs by the same rule (the library's `writeLineIfs`, `stdlib/text/lineif`, over
-  the text `fmt` laid out), as every generator writes the Maxon it generates (`gen/` through the same function), so the rewrite finds nothing to do in a generated file; a
+  the text `fmt` laid out), as every generator writes the Maxon it generates (`tools/gen/` through the same function), so the rewrite finds nothing to do in a generated file; a
   converted spec test's program keeps maxon's block ifs, since the places its test compares are on maxon's lines.
 - A `default` arm is the last arm of its match (`E2029`, at the first arm after it), the action of an arm is one statement, so
   a block-form `try` or a `try` with a block handler there is `E2049` as an `if` is, and the operand of a cast is no cast, with
@@ -1464,7 +1464,7 @@ can say where it comes from and how to get it back. Every copy decision goes thr
   its result; any other exit that reads the local has no fix, since the call would end the value that the exit then
   uses. An exit that is a match arm's statement (`ended then return v`) has no fix either, since an arm holds one statement,
   as in maxon: the author sets a result in the arm and leaves after the match, or calls a function that ends the value, as
-  `E3919` there says (the spec conversion does the first for a socket's arms, `convert/sockets.maxon`). A function whose locals all have
+  `E3919` there says (the spec conversion does the first for a socket's arms, `tools/convert/sockets.maxon`). A function whose locals all have
   `Droppable` does no more than one length check per scope and per join.
 - `match consumes x` moves an owned `x` into the match and each arm owns the payload it binds, where a plain `match`
   borrows the payload from `x`. Lowering moves each payload out of the box with `moveat` and drops the box alone.
@@ -1769,7 +1769,7 @@ array held one to a byte (`rt.hash.bytes`), the words of one held a word to an e
 (`rt.hash.words`), and the bytes of one of an integer type that no alias names, as a bare literal's, each widened to a word
 (`rt.hash.widenedBytes`), since that element is maxon's `int`, which its array holds in eight bytes; it gives a
 `HashDigest`, whose `HashValue` the library takes, where maxon's gives the `HashValue`, which is the library's own typealias
-here and no built-in can name, so `stdlib/core/Array.maxon`'s `hash()` wraps it in `hashValueOfDigest`; `readBigEndian(bytes, at, width)` and `readLittleEndian` the `OrderedWord` of the 2, 4 or 8 bytes at an index, the first the most or the least significant, throwing `ArrayError.indexOutOfBounds` when they are not all inside, and `appendBigEndian(bytes, word, width)` and `appendLittleEndian` the append of a word's low bytes in that order; the width is a constant 2, 4 or 8 (`E3005` otherwise, in maxon's words, as is an integer for `floatToBits`). `OrderedWord` and `HashDigest` are built-in `bits(64)` aliases, as maxon's library declares them (`stdlib/Builtins.maxon`, `Hasher.maxon`). `hashSeed()` is the fold of no bytes under the process's secret, which a `Hasher` starts from, and `drawHashSeed()` a fresh secret (`HashSeed.random()`): the first call makes the process's hash state, as maxon's runtime does, from the 16 hexadecimal digits that `MAXON_HASH_SEED` pins (a pin that is not exits 1 with maxon's message, an empty one is none) or from 8 bytes of the system's entropy (Windows' `ProcessPrng`, loaded by name only then, and Linux's `getrandom`), and a pinned process draws a fixed sequence of seeds from it; the interpreter draws an unpinned secret from its own random numbers, so a run stays deterministic. A program that never asks for the seed reads neither the variable nor the entropy. The gate pins `MAXON_HASH_SEED` for every program the test runners start (`gate/suites`), as maxon's harness hands its programs the run's seed. Only a program built with `--hash-env`, as the runners build every one, reads the two variables; any other draws its secret and takes the processor's best tier (see "Where it differs from Maxon" in DIFFERENCES.md). The subprocess rows are maxon's `subprocess*` (`specs/subprocess-builtins.md`), the floor of its `Subprocess.maxon`, as far as their first step goes (`runtime/spawn.maxon`): `subprocessSpawn` takes fifteen words (the argv blob of NUL-ended tokens and `argc`, the working directory as a cstring, the environment block and `envInherit`, the kind and data of the standard input with its length, the kind, data and limit of the output and of the error, and the flags) and gives a handle, or -1 with `subprocessLastErrorCode` (the failed step above 32 bits, a code in Win32's words in the low ones, a POSIX errno mapped to 2, 3, 4, 5 or 31 as maxon's runtime does) and `subprocessLastErrorMessage` (`os error N`, empty while nothing has failed) saying why; `subprocessGetPid(handle)`; `subprocessWaitCollect(handle, ms)`, which parks until the child has exited and its output has ended, or until `ms` milliseconds (0 for none) have passed, which ends the child and keeps the output it had written; the readers of the result it gives, `subprocessResultStatusKind` (exited 0, signalled 1, timedOut 2, treeNotEnded 3, reapedElsewhere 4), `subprocessResultStatusCode`, `subprocessResultStdout` and `subprocessResultStderr` (a fresh buffer each), `subprocessResultDurationMs` and `subprocessResultRelease`; `subprocessReleaseHandle`; and `subprocessResolveOnPath`. `managedIsNull(buffer)` is maxon's test of a buffer that a
+here and no built-in can name, so `stdlib/core/Array.maxon`'s `hash()` wraps it in `hashValueOfDigest`; `readBigEndian(bytes, at, width)` and `readLittleEndian` the `OrderedWord` of the 2, 4 or 8 bytes at an index, the first the most or the least significant, throwing `ArrayError.indexOutOfBounds` when they are not all inside, and `appendBigEndian(bytes, word, width)` and `appendLittleEndian` the append of a word's low bytes in that order; the width is a constant 2, 4 or 8 (`E3005` otherwise, in maxon's words, as is an integer for `floatToBits`). `OrderedWord` and `HashDigest` are built-in `bits(64)` aliases, as maxon's library declares them (`stdlib/Builtins.maxon`, `Hasher.maxon`). `hashSeed()` is the fold of no bytes under the process's secret, which a `Hasher` starts from, and `drawHashSeed()` a fresh secret (`HashSeed.random()`): the first call makes the process's hash state, as maxon's runtime does, from the 16 hexadecimal digits that `MAXON_HASH_SEED` pins (a pin that is not exits 1 with maxon's message, an empty one is none) or from 8 bytes of the system's entropy (Windows' `ProcessPrng`, loaded by name only then, and Linux's `getrandom`), and a pinned process draws a fixed sequence of seeds from it; the interpreter draws an unpinned secret from its own random numbers, so a run stays deterministic. A program that never asks for the seed reads neither the variable nor the entropy. The gate pins `MAXON_HASH_SEED` for every program the test runners start (`tools/gate/suites`), as maxon's harness hands its programs the run's seed. Only a program built with `--hash-env`, as the runners build every one, reads the two variables; any other draws its secret and takes the processor's best tier (see "Where it differs from Maxon" in DIFFERENCES.md). The subprocess rows are maxon's `subprocess*` (`specs/subprocess-builtins.md`), the floor of its `Subprocess.maxon`, as far as their first step goes (`runtime/spawn.maxon`): `subprocessSpawn` takes fifteen words (the argv blob of NUL-ended tokens and `argc`, the working directory as a cstring, the environment block and `envInherit`, the kind and data of the standard input with its length, the kind, data and limit of the output and of the error, and the flags) and gives a handle, or -1 with `subprocessLastErrorCode` (the failed step above 32 bits, a code in Win32's words in the low ones, a POSIX errno mapped to 2, 3, 4, 5 or 31 as maxon's runtime does) and `subprocessLastErrorMessage` (`os error N`, empty while nothing has failed) saying why; `subprocessGetPid(handle)`; `subprocessWaitCollect(handle, ms)`, which parks until the child has exited and its output has ended, or until `ms` milliseconds (0 for none) have passed, which ends the child and keeps the output it had written; the readers of the result it gives, `subprocessResultStatusKind` (exited 0, signalled 1, timedOut 2, treeNotEnded 3, reapedElsewhere 4), `subprocessResultStatusCode`, `subprocessResultStdout` and `subprocessResultStderr` (a fresh buffer each), `subprocessResultDurationMs` and `subprocessResultRelease`; `subprocessReleaseHandle`; and `subprocessResolveOnPath`. `managedIsNull(buffer)` is maxon's test of a buffer that a
 producer may answer with no record, 1 for none: every producer here answers a buffer, empty where maxon's answers none, so
 it is 0. `commandLineArg(i)` is maxon's: the program's argument at an index, its own name first, in a fresh buffer of bytes
 that `String.init` reads, empty past the last (`rt.os.commandLineArg`: the words the process started with on Linux and
@@ -2215,13 +2215,13 @@ freed only after every part is in, so a later part that reads the place, as in `
 growth policy is maxon's (`__managed_grown_cap`, Go's `nextslicecap`) and the only one, for an array, a byte array and a
 String (`grownCapacity`, `runtime/arrays.maxon`): below 256 a buffer doubles, above it the step is
 `(capacity + 3 * 256) / 4`, easing toward 1.25, an ask that outruns doubling is taken as it is, and no capacity is below 4.
-Their code is `runtime/textops.maxon`, which the executable links and `gen/builtin` copies to `maxon-bin/interp/textops_gen.maxon`
+Their code is `runtime/textops.maxon`, which the executable links and `tools/gen/builtin` copies to `maxon-bin/interp/textops_gen.maxon`
 for the interpreter, so one text says what each means; a search gives its position plus 1 so that 0 is no match. The two UCD
-intrinsics' readers are `runtime/ucd.maxon`, which `gen/builtin` copies to `maxon-bin/interp/ucd_gen.maxon` alone, since the
+intrinsics' readers are `runtime/ucd.maxon`, which `tools/gen/builtin` copies to `maxon-bin/interp/ucd_gen.maxon` alone, since the
 parser's copy of the text operations reads neither table.
 
 Clusters follow the rules of UAX #29 (GB1 to GB9b, GB11, GB12 and GB13) from the Grapheme_Cluster_Break and
-Extended_Pictographic values of Unicode 16.0.0, which `gen/unicode` writes from the data files in `runtime/ucd/` to `runtime/unicode_gen.maxon` and `maxon-bin/interp/unicode_gen.maxon`: a string of the first code point of each run
+Extended_Pictographic values of Unicode 16.0.0, which `tools/gen/unicode` writes from the data files in `runtime/ucd/` to `runtime/unicode_gen.maxon` and `maxon-bin/interp/unicode_gen.maxon`: a string of the first code point of each run
 of one class and its class, searched by halves, with the Hangul syllables computed from their place in the block. Maxon
 joins only the marks in a few ranges; here every Extend, SpacingMark and Prepend code point joins. The Indic conjunct rule
 GB9c is not implemented. `StringIndex` is `Equatable` and `Comparable` by its grapheme index alone
@@ -2295,7 +2295,7 @@ instances the literal calls, since finding a module's instances follows a read o
 its value, in its module (`ir.visitConstant`). What it reads is `unicodeGeneralCategory`, maxon's helper
 `helpers/string/unicodeCategory.maxon`, converted to `stdlib/text/characterset/unicodeCategory.maxon`, which reads the
 General_Category of a code point through `__Builtins.ucdByteAt("__ucd_bmp", offset: cp)` and `__Builtins.ucdI64At("__ucd_supp", index: i)`
-(see `__Builtins`), whose tables `gen/unicode` writes from `DerivedGeneralCategory.txt` with the same bytes as maxon's
+(see `__Builtins`), whose tables `tools/gen/unicode` writes from `DerivedGeneralCategory.txt` with the same bytes as maxon's
 `ucd_bmp.bin` and `ucd_supp.bin`. maxon's `helpers/string/grapheme.maxon` (UAX #29: `graphemeBreakProperty`,
 `isExtendedPictographic`, `findGraphemeEnd`, `countGraphemes` and the rest) is converted to `stdlib/text/unicode/grapheme.maxon`;
 the String built-ins count clusters with the runtime's own segmenter (`runtime/textops.maxon`), which gives the same answers. A Character is two words, laid out as a String is: one of 1 to 15
@@ -2545,7 +2545,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   (`File.readText`, `Directory.list`, `Subprocess.run`, `Process.id`, `Clock.nowNanos`, `CommandLine.args`, `String.from`
   and the rest), which the compiler lowers in place and which so names no function a green thread could start at, starts
   the core's function that makes the call, the built-in's name and `Coroutine` in the core's extension of its type
-  (`stdlib/core/BuiltinCoroutines_gen.maxon`, which `gen/builtin` writes from `maxon-bin/ast/builtins_functions.tsv` for every
+  (`stdlib/core/BuiltinCoroutines_gen.maxon`, which `tools/gen/builtin` writes from `maxon-bin/ast/builtins_functions.tsv` for every
   static built-in that is not runtime-only and whose type is not generic; `ast.coroutineMethod`), as maxon's coroutine
   makes it: the check records the call as one of that function, which declares the built-in's parameters and takes each
   value it is given `consumes` (one with a default aside), so `async File.readText(FilePath from "a.txt")` passes the path
@@ -3576,7 +3576,7 @@ steps over an entry its producer left uncommitted, counting it abandoned, prints
 (`[debugstream] <n> events, <d> dropped, peak buffer: ...`, nothing for a run that never attached) and exits with the
 program's code. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
 log family (`<!-- LogTrace -->`, a `log-trace` block) as maxon's capture mode does: built with `--debugstream`, run natively
-with a segment of its own that `envrun/` names to the program (so it needs `--env-runner`, as a test that sets its
+with a segment of its own that `tools/envrun/` names to the program (so it needs `--env-runner`, as a test that sets its
 environment does), and held to its block by maxon's normalization, the log lines alone without their stamp and their
 `gt=0x... P..` identity.
 
@@ -3662,7 +3662,7 @@ starts, which the library's `TestScratch` names from `MAXON_TEST_SCRATCH` (`outs
 (`Directory.removeTree`, with the bounded wait for a busy file of the staging): a process whose tests passed and that left an entry
 there is traced as a leak is, and its test fails with maxon's report, a line `left MAXON_TEST_SCRATCH/<name>` for each entry. A run
 removes first the scratch directories that runs whose runner has ended left (maxon's `EndedRunDirectories`). A panic is uncatchable, so a test that panics is CRASHED, not FAIL: of the 83 files of tests there were when the runner came, 82 use
-`panic` (63 of `maxon-bin/`, 1 of `convert/`, 14 of `gen/` and 4 of `tests/modules`), as minimaxon wrote them before `Expect`. An executable of tests
+`panic` (63 of `maxon-bin/`, 1 of `tools/convert/`, 14 of `tools/gen/` and 4 of `tests/modules`), as minimaxon wrote them before `Expect`. An executable of tests
 finds no standard library, runtime or compiler source beside it, wherever it is built: only the compiler's driver looks for them,
 once when it starts (`project.findHome`), and passes the `ast.Home` it found down to every project it loads (`Options.home`,
 `Project.home`), so a test that compiles has none (`ast.Home.none()`) and names the library it means (`project.addLibraryFrom`,

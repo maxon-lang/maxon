@@ -238,7 +238,7 @@ which is the whole correctness argument for the threading half (before SSA destr
 edge copies, a "jmp-only" block is an edge ABOUT to receive moves). Four transforms landed: jump
 elision, conditional inversion, jump threading, unreachable-block elimination. **Block REORDERING did
 NOT land and is still open** — it is what would CREATE new fall-through opportunities, where this
-rung collects the ones already there. `scripts/emitted-code-count.py`, committed corpus, before
+rung collects the ones already there. `tools/scripts/emitted-code-count.py`, committed corpus, before
 → after:
 
 | | ops | jmp | jmp→next | jmponly-blocks |
@@ -297,7 +297,7 @@ must agree with the emitted instruction on every edge case; `i64.min / -1` and d
 ✅ **LANDED 2026-08-28** as `maxon-bin/Compiler/IR/Std/FoldConstants.maxon`, scheduled in
 `buildLoweringPasses` between `elimTrivialBlockArgs` and `foldConstOperands` — after BOTH inliners,
 which is what makes the post-inline constants visible, and before the operand rewrite so a constant it
-declines still becomes an immediate. `scripts/emitted-code-count.py`, committed corpus, before → after:
+declines still becomes an immediate. `tools/scripts/emitted-code-count.py`, committed corpus, before → after:
 
 | | ops | imul-imm | imul-pow2 | idiv |
 |---|---|---|---|---|
@@ -386,7 +386,7 @@ what they compute — plus `computesSameValueAs`. The substitution column's thre
 (`recordValueSubstitution`, `remappedValue`, `substituteValuesInFunc`) and the block rebuild
 (`removeOpsDefining`, now shared with `foldConstOperands`' const DCE) are likewise the dialect's.
 
-`scripts/emitted-code-count.py`, committed corpus, before → after:
+`tools/scripts/emitted-code-count.py`, committed corpus, before → after:
 
 | | ops | imul-imm |
 |---|---|---|
@@ -560,7 +560,7 @@ allocator does not refuse.
 ⇒ It is a structural rule, not a budget with a number to justify. It costs the anchor nothing (`EC15`
 made that loop call-free) and `regalloc/many-call-crossing` nothing (nine invariant computations still
 leave its loop — that loop holds no call), and both were checked before it was adopted. When it landed,
-the `scripts/emitted-code-count.py` corpus returned to byte-identical.
+the `tools/scripts/emitted-code-count.py` corpus returned to byte-identical.
 
 **PRESSURE**: zero `E5001` in a 6,818-case run, and `EC13`'s red case
 `witness-dispatch-inside-a-pressured-loop` stays green. It is not free even so —
@@ -596,7 +596,7 @@ emits its guards ordered by discrimination; this rung makes it **skip** the ones
 `GenericInstanceId` already answers. Closes the largest per-element residue the anchor shows, and
 shrinks what `EC11` then has to lay out.
 
-✅ **LANDED 2026-08-28.** `scripts/emitted-code-count.py`, committed corpus, before → after — **the
+✅ **LANDED 2026-08-28.** `tools/scripts/emitted-code-count.py`, committed corpus, before → after — **the
 largest single row of this workstream so far, by a factor of four**:
 
 | | ops | im-blocks | mgd-call |
@@ -665,7 +665,7 @@ and write in every program.
 `leaRegBaseIndexScale` / `loadRegBaseIndexScale` / `storeBaseIndexScaleReg` and arm64's `arm64AddLsl`
 — plus `StdLoweringShared.ScaledIndexFolds`, the instruction-selection analysis that matches
 `binOpImm(mul, index, 2^k)` → `binOp(add, buffer, offset)` → `loadIndirect`/`storeIndirect` and hands
-the whole address to the memory op. `scripts/emitted-code-count.py`, committed corpus, before → after:
+the whole address to the memory op. `tools/scripts/emitted-code-count.py`, committed corpus, before → after:
 
 | | ops | imul-imm | imul-pow2 |
 |---|---|---|---|
@@ -811,7 +811,7 @@ own spread. **And the third stage settles the correctness question harder than a
 experiment-emitted compiler compiles the whole compiler to a file BYTE-IDENTICAL to the control-emitted
 one's output — 9.28 MB, `cmp` clean.
 
-⚠⚠ **`scripts/emitted-code-count.py` AND THE `--emit-ir` CENSUS CAN SEE ALMOST NONE OF THIS, AND THAT IS
+⚠⚠ **`tools/scripts/emitted-code-count.py` AND THE `--emit-ir` CENSUS CAN SEE ALMOST NONE OF THIS, AND THAT IS
 THE FOURTH TIME THIS WORKSTREAM'S INSTRUMENTS COULD NOT EXPRESS A ROW.** The subject is 39 call sites in
 `stdlib/`, and since X11 `--emit-ir` writes only the user's functions: the self-compile dump moves by
 **−6 `__managed_decref` and −41 `movRegReg` out of 1,287,634 ops**, because the compiler's own source spells
@@ -928,7 +928,7 @@ spliced whole.
 call is `__managed_count`. **Every mover goes to ZERO and not one callee gained a site**, which is what a
 reorder should look like.
 
-**`scripts/emitted-code-count.py`**, committed corpus, before → after. ⭐ **A `call-direct` COLUMN WAS ADDED
+**`tools/scripts/emitted-code-count.py`**, committed corpus, before → after. ⭐ **A `call-direct` COLUMN WAS ADDED
 FOR THIS ROW** — the two inlining passes are graded on calls discharged and no column counted them — and
 `temp/codegen-probe/leaf.maxon` joined the corpus as the probe that exhibits the defect, so the totals
 below are re-baselined against both:
@@ -1322,7 +1322,7 @@ on a program that compiled before. **Found by the independent review, not by any
 necessary-but-not-sufficient, and with the RIGHT half exact its imprecision can only cost **a swap
 that saves nothing**.
 
-`scripts/emitted-code-count.py`, committed corpus, before → after. Every other column is
+`tools/scripts/emitted-code-count.py`, committed corpus, before → after. Every other column is
 byte-identical, as it must be — this row selects no instruction differently:
 
 | | ops | mov |
@@ -1487,7 +1487,7 @@ nothing (both refusals went to the same slow arm already), and it inverts an acc
 already had to correct this comment about once: under the SIGNED test a sentinel capacity refused
 everything, under the unsigned one it would admit everything.
 
-`scripts/emitted-code-count.py`, committed corpus, before → after:
+`tools/scripts/emitted-code-count.py`, committed corpus, before → after:
 
 | | ops | `or` / `setcc` |
 |---|---|---|
@@ -1500,7 +1500,7 @@ The one surviving `setcc` is `leaf.maxon`'s and is not a bounds guard; the `or` 
 across the whole corpus**.
 
 ⭐ **EVERY `orRegReg` IN THE COUNTER'S TEN-PROGRAM CORPUS WAS THIS GUARD, AND ALL BUT ONE `setccReg`**
-— that is a statement about `scripts/emitted-code-count.py`'s corpus, not about the tree: 24 committed
+— that is a statement about `tools/scripts/emitted-code-count.py`'s corpus, not about the tree: 24 committed
 `x64-windows` fragments still carry an `orRegReg` after the re-mint, and they are the four sites below.
 It is nonetheless the answer to whether a general `or(cmp,cmp) → cond_br` two-jump fusion is worth
 adding here: **no**. A source census of the
@@ -1555,7 +1555,7 @@ and `InlineManagedPrimitives` then emits the `__managed_set` fast arm without th
 and branch, and the `__managed_get` tail without them and without the `__im_empty` block. Unlike the
 stride, the stamp is always the record's: `@40` is stamped from the element type of the record's own
 instance by every producer (`specs/static-trivial-element.md` carries the writer census and the three
-sabotage-measured controls — exit 101, 0-for-42, 101). Timed A/B by `scripts/bench-fannkuch.py`, control
+sabotage-measured controls — exit 101, 0-for-42, 101). Timed A/B by `tools/scripts/bench-fannkuch.py`, control
 built from the pre-change commit, runs interleaved, n=11: **7,926 → 7,698 ms (−2.9%)**; census ops
 2308 → 2111, `im-blocks` 209 → 172, `mov` 266 → 236; the compiler's own self-compile 40,491 → 40,103 ms
 and its binary 43 KB smaller. ⚠ **−8.5% of the ops bought −2.9% of the time** — `EC14`'s lesson again:
@@ -2114,7 +2114,7 @@ pins the CFG shapes the structured emitter handles, with exact answers on every 
 **The instrument is a REAL A/B**: build a control binary from this tree with the change stashed and an
 experiment binary with it applied, IN ONE SESSION; compile the SAME source with both; run the two
 results interleaved. A before/after across a source change is not an A/B — the delta then holds the new
-code as well as its effect (see `EC19`'s false reading). Beside it: `scripts/fixpoint.sh` for the
+code as well as its effect (see `EC19`'s false reading). Beside it: `tools/scripts/fixpoint.sh` for the
 self-compile fixpoint, and `maxon-bin/.maxon/maxon spec-test` for the suite.
 
 ⛔⛔ **AND THE COMPILER COULD NOT COMPILE ITSELF, WHICH MEANS THIS WORKSTREAM'S ONE INSTRUMENT COULD NOT

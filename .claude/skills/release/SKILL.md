@@ -36,14 +36,14 @@ gh workflow run release.yml --ref release/X.Y.Z
 git checkout -b release/X.Y.Z
 ```
 
-⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.uild.ps1` (`./gate.sh build`, or `scripts/build-from-seed.sh`), which builds
+⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.uild.ps1` (`./tools/gate.sh build`, or `tools/scripts/build-from-seed.sh`), which builds
 `maxon-bin/.maxon/maxon` with the version arguments of `gate selfargs`. The version comes from the ref at BUILD time, so a
 compiler built before the branch existed still reports `dev`, and §3b's `compiler-version` check refuses it.
 
 ## 2 · Write the release notes entry, by hand
 
 ```bash
-scripts/release-notes.sh --commits-since
+tools/scripts/release-notes.sh --commits-since
 ```
 
 ⭐ **THAT LISTING IS REFERENCE MATERIAL, NOT A DRAFT.** A commit subject is written for someone
@@ -59,7 +59,7 @@ workflow — a removed or renamed spelling, command, flag, file name, syntax or 
 that is now refused or behaves differently — is a `- ` bullet under `### Breaking changes`, followed by
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
 `--commits-since` for any such change no commit recorded. `node website/scripts/sync-docs.mjs` fails on a
-breaking change without a `Fix:` line, and `scripts/release-notes.sh --section` refuses a file that still
+breaking change without a `Fix:` line, and `tools/scripts/release-notes.sh --section` refuses a file that still
 has `## Unreleased`. The compiler will report these entries to a project built with a newer release (that returns in a later release), so a
 vague fix fails that project's author.
 
@@ -75,7 +75,7 @@ breaking changes returns in a later release; it is not generated now.)
 ## 3 · Write the website's release material
 
 ```bash
-scripts/announce.sh X.Y.Z
+tools/scripts/announce.sh X.Y.Z
 ```
 
 Three files under `website/` — the announcement post, the release notes page, and the `RELEASE_VERSION`
@@ -96,7 +96,7 @@ git add -A && git commit -m 'release notes: X.Y.Z'
 ## 3b · Preflight — the checks the tag would otherwise apply
 
 ```bash
-scripts/release-preflight.sh X.Y.Z
+tools/scripts/release-preflight.sh X.Y.Z
 ```
 
 ⛔ **RUN IT, AND RUN IT AFTER THE REBUILD AND THE COMMIT.** Every check here also runs at the tag, where a
@@ -133,7 +133,7 @@ and both still report success. (The VS Code extension fails loudly on one instea
 **Then verify what actually shipped**, which is not the same question as whether the jobs are green:
 
 ```bash
-scripts/release-postflight.sh X.Y.Z
+tools/scripts/release-postflight.sh X.Y.Z
 ```
 
 ⛔⛔ **DO NOT MERGE BACK UNTIL THIS IS CLEAN.** §6 commits the release's release notes, website material
@@ -217,9 +217,9 @@ merge keeps the tag an ancestor of `main`; rebased copies would reappear in the 
 
 ## 7 · The seed does not move with a release
 
-The seed is the `seed-*` pre-release that `scripts/seed-tag` pins, frozen and independent of releases:
+The seed is the `seed-*` pre-release that `tools/scripts/seed-tag` pins, frozen and independent of releases:
 cutting one changes nothing about what builds `main`, and there is nothing to refresh locally. A new seed
-is made only when a commit needs one: `seed.ps1` freezes and publishes it from the pushed commit before that commit (maxon-bin/AGENTS.md).
+is made only when a commit needs one: `tools/seed.ps1` freezes and publishes it from the pushed commit before that commit (maxon-bin/AGENTS.md).
 `docs/RELEASING.md` owns the procedure.
 
 ## What this skill may not do

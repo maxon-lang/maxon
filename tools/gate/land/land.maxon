@@ -1,0 +1,707 @@
+// `gate land` (docs/COMPILER.md "Tests", .claude/skills/land) is the landing of a branch on main for agents on several machines that push
+// there: the focused gate on the branch as it is, then rounds. A round rebases onto origin/main and repeats as much of the gate as
+// what main gained meanwhile calls for (tier.maxon) without the landing lock (lock.maxon), then takes the lock, and pushes
+// fast-forward when main is where the round rebased onto. Where main moved meanwhile, a change that calls for no more than tier i is
+// checked under the lock and pushed, and a bigger one ends the round, which the next one repeats against the new main; the last
+// round takes the lock first and holds it through its checks, so that a landing always finishes. A failing step releases the lock
+// and ends the command with the step named, and nothing is pushed after it.
+
+let whoFlag = "--who="
+
+let waitFlag = "--wait="
+
+let roundsFlag = "--rounds="
+
+let gatedFlag = "--gated"
+
+let squashFlag = "--squash"
+
+let messageFileFlag = "--message-file="
+
+let dryRunFlag = "--dry-run"
+
+// defaultRounds is how many rounds a landing makes unless --rounds says otherwise: two that check without the lock, and the last,
+// which holds it.
+let defaultRounds = 3
+
+// Options are the arguments of `gate land`.
+export type Options
+	// who is the name the lock carries: the machine's, unless --who says otherwise.
+	export var who as String
+	// wait is how long the landing waits for the lock, in seconds.
+	export var wait as Count
+	export var rounds as Count
+	// gated says that the focused gate has just run on this tip, so that the landing does not run it before the lock.
+	export var gated as bool
+	// squash makes the branch's commits since its merge base with origin/main one commit, with the message of messageFile.
+	export var squash as bool
+	export var messageFile as String
+	// dryRun does everything but the push to main, the lock included.
+	export var dryRun as bool
+
+	export static function parse(args StringArray, hostname String) returns Options throws sys.Failure
+		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false}
+		for a in args 'args'
+			if a.startsWith(whoFlag) 'who'
+				o.who = value(a, flag: whoFlag)
+			end 'who' else if a.startsWith(waitFlag) 'wait'
+				o.wait = try durationSeconds(value(a, flag: waitFlag)) otherwise (error) 'badWait'
+					throw sys.fail("land: {a}: {error.text()}")
+				end 'badWait'
+			end 'wait' else if a.startsWith(roundsFlag) 'rounds'
+				o.rounds = try Count.fromString(value(a, flag: roundsFlag)) otherwise 0
+				if o.rounds < 1 then throw sys.fail("land: {a}: the rounds are a whole number, 1 or more, of which the last holds the lock through its checks")
+			end 'rounds' else if a == gatedFlag 'gated'
+				o.gated = true
+			end 'gated' else if a == squashFlag 'squash'
+				o.squash = true
+			end 'squash' else if a.startsWith(messageFileFlag) 'message'
+				o.messageFile = value(a, flag: messageFileFlag)
+			end 'message' else if a == dryRunFlag 'dry'
+				o.dryRun = true
+			end 'dry' else 'unknown'
+				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag}")
+			end 'unknown'
+		end 'args'
+		if o.who == "" or sys.fields(o.who).count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
+		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
+		return o
+	end 'parse'
+end 'Options'
+
+function value(arg String, flag String) returns String
+	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
+end 'value'
+
+// durationSeconds reads a duration as Go writes one, in whole seconds: 20m, 90s, 1h30m, 0s.
+export function durationSeconds(text String) returns Count throws sys.Failure
+	if text == "" then throw sys.fail("no duration")
+	var total = 0 as Count
+	var digits = ""
+	for c in text.toByteArray() 'bytes'
+		if c >= 48 and c <= 57 'digit'
+			digits = "{digits}{c - 48}"
+			continue 'bytes'
+		end 'digit'
+		if digits == "" then throw sys.fail("\"{text}\" is no duration (a number and a unit: h, m or s)")
+		let n = try Count.fromString(digits) otherwise throw sys.fail("\"{text}\" is no duration")
+		var unit = 0 as Count
+		if c == 104 then unit = 3600
+		if c == 109 then unit = 60
+		if c == 115 then unit = 1
+		if unit == 0 then throw sys.fail("\"{text}\" is no duration (a number and a unit: h, m or s)")
+		total = try total + (try n * unit otherwise throw sys.fail("\"{text}\" is too long")) otherwise throw sys.fail("\"{text}\" is too long")
+		digits = ""
+	end 'bytes'
+	if digits != "" and digits != "0" then throw sys.fail("\"{text}\" has a number without a unit")
+	return total
+end 'durationSeconds'
+
+// Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
+// logic, which passes every check but the one it names (focused, tier <name>, regenerate) and runs no compiler.
+export union Checks
+	gate
+	scripted(failing String)
+
+	function isScripted() returns bool
+		return match self 'checks'
+			gate gives false
+			scripted gives true
+		end 'checks'
+	end 'isScripted'
+end 'Checks'
+
+// Result is how a round ended when it did not fail.
+enum Result
+	// again: main moved by more than the round could check under the lock, or a push was refused, and the lock is let go.
+	again
+	landed
+	dryRun
+end 'Result'
+
+// Round is what one round did, for the line that reports it.
+type Round
+	var number as Count
+	var total as Count
+	var tier as Tier
+	var outside as sys.Nanos
+	var inside as sys.Nanos
+	var held as sys.Nanos
+	var lockless as bool
+	var ended as String
+
+	static function make(number Count, total Count) returns Round
+		return Round{number: number, total: total, tier: Tier.none, outside: 0, inside: 0, held: 0, lockless: false, ended: ""}
+	end 'make'
+
+	function line() returns String
+		var lock = "held {rounded(held)}"
+		if lockless then lock = "not taken, origin refuses it"
+		return "Round {number} of {total}: tier {tier.name()}; recheck {rounded(outside)} without the lock and {rounded(inside)} under it; lock {lock}; {ended}"
+	end 'line'
+end 'Round'
+
+typealias Locks = Array with Lock
+
+// Landing is one landing.
+export type Landing
+	var repo as Repo
+	var opts as Options
+	var checks as Checks
+	var timing as Timing
+	var branch as String
+	// landed are the files that the commits about to be pushed change, which say whether the push calls for a timing.
+	var landed as StringArray
+	// tier is the highest tier that a rebase called for.
+	var tier as Tier
+	// checked is whether a recheck has passed: the checks of its tier ran on the landing's commits rebased onto a main, which is
+	// where the merge base of the next one is, so that a round after it classifies the commits that main gained since.
+	var checked as bool
+	var clock as WorkClock
+	var began as WorkMark
+	var times as suites.Times
+	// lock is the landing lock while a round holds it, none otherwise.
+	var lock as Locks
+	// ran says what the checks ran, in order: what the tests of a scripted landing read.
+	export var ran as StringArray
+
+	export static function make(repo Repo, opts Options, consumes checks Checks, timing Timing) returns Landing
+		let clock = WorkClock.start()
+		let began = clock.mark()
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, checked: false, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), ran: StringArray.create(0)}
+	end 'make'
+
+	// run lands the branch, and fails saying why it did not.
+	export function run(mutates self) throws sys.Failure
+		began = clock.mark()
+		try self.requireClean("the checkout")
+		branch = try repo.currentBranch()
+		if branch == "" then branch = "detached"
+		try repo.fetchMain()
+		if opts.squash then try self.squash()
+		let tip = try repo.tip()
+		let tipName = (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
+		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
+		try self.requireAhead()
+		if opts.gated 'gated'
+			print("The focused gate is not run again: {tipName}, the tip, was gated by the caller\n")
+		end 'gated' else 'gate'
+			print("Running the focused gate on {tipName}, as it is, without the lock\n")
+			try self.focused() otherwise (error) 'failed'
+				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
+			end 'failed'
+			// The gate writes the generated files again, which go into the tip's commit as they do after
+			// a rebase; a tracked file that no generator writes stops the landing.
+			try self.commitRegenerated("the focused gate")
+		end 'gate'
+		try self.inRounds(subject)
+	end 'run'
+
+	// inRounds is the part of a landing after the gate of the branch: the rounds, at most --rounds of them.
+	function inRounds(mutates self, subject String) throws sys.Failure
+		var n = 1 as Count
+		while true 'rounds'
+			let result = try self.round(n, subject: subject)
+			match result 'result'
+				again then n = try n + 1 otherwise panic("land: rounds past the count")
+				dryRun then return
+				landed then self.finish(subject)
+			end 'result'
+			if result == Result.landed then return
+		end 'rounds'
+	end 'inRounds'
+
+	// finish says that the commits are on main: whatever fails from here on is said on the Landed line, which a landing that is pushed
+	// always prints, and never ends the command before it, as a caller would take the landing for one that did not happen.
+	function finish(mutates self, subject String)
+		var sha = "an unknown commit"
+		let tip = try repo.tip() otherwise StringArray.create(0)
+		if tip.count() > 0 then sha = tip.get(0).clone()
+		print("{self.landingTime()}\n")
+		// The timing comes after the push, so that it holds up no landing, and is told on the landing's line.
+		let selfTime = self.timeSelfBuild(subject)
+		print("Landed: {subject} at {sha} (gate {self.gateTimes()}; tier {tier.name()}{selfTime})\n")
+	end 'finish'
+
+	// landingTime says how long the landing took: the time it worked, the waits that were left out of it, and the wall time from the
+	// start to the push.
+	function landingTime() returns String
+		return "Landing time: {rounded(clock.working(began))} working, {rounded(clock.waitedSince(began, kind: Wait.machine))} waiting for this machine's lock, {rounded(clock.waitedSince(began, kind: Wait.origin))} waiting for the landing lock, from start to push {rounded(sys.since(began.at))}"
+	end 'landingTime'
+
+	// gateTimes is the total of the steps run and the two slowest, as the line of a landing gives them.
+	function gateTimes() returns String
+		return times.landingText()
+	end 'gateTimes'
+
+	// round is one round: the checks without the lock, the lock, and the push when main is where the checks left it. The last round
+	// takes the lock first and holds it through its checks.
+	function round(mutates self, n Count, subject String) returns Result throws sys.Failure
+		let last = n >= opts.rounds
+		var r = Round.make(n, total: opts.rounds)
+		let result = try self.roundSteps(r, last: last, subject: subject) otherwise (error) 'failed'
+			r.ended = "stopped"
+			try self.releaseLock(r) otherwise (releaseError) 'unreleased'
+				print("{releaseError.text()}\n")
+			end 'unreleased'
+			print("{r.line()}\n")
+			throw error
+		end 'failed'
+		try self.releaseLock(r) otherwise (releaseError) 'unreleased'
+			print("{releaseError.text()}\n")
+		end 'unreleased'
+		print("{r.line()}\n")
+		return result
+	end 'round'
+
+	function roundSteps(mutates self, mutates r Round, last bool, subject String) returns Result throws sys.Failure
+		if not last then _ = try self.recheck(r, underLock: false, fetched: false, limit: Tier.full)
+		try self.takeLock(r, subject: subject)
+		if last then return try self.rebaseAndPush(r, subject: subject)
+		return try self.pushUnderLock(r, subject: subject)
+	end 'roundSteps'
+
+	// takeLock takes the landing lock, waiting for its holder.
+	function takeLock(mutates self, mutates r Round, subject String) throws sys.Failure
+		var k = Lock.make(repo, who: opts.who, branch: branch, timing: timing)
+		let taken = try k.acquire(clock) otherwise (error) 'untaken'
+			throw sys.fail("landing stopped at taking the lock: {error.text()}")
+		end 'untaken'
+		match taken 'taken'
+			taken then print("Landing: {subject} ({branch}) holds {lockRefName} on {remote} as {opts.who}\n")
+			refused(reason) then print("Landing WITHOUT the lock: {reason}\nanother landing may push meanwhile: a push that main refuses is rebased and tried once more\n")
+		end 'taken'
+		r.lockless = not k.holds()
+		r.held = sys.now()
+		lock.push(k)
+	end 'takeLock'
+
+	// releaseLock lets the lock go, if a round holds it, and notes in the round how long it was held.
+	function releaseLock(mutates self, mutates r Round) throws sys.Failure
+		if lock.count() == 0 then return
+		var k = lock.pop()
+		if not r.lockless then r.held = sys.since(r.held)
+		try k.release()
+	end 'releaseLock'
+
+	// refreshLock refreshes the lock between steps, when one is held and due.
+	function refreshLock(mutates self)
+		if lock.count() == 0 then return
+		var k = lock.pop()
+		k.refreshIfDue()
+		lock.push(k)
+	end 'refreshLock'
+
+	// recheck rebases onto main and repeats what that calls for, as rebaseAndCheck does, and notes in the round how long it worked,
+	// under the lock or without it, and the tier. It gives the tier that was beyond the limit and left undone, or none.
+	function recheck(mutates self, mutates r Round, underLock bool, fetched bool, limit Tier) returns Option with Classified throws sys.Failure
+		let start = clock.mark()
+		var beyond = Option.none as Option with Classified
+		let done = try self.rebaseAndCheck(fetched, limit: limit, beyond: beyond) otherwise (error) 'failed'
+			self.noteRecheck(r, start: start, underLock: underLock, level: Tier.none)
+			throw error
+		end 'failed'
+		self.noteRecheck(r, start: start, underLock: underLock, level: done)
+		return beyond
+	end 'recheck'
+
+	function noteRecheck(mutates self, mutates r Round, start WorkMark, underLock bool, level Tier)
+		let took = clock.working(start)
+		if underLock 'inside'
+			r.inside = try r.inside + took otherwise r.inside
+		end 'inside' else 'outside'
+			r.outside = try r.outside + took otherwise r.outside
+		end 'outside'
+		r.tier = higher(r.tier, b: level)
+		tier = higher(tier, b: level)
+	end 'noteRecheck'
+
+	// pushUnderLock is the part of a round that holds the lock when its checks ran without it: the push when main is where they left
+	// it. When main moved again, a change that calls for no more than tier i is checked under the lock and pushed, and a bigger one
+	// ends the round. A push that main refuses ends it too.
+	function pushUnderLock(mutates self, mutates r Round, subject String) returns Result throws sys.Failure
+		try repo.fetchMain() otherwise (error) 'unfetched'
+			throw sys.fail("landing stopped at fetching main: {error.text()}")
+		end 'unfetched'
+		let upToDate = try repo.mainInHead()
+		if not upToDate 'moved'
+			print("Main moved while the checks ran without the lock\n")
+			let beyond = try self.recheck(r, underLock: true, fetched: true, limit: Tier.library)
+			if beyond.isSome() 'bigger'
+				let c = beyond.unwrap()
+				print("What main gained calls for tier {c.tier.name()} ({c.why}), more than the lock is held for: the lock is let go, and the next round checks it without\n")
+				r.ended = "main moved by a change of tier {c.tier.name()}, another round"
+				return Result.again
+			end 'bigger'
+		end 'moved'
+		let dry = try self.readyToPush(subject)
+		if dry 'dry'
+			r.ended = "dry run"
+			return Result.dryRun
+		end 'dry'
+		let pushed = try self.pushMain()
+		if pushed == "" 'pushed'
+			r.ended = "pushed"
+			return Result.landed
+		end 'pushed'
+		if pushed.startsWith(movedPrefix) 'movedBefore'
+			print("Main moved before the push ({pushed}): the lock is let go, and the next round rebases over it\n")
+			r.ended = "main moved before the push, another round"
+			return Result.again
+		end 'movedBefore'
+		throw sys.fail("landing stopped at the push: {pushed}")
+	end 'pushUnderLock'
+
+	// rebaseAndPush is the last round's part that holds the lock: the rebase onto main, the checks that what main gained calls for, and
+	// the push, once more when main moved.
+	function rebaseAndPush(mutates self, mutates r Round, subject String) returns Result throws sys.Failure
+		// The push that main refuses fetches it, which the next attempt does not do again.
+		var fetched = false
+		for attempt in 1 upto 3 'attempts'
+			_ = try self.recheck(r, underLock: true, fetched: fetched, limit: Tier.full)
+			let dry = try self.readyToPush(subject)
+			if dry 'dry'
+				r.ended = "dry run"
+				return Result.dryRun
+			end 'dry'
+			let pushed = try self.pushMain()
+			if pushed == "" 'pushed'
+				r.ended = "pushed"
+				return Result.landed
+			end 'pushed'
+			if not pushed.startsWith(movedPrefix) then throw sys.fail("landing stopped at the push: {pushed}")
+			if attempt == 2 then throw sys.fail("landing stopped at the push: main moved again after the retry: {pushed}")
+			print("Main moved before the push ({pushed}): rebasing once more\n")
+			fetched = true
+		end 'attempts'
+		panic("land: the attempts to push ended")
+	end 'rebaseAndPush'
+
+	// readyToPush checks that the lock is still the landing's, and tells whether this is a dry run, which ends here.
+	function readyToPush(mutates self, subject String) returns bool throws sys.Failure
+		for k in lock 'lock'
+			try k.stillHeld() otherwise (error) 'lost'
+				throw sys.fail("landing stopped before the push: {error.text()}")
+			end 'lost'
+		end 'lock'
+		if opts.dryRun 'dry'
+			print("Dry run: {subject} would be pushed to main now; nothing was pushed\n")
+			return true
+		end 'dry'
+		landed = try repo.changedSinceBase("HEAD")
+		return false
+	end 'readyToPush'
+
+	// pushMain pushes the tip to main, which only a fast-forward can change. It gives "" when it pushed, else why not, starting with
+	// movedPrefix when main moved.
+	function pushMain(mutates self) returns String throws sys.Failure
+		var refused = ""
+		try repo.pushMain() otherwise (error) 'refused'
+			refused = error.text()
+		end 'refused'
+		if refused == "" then return ""
+		try repo.fetchMain() otherwise (error) 'unfetched'
+			return "{refused}; {error.text()}"
+		end 'unfetched'
+		let contains = try repo.mainInHead() otherwise true
+		if not contains then return "{movedPrefix}{refused}"
+		return refused
+	end 'pushMain'
+
+	// requireClean fails when the checkout has a tracked file that differs from its commit, which a rebase would refuse and a landing
+	// would leave out.
+	function requireClean(after String) throws sys.Failure
+		let changed = try repo.trackedChanges()
+		if changed != "" then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit: commit them if they belong to the landing, or restore them, and land again:\n{changed}")
+	end 'requireClean'
+
+	// commitRegenerated puts what the regeneration wrote into the tip's commit: a landing that regenerates changes the files that are
+	// written again, and any other file that differs is not the landing's to commit.
+	function commitRegenerated(after String) throws sys.Failure
+		let changed = try repo.trackedChanges()
+		let paths = porcelainPaths(changed)
+		for p in paths 'paths'
+			if not regeneratedFile(p) then throw sys.fail("landing stopped: {after} left tracked files that differ from the commit and that no generator writes: commit them if they belong to the landing, or restore them, and land again:\n{changed}")
+		end 'paths'
+		if paths.count() > 0 then print("The files written again that differ from the commit are put into the tip's commit ({paths.count()}): {paths.joined(separator: ", ")}\n")
+		try repo.commitRegenerated()
+	end 'commitRegenerated'
+
+	// requireAhead fails when the branch has nothing that main lacks.
+	function requireAhead() throws sys.Failure
+		if (try repo.commitsAheadOfMain()) == 0 then throw sys.fail("landing stopped: the branch has no commit that {main} lacks")
+	end 'requireAhead'
+
+	// squash makes the commits of the branch since its merge base with main one commit with the message of the file.
+	function squash() throws sys.Failure
+		try self.requireAhead()
+		let base = try repo.mergeBase()
+		try repo.squash(base, messageFile: opts.messageFile) otherwise (error) 'unsquashed'
+			throw sys.fail("landing stopped at squashing the branch: {error.text()}")
+		end 'unsquashed'
+		print("Squashed the branch's commits since {check.shortRevision(base)} into one\n")
+	end 'squash'
+
+	// rebaseAndCheck rebases the branch onto main as it is now and repeats the part of the gate that what main gained calls for, and
+	// gives the tier it ran. A tier above the limit is left undone and set in beyond. The commits that main gained are the ones since
+	// the branch's merge base with it, which the last rebase made main's tip as it was: after a recheck that passed they are the ones
+	// since that recheck's main, and classified as such (checked).
+	function rebaseAndCheck(mutates self, fetched bool, limit Tier, mutates beyond Option with Classified) returns Tier throws sys.Failure
+		if not fetched 'fetch'
+			try repo.fetchMain() otherwise (error) 'unfetched'
+				throw sys.fail("landing stopped at fetching main: {error.text()}")
+			end 'unfetched'
+		end 'fetch'
+		let upToDate = try repo.mainInHead()
+		if upToDate 'upToDate'
+			print("Main has not moved since the tip was gated: no rebase, tier {Tier.none.name()}\n")
+			return Tier.none
+		end 'upToDate'
+		let base = try repo.mergeBase()
+		let own = try repo.changedPaths(base, to: "HEAD")
+		let over = try repo.changedPaths(base, to: main)
+		let c = classify(own, over: over, checked: checked)
+		if c.tier.rank() > limit.rank() 'beyond'
+			beyond = Option.some(c.clone())
+			return Tier.none
+		end 'beyond'
+		let resolved = try self.rebase()
+		print("Rebased onto {main}, over {over.count()} changed files of main; tier {c.tier.name()}: {c.why}\n")
+		for path in resolved 'resolved'
+			print("The rebase conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
+		end 'resolved'
+		if c.tier == Tier.none 'none'
+			// What main gained is no change to anything a gate checks (the rows of the self compile times): what was checked still holds.
+			try self.requireClean("the rebase")
+			return c.tier
+		end 'none'
+		if c.tier == Tier.regenerated or resolved.count() > 0 'regenerate'
+			try self.regenerate() otherwise (error) 'unwritten'
+				throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
+			end 'unwritten'
+		end 'regenerate'
+		var changed = own.clone()
+		changed.append(over)
+		if c.tier == Tier.full 'full'
+			try self.focused() otherwise (error) 'failed'
+				throw sys.fail("landing stopped at the tier {c.tier.name()} checks of the rebased tip: {error.text()}")
+			end 'failed'
+		end 'full' else 'tier'
+			try self.tiered(c.tier, changed: changed) otherwise (error) 'failed'
+				throw sys.fail("landing stopped at the tier {c.tier.name()} checks of the rebased tip: {error.text()}")
+			end 'failed'
+		end 'tier'
+		checked = true
+		// Whatever tier ran, the files that a step wrote again go into the tip, and any other tracked file that differs stops the landing.
+		try self.commitRegenerated("the tier {c.tier.name()} checks")
+		return c.tier
+	end 'rebaseAndCheck'
+
+	// rebase rebases the branch onto main, and leaves it as it was when that conflicts in a file that no tool merges. It gives the files
+	// whose conflicts a tool resolved.
+	function rebase() returns StringArray throws sys.Failure
+		let rebased = try repo.rebase() otherwise (error) 'failed'
+			throw sys.fail("landing stopped at the rebase onto {main}, which is aborted: {error.text()}")
+		end 'failed'
+		var conflicts = StringArray.create(0)
+		var resolved = StringArray.create(0)
+		match rebased 'rebased'
+			clean(files) then resolved = files.clone()
+			conflicted(files) then conflicts = files.clone()
+		end 'rebased'
+		if conflicts.count() > 0 then throw sys.fail("landing stopped at the rebase onto {main}, which conflicts in {conflicts.joined(separator: ", ")} and is aborted: rebase the branch yourself, resolve them, gate it and land again")
+		return resolved
+	end 'rebase'
+
+	// underMachine takes the machine's lock of the heavy commands for a check, counting the time it waits for it as a wait of the
+	// clock: a landing holds it only while it runs one, so that waiting for the landing lock takes no core.
+	function underMachine(mutates self) returns Option with FileLock throws sys.Failure
+		let start = sys.now()
+		let held = try sys.holdMachineLock()
+		clock.waited(Wait.machine, span: sys.since(start))
+		return held
+	end 'underMachine'
+
+	// focused runs the full focused gate on the checkout: the note of main's CI, the steps that the paths changed since the merge base
+	// with origin/main call for, each timed.
+	function focused(mutates self) throws sys.Failure
+		let chosen = checks.clone()
+		match chosen 'checks'
+			scripted(failing) then try self.scripted("focused", failing: failing)
+			gate then try self.focusedGate()
+		end 'checks'
+	end 'focused'
+
+	function focusedGate(mutates self) throws sys.Failure
+		let held = try self.underMachine()
+		check.mainCINote()
+		var since = ""
+		let run = try check.changedRun(since) otherwise (error) 'unchanged'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'unchanged'
+		let steps = check.planned(run, since: since)
+		let failure = self.ranSteps(run, steps: steps)
+		sys.releaseMachineLock(held)
+		if failure != "" then throw sys.fail(failure)
+	end 'focusedGate'
+
+	// tiered runs the steps of a tier below the full gate, those of the tier's names.
+	function tiered(mutates self, level Tier, changed StringArray) throws sys.Failure
+		let chosen = checks.clone()
+		match chosen 'checks'
+			scripted(failing) then try self.scripted("tier {level.name()}", failing: failing)
+			gate then try self.tieredGate(level, changed: changed)
+		end 'checks'
+	end 'tiered'
+
+	function tieredGate(mutates self, level Tier, changed StringArray) throws sys.Failure
+		let held = try self.underMachine()
+		let run = try check.Focused.make(changed.clone()) otherwise (error) 'unmade'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'unmade'
+		let steps = try run.tier(level.stepNames()) otherwise (error) 'unnamed'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'unnamed'
+		let failure = self.ranSteps(run, steps: steps)
+		sys.releaseMachineLock(held)
+		if failure != "" then throw sys.fail(failure)
+	end 'tieredGate'
+
+	// ranSteps runs the steps, each timed, refreshing the lock between them, and gives what failed, or "".
+	function ranSteps(mutates self, run check.Focused, steps check.Candidates) returns String
+		let started = sys.now()
+		var own = suites.Times.create()
+		for c in steps 'steps'
+			self.refreshLock()
+			let failure = run.ranOne(c, times: own)
+			if failure != "" 'failed'
+				times.addAll(own)
+				return failure
+			end 'failed'
+		end 'steps'
+		own.printSummary(sys.since(started))
+		times.addAll(own)
+		return ""
+	end 'ranSteps'
+
+	// regenerate writes the generated files again, which the tiers that regenerate (and a rebase whose conflicts a tool resolved) do
+	// first: the generators of tools/gen/, built by the seed, since the compiler of the sources is built from what they write.
+	function regenerate(mutates self) throws sys.Failure
+		let chosen = checks.clone()
+		match chosen 'checks'
+			scripted(failing) then try self.scripted("regenerate", failing: failing)
+			gate then try self.regenerateGate()
+		end 'checks'
+	end 'regenerate'
+
+	function regenerateGate(mutates self) throws sys.Failure
+		let held = try self.underMachine()
+		try programs.generate() otherwise (error) 'failed'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'failed'
+		sys.releaseMachineLock(held)
+	end 'regenerateGate'
+
+	function scripted(mutates self, what String, failing String) throws sys.Failure
+		ran.push(what.clone())
+		if what == failing then throw sys.fail("{what} failed, as the script says")
+	end 'scripted'
+
+	// timeSelfBuild times the build of maxon-bin/ on the commit that was pushed, if the push calls for it, and puts the row on main by a
+	// commit of its own that changes only the table. It gives the words that the landing's line adds, which are empty when nothing
+	// was timed. A failure is said in those words and fails nothing: the landing has happened. The build runs under the machine's
+	// lock of the heavy commands and not under the landing lock, so no other machine waits for it, and the row's commit takes the
+	// landing lock for a fetch, a rebase over what main gained since, and a push.
+	function timeSelfBuild(mutates self, subject String) returns String
+		if not selftime.callsForTiming(landed) then return ""
+		if checks.isScripted() 'scripted'
+			ran.push("selftime")
+			return ""
+		end 'scripted'
+		print("Timing the build of maxon-bin/ on the pushed commit: the Landed line follows, with the row or why there is none\n")
+		let held = try self.underMachine() otherwise (error) 'unlocked'
+			return "; self compile time NOT recorded: {firstLine(error.text())}"
+		end 'unlocked'
+		var record = try selftime.measure(selftime.Options.defaults(), log: selftime.Log.printed) otherwise (error) 'unmeasured'
+			sys.releaseMachineLock(held)
+			return "; self compile time NOT recorded: {firstLine(error.text())}"
+		end 'unmeasured'
+		sys.releaseMachineLock(held)
+		let watch = try selftime.recordRow(selftime.tablePath, record: record) otherwise (error) 'unrecorded'
+			return "; self compile time NOT recorded, the table is not written: {firstLine(error.text())}"
+		end 'unrecorded'
+		let words = selftime.landingWords(record, watch: watch)
+		try repo.commitSelfTimes(selftime.commitMessage(record)) otherwise (error) 'uncommitted'
+			return "{words}; its row is NOT committed: {firstLine(error.text())}"
+		end 'uncommitted'
+		try self.pushSelfTimeRow(subject) otherwise (error) 'unpushed'
+			return "{words}; its row is committed here and NOT on main: {firstLine(error.text())}"
+		end 'unpushed'
+		return "{words}; its row is on main"
+	end 'timeSelfBuild'
+
+	// pushSelfTimeRow pushes the row's commit, under the landing lock for the fetch, the rebase and the push alone. A conflict in the
+	// table is resolved by tool, so only a lock that cannot be had or a push that main refuses twice stops it.
+	function pushSelfTimeRow(mutates self, subject String) throws sys.Failure
+		var r = Round.make(0, total: 0)
+		try self.takeLock(r, subject: subject)
+		try self.rowPushes() otherwise (error) 'failed'
+			try self.releaseLock(r) otherwise 'unreleased'
+				print("the lock could not be released: it goes stale\n")
+			end 'unreleased'
+			throw error
+		end 'failed'
+		try self.releaseLock(r)
+	end 'pushSelfTimeRow'
+
+	function rowPushes(mutates self) throws sys.Failure
+		for attempt in 1 upto 3 'attempts'
+			try repo.fetchMain() otherwise (error) 'unfetched'
+				throw sys.fail("fetching main: {error.text()}")
+			end 'unfetched'
+			let upToDate = try repo.mainInHead()
+			if not upToDate 'rebase'
+				for path in try self.rebase() 'resolved'
+					print("The rebase of the row conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
+				end 'resolved'
+			end 'rebase'
+			let pushed = try self.pushMain()
+			if pushed == "" then return
+			if not pushed.startsWith(movedPrefix) then throw sys.fail("the push of the row: {pushed}")
+			if attempt == 2 then throw sys.fail("main moved again after the retry: {pushed}")
+			print("Main moved before the push of the row ({pushed}): rebasing once more\n")
+		end 'attempts'
+	end 'rowPushes'
+end 'Landing'
+
+// movedPrefix begins the reason of a push that main refused for having moved.
+let movedPrefix = "main moved: "
+
+// firstLine is the first line of a failure, which is what a line of a landing can say of one that holds a compiler's output.
+function firstLine(text String) returns String
+	let lines = text.split("\n")
+	if lines.count() == 0 then return ""
+	return lines.get(0).clone()
+end 'firstLine'
+
+// run is `gate land`.
+export function run(args StringArray) returns ExitCode
+	try runLanding(args) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'run'
+
+function runLanding(args StringArray) throws sys.Failure
+	let hostname = try Process.hostname() otherwise ""
+	let o = try Options.parse(args, hostname: hostname)
+	var timing = Timing.standard()
+	timing.wait = o.wait
+	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate, timing: timing)
+	try landing.run()
+end 'runLanding'

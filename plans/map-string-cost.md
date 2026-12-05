@@ -51,7 +51,7 @@ Witness dispatch is not the cause. A hand-specialised `Map` removes 69 to 80% of
 
 ## Measurements
 
-The instrument is `bench/hash/hash.maxon` against Go, run by `scripts/bench-hash.py`; its rows are in `docs/hash-benchmark-log.md` and the attribution in `docs/optimization-log.md` ("where `Map with String, Count` loses to Go's `map[string]int`"). Only rows from one host compare. `vs Go` is Maxon's time over Go's; the work drives it to 1.0 or below.
+The instrument is `bench/hash/hash.maxon` against Go, run by `tools/scripts/bench-hash.py`; its rows are in `docs/hash-benchmark-log.md` and the attribution in `docs/optimization-log.md` ("where `Map with String, Count` loses to Go's `map[string]int`"). Only rows from one host compare. `vs Go` is Maxon's time over Go's; the work drives it to 1.0 or below.
 
 **x64-linux (Xeon 2.30 GHz, go1.24.7), `--runs 5`.**
 
@@ -175,7 +175,7 @@ Each stage is one `/land` commit, green alone, unless it says `/plan-and-land` o
    - Shown by: an ir-spec, red first, that the `Equatable` witness slot of `String` and `==` call one symbol and that its loop loads words; the repro's three readings as acceptance on arm64-macos (`a == b` 7 ns, `a.equals(b)` 48 ns, `text == text` of 100,000 bytes about 52,000 ns): the first two equal, the third independent of length.
 
 3. **The Map rows are re-measured, and #106's gate is read.**
-   - Changes: rows appended by `scripts/bench-hash.py --note` on both hosts, and the attribution arms re-run on arm64-macos.
+   - Changes: rows appended by `tools/scripts/bench-hash.py --note` on both hosts, and the attribution arms re-run on arm64-macos.
    - Area: `docs/hash-benchmark-log.md`, `docs/optimization-log.md`.
    - Depends on: stages 1 and 2.
    - Discharges: the measurement #82 asks for.

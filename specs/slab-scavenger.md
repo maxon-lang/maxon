@@ -56,7 +56,7 @@ instead of growing linear memory again. The byte count this function answers is 
 handed back*; what differs between lanes is whether the resident set follows.
 
 ⚠ **THE NUMBER IS NOT AN RSS READING AND CANNOT BE.** The allocator can only report what it told the OS
-to drop; whether the pages left the resident set is `scripts/peak-rss.sh`'s question and no program's.
+to drop; whether the pages left the resident set is `tools/scripts/peak-rss.sh`'s question and no program's.
 That is why the cases below assert `== 0` / `> 0` and never a byte figure: a granule count depends on
 the arena geometry, and the arena is 64 MiB where a reservation is free and 512 KiB where it is not.
 

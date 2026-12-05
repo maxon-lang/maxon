@@ -1,8 +1,8 @@
-# The gate on the hosts GitHub runs: x64 Linux runs `./check.sh` in three parts at once and arm64 macOS in two, arm64 Linux, which
+# The gate on the hosts GitHub runs: x64 Linux runs `./tools/gate.sh check` in three parts at once and arm64 macOS in two, arm64 Linux, which
 # has no seed, runs natively the lanes of a compiler that another job cross-built, and x64 Windows runs the lanes of its own target
 # in two parts (`gate check --host-only --part=...`: the runner has no WSL distribution or Mac, and the run names each step it leaves out)
-# (docs/COMPILER.md, "Continuous integration"). Every job's gate.ps1 or gate.sh fetches the seed that scripts/seed-tag pins
-# (scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
+# (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that tools/scripts/seed-tag pins
+# (tools/scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
 name: ci
 
 on:
@@ -29,7 +29,7 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # The x64 Linux gate is three jobs that run at once, each a part of it (gate/suites, partFlag; a test holds that each part has a job
+  # The x64 Linux gate is three jobs that run at once, each a part of it (tools/gate/suites, partFlag; a test holds that each part has a job
   # here): the whole of it took 26 to 30 minutes in one job. The generators and the suites of the host's own target are `main`.
   linux-x64:
     runs-on: ubuntu-latest
@@ -38,10 +38,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Seed slot and bench helper tests
         run: |
-          bash scripts/test-seed-slot.sh
-          python3 -I scripts/test-bench-common.py
+          bash tools/scripts/test-seed-slot.sh
+          python3 -I tools/scripts/test-bench-common.py
       - name: Gate, the part main
-        run: ./check.sh --part=main
+        run: ./tools/gate.sh check --part=main
 
   # The fuzz steps.
   linux-x64-fuzz:
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Gate, the part fuzz
-        run: ./check.sh --part=fuzz
+        run: ./tools/gate.sh check --part=fuzz
 
   # The compiles of the corpus and of the compiler's own tests for the targets that x64 Linux does not run.
   linux-x64-cross:
@@ -59,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Gate, the part cross
-        run: ./check.sh --part=cross
+        run: ./tools/gate.sh check --part=cross
 
   # The compiler for the arm64 job, which has no seed: the seed builds the compiler of this commit (what `gate check` does first),
   # and that compiler builds itself for arm64 Linux. The arm64 job runs it, and finds runtime/ and stdlib/ in its own checkout, as
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the compiler from the seed
-        run: ./gate.sh compiler
+        run: ./tools/gate.sh compiler
       - name: Cross-build the compiler for arm64 Linux
         env:
           MAXON_RUN_CACHE_ROOT: "off"
@@ -99,9 +99,9 @@ jobs:
       # SHA-512 take the hardware path (runtime/sha512.maxon) or the software one here.
       - name: SHA-512 instructions
         run: grep -o -m1 -w sha512 /proc/cpuinfo || echo "no sha512"
-      # The compiler's own suites, the debug info (with the fault line of an arm64-linux program), the spec tests, and the corpus and the behaviours reruns for arm64-linux run natively (gate/suites, armLinuxLanes); no gate lane uses an emulator. The compiler of the suites builds gate/, as this host has no seed.
+      # The compiler's own suites, the debug info (with the fault line of an arm64-linux program), the spec tests, and the corpus and the behaviours reruns for arm64-linux run natively (tools/gate/suites, armLinuxLanes); no gate lane uses an emulator. The compiler of the suites builds tools/gate/, as this host has no seed.
       - name: Lanes
-        run: ./gate.sh suites bin/maxon-arm64-linux
+        run: ./tools/gate.sh suites bin/maxon-arm64-linux
 
   # The arm64 macOS gate is two jobs that run at once (it took 28 to 29 minutes in one, against its timeout of 30): the part main
   # with the fuzz steps, and the part cross.
@@ -118,7 +118,7 @@ jobs:
           sudo /usr/sbin/DevToolsSecurity -enable
           /usr/sbin/DevToolsSecurity -status
       - name: Gate, the parts main and fuzz
-        run: ./check.sh --part=main,fuzz
+        run: ./tools/gate.sh check --part=main,fuzz
 
   macos-arm64-cross:
     runs-on: macos-latest
@@ -133,7 +133,7 @@ jobs:
           sudo /usr/sbin/DevToolsSecurity -enable
           /usr/sbin/DevToolsSecurity -status
       - name: Gate, the part cross
-        run: ./check.sh --part=cross
+        run: ./tools/gate.sh check --part=cross
 
   # The x64 Windows gate is two jobs that run at once (it took 33 to 35 minutes in one): the part main with the fuzz steps, which
   # also holds the proof that the compiler reproduces itself, and the part cross. Each has the runner's settings below.
@@ -149,9 +149,9 @@ jobs:
           git config --global core.longpaths true
       - uses: actions/checkout@v4
       # The runner has no WSL or Mac, so the gate runs only the lanes of x64 Windows, names each step it leaves out and
-      # still compiles for the other targets (gate/suites, ownLanes).
+      # still compiles for the other targets (tools/gate/suites, ownLanes).
       - name: Gate, the parts main and fuzz
-        run: .\check.ps1 --host-only --part=main,fuzz
+        run: .\tools\gate.ps1 check --host-only --part=main,fuzz
 
   windows-x64-cross:
     runs-on: windows-latest
@@ -164,7 +164,7 @@ jobs:
       - uses: actions/checkout@v4
       # The compiles for x64-linux, arm64-linux and arm64-macos.
       - name: Gate, the part cross
-        run: .\check.ps1 --host-only --part=cross
+        run: .\tools\gate.ps1 check --host-only --part=cross
 
   # One issue stands for a red main, so that a run of failures notifies once when main breaks and once when it is green again: a
   # red run opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency

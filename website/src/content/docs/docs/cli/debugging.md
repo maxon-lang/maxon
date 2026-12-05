@@ -20,7 +20,7 @@ command and the sanitizer are also not in this release.
   offset, and `maxon debug --dump-info <exe>` prints the sidecar's sections, on Linux and macOS as well.
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
-- **Sampling.** `--emit-map` writes the map of a build's code, and the compiler repository's `sample/` program samples a running
+- **Sampling.** `--emit-map` writes the map of a build's code, and the compiler repository's `tools/sampler/` program samples a running
   executable against it and reports where its CPU time went. Building it is described in
   [Compiler development](/docs/cli/compiler-development/).
 

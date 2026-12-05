@@ -152,7 +152,7 @@ rules every check local.
 Every stage is one commit through `/land` unless it says `/plan-and-land`. All of them edit the `Parser*.maxon`
 files, so two stages run in parallel only where their areas, listed by function, share no file. Where a stage
 names region-model corpus ids, its acceptance has two parts: a filtered classification
-(`python scripts/model-specs/generate.py --model <capmodel> --no-write --hands <families> --findings <families>`)
+(`python tools/scripts/model-specs/generate.py --model <capmodel> --no-write --hands <families> --findings <families>`)
 shows those ids in an agreeing bucket, and the regenerated `specs/model-*.md` are green. No stage accepts a
 program the model refuses, so none owes a model round; a stage that finds it would is a halt.
 

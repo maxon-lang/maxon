@@ -1,6 +1,6 @@
 # Benchmarks of whole programs
 
-The micro-benchmarks of the code generator are `tests/bench/` (`bench.ps1`). This directory holds the benchmarks that
+The micro-benchmarks of the code generator are `tests/bench/` (`tools/bench.ps1`). This directory holds the benchmarks that
 need a peer process or the system's limits.
 
 ## idle: idle connections
@@ -493,14 +493,14 @@ key and the signature are generated test values written into the file). Each lin
 milliseconds it took; the programs check nothing and have no `//>` lines, so they are not in `tests/bench`.
 
 `bench/crypto/maxon/` holds maxon's source of each, which no step of the gate compiles; the minimaxon files are its conversion
-(the converter, `convert/`, then `maxon fix`, which only changes a let to a var and adds the tries of checked arithmetic). Build and run
+(the converter, `tools/convert/`, then `maxon fix`, which only changes a let to a var and adds the tries of checked arithmetic). Build and run
 each three times on an otherwise idle machine:
 
     maxon build bench/crypto/maxon/aes-gcm.maxon --output=<dir>/aes-gcm-maxon      # from outside maxon's checkout
     maxon-bin/.maxon/maxon build bench/crypto/aes-gcm.maxon --output=<dir>/aes-gcm-minimaxon
     (the same for crypto.maxon; on Windows maxon-bin\.maxon\maxon.exe and maxon.exe)
 
-To convert again: `maxon-bin/.maxon/maxon build convert --output=bin/convert`, `MAXON_COMPILER=$PWD/bin/maxon bin/convert bench/crypto/maxon/aes-gcm.maxon > bench/crypto/aes-gcm.maxon`,
+To convert again: `maxon-bin/.maxon/maxon build tools/convert --output=bin/convert`, `MAXON_COMPILER=$PWD/bin/maxon bin/convert bench/crypto/maxon/aes-gcm.maxon > bench/crypto/aes-gcm.maxon`,
 then `maxon-bin/.maxon/maxon fix bench/crypto/aes-gcm.maxon`.
 
 On the Mac (arm64-macos, M-series, best of 3), after 2cd8b340:

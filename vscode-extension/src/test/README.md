@@ -36,7 +36,7 @@ This will:
 5. Display test results in the console
 
 The end-to-end tests need a built compiler, because the compiler *is* the language server and the debug
-adapter: `scripts/build-from-seed.sh`, or `maxon build maxon-bin`. To test another build, name its
+adapter: `tools/scripts/build-from-seed.sh`, or `maxon build maxon-bin`. To test another build, name its
 executable, under any file name, in `MAXON_E2E_COMPILER`. `runTest.ts` pins the compiler under test
 by setting `maxon.serverPath` in a temporary `--user-data-dir`. `MAXON_E2E_GREP` limits the run to the
 cases whose full title matches that regular expression, for example `MAXON_E2E_GREP=Debugging npm test`;

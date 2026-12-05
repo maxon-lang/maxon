@@ -18,7 +18,7 @@ later release, and a command or option that is not here is refused, never ignore
 | Coverage | `maxon coverage run`, `coverage report`, `build --coverage` | none |
 | Lint | `maxon lint`, with `--fix` | `maxon check` reports the rules the generated code depends on |
 | Scripts' shared packages | scriptlib and `maxon check-scriptlib` | a script is one file; a top-level directory named `scriptlib` is refused (`E3182`) |
-| Profiling command | `maxon profile run <exe>` | the compiler repository's `sample/` over the library's `Sampler` |
+| Profiling command | `maxon profile run <exe>` | the compiler repository's `tools/sampler/` over the library's `Sampler` |
 | Sanitizer | a sanitizing build | none |
 | Scale test | `scale-test` | none |
 | Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics`, `--log=`, `--emit-ir-function=` | `--timings`, `--trace=<file>`, `--emit-ir` |

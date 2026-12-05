@@ -1,7 +1,7 @@
 // ⭐⭐ **THE RELEASED VERSION, IN ONE PLACE.** The installation page's download links, pinned-version
 // commands and Docker tags, and the marketing pages' nav badge, all name it.
 //
-// ⚠ **REWRITTEN BY `scripts/announce.sh` IN THE COMPILER REPOSITORY**, as part of publishing a
+// ⚠ **REWRITTEN BY `tools/scripts/announce.sh` IN THE COMPILER REPOSITORY**, as part of publishing a
 // release. Edit it by hand only to correct a mistake — the next release overwrites it either way.
 //
 // ⛔ **A CODE FENCE CANNOT INTERPOLATE IT**, and a version typed into one goes stale at the next release.

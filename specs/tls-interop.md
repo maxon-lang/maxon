@@ -45,7 +45,7 @@ removed afterwards.
 
 `MAXON_OPENSSL` names the `openssl` binary to spawn; without it the cases spawn `openssl` from `PATH`. They need
 OpenSSL 1.1.1 or later (`-ciphersuites`, `-naccept`, `-attime`); LibreSSL, the macOS default, lacks them, so the
-macOS CI lane points `MAXON_OPENSSL` at Homebrew's `openssl@3` (`scripts/openssl-for-interop.sh` prints the
+macOS CI lane points `MAXON_OPENSSL` at Homebrew's `openssl@3` (`tools/scripts/openssl-for-interop.sh` prints the
 path each CI lane uses). A host without a usable OpenSSL fails these cases; they are not skipped. `wasm32-wasi`
 has no process spawning (E3074) and is excluded.
 

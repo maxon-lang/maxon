@@ -10,22 +10,22 @@ Almost all of it is automated. This document exists for the parts that are not.
 ## ⛔ Maxon compiles Maxon, so every build needs a seed — and the seed is pinned
 
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
-the one it takes is **the seed: the `seed-*` pre-release named by [`scripts/seed-tag`](../scripts/seed-tag)**,
-for its own target. `scripts/fetch-seed.sh` downloads it, checks the archive against the release's
+the one it takes is **the seed: the `seed-*` pre-release named by [`tools/scripts/seed-tag`](../tools/scripts/seed-tag)**,
+for its own target. `tools/scripts/fetch-seed.sh` downloads it, checks the archive against the release's
 `SHA256SUMS`, places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
-and refuses a non-host target without `--output=PATH`. `gate.ps1` and `gate.sh` call
-`scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
-(`scripts/build-from-seed.sh`, `scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
-seed naming the pinned tag and target, the recorded one or `none`, and `scripts/fetch-seed.sh`. CI, `release.yml` and the VS Code extension workflow all
+and refuses a non-host target without `--output=PATH`. `tools/gate.ps1` and `tools/gate.sh` call
+`tools/scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
+(`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
+seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. CI, `release.yml` and the VS Code extension workflow all
 start there. No compiler binary is committed.
 
-The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\build.ps1` (`./gate.sh build`) has
-the seed build `gate/` and the intermediate compiler `C1`, and `C1` build `maxon-bin/`, so the result carries today's code
-generator even where the seed's is older. `scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
+The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has
+the seed build `tools/gate/` and the intermediate compiler `C1`, and `C1` build `maxon-bin/`, so the result carries today's code
+generator even where the seed's is older. `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
 included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves
-`scripts/seed-tag`, so a commit and the compiler that builds it travel together, and a published release can
+`tools/scripts/seed-tag`, so a commit and the compiler that builds it travel together, and a published release can
 be deleted or superseded without breaking the build of any commit. A seed pre-release is never the
 `releases/latest`, which the installers and `maxon upgrade` follow.
 
@@ -33,22 +33,22 @@ be deleted or superseded without breaking the build of any commit. A seed pre-re
 frozen; a different compiler is a different `seed-*` tag. `fetch-seed.sh` refuses an archive that does not
 match the release's `SHA256SUMS`.
 
-### Renewing the seed — `seed.ps1`
+### Renewing the seed — `tools/seed.ps1`
 
 The seed is renewed only when `maxon-bin/` or `runtime/` is to use a language feature the seed does not compile
 (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written without using it, then renew, and commit
-the new pin on its own. `.\seed.ps1` is the freeze and the publish in one command, run on x64 Windows with Git for
+the new pin on its own. `.\tools\seed.ps1` is the freeze and the publish in one command, run on x64 Windows with Git for
 Windows' `bash` and an authenticated `gh`:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1, C1 builds C2, C2 builds a C3
    identical to it);
 2. `gate build` builds the compiler at `maxon-bin/.maxon/`;
-3. `scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built
+3. `tools/scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built
    on Windows) under its final name, and packages each as a release archive with `SHA256SUMS`. It refuses a compiler older
    than a source under `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them, because the tag is cut at
    `HEAD`;
-4. `scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives
-   and writes `scripts/seed-tag`, which the caller commits.
+4. `tools/scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives
+   and writes `tools/scripts/seed-tag`, which the caller commits.
 
 CI proves each platform's new seed: every gate whose parts include `main` holds the host's seed to reproducing itself.
 Old seeds stay published, because every `seed-*` release is pinned by some commit, and bisecting and a benchmark's control
@@ -58,7 +58,7 @@ arm build from them.
 
 ## Landing a change — `gate land`
 
-Every commit reaches `main` through `.\gate.ps1 land` (`./gate.sh land` on Linux and macOS), run in the worktree of the
+Every commit reaches `main` through `.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS), run in the worktree of the
 branch with its work committed; the `land` skill (`.claude/skills/land`) is the procedure. It runs the focused gate on the
 branch, rebases onto `origin/main` and repeats as much of the gate as what `main` gained calls for, takes the **landing
 lock** (the branch `land-lock` of the origin, whose commit says `<machine> <branch> <UTC time>`, so that agents on several
@@ -67,7 +67,7 @@ pushes to `main` around it. There is no landing workflow, no landing App and no 
 cannot build waits for a renewed seed, as above.
 
 CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs on every push to `main`; the full gate
-(`.\check.ps1`, `./check.sh`) is its job, and `gate land` runs the focused one. `gate selftime` adds the row of
+(`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is its job, and `gate land` runs the focused one. `gate selftime` adds the row of
 `docs/self-compile-times.md` after a landing that changes `maxon-bin/` or `runtime/`.
 
 ---
@@ -93,8 +93,8 @@ disagrees with it. That single check is what keeps the archives and the Homebrew
 different releases — a binary built before a version bump reports the old one, and asking the
 artifact is the only way to notice.
 
-⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\build.ps1`, `./gate.sh build`, or
-`scripts/build-from-seed.sh`), then package.** The number follows the ref, so there is no file to forget to edit — but
+⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\tools\gate.ps1 build`, `./tools/gate.sh build`, or
+`tools/scripts/build-from-seed.sh`), then package.** The number follows the ref, so there is no file to forget to edit — but
 packaging without the rebuild still publishes whatever the binary already said.
 
 `release.yml`'s **`guard` job refuses any other ref before a runner starts**, because the two checks
@@ -110,13 +110,13 @@ the programs it builds in one build; nothing in a release needs a second self-co
 
 ## The pipeline
 
-`scripts/release.sh` is two halves because they run in different places.
+`tools/scripts/release.sh` is two halves because they run in different places.
 
 ### `--package` — one target, on a machine of its own architecture
 
 ```bash
-scripts/release.sh --package                      # this host's target
-scripts/release.sh --package --target=arm64-linux # cross-build another
+tools/scripts/release.sh --package                      # this host's target
+tools/scripts/release.sh --package --target=arm64-linux # cross-build another
 ```
 
 It builds, **runs the whole suite** (unless `--skip-tests`, which `release.yml` passes: see below), stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and every document they link, transitively) + both
@@ -131,7 +131,7 @@ the other installs a compiler that cannot compile anything.
   `--publish` flags that archive in the release notes' asset list. Use it for a target you
   have no hardware for, never as a shortcut past a runner you do have.
 - ⭐ **CI'S GREEN RUN OF THE TAGGED COMMIT IS THE PROOF THE SUITES PASSED.** `release.yml`'s `ci` job runs
-  `scripts/ci-green.sh` on the tag's commit and fails the release unless the latest `ci.yml` run for that
+  `tools/scripts/ci-green.sh` on the tag's commit and fails the release unless the latest `ci.yml` run for that
   exact sha concluded `success`; it waits (up to 75 minutes) for a run still going, and a missing, red or
   cancelled run fails with the commit named. The package jobs then run `release.sh --package --skip-tests`,
   which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` the
@@ -144,8 +144,8 @@ the other installs a compiler that cannot compile anything.
 ### `--publish` — once, anywhere, over what the first half left
 
 ```bash
-scripts/release.sh --publish v0.1.0 --dry-run   # assemble, verify, upload nothing
-scripts/release.sh --publish v0.1.0
+tools/scripts/release.sh --publish v0.1.0 --dry-run   # assemble, verify, upload nothing
+tools/scripts/release.sh --publish v0.1.0
 ```
 
 It writes `SHA256SUMS`, writes `dist/NOTES.md` if nobody else did, checks the tag against the
@@ -160,9 +160,9 @@ live within minutes.
 
 ---
 
-## Targets are rows of `scripts/targets/targets.tsv`
+## Targets are rows of `tools/scripts/targets/targets.tsv`
 
-Every target of the release matrix is one row of `scripts/targets/targets.tsv`, and the scripts, the workflows and the
+Every target of the release matrix is one row of `tools/scripts/targets/targets.tsv`, and the scripts, the workflows and the
 installers read their targets from it. It is TAB-separated with a header row, `-` marks an
 empty cell, and a cell that holds several values is a comma list. Readers find a column by its header name.
 
@@ -178,7 +178,7 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `roles` | the single-lane CI work it hosts: the steps `cpu-probe`, `codecs`, `targets-gate` and `vscode-suite` (the VS Code extension suite, in its `corpora` job), and the `cross-suite` job |
 | `suite-shards` | how many jobs `ci.yml` splits that lane's spec suite into; on a `cross-suite` row, the cross-target suites too. The counts keep one run's test jobs within what GitHub Free runs at once (20 jobs, 5 of them on macOS) at similar lengths: a job past the limit waits for a runner, and the run lasts as long as its longest job |
 
-Workflows build their matrices with `scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
+Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
 or `COLUMN=VALUE`. `--with NAME=A,B` crosses every row with a list, and `--count NAME=COLUMN` expands each
 row into `NAME=1,…,N` with N read from that row's `COLUMN`. `ci.yml` builds each lane's compiler once, in
 its `build` job, and that lane's test jobs download it; its suite jobs come from
@@ -190,7 +190,7 @@ its `build` job, and that lane's test jobs download it; its suite jobs come from
 2. This table is the release matrix only. The compiler's own targets are `maxon-bin/backend/targets.tsv`, from which
    `gate generate` writes the target model (`docs/COMPILER.md`, "Generated code"): what a target means — its backend,
    its runtime and its debugger — is compiler code, and a row here without it builds nothing.
-3. Build, run the gate, and fix what it names: `scripts/fetch-vendor.sh` needs a URL and a
+3. Build, run the gate, and fix what it names: `tools/scripts/fetch-vendor.sh` needs a URL and a
    hash for every tool on every native target.
 
 The installers take the new target from the release itself, whose `SHA256SUMS` lists its archive.
@@ -258,9 +258,9 @@ rebuilds.
 
 | | |
 |---|---|
-| **Homebrew** | `installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
-| **Docker** | `installer/docker/Dockerfile`, built by `docker.yml` from the release's own archives into `ghcr.io/maxon-lang/maxon` — `debian` (the default) and `distroless` variants, for each target whose `channels` cell holds `docker`, on the platform its `docker` column names, each built on its own runner and tested before anything is pushed. Tags `X.Y.Z` and `X.Y` (plus `X` from 1.0), with `-distroless` for the second variant; `latest` and `distroless` move only when the version is the newest release. ⚠ GHCR creates the package private: make it public once, in the organisation's package settings. |
-| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `scripts/extension-release-gate.sh` refuses a changed extension whose version did not move. |
+| **Homebrew** | `tools/installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `tools/scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
+| **Docker** | `tools/installer/docker/Dockerfile`, built by `docker.yml` from the release's own archives into `ghcr.io/maxon-lang/maxon` — `debian` (the default) and `distroless` variants, for each target whose `channels` cell holds `docker`, on the platform its `docker` column names, each built on its own runner and tested before anything is pushed. Tags `X.Y.Z` and `X.Y` (plus `X` from 1.0), with `-distroless` for the second variant; `latest` and `distroless` move only when the version is the newest release. ⚠ GHCR creates the package private: make it public once, in the organisation's package settings. |
+| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `tools/scripts/extension-release-gate.sh` refuses a changed extension whose version did not move. |
 
 ---
 
@@ -301,7 +301,7 @@ website's installation page and in each archive's `INSTALL.md`.
 
 **The compiler does not read these entries yet.** The report that told a project built with a newer compiler what changed
 since the release that last built it, and the MCP `breaking_changes` tool, return in a later release as a generator of
-`gen/`; until then `RELEASE_NOTES.md` and `docs/DIFFERENCES.md` are where a user finds them. `scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page
+`tools/gen/`; until then `RELEASE_NOTES.md` and `docs/DIFFERENCES.md` are where a user finds them. `tools/scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page
 that has drifted from it.
 
 **`## Unreleased` holds the source breaks of the release being prepared: Maxon code that compiled with the
@@ -321,7 +321,7 @@ compiling the program it says breaks with the latest release's compiler, run fro
 that it reads the `stdlib/` and `runtime/` it shipped with, and again with the tree's compiler.
 
 ```bash
-scripts/release-notes.sh --commits-since
+tools/scripts/release-notes.sh --commits-since
 ```
 
 lists what has landed since the last release. ⚠ **It is reference material, not a draft** — read it to
@@ -332,7 +332,7 @@ the site's `/docs/release-notes/` page, and the GitHub release notes link to bot
 exist once and cannot come to disagree about what shipped.
 
 ⛔ **A release with no entry does not ship, and neither does one still holding `## Unreleased`.**
-`scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for and a file
+`tools/scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for and a file
 that still has the `## Unreleased` heading. `release.yml`'s `guard` asks before any runner starts, and
 `release.sh --publish` asks again at the last moment — an authored file's failure mode is that nobody
 wrote it.
@@ -356,7 +356,7 @@ release until someone adds a secret teaches people to ignore red marks.
 | `OVSX_PAT` | `vscode-extension.yml` | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
 
 ⛔ **The two extension secrets are the exception, and only in the case that has already been
-decided.** `scripts/extension-release-gate.sh` answers `skip` when nothing under `vscode-extension/`
+decided.** `tools/scripts/extension-release-gate.sh` answers `skip` when nothing under `vscode-extension/`
 changed, and those steps do not run at all — which is the ordinary case. When it answers `publish`,
 a missing credential is a silent failure of something the gate just asserted: the marketplace would
 stay on an old version of an extension whose install flow points at a release that has moved on.
@@ -392,7 +392,7 @@ run of the branch tip is green, and **publishes nothing**.
 ### 2. Write the release notes entry
 
 ```bash
-scripts/release-notes.sh --commits-since
+tools/scripts/release-notes.sh --commits-since
 ```
 
 Read what landed and write the `## 0.1.1` section by hand — what a user would want to know, not what
@@ -401,7 +401,7 @@ each commit did. See **The release notes** above: rename `## Unreleased` to `## 
 ### 3. Write the website's release material
 
 ```bash
-scripts/announce.sh 0.1.1
+tools/scripts/announce.sh 0.1.1
 ```
 
 It writes three files under `website/` — the announcement post, the release notes page, and the
@@ -415,7 +415,7 @@ git add -A && git commit -m 'release notes: 0.1.1'
 ### 3b. Run the preflight
 
 ```bash
-scripts/release-preflight.sh X.Y.Z
+tools/scripts/release-preflight.sh X.Y.Z
 ```
 
 ⭐ **EVERY CHECK IT RUNS ALSO RUNS AT THE TAG, WHERE FAILING IS EXPENSIVE.** `guard` refuses a tag
@@ -462,7 +462,7 @@ is a failed release's retry, below, which lifts it for a single push.
 ### 4b. If the release fails — delete the tag, fix the branch, tag again
 
 A release has failed when `release.yml` is red, any of the five workflows it starts is red, or
-`scripts/release-postflight.sh` is not clean. It is retried **at the same version** (user ruling): the
+`tools/scripts/release-postflight.sh` is not clean. It is retried **at the same version** (user ruling): the
 release and its tag are deleted, the fix goes on `release/X.Y.Z`, and the branch is tagged again. The
 release skill's §5b carries the commands; this is why each is shaped as it is.
 
@@ -504,7 +504,7 @@ else
 fi
 ```
 
-⛔ **Only once `scripts/release-postflight.sh` is clean.** This commits the release's entry in the release notes,
+⛔ **Only once `tools/scripts/release-postflight.sh` is clean.** This commits the release's entry in the release notes,
 website material and extension version to `main`; merged ahead of a retry, `main` keeps a spent
 extension version and a superseded entry, and the next release trips on them.
 
@@ -526,7 +526,7 @@ run the suite before pushing it — it combines runtime work nobody has tested t
 
 ### 6. The seed stays where it is
 
-A release does not touch the seed: `scripts/seed-tag` pins a `seed-*` pre-release, and the tag just cut builds with
+A release does not touch the seed: `tools/scripts/seed-tag` pins a `seed-*` pre-release, and the tag just cut builds with
 the same seed the commit before it did. Freeze a new seed only when the tree needs one, as above.
 
 ---
@@ -534,7 +534,7 @@ the same seed the commit before it did. Freeze a new seed only when the tree nee
 ## Verifying a release, after it is published
 
 ```bash
-scripts/release-postflight.sh X.Y.Z
+tools/scripts/release-postflight.sh X.Y.Z
 ```
 
 ⛔⛔ **A GREEN WORKFLOW IS NOT EVIDENCE THAT ANYTHING SHIPPED.** This asks the artifacts instead: the

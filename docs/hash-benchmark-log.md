@@ -1,7 +1,7 @@
 # Hash benchmark log
 
 Best-of time of the stdlib's seeded hash and SHA-256 (`bench/hash/hash.maxon`) against Go
-(`hash/maphash`, `map`, `crypto/sha256`), per workload and hash tier, by `scripts/bench-hash.py`.
+(`hash/maphash`, `map`, `crypto/sha256`), per workload and hash tier, by `tools/scripts/bench-hash.py`.
 **Read the tables downwards**: each row is one measurement of one workload on one tier, dated, and
 `vs Go` is the number the hash work drives to 1.0 or below.
 

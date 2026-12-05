@@ -7,7 +7,7 @@ It replaced the old compiler outright; it was built as minimaxon in `maxon-lang/
 repository that holds its history (the commit ids of `docs/self-compile-times.md` name that repository), and it grows into
 every surface the old one had. It is compatible with the old compiler except for the language changes made on purpose
 (`docs/DIFFERENCES.md`). The runtime is Maxon source too (`runtime/`): it is loaded as a module
-of every program, checked, lowered and linked with it. The generators (`gen/`) and the gate (`gate/`) are Maxon programs too;
+of every program, checked, lowered and linked with it. The generators (`tools/gen/`) and the gate (`tools/gate/`) are Maxon programs too;
 the only Go is the Go side of the benchmarks' comparisons (`bench/` and `tests/bench/go/`, each a Go module of its own), which
 nothing but a benchmark run builds.
 
@@ -15,7 +15,7 @@ The documentation of the compiler is in `docs/`:
 
 - `docs/CLI_REFERENCE.md`: the commands and flags, the targets, the project files, and what the old compiler had that this one
   does not yet.
-- `docs/COMPILER.md`: building and gating it (`gate/`, the tests, continuous integration), the packages, the pipeline, the
+- `docs/COMPILER.md`: building and gating it (`tools/gate/`, the tests, continuous integration), the packages, the pipeline, the
   build cache, debug info, the IR, the machine IR and the runtime, and how to change the language.
 - `docs/SUBSET.md`: the language it implements, feature by feature.
 - `docs/DIFFERENCES.md`: where it differs from the old Maxon compiler.
@@ -24,13 +24,13 @@ The documentation of the compiler is in `docs/`:
 
 ## Building
 
-The compiler is built from the seed that `scripts/seed-tag` pins (fetched by `scripts/fetch-seed.sh` into `.bootstrap/` with its `.tag` record whenever absent or stale):
+The compiler is built from the seed that `tools/scripts/seed-tag` pins (fetched by `tools/scripts/fetch-seed.sh` into `.bootstrap/` with its `.tag` record whenever absent or stale):
 
 ```powershell
-.\build.ps1
+.\tools\gate.ps1 build
 .\maxon-bin\.maxon\maxon.exe execute tests/run/arithmetic.maxon
-.\check.ps1
+.\tools\gate.ps1 check
 ```
 
-On Linux and macOS, `./gate.sh build` builds `./maxon-bin/.maxon/maxon` and `./check.sh` is the gate. Every command of the
-repository is `.\gate.ps1 <command>` (`./gate.sh <command>`); `docs/COMPILER.md` ("Use") has the rest.
+On Linux and macOS, `./tools/gate.sh build` builds `./maxon-bin/.maxon/maxon` and `./tools/gate.sh check` is the gate. Every command of the
+repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`); `docs/COMPILER.md` ("Use") has the rest.

@@ -6,10 +6,10 @@ description: How an agent lands a change on main in minimaxon — `gate land`, t
 # Landing a change on main
 
 Every agent lands its own work, on every machine. A landing is a fast-forward push of a gated, rebased tip to
-`origin/main`. Never force-push, never push a merge commit, never move `scripts/seed-tag` by hand (a new seed goes through the
+`origin/main`. Never force-push, never push a merge commit, never move `tools/scripts/seed-tag` by hand (a new seed goes through the
 coordinating session).
 
-**`.\gate.ps1 land` (`./gate.sh land` on Linux and macOS: gate/'s `land`, `gate/land`, which the script builds with the seed and runs) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
+**`.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS: tools/gate/'s `land`, `tools/gate/land`, which the script builds with the seed and runs) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
 the cloud agent) never push a tip on a main it was not checked against: see "The landing queue".
 
 ## The order of a landing
@@ -26,7 +26,7 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 3. **Rebase onto `origin/main`** and resolve your own conflicts. A generated file in conflict is regenerated, never
    merged by hand.
 4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again after the
-   rebase as far as what main gained meanwhile calls for). The full gate (`.\check.ps1`, `./check.sh`) is CI's job on
+   rebase as far as what main gained meanwhile calls for). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
    main; run it yourself only for what CI cannot see.
 5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
 6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
@@ -42,31 +42,31 @@ exact error.
 ## The landing queue
 
 ```
-.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]
+.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
 
 1. the focused gate on the branch as it is, **without** the lock (`--gated` skips this when you have just run it on this
-   tip). A branch cut before the last change to `gate/` runs its own,
-   older `gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
-   `--gated` after its own `check --focused`, and the rebased tip is gated by the new `gate/`. The files that this gate
+   tip). A branch cut before the last change to `tools/gate/` runs its own,
+   older `tools/gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
+   `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
    (and the checks of any tier below) writes again, which a generator writes (`*_gen.*`), are amended into your commit and printed, as after a rebase; any other tracked file they
    change stops the landing;
 2. at most `--rounds` rounds (default 3: two that check without the lock, and the last). A round:
    1. fetches and rebases onto `origin/main`, **without the lock**. A conflict in a file that no tool merges aborts the
       rebase and exits 1, naming the files. If main moved since the tip was checked, it chooses what to repeat by the files
       of your commits and of the commits you were rebased over (**after a round's recheck passed, only of the commits main
-      gained since the main that recheck ran on**: your changes to `stdlib/`, `convert/`, `gate/` or `envrun/` are the full gate
+      gained since the main that recheck ran on**: your changes to `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/` are the full gate
       once and are not again a reason for it when later commits touch none of them, so the last round, which holds the lock,
       rarely needs the full gate; a hand-written file your commits share with the new ones still is), prints the **tier** and why, and repeats it: **i**, no
-      common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `check stdlib` on the
+      common file and neither side touches `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/`: `check stdlib` on the
       merged compiler; **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
       the corpus; **ii+regenerated**, the only files in common are ones that a generator writes or a tool merges
       (`*_gen.*`, `specs/passed.txt`, `maxon-bin/driver/skips.tsv`): tier ii with them written again from the merged inputs
       (`gate generate`) and the spec steps with the listed passes required, and what the regeneration changed goes into your
       commit; a spec file (`specs/*.md`) is hand-written, as any test; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
-      `stdlib/`, `convert/`, `gate/` or `envrun/`: the full focused gate, whose generators write
+      `stdlib/`, `tools/convert/`, `tools/gate/` or `tools/envrun/`: the full focused gate, whose generators write
       those files again too: what they changed (`*_gen.*`) is amended into your commit and printed, and any other tracked file the checks changed stops the
       landing. A rebase conflict in those written-again files is
       resolved by tool (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that a side deleted, the scopes of a row both
@@ -109,7 +109,7 @@ the landing from the lines before it.
 the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
 (the fastest of two or three C2 builds, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
-and says so after `tier <x>` in the `Landed:` line. Never run `.\selftime.ps1` by hand after a task, never put a row in your
+and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`eric-pc x64-windows`): the
 lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
 coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means C2's
@@ -119,7 +119,7 @@ the line says `line count changed, per-line watch skipped` instead, which is no 
 after a touch (the Cached column) is more than 3% over the median of the machine's last five rows that have one; the words say which;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
 does. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
-the landing happened and the row did not: say so, and run `.\gate.ps1 selftime`, then commit and land the row. A main
+the landing happened and the row did not: say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
 to the rows of both sides.
 
@@ -135,22 +135,22 @@ command runs (a lock whose command died is stale after 15 minutes), and never pu
 One command, the same on every machine and from every script (`land.ps1`, the Mac's `focused-gate.sh`, a hand-run landing):
 
 ```
-.\gate.ps1 check --focused [--since=<rev>]
+.\tools\gate.ps1 check --focused [--since=<rev>]
 ```
 
-(`.\check.ps1 --focused` and `./check.sh --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
+(`.\tools\gate.ps1 check --focused` and `./tools/gate.sh check --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
 the paths that count are those changed since it plus the working tree.
-It is built from the gate's own step list (`gate/check`), each step having a rule by its name (`ruleOf` in `gate/check/focused.maxon`), so
+It is built from the gate's own step list (`tools/gate/check`), each step having a rule by its name (`ruleOf` in `tools/gate/check/focused.maxon`), so
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time.
 
 Always, on the rebased tip: build from the seed, `fmt --check maxon-bin runtime tests stdlib docs`, the samples of `docs/*.md`,
 `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib` (the host's target), `selftest`, the host corpus
 as the gate runs it, the spec step (`spec-test specs --require-passed`) and the chain (C2 identical to C3).
 
-By the paths changed: `gen/`, a generator's input (`codes.tsv`, `messages.tsv`, `skips.tsv`, `Maxon.g4`,
+By the paths changed: `tools/gen/`, a generator's input (`codes.tsv`, `messages.tsv`, `skips.tsv`, `Maxon.g4`,
 `runtime/hashfold.maxon`, `runtime/textops.maxon`) or a `*_gen.*` file adds the generators, which fail on a stale generated file; `runtime/`, `maxon-bin/backend/`, `maxon-bin/ir/`, `maxon-bin/interp/` or a test program that uses the scheduler adds the
 behaviours (`--worker-counts=1,2,4`); `specs/`, `stdlib/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
-step; `stdlib/crypto/` or `gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
+step; `stdlib/crypto/` or `tools/gate/library/` adds `curve tables` (the library's one generated file, `CombTables.maxon`, written
 again and compared); `maxon-bin/opt/`, `maxon-bin/ir/`,
 `maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
 `maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
@@ -186,7 +186,7 @@ green: a Mac change to the Windows timed wait is the example.
   lanes are CI's (`cloud/<name>` for a change only they can see, such as one to the Windows timed wait). The OrbStack
   VM `ubuntu` is there for a Linux reproduction, never `maxon-linux`.
 - **The focused gate script** is `~/Dev/agents/minimaxon/out/dev/scripts/focused-gate.sh <worktree> <log name>`: it takes its steps from
-  `./check.sh --focused` (above), not a list of its own, and keeps a sampler that records a stalled
+  `./tools/gate.sh check --focused` (above), not a list of its own, and keeps a sampler that records a stalled
   FIFO test's process table. Its logs, with the steps by time, are in `~/Dev/agents/minimaxon/out/dev/scripts/logs/<log name>/`.
 
 ## Tests

@@ -7,7 +7,7 @@
 # natively, so this produces four tested compilers. The one thing worse than not testing arm64 is believing you did.
 #
 # ⚠ THE SEED IS THE PINNED SEED RELEASE. Maxon compiles Maxon, so each runner needs a compiler before it
-# can build one, and it takes the `seed-*` pre-release that `scripts/seed-tag` names, for its own target.
+# can build one, and it takes the `seed-*` pre-release that `tools/scripts/seed-tag` names, for its own target.
 # A release does not change it: the seed moves only when a commit moves the pin.
 #
 # `gh` is used here and nowhere else. It is preinstalled on every GitHub runner with a token already
@@ -69,7 +69,7 @@ jobs:
       # this job. `release.sh --publish` asks again at the last moment.
       - name: The release notes have an entry for this release
         if: steps.ref.outputs.publish == 'yes'
-        run: ./scripts/release-notes.sh --section="${GITHUB_REF_NAME#v}" >/dev/null
+        run: ./tools/scripts/release-notes.sh --section="${GITHUB_REF_NAME#v}" >/dev/null
 
       # ⛔ **AN EXTENSION THAT CHANGED WITHOUT ITS VERSION BEING BUMPED FAILS AT THE LAST STEP OF A
       # RELEASE** — `vsce` refuses to republish a version, and by then the compiler is published and the
@@ -77,7 +77,7 @@ jobs:
       # changing under `vscode-extension/` is the ordinary case and passes.
       - name: The extension can be published if it needs to be
         if: steps.ref.outputs.publish == 'yes'
-        run: ./scripts/extension-release-gate.sh >/dev/null
+        run: ./tools/scripts/extension-release-gate.sh >/dev/null
 
   # ⛔ **THE PACKAGE JOBS SKIP THE SUITES BECAUSE THIS JOB PROVES CI RAN THEM.** A tag on a commit CI never
   # ran (a `release/X.Y.Z` fix pushed before `ci.yml` ran there, or a `main` commit a batched run skipped) or
@@ -92,12 +92,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: scripts/ci-green.sh
+          sparse-checkout: tools/scripts/ci-green.sh
           sparse-checkout-cone-mode: false
       - name: CI is green for this commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/ci-green.sh "${{ github.sha }}" "${{ github.repository }}"
+        run: ./tools/scripts/ci-green.sh "${{ github.sha }}" "${{ github.repository }}"
 
   targets:
     runs-on: ubuntu-latest
@@ -107,15 +107,15 @@ jobs:
       - uses: actions/checkout@v5
         with:
           sparse-checkout: |
-            scripts/targets/targets.tsv
-            scripts/lib/host-binaries.sh
-            scripts/targets/matrix.sh
+            tools/scripts/targets/targets.tsv
+            tools/scripts/lib/host-binaries.sh
+            tools/scripts/targets/matrix.sh
           sparse-checkout-cone-mode: false
 
       - name: Read the release targets from the table
         id: matrix
         run: |
-          matrix="$(./scripts/targets/matrix.sh json channels=release)"
+          matrix="$(./tools/scripts/targets/matrix.sh json channels=release)"
           echo "release=$matrix" >> "$GITHUB_OUTPUT"
 
   package:
@@ -138,7 +138,7 @@ jobs:
         run: git config --system core.longpaths true
       - uses: actions/checkout@v5
 
-      # The seed is the binary alone; `scripts/fetch-seed.sh` says why and is the one place that fetches it.
+      # The seed is the binary alone; `tools/scripts/fetch-seed.sh` says why and is the one place that fetches it.
       - name: Seed from the pinned seed release
         id: seed
         env:
@@ -151,8 +151,8 @@ jobs:
           # but serves no archive for this target, or one whose archive does not match its SHA256SUMS,
           # still fails inside the script.
           allow_none=""; [ "${{ github.repository }}" = "maxon-lang/maxon" ] || allow_none="--allow-none"
-          ./scripts/fetch-seed.sh ${{ matrix.target }} $allow_none
-          . scripts/lib/seed.sh
+          ./tools/scripts/fetch-seed.sh ${{ matrix.target }} $allow_none
+          . tools/scripts/lib/seed.sh
           if seed_is_current "$(maxon_downloaded_path)" "$(seed_pinned_tag release.yml)" "${{ matrix.target }}"; then
             echo "seeded=yes" >> "$GITHUB_OUTPUT"
           else
@@ -163,14 +163,14 @@ jobs:
       # The seed builds `C1` and `C1` builds `C2`: one build would run the suite on the seed's runtime.
       - name: Build
         if: steps.seed.outputs.seeded == 'yes'
-        run: ./scripts/build-from-seed.sh
+        run: ./tools/scripts/build-from-seed.sh
 
       # The suites are not run here: the `ci` job proved CI's green run of this very commit, on this
       # architecture. What stays is what only packaging can check: the archive's layout and the `upgrade`
       # probe below, which runs the packaged compiler.
       - name: Package
         if: steps.seed.outputs.seeded == 'yes'
-        run: ./scripts/release.sh --package --skip-tests
+        run: ./tools/scripts/release.sh --package --skip-tests
 
       # ⭐ THE ONE PLACE `maxon upgrade`'s SUCCESS PATH RUNS BEFORE A RELEASE: `tests/cli` spawns `dev`
       # builds, and this is the versioned compiler about to ship, laid out as the install script lays it
@@ -221,7 +221,7 @@ jobs:
       - name: Collect the archives
         run: |
           set -euo pipefail
-          . scripts/lib/archive.sh
+          . tools/scripts/lib/archive.sh
           mkdir -p dist
           for lane in staged/*/; do
             archives_in "$lane" | while IFS= read -r archive; do
@@ -246,7 +246,7 @@ jobs:
       - name: Seed the compiler from this release's own archive
         run: |
           set -euo pipefail
-          . scripts/lib/host-binaries.sh
+          . tools/scripts/lib/host-binaries.sh
           host_target="$(maxon_host_target)"
           archive_ext="$(maxon_target_archive_ext "$host_target")"
           archive="$(find dist -maxdepth 1 -type f -name "maxon-*-$host_target.$archive_ext" | head -n1)"
@@ -266,7 +266,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/release.sh --publish "${GITHUB_REF_NAME}"
+        run: ./tools/scripts/release.sh --publish "${GITHUB_REF_NAME}"
 
       # ⛔ **A RELEASE THIS JOB CREATES FIRES NO `release: published`.** GitHub starts no workflow from
       # an event `GITHUB_TOKEN` caused, `workflow_dispatch` excepted — MEASURED on v0.1.1: published,

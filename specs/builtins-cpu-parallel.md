@@ -18,7 +18,7 @@ member, `__Builtins.parallelBoundary()`, is a marker rather than a query and has
 | `__Builtins.cpuCount()` | how many logical CPUs the OS reports for this MACHINE, as an `int`, never below 1 |
 | `__Builtins.schedMaxActiveWorkers()` | the high-water mark of concurrently-active green-thread worker Ms this PROCESS has had, as an `int`, never below 1 |
 
-Both take no arguments. Their one caller in the repository is `scripts/multicore-stress/alloc-torture.maxon`, the
+Both take no arguments. Their one caller in the repository is `tools/scripts/multicore-stress/alloc-torture.maxon`, the
 multi-core validation harness, which prints both so its driver can sweep the core-count clamp
 (`cpucount=`) and see that more than one core actually ran the work (`workers=`).
 
@@ -77,7 +77,7 @@ never adopts a P.
 
 ### What the compiler answers for `alloc-torture.maxon`
 
-`scripts/multicore-stress/alloc-torture.maxon` is the one program in the repository that calls both
+`tools/scripts/multicore-stress/alloc-torture.maxon` is the one program in the repository that calls both
 intrinsics. It prints `aggregate=205500`, `workers=1` and the host's `cpucount=`, and exits 42. The
 `aggregate=` row is the harness's own determinism signal.
 

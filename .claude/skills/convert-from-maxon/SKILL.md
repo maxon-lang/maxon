@@ -1,11 +1,11 @@
 ---
 name: convert-from-maxon
-description: How to pull code and tests from the maxon repository (c:\Users\Eric\Dev\maxon) into minimaxon with the converter (convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
+description: How to pull code and tests from the maxon repository (c:\Users\Eric\Dev\maxon) into minimaxon with the converter (tools/convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
 ---
 
 # Converting from maxon
 
-Maxon code and tests come through the converter (`convert/`, a Maxon program of its own), not by hand (plan, "Reuse"). The converter rewrites maxon's syntax and
+Maxon code and tests come through the converter (`tools/convert/`, a Maxon program of its own), not by hand (plan, "Reuse"). The converter rewrites maxon's syntax and
 layout into minimaxon's and marks what minimaxon cannot say. Where a piece is not converted it is still the reference
 for behaviour, edge cases and names, unless the difference is a deliberate change recorded in docs/DIFFERENCES.md "Where it differs
 from Maxon".
@@ -17,9 +17,9 @@ for a missing feature, to `maxon-bin/`), then the file is regenerated.
 complete (it has every name of maxon's file that minimaxon can have, and what its specs still fail is outside it) it
 graduates, one group directory at a time: write `graduated` at the end of its line of `stdlib/files.txt`. From then on the
 file is hand-edited and the regeneration neither converted, wrote nor compared it again (every file has graduated, and the
-regeneration of `stdlib/` is gone: `gate stdlib` now writes only the curves' `CombTables.maxon`); keep its line in the listing, since `convert/library.maxon` reads the listing as the files
+regeneration of `stdlib/` is gone: `gate stdlib` now writes only the curves' `CombTables.maxon`); keep its line in the listing, since `tools/convert/library.maxon` reads the listing as the files
 converted and present, and a file that left it makes the files still converted over-export. Landing a graduation also
-deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `convert/convert.maxtest`),
+deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `tools/convert/convert.maxtest`),
 and the docs that describe it (docs/COMPILER.md "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
 <program> --emit-ir` before and after, on a program that reaches every module of the group) and that the spec step loses no
 test. A file that was split by `stdlib/split.txt` graduates with its other half (`String.maxon`: `text/string/String.maxon`
@@ -34,10 +34,10 @@ regeneration is folded into the file of the type it extends (`String`'s `Compara
 the graduated group's modules use graduates with it (`_helpers/slotScan.maxon`, used by `map` and `set`). A generated file
 of a graduated group (`crypto/curves/CombTables.maxon`) stays generated and
 compared. Never convert a graduated file again: to bring in what maxon changed, read maxon's file and edit the graduated
-one. To find the rules that a graduation leaves without a user, turn a candidate rule off in `convert/`, build it again and
+one. To find the rules that a graduation leaves without a user, turn a candidate rule off in `tools/convert/`, build it again and
 convert the files that stay converted and the specs: a rule whose removal changes neither is dead once the files have
 graduated. Search for the names, not only the rules: the entries of a table (a name in
-`extendedBuiltinRecords`, `extendedBuiltinEnums`, `builtinParamTypes`, `localsHidingModules`, `fileEndings`, which went with `File.maxon`, `FilePath.maxon` and `HeapStats.maxon`, as did `dropUnprovidedMembers` and the tables of the built-in's methods and of the library's raw members that only it read (`builtinMethods`, `libraryRawMembers`, which builtingen wrote); the rule that exported a helper's `public` and kept the codec's names `public` went with `httpHelpers.maxon`, and `Process` of `extendedBuiltinRecords` and the rule that left out a conditional region of built-in names (maxon's `ExitCode`) with `Process.maxon`; `renameBesideBuiltins` (the file's side of the `Mx` prefix), `namesHidingModules` (a field named `stream` is `which`) and the `toString().cstr()` of a path went with `Subprocess.maxon`, while the program's side of the prefix, `typeNamesHere`, `rewriteWithIterator` and `spawnedTypeAfter` stay for the spec conversion): search `convert/` for each name the graduating files
+`extendedBuiltinRecords`, `extendedBuiltinEnums`, `builtinParamTypes`, `localsHidingModules`, `fileEndings`, which went with `File.maxon`, `FilePath.maxon` and `HeapStats.maxon`, as did `dropUnprovidedMembers` and the tables of the built-in's methods and of the library's raw members that only it read (`builtinMethods`, `libraryRawMembers`, which builtingen wrote); the rule that exported a helper's `public` and kept the codec's names `public` went with `httpHelpers.maxon`, and `Process` of `extendedBuiltinRecords` and the rule that left out a conditional region of built-in names (maxon's `ExitCode`) with `Process.maxon`; `renameBesideBuiltins` (the file's side of the `Mx` prefix), `namesHidingModules` (a field named `stream` is `which`) and the `toString().cstr()` of a path went with `Subprocess.maxon`, while the program's side of the prefix, `typeNamesHere`, `rewriteWithIterator` and `spawnedTypeAfter` stay for the spec conversion): search `tools/convert/` for each name the graduating files
 declare, delete the entries, and prove that converting what stays (each file of `files.txt` that has not graduated, with
 `--listing`) and the spec conversion (`--specs`) write the same bytes before and after, (an entry the spec conversion needs stays:
 `CivilDate` of `unsupportedExtensionTargets`, `typeNamesHere`, and, found by turning each off and comparing the spec conversion,
@@ -57,12 +57,12 @@ the spec conversion is run too (`dropBufferCStrings`, which `Process.maxon` need
 
 ## Running the tool
 
-The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\build.ps1`), or name a
+The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\tools\gate.ps1 build`), or name a
 compiler in the environment variable `MAXON_COMPILER`, then the tool itself (the gate builds it the same way, once in each run that
 converts). Run from the repository's root:
 
 ```powershell
-maxon-bin\.maxon\maxon.exe build convert --output=bin\convert.exe
+maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe
 bin\convert.exe --out=C:\temp\conv C:\Users\Eric\Dev\maxon\stdlib\Math.maxon   # one file, to a scratch dir
 bin\convert.exe --check C:\Users\Eric\Dev\maxon\stdlib                          # each warning kind, its count and files
 ```
@@ -122,15 +122,15 @@ Each warning is one of two kinds. Decide per message, not per file.
    first, and nothing else. Leave the file out, or skip
    that test, until the feature lands in `maxon-bin/`'s plan. Do not hand-edit the TODO away.
 2. **A rewrite the tool should do.** The construct exists in minimaxon in another form, or the tool misses it: a
-   reserved word used as a name ("rename it"), a layout the formatter rejects, a shape `convert/convert.maxtest` does not
-   cover. Fix `convert/`, run `maxon-bin\.maxon\maxon.exe test convert`, then regenerate. Add a `convert.maxtest` case only when the
+   reserved word used as a name ("rename it"), a layout the formatter rejects, a shape `tools/convert/convert.maxtest` does not
+   cover. Fix `tools/convert/`, run `maxon-bin\.maxon\maxon.exe test tools/convert`, then regenerate. Add a `convert.maxtest` case only when the
    construct is not covered or the bug would come back.
    Many files that get a warning for the same construct mean a tool fix, not many edits.
 
-**The converter and `maxon fix` split the work.** `convert/` makes every rewrite that the tokens of one file decide, and
+**The converter and `maxon fix` split the work.** `tools/convert/` makes every rewrite that the tokens of one file decide, and
 holds no table of types. A rewrite that needs a type, a range or an ownership fact (a bare number given a range, an
 `append` of a String, a value that must be cloned or consumed) is `maxon fix`'s: a fix of the compiler with a `tests/fix`
-pair, never a rule of `convert/`. A conversion is `convert`, then `maxon qualify`, then `maxon fix`. A bare `int` is
+pair, never a rule of `tools/convert/`. A conversion is `convert`, then `maxon qualify`, then `maxon fix`. A bare `int` is
 written as it was, with no rewrite and no warning, and so is everything a type would decide in the Maxon source of a
 literal: the tool brings a literal's program to the current syntax and layout only.
 
@@ -155,12 +155,12 @@ maxon's `docs/SPECS.md`.
 `specs/` holds them as they were converted up to the cutover, and from then on they are **edited directly**, as any test is:
 no step of the gate converts or rewrites a spec file, and the converter's `--specs` mode is no longer run. A language change
 that makes a listed test wrong edits that test in its file (or skips it there, `<!-- skip: reason -->` after its marker), never
-`specs/passed.txt`, which `.\gate.ps1 specs --record` (`specs.ps1`) writes again. `maxon.exe spec-test specs` runs them
+`specs/passed.txt`, which `.\tools\gate.ps1 specs --record` writes again. `maxon.exe spec-test specs` runs them
 (docs/COMPILER.md "Tests"). A test whose `maxoncstderr` positions the conversion moved carries `<!-- positions: moved -->`,
 and the runner compares codes and messages only.
 
 
 ## Finish
 
-Before a commit, `.\check.ps1` passes: it writes the generated files again first, then runs every check and stops at the
+Before a commit, `.\tools\gate.ps1 check` passes: it writes the generated files again first, then runs every check and stops at the
 first failure. Commit only when asked, on `main`. A change to what the converter does updates the line of `docs/COMPILER.md` that describes it.

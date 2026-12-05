@@ -1,7 +1,7 @@
 # AES benchmark log
 
 Best-of time of the stdlib AES and AES-GCM (`bench/aes/aes.maxon`) against Go, per workload and lane,
-by `scripts/bench-aes.py`. **Read the tables downwards**: each row is one measurement of one workload,
+by `tools/scripts/bench-aes.py`. **Read the tables downwards**: each row is one measurement of one workload,
 dated, and the ratio columns are the numbers the AES parity work drives to 1.0 or below.
 
 - **Rows are appended by the tool, never by hand.** A run without `--note` records nothing; a run with

@@ -1,6 +1,6 @@
 // Generate the site's reference pages from the repository's own documentation, and the error-code page from the
 // compiler's diagnostic tables (`maxon-bin/diag/codes.tsv` and `messages.tsv`). It writes no compiler source: the MCP
-// instructions and the breaking-change data return as generators of `gen/` with the MCP server and the breaking-change report.
+// instructions and the breaking-change data return as generators of `tools/gen/` with the MCP server and the breaking-change report.
 //
 //     node website/scripts/sync-docs.mjs           # rewrite the outputs
 //     node website/scripts/sync-docs.mjs --check   # report drift, change nothing (exit 1 if any)

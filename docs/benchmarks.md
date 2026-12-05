@@ -3,14 +3,14 @@
 `tests/bench/` holds eleven Maxon programs; `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the
 same work (the same sizes, keys and scrambling) and prints the same checksum. Both print the time of each phase of the work
 as a `<phase> ns <nanoseconds>` line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs
-share `tests/bench/go/phase` for that. `benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as the
-Markdown tables below. `bench.ps1` is the other use of the same programs: the size and time of minimaxon's own code
+share `tests/bench/go/phase` for that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as the
+Markdown tables below. `tools/bench.ps1` is the other use of the same programs: the size and time of minimaxon's own code
 generator, over the runs of one compiler.
 
 ## Running it
 
-From the repository's root, with `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe` built (`.\check.ps1` builds both; by hand,
-`.\build.ps1` and then `.\maxon-bin\.maxon\maxon.exe build benchrun --output=bin\benchrun.exe`) and Go on the `PATH`, which builds the
+From the repository's root, with `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe` built (`.\tools\gate.ps1 check` builds both; by hand,
+`.\tools\gate.ps1 build` and then `.\maxon-bin\.maxon\maxon.exe build tools/benchrun --output=bin\benchrun.exe`) and Go on the `PATH`, which builds the
 Go counterparts (without it `benchrun` says so and stops):
 
 ```powershell

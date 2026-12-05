@@ -2,7 +2,7 @@
 
 An instrument for one question: how fast are the stdlib's `Aes` and `AesGcm` against Go's, on the same
 work, on the same machine, on each lane? One Maxon program (`aes.maxon`) and one Go program (`go/`) run
-the same fifteen workloads and print the same lines. `scripts/bench-aes.py` builds both, verifies that every
+the same fifteen workloads and print the same lines. `tools/scripts/bench-aes.py` builds both, verifies that every
 arm prints the same iteration counts and digests, runs the arms interleaved and reports each workload's
 throughput with the Maxon/Go ratio against every Go arm. The ratios are the numbers the AES parity work
 drives to 1.0 or below; rows are logged in `docs/aes-benchmark-log.md`.
@@ -76,7 +76,7 @@ readings. The Go program times with `QueryPerformanceCounter` on Windows, becaus
 
 On wasm the Maxon program reads no arguments and runs 5 repeats at divisor 10. ⚠ **These are coupled to
 the harness:** `defaultRepeats` and `wasmDivisor` in `bench/common/BenchProgram.maxon` equal `REPEATS` and `WASM_DIVISOR` in
-`scripts/bench-aes.py`, which hands them to the Go arms. A mismatch fails the run's agreement check on
+`tools/scripts/bench-aes.py`, which hands them to the Go arms. A mismatch fails the run's agreement check on
 iterations and repeats.
 
 ## The arms
@@ -95,17 +95,17 @@ iterations and repeats.
 ## The harness
 
 ```
-python scripts/bench-aes.py                                  # this host's native lane, the slot compiler, 5 runs
-python scripts/bench-aes.py --lane wasm                      # the wasm lane, under vendor/wasmtime
-python scripts/bench-aes.py --lane arm64                     # on an x64 host: runs on the shared Mac
-python scripts/bench-aes.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
-python scripts/bench-aes.py --profile                        # also profile each Maxon arm (native lanes)
-python scripts/bench-aes.py --check-go                       # locate Go and print its version
+python tools/scripts/bench-aes.py                                  # this host's native lane, the slot compiler, 5 runs
+python tools/scripts/bench-aes.py --lane wasm                      # the wasm lane, under vendor/wasmtime
+python tools/scripts/bench-aes.py --lane arm64                     # on an x64 host: runs on the shared Mac
+python tools/scripts/bench-aes.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot
+python tools/scripts/bench-aes.py --profile                        # also profile each Maxon arm (native lanes)
+python tools/scripts/bench-aes.py --check-go                       # locate Go and print its version
 ```
 
 The script needs Python 3 and only the standard library.
 
-- **Go is located** by `scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
+- **Go is located** by `tools/scripts/bench_common.py`: `MAXON_GO`, then `go` on `PATH`, then
   `C:\Program Files\Go\bin\go.exe` on Windows or `~/.local/go/bin/go` elsewhere. It builds with
   `GOTOOLCHAIN=local`. Each Go variant lands in `out/<lane>/go/`, cached by a hash of `go/`'s and `bench/common/go`'s sources,
   the `go version` line, the target settings `go env` reports and the build flags.
@@ -118,7 +118,7 @@ The script needs Python 3 and only the standard library.
   cache: each run keeps N refs, its own among them, and deletes the least recently used beyond that
   with their arm directories, and any entry that holds no compiler. `out/` carries a `.maxonignore`,
   which the VS Code Test Explorer, the language server and `maxon build` skip.
-  `python scripts/bench_common.py bench/aes/out` marks a directory and prunes it without a run. A run
+  `python tools/scripts/bench_common.py bench/aes/out` marks a directory and prunes it without a run. A run
   holds an OS lock on `out/` for its whole life; a second run on the same `out/` is refused, naming the
   holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout (a directory holding `.git`)
   or this repository's root or one of its parents.
@@ -137,9 +137,9 @@ The script needs Python 3 and only the standard library.
 - **`--profile`** runs `maxon profile run` on each Maxon arm at repeats 1, divisor 10, saves the report as
   `out/<lane>/<arm>/profile.txt` and prints its hot-function table. It needs a host that runs the lane
   natively.
-- **`--lane wasm`** needs `vendor/wasmtime` (`scripts/fetch-vendor.sh`); the log's `host` carries the
+- **`--lane wasm`** needs `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`); the log's `host` carries the
   wasmtime version.
-- **`--lane arm64` on an x64 host** ships the run to the shared Mac through `scripts/mac-host.sh`. HEAD
+- **`--lane arm64` on an x64 host** ships the run to the shared Mac through `tools/scripts/mac-host.sh`. HEAD
   must be on a remote branch and the tree clean apart from the log, because the Mac clones the pushed
   commit. The harness clones a session with the seed, takes the host lock, runs a job that builds the slot
   from the seed and then this script, polls the job, fetches the rows the job wrote with

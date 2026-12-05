@@ -1,0 +1,275 @@
+// bin/ is the directory every tool of the repository writes its outputs to, and the only one the gate ever cleans: each command
+// that takes the machine's lock begins by removing from it what no tool owns and what a step that did not end left (cleanBin).
+
+// Life says when an entry of bin/ goes.
+export enum Life
+	// keptByOwner is an entry that a later run reads: its owner replaces it in place or evicts what it no longer reads, and the
+	// gate never removes it.
+	keptByOwner
+	// perStep is an output of one step (a compiler of a chain, a seed in the making, a scratch directory): the step removes it when
+	// it ends, and one that is there when a command starts is what a step that did not end left, which nothing reads.
+	perStep
+end 'Life'
+
+// Owner is a set of entries of bin/ that a tool writes: the names are patterns (matches), matched against an entry's name
+// directly below bin/.
+export type Owner
+	export var names as StringArray
+	export var writer as String
+	export var life as Life
+
+	static function make(names String, writer String, life Life) returns Owner
+		return Owner{names: sys.fields(names), writer: writer.clone(), life: life}
+	end 'make'
+end 'Owner'
+
+export typealias Owners = Array with Owner
+
+// specTestOutputs is what the spec tests leave beside the compiler that runs them, which the spec step removes when it ends.
+let specTestOutputs = "maxon-spec-*"
+
+// keptProgram are the names of a program of the repository that tools/gate/programs keeps in bin/ with the stamp of what it was built
+// from.
+function keptProgram(source String) returns String
+	let name = programs.binaryName(source)
+	return "{name} {name}.exe {name}.stamp"
+end 'keptProgram'
+
+// owners is every name that a tool of the repository writes in bin/, and who. An entry of bin/ that none names is scratch (a
+// compiler built by hand to try something, a profile's map) that no tool reads, and the gate removes it at the start of each
+// command (cleanBin). A tool that writes a new name in bin/ is added here, with the life of what it writes.
+export function owners() returns Owners
+	var all = Owners.create(0)
+	all.push(Owner.make("maxon-arm64-linux", writer: "CI (.github/workflows): the compiler that the arm64 job downloads and runs the suites on", life: Life.keptByOwner))
+	all.push(Owner.make(keptProgram(programs.benchRunnerSource), writer: "tools/gate/programs: tools/benchrun/, the comparison with Go, built to hold it to the language and the library when what it is built from changed, and the stamp of what that was", life: Life.keptByOwner))
+	all.push(Owner.make(keptProgram(programs.fuzzShardsSource), writer: "tools/gate/programs: tools/fuzzshards/, built to hold it to the language and the library when what it is built from changed, and the stamp of what that was", life: Life.keptByOwner))
+	all.push(Owner.make(keptProgram(programs.envRunnerSource), writer: "tools/gate/programs: tools/envrun/, built for the runs of the spec tests and the behaviours when what it is built from changed, and the stamp of what that was", life: Life.keptByOwner))
+	all.push(Owner.make(keptProgram(programs.converterSource), writer: "tools/gate/programs: tools/convert/, built when what it is built from changed, and the stamp of what that was", life: Life.keptByOwner))
+	all.push(Owner.make(keptProgram(programs.generatorsSource), writer: "tools/gate/programs: tools/gen/, the generators written in Maxon, built when what they are built from changed, and the stamp of what that was", life: Life.keptByOwner))
+	all.push(Owner.make("gate gate.exe gate.fingerprint", writer: "tools/gate.ps1 and tools/gate.sh: tools/gate/, the gate written in Maxon, built by the seed when the fingerprint of what it is built from changed, and that fingerprint", life: Life.keptByOwner))
+	all.push(Owner.make("sampler sampler.exe", writer: "tools/sampler/: the profiler, which a profile builds by hand (the write-self skill)", life: Life.keptByOwner))
+	all.push(Owner.make("spec-results.txt spec-results.stamp", writer: "tools/gate/specs (specRun): the results of the last full spec run and what they follow", life: Life.keptByOwner))
+	all.push(Owner.make("http-* idle-* slice-* push-* timers*", writer: "bench/*/run.sh: the benchmarks' programs, built on each run", life: Life.keptByOwner))
+	all.push(Owner.make("c[0-3] c[0-3].exe", writer: "tools/gate/seed (gate chain): the compilers that build one another to prove a compiler reproduces itself", life: Life.perStep))
+	all.push(Owner.make("gate-from-seed gate-from-seed.exe", writer: "tools/scripts/build-from-seed.sh: tools/gate/, built by the seed for the arguments of the two builds of the compiler (gate selfargs)", life: Life.perStep))
+	all.push(Owner.make("selftest-*", writer: "tools/gate/suites (selftest on <target>): the compiler built for another target to run its tests", life: Life.perStep))
+	all.push(Owner.make(specTestOutputs, writer: "the spec tests (specs/subprocess.md), which write in the directory of the compiler that runs them", life: Life.perStep))
+	all.push(Owner.make("selftime-*", writer: "tools/gate/selftime: the compilers of a timing run", life: Life.perStep))
+	all.push(Owner.make("selfab-c1 selfab-c1.exe selfab-out*", writer: "tools/gate/selfab: the compiler of each version that selfab compares, and what it builds", life: Life.perStep))
+	all.push(Owner.make("preempt-fast preempt-fast.exe", writer: "tools/gate/preempt: the compiler built with --fast-preemption", life: Life.perStep))
+	return all
+end 'owners'
+
+let starByte = 42 as Byte
+
+let questionByte = 63 as Byte
+
+let openClassByte = 91 as Byte
+
+let closeClassByte = 93 as Byte
+
+let rangeByte = 45 as Byte
+
+let negationByte = 94 as Byte
+
+// matches is whether the name matches the pattern, as Go's path.Match takes one: `*` is any run of bytes, `?` one byte, and
+// `[a-z]` (`[^a-z]` negated) one byte of a class of bytes and ranges.
+export function matches(pattern String, name String) returns bool
+	return matchesFrom(pattern, p: 0, name: name, n: 0)
+end 'matches'
+
+function matchesFrom(pattern String, p Count, name String, n Count) returns bool
+	var pi = p
+	var ni = n
+	while pi < pattern.byteLength() 'pattern'
+		let c = pattern.byteAt(pi)
+		if c == starByte 'star'
+			var rest = ni
+			while rest <= name.byteLength() 'rests'
+				if matchesFrom(pattern, p: after(pi), name: name, n: rest) then return true
+				rest = after(rest)
+			end 'rests'
+			return false
+		end 'star'
+		if ni >= name.byteLength() then return false
+		let b = name.byteAt(ni)
+		if c == openClassByte 'class'
+			let close = classEnd(pattern, open: pi)
+			if close == 0 then panic("bindir: the pattern {pattern} has a class with no end")
+			if not inClass(pattern, open: pi, close: close, b: b) then return false
+			pi = after(close)
+		end 'class' else 'single'
+			if c != questionByte and c != b then return false
+			pi = after(pi)
+		end 'single'
+		ni = after(ni)
+	end 'pattern'
+	return ni == name.byteLength()
+end 'matchesFrom'
+
+// after is the place after i.
+function after(i Count) returns Count
+	return try i + 1 otherwise panic("bindir: a place past the largest count")
+end 'after'
+
+// classEnd is the place of the `]` that ends the class opened at open, or 0 for one that does not end.
+function classEnd(pattern String, open Count) returns Count
+	for i in after(open) upto pattern.byteLength() 'bytes'
+		if pattern.byteAt(i as Count) == closeClassByte then return i as Count
+	end 'bytes'
+	return 0
+end 'classEnd'
+
+// inClass is whether the byte is in the class between open and close.
+function inClass(pattern String, open Count, close Count, b Byte) returns bool
+	var i = after(open)
+	var negated = false
+	if pattern.byteAt(i) == negationByte 'negated'
+		negated = true
+		i = after(i)
+	end 'negated'
+	var found = false
+	while i < close 'members'
+		let low = pattern.byteAt(i)
+		var high = low
+		if after(after(i)) < close and pattern.byteAt(after(i)) == rangeByte 'range'
+			high = pattern.byteAt(after(after(i)))
+			i = after(after(after(i)))
+		end 'range' else 'one'
+			i = after(i)
+		end 'one'
+		if b >= low and b <= high then found = true
+	end 'members'
+	return found != negated
+end 'inClass'
+
+// wellFormed is whether every class of the pattern ends and holds a member.
+export function wellFormed(pattern String) returns bool
+	for i in 0 upto pattern.byteLength() 'bytes'
+		if pattern.byteAt(i as Count) != openClassByte then continue 'bytes'
+		let close = classEnd(pattern, open: i as Count)
+		if close == 0 or close == after(i as Count) then return false
+	end 'bytes'
+	return true
+end 'wellFormed'
+
+// ownerOf is the owner of an entry of bin/ by its name, none when no tool owns it.
+export function ownerOf(name String) returns Option with Owner
+	for o in owners() 'owners'
+		for pattern in o.names 'names'
+			if matches(pattern, name: name) then return Option.some(o.clone())
+		end 'names'
+	end 'owners'
+	return Option.none
+end 'ownerOf'
+
+// Verdict is what the clean of bin/ does with an entry that no step is told to use.
+export union Verdict
+	kept
+	removed(why String)
+end 'Verdict'
+
+// verdictOf is what the clean does with an entry of bin/ by its name.
+export function verdictOf(name String) returns Verdict
+	return match ownerOf(name) 'owner'
+		some(o) gives match o.life 'life'
+			keptByOwner gives Verdict.kept
+			perStep gives Verdict.removed("left over from an earlier run ({o.writer})")
+		end 'life'
+		none gives Verdict.removed("no tool of the repository writes a file of that name, so it is scratch (tools/gate/bindir lists the names that are owned)")
+	end 'owner'
+end 'verdictOf'
+
+// entryOf is the name of the entry of dir that the path is or is inside, none when it is outside dir or dir itself.
+export function entryOf(dir String, path String) returns Option with String
+	let absDir = try sys.absolute(dir) otherwise return Option.none
+	let absPath = try sys.absolute(path) otherwise return Option.none
+	let separator = FilePath.separator()
+	var prefix = "{absDir}{separator}"
+	if absDir.endsWith(separator) then prefix = absDir.clone()
+	if not absPath.startsWith(prefix) or absPath.byteLength() == prefix.byteLength() then return Option.none
+	let rest = absPath.sliceBytes(prefix.byteLength(), endPos: absPath.byteLength())
+	let parts = rest.split(separator)
+	if parts.count() == 0 then return Option.none
+	let first = parts.get(0)
+	if first == "" or first == ".." then return Option.none
+	return Option.some(first.clone())
+end 'entryOf'
+
+// cleanBin removes from dir what no running step needs: the entries that no tool owns and the outputs of steps that did not end,
+// one line naming each. An entry that holds a path of keep, or is one, is a step's input that is not a name here (the compiler
+// that `gate suites` is given), and is left. It never goes outside dir, never removes an owned entry that a later run reads, and
+// never fails a command: an entry that cannot be removed (a program that is running) is named and left.
+export function cleanBin(dir String, keep StringArray)
+	let at = try sys.pathOf(dir) otherwise return
+	if not Directory.isDirectory(at) then return
+	let listed = try Directory.list(at) otherwise (e) 'unlisted'
+		print("bin: cannot list {dir}: {e.name}\n")
+		return
+	end 'unlisted'
+	var kept = StringArray.create(0)
+	for p in keep 'keep'
+		match entryOf(dir, path: p) 'entry'
+			some(name) then kept.push(name.clone())
+			none then continue 'keep'
+		end 'entry'
+	end 'keep'
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		if kept.contains(name) then continue 'names'
+		var why = ""
+		match verdictOf(name) 'verdict'
+			kept then continue 'names'
+			removed(reason) then why = reason.clone()
+		end 'verdict'
+		let path = sys.joined(dir, rel: name)
+		let entryPath = try sys.pathOf(path) otherwise continue 'names'
+		if Directory.isDirectory(entryPath) 'directory'
+			_ = Directory.removeTree(entryPath)
+		end 'directory' else 'file'
+			try File.delete(entryPath) otherwise (e) 'undeleted'
+				print("bin: cannot remove {name}, which nothing reads: {e.name}\n")
+				continue 'names'
+			end 'undeleted'
+		end 'file'
+		if File.exists(entryPath) or Directory.isDirectory(entryPath) 'left'
+			print("bin: cannot remove {name}, which nothing reads\n")
+			continue 'names'
+		end 'left'
+		print("bin: removed {name}: {why}\n")
+	end 'names'
+end 'cleanBin'
+
+// converterCompilerVariable names the compiler that the converter lays out what it converts with (tools/convert/layout.maxon).
+let converterCompilerVariable = "MAXON_COMPILER"
+
+// cacheVariable names the environment variable that turns the compiler's build cache off, or names its directory.
+let cacheVariable = "MAXON_RUN_CACHE_ROOT"
+
+// keeps are the paths a command is told to use that may be in bin/ under a name no tool owns: the compiler that `gate suites`
+// runs the suites on (CI's arm64 job downloads it as bin/maxon-arm64-linux), the compiler that the converter formats with
+// and the build cache's directory, when the environment names them.
+export function keeps(command String, args StringArray) returns StringArray
+	var all = StringArray.create(0)
+	if command == "suites" 'suites'
+		let compiler = suitesCompiler(args)
+		if compiler != "" then all.push(compiler.clone())
+	end 'suites'
+	for name in [converterCompilerVariable, cacheVariable] 'variables'
+		let value = try Process.environmentVariable(name) otherwise ""
+		if value != "" then all.push(value.clone())
+	end 'variables'
+	return all
+end 'keeps'
+
+// suitesCompiler is the compiler that the arguments of gate suites name, its first argument that is no flag, or "".
+export function suitesCompiler(args StringArray) returns String
+	for a in args 'args'
+		if not a.startsWith("--") then return a.clone()
+	end 'args'
+	return ""
+end 'suitesCompiler'

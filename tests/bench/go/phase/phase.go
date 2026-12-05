@@ -1,5 +1,5 @@
 // Package phase times the phases of a benchmark program and prints them as the Maxon programs of tests/bench do, so that
-// benchrun/ reads the lines of both alike.
+// tools/benchrun/ reads the lines of both alike.
 package phase
 
 import (

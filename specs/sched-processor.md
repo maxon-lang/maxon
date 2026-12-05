@@ -69,7 +69,7 @@ whether a second M starts is decided by the WORK and an idle processor — a ser
 several, and an `async`-only program publishes no coroutine to one, so a second M it reaches has only
 `main`'s token to run.
 
-⭐ `scripts/multicore-stress/pin-matrix.sh` drives the `multicore-stress` programs across
+⭐ `tools/scripts/multicore-stress/pin-matrix.sh` drives the `multicore-stress` programs across
 `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default. `steal-torture` — which is `async` — is asserted to
 read `workers=1 steals=0` at one processor; the two SPAWN-driven programs read the other way, which is the
 same script's other family.
@@ -91,7 +91,7 @@ because pinning `async` removed the second party an atomic would serialise again
 entirely on one M and do not touch the per-P mcache handoff, the remote-free MPSC queue or the span
 ownership gate. A green run of either does not cover them. ⭐ **A DIFFERENT PROGRAM DOES:** `service-torture` and `service-fanin-torture` move 4,800 heap
 `String`s each ACROSS Ms, so a record allocated on one M is released on another — which is the remote-free
-push. `scripts/multicore-stress/README.md` states which rows cover what, once, where the programs are.
+push. `tools/scripts/multicore-stress/README.md` states which rows cover what, once, where the programs are.
 
 ⛔ **A SPEC CASE SETS THE KNOB WITH A MARKER.** `<!-- procs: N -->` sets it
 (`sched-default-procs.md` owns the marker), and a case that carries NO marker runs at the machine's count. ⇒ **every case below runs multi-M**, and **none of them

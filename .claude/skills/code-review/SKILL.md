@@ -49,7 +49,7 @@ fixes one of those defects is judged by the same test: the defect and what it ne
 dispatched.
 
 Build, test and format with the compiler's own commands (`docs/CLI_REFERENCE.md`: `maxon build`, `test`, `fmt`) and the
-gate (`.\gate.ps1`, `./gate.sh`). The MCP server returns in a later release.
+gate (`.\tools\gate.ps1`, `./tools/gate.sh`). The MCP server returns in a later release.
 
 Create a task list to perform these steps.
 
@@ -316,8 +316,8 @@ the docs with the change, so the diff you read holds them:
 
 ## 6. Rebuild and re-run the gates — STANDALONE ONLY
 
-- **The landing gates:** `.\gate.ps1 land` (`./gate.sh land`) runs the focused gate for what changed (the `land` skill); the
-  full gate (`.\check.ps1`, `./check.sh`) is CI's. Run `.\gate.ps1 check --focused` first when you want the result before
+- **The landing gates:** `.\tools\gate.ps1 land` (`./tools/gate.sh land`) runs the focused gate for what changed (the `land` skill); the
+  full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's. Run `.\tools\gate.ps1 check --focused` first when you want the result before
   the landing.
 - **Scaling:** `scale-test` returns in a later release; until then the compile-time figures of `docs/self-compile-times.md`
   (`gate selftime`) are the instrument, and they are an INSTRUMENT with no verdict: a curve that bends is a reading to

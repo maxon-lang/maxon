@@ -78,20 +78,20 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   `maxon-bin/syntax/Maxon.g4`; the diagnostics from `maxon-bin/diag/codes.tsv` and `messages.tsv`; the IR records and printer from
   `maxon-bin/ir/ops.tsv`; the x64 and arm64 encoders from `maxon-bin/backend/x64.tsv` and `arm64.tsv`; the ABI layouts from
   `maxon-bin/backend/abi.tsv`; the built-in types from `maxon-bin/ast/builtins_types.tsv`, the runtime's entries from `maxon-bin/ir/runtime_entries.tsv` and the built-in functions from `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv`. Run
-  `.\gate.ps1 generate` after an edit. A generator that is missing is written first, as a module of `gen/`
-  (`gen/README.md`), which the gate's step `generators` runs and diffs.
-- **The seed must compile `maxon-bin/` and `runtime/`.** A language feature reaches them only after `.\seed.ps1` has
+  `.\tools\gate.ps1 generate` after an edit. A generator that is missing is written first, as a module of `tools/gen/`
+  (`tools/gen/README.md`), which the gate's step `generators` runs and diffs.
+- **The seed must compile `maxon-bin/` and `runtime/`.** A language feature reaches them only after `.\tools\seed.ps1` has
   published a seed that has it and its pin is committed (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it.
 
 ## 5. Testing
 
-- `.\build.ps1` builds `maxon-bin\.maxon\maxon.exe` from the seed; `.\maxon-bin\.maxon\maxon.exe check maxon-bin`, `.\maxon-bin\.maxon\maxon.exe selftest` and
+- `.\tools\gate.ps1 build` builds `maxon-bin\.maxon\maxon.exe` from the seed; `.\maxon-bin\.maxon\maxon.exe check maxon-bin`, `.\maxon-bin\.maxon\maxon.exe selftest` and
   `.\maxon-bin\.maxon\maxon.exe fmt --check maxon-bin runtime` are the quick checks, and `.\maxon-bin\.maxon\maxon.exe fmt maxon-bin` fixes the layout.
 - A test of a part is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
   `.\maxon-bin\.maxon\maxon.exe test maxon-bin/<module>` (all of them by `selftest`); add one only when a bug would come back or nothing
   in the corpus covers the feature. A behaviour is a `tests/run/` program, a diagnostic a
   `tests/errors/` program.
-- Before a commit, `.\check.ps1` passes. Do not commit unless asked; then directly on `main`.
+- Before a commit, `.\tools\gate.ps1 check` passes. Do not commit unless asked; then directly on `main`.
 
 ## Speed: what the first profile found
 

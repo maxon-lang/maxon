@@ -196,7 +196,7 @@ and a line to `tests/README.md`'s layout tree, so they land one after another.
 - #32 — the compiler's remaining synonyms and same-name repeats. Stage 1. Its rulings (2026-11-15, and the
   two of 2026-11-16 in its comments) are carried above as the same-fact test, the seals and the role-name
   rule, and stay citable there by number. Its proof carries over: byte-identical executables and sidecars
-  across the lanes, and `python scripts/library-cache/generate-codecs.py` when `LibraryCacheFormat.maxon`'s
+  across the lanes, and `python tools/scripts/library-cache/generate-codecs.py` when `LibraryCacheFormat.maxon`'s
   text changes.
 
 ## Related, not folded

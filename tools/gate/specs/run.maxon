@@ -1,0 +1,493 @@
+// The runs of the spec tests: `gate specs --record`, which records the list of the tests that pass from specs/ as they are, and
+// `gate specstep`, the gate's spec step, which holds the tests of the list to passing. Every run is replayed when it can (specRun), and on Windows a run that records also runs, under WSL, the
+// tests of the rows scoped without x64-linux for x64-linux (recordOnLinux).
+
+// hashSeedPin is the hash seed of every program a test runner starts, as maxon's harness hands the programs of a run its own:
+// the spec results are kept under a stamp that holds the seed, so a run under another one is not the run that the gate replays.
+let hashSeedPin = "1111111111111111"
+
+// hashTierPin is the hash tier of every program a test runner starts, as maxon's harness pins one beside the seed.
+let hashTierPin = "software"
+
+let hashSeedVariable = "MAXON_HASH_SEED"
+
+let hashTierVariable = "MAXON_HASH_TIER"
+
+// wslVariable names the variables that WSL passes on to the Linux programs it starts.
+let wslVariable = "WSLENV"
+
+// cacheVariable turns the compiler's build cache off, or names its directory.
+let cacheVariable = "MAXON_RUN_CACHE_ROOT"
+
+// stampEnvironment is the environment that a test inherits and a result can follow.
+let stampEnvironment = ["MAXON_MAX_PROCS", "MAXON_HASH_SEED", "MAXON_HASH_TIER", "MAXON_RUN_CACHE_ROOT"]
+
+let interpretFlag = "--interpret"
+
+let requireFlag = "--require-passed"
+
+let recordPassedFlag = "--record-passed"
+
+// saveFlag and replayFlag are the runner's flags that keep the result of every test in a file and take the tests that passed from
+// one (saveResultsFlag and replayResultsFlag in maxon-bin/driver/spec.maxon).
+let saveFlag = "--save-results="
+
+let replayFlag = "--replay-results="
+
+let envRunnerFlag = "--env-runner="
+
+// replayRefusedCode is the runner's code when it refuses results that are not those of its tests (replayRefusedExitCode in
+// maxon-bin/driver).
+let replayRefusedCode = 3 as ExitInt
+
+// The codes of a run of the runner that ended: all as required, or a test did not pass. Another code is a crash or a refusal.
+let endedPassing = 0 as ExitInt
+
+let endedFailing = 1 as ExitInt
+
+// toolRunsPrefix begins the line that the spec runner prints of the runs of the tests that have a deadline row (toolRunsPrefix
+// in maxon-bin/driver/spec.maxon, which a test holds this to).
+let toolRunsPrefix = "Slow tool starts: "
+
+// specOutputPrefix begins the names of what a spec test writes beside the compiler that runs it, in bin/.
+let specOutputPrefix = "maxon-spec-"
+
+let linuxTarget = "x64-linux"
+
+let linuxStep = "specs on x64-linux"
+
+// onlyScopedElsewhereFlag is the runner's flag that leaves out every test but those of the rows that a scope leaves the run's
+// target out of (onlyScopedElsewhereFlag in maxon-bin/commandline/flags.maxon).
+let onlyScopedElsewhereFlag = "--only-scoped-elsewhere"
+
+// recordCommand is the command that records the spec tests that pass, which the spec step's hint names.
+let recordCommand = "./tools/gate.ps1 specs --record (./tools/gate.sh specs --record)"
+
+let recordFlag = "--record"
+
+let namesScopedFlag = "--names-scoped"
+
+let specsUsage = "usage: gate specs --record"
+
+let stepUsage = "usage: gate specstep [--record] [--interpret] [--names-scoped] <compiler>"
+
+function resultsPath() returns String
+	return binPath("spec-results.txt")
+end 'resultsPath'
+
+function resultsStampPath() returns String
+	return binPath("spec-results.stamp")
+end 'resultsStampPath'
+
+function passedPath() returns String
+	return sys.joined(specsDirectory, rel: passedName)
+end 'passedPath'
+
+// runSpecs is `gate specs`.
+export function runSpecs(args StringArray) returns ExitCode
+	try specsCommand(args) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'runSpecs'
+
+function specsCommand(args StringArray) throws sys.Failure
+	if args.count() != 1 or args.get(0) != recordFlag then throw sys.fail("specs: the spec files are edited by hand, and the command records the list of the tests that pass\n{specsUsage}")
+	try record()
+end 'specsCommand'
+
+// runStep is `gate specstep`.
+export function runStep(args StringArray) returns ExitCode
+	var recording = false
+	var interpret = false
+	var namesScoped = false
+	var compilers = StringArray.create(0)
+	for arg in args 'args'
+		if arg == recordFlag 'record'
+			recording = true
+		end 'record' else if arg == interpretFlag 'interpret'
+			interpret = true
+		end 'interpret' else if arg == namesScopedFlag 'names'
+			namesScoped = true
+		end 'names' else 'compiler'
+			compilers.push(arg.clone())
+		end 'compiler'
+	end 'args'
+	if compilers.count() != 1 'usage'
+		printError("{stepUsage}\n")
+		return 2
+	end 'usage'
+	try required(compilers.get(0), recording: recording, interpret: interpret, namesScoped: namesScoped) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'runStep'
+
+// SpecRun is what a run of the spec tests wrote, the line that says it replayed ("" for a run of every test), and how it ended.
+type SpecRun
+	var ran as sys.Ran
+	var replayed as String
+
+	static function make(consumes ran sys.Ran, consumes replayed String) returns SpecRun
+		return SpecRun{ran: ran, replayed: replayed}
+	end 'make'
+end 'SpecRun'
+
+// environment is what the gate's environment gains for every program a run starts: the pins of the hash's seed and tier, unless
+// the gate's environment sets them, and their names in WSLENV, which WSL passes on.
+function environment() returns EnvMap
+	var env = EnvMap.create()
+	pinUnlessSet(env, name: hashSeedVariable, value: hashSeedPin)
+	pinUnlessSet(env, name: hashTierVariable, value: hashTierPin)
+	var wsl = try Process.environmentVariable(wslVariable) otherwise ""
+	wsl = wslVariables(wsl, name: hashSeedVariable)
+	wsl = wslVariables(wsl, name: hashTierVariable)
+	env.upsert(wslVariable.clone(), value: wsl)
+	return env
+end 'environment'
+
+// pinUnlessSet gives the variable the value unless the gate's environment sets it.
+function pinUnlessSet(mutates env EnvMap, name String, value String)
+	if (try Process.environmentVariable(name) otherwise "") == "" then env.upsert(name.clone(), value: value.clone())
+end 'pinUnlessSet'
+
+// wslVariables is the value of WSLENV that names the variables of have and name.
+export function wslVariables(have String, name String) returns String
+	if have.split(":").contains(name) then return have.clone()
+	if have == "" then return name.clone()
+	return "{have}:{name}"
+end 'wslVariables'
+
+// variable is the value a program the run starts gets for the name.
+function variable(env EnvMap, name String) returns String
+	if env.contains(name) then return (try env.get(name) otherwise panic("gate: a held variable has no value")).clone()
+	return try Process.environmentVariable(name) otherwise ""
+end 'variable'
+
+// stampOf is the text a spec run's results are kept under, equal texts being equal inputs: the compiler, which holds the runner
+// and finds the runtime and the library beside itself, the spec files, whose skips are lines of them, the sources that every
+// test is compiled with, and the environment. The list of the tests that passed is
+// read again by every run, which is why it is left out.
+function stampOf(compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
+	let compilerDigest = try stamp.fileDigest(compiler)
+	var inputs = StringArray.create(0)
+	inputs.append(["specs", "runtime", "stdlib"])
+	var passed = StringArray.create(0)
+	passed.push(try sys.absolute(passedPath()))
+	let inputsDigest = try stamp.pathsDigest(inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
+	var values = StringArray.create(0)
+	for name in stampEnvironment 'names'
+		values.push("{name}={variable(env, name: name)}")
+	end 'names'
+	return "compiler {compilerDigest}\ninputs {inputsDigest}\nflags {runFlags.joined(separator: " ")}\nenvironment {values.joined(separator: " ")}"
+end 'stampOf'
+
+// envRunner is tools/envrun/ built by the compiler, which sets the environment a test's directives ask for (procs, preempt) for its
+// program alone.
+function envRunner(compiler String) returns String throws sys.Failure
+	return try programs.program(compiler, source: programs.envRunnerSource)
+end 'envRunner'
+
+// removeTestOutputs removes what the spec tests wrote beside the compiler that ran them, in its directory.
+export function removeTestOutputs()
+	let listed = try Directory.list(try sys.pathOf(compilers.compilerDirectory) otherwise return) otherwise return
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if not name.startsWith(specOutputPrefix) then continue 'entries'
+		let path = sys.joined(compilers.compilerDirectory, rel: name)
+		if Directory.isDirectory(try sys.pathOf(path) otherwise continue 'entries') 'directory'
+			sys.removeTree(path)
+		end 'directory' else 'file'
+			sys.remove(path)
+		end 'file'
+	end 'entries'
+end 'removeTestOutputs'
+
+// inScratch runs the compiler with the arguments in a directory of its own, which it removes after: the interpreter acts in the
+// directory it is started in, where the spec tests that write files would leave them, and the tests write beside the compiler,
+// in bin/, what is removed too.
+function inScratch(compiler String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
+	let dir = try sys.scratchDirectory("minimaxon-specs-")
+	let out = try sys.ran(dir, env: env, name: compiler, args: args) otherwise (error) 'unstarted'
+		sys.removeTree(dir)
+		removeTestOutputs()
+		throw error
+	end 'unstarted'
+	sys.removeTree(dir)
+	removeTestOutputs()
+	return out
+end 'inScratch'
+
+// specRun runs the spec tests, under the interpreter too when interpret, with the flags that say what the run makes of the
+// results (--require-passed, --record-passed or both). When the kept results are of the current stamp the run takes the tests
+// that passed from them and runs again every test of specs/passed.txt that did not (--replay-results=), whatever became of it
+// before: a loss is never replayed, so a failure by chance (a test of a deadline that a loaded machine ended) is not the next
+// run's, and the verdict on every test that can fail the run is a fresh one. A test that is not on the list is replayed as it
+// was, which fails nothing (the tests that are not supported yet are over a tenth of the run, and would otherwise be compiled
+// again by every gate). The run keeps the results of every test again (--save-results=).
+function specRun(compiler String, interpret bool, classifying StringArray) returns SpecRun throws sys.Failure
+	let env = environment()
+	let runner = try envRunner(compiler)
+	var runFlags = StringArray.create(0)
+	if interpret then runFlags.push(interpretFlag.clone())
+	let stampText = try stampOf(compiler, runFlags: runFlags, env: env)
+	let results = try sys.absolute(resultsPath())
+	var args = StringArray.create(0)
+	args.push("spec-test")
+	args.push(try sys.absolute(specsDirectory))
+	args.append(runFlags.clone())
+	args.push("{saveFlag}{results}")
+	args.append(classifying.clone())
+	args.push("{envRunnerFlag}{runner}")
+	if File.exists(try sys.pathOf(resultsPath())) and stamp.stampHolds(resultsStampPath(), stamp: stampText) 'replay'
+		// The stamp goes while the run rewrites the results, so that a run that is killed leaves nothing to replay.
+		sys.remove(resultsStampPath())
+		var replaying = args.clone()
+		replaying.push("{replayFlag}{results}")
+		let out = try inScratch(compiler, args: replaying, env: env)
+		if not refusedReplay(out.status) 'replayed'
+			try keepResults(out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+			let replayed = "replayed: the results of the run that stamp {stamp.stampID(stampText)} was written for, kept in {resultsPath()}, but for the tests of specs/passed.txt that did not pass, which ran again"
+			return SpecRun.make(out, replayed: replayed)
+		end 'replayed'
+		print("the kept results are not of these tests, so every test runs\n")
+	end 'replay'
+	sys.remove(resultsStampPath())
+	sys.remove(resultsPath())
+	try sys.makeDirectories(compilers.binDirectory)
+	let out = try inScratch(compiler, args: args, env: env)
+	try keepResults(out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+	return SpecRun.make(out, replayed: "")
+end 'specRun'
+
+// refusedReplay is whether the runner refused the kept results as not those of its tests.
+function refusedReplay(status TerminationStatus) returns bool
+	return match status 'status'
+		exited(code) gives code == replayRefusedCode
+		signalled gives false
+	end 'status'
+end 'refusedReplay'
+
+// keepResults keeps the results that a run of the spec tests wrote under the stamp it began with, when it ended and nothing it
+// depends on changed while it ran. The results of a run that ended hold the tests that failed, and the next run runs them again.
+function keepResults(out sys.Ran, compiler String, runFlags StringArray, env EnvMap, stampText String) throws sys.Failure
+	if endedAsARun(out.status) and File.exists(try sys.pathOf(resultsPath())) 'ended'
+		let after = try stampOf(compiler, runFlags: runFlags, env: env) otherwise ""
+		if after == stampText 'same'
+			try sys.writeText(resultsStampPath(), text: stampText)
+			return
+		end 'same'
+	end 'ended'
+	sys.remove(resultsStampPath())
+	sys.remove(resultsPath())
+end 'keepResults'
+
+// endedAsARun is whether the runner ended its run, all as required or with a test that did not pass, rather than crashed or
+// refused.
+function endedAsARun(status TerminationStatus) returns bool
+	return match status 'status'
+		exited(code) gives code == endedPassing or code == endedFailing
+		signalled gives false
+	end 'status'
+end 'endedAsARun'
+
+// outputLines are the lines a program wrote, without their line ends.
+function outputLines(text String) returns StringArray
+	var out = StringArray.create(0)
+	for line in sys.lines(text) 'lines'
+		if line.endsWith("\r") 'carriage'
+			out.push(line.sliceBytes(0, endPos: line.byteLength() - 1).clone())
+		end 'carriage' else 'plain'
+			out.push(line.clone())
+		end 'plain'
+	end 'lines'
+	return out
+end 'outputLines'
+
+// linesStarting are the lines of the output that start with the prefix.
+function linesStarting(text String, prefix String) returns StringArray
+	var found = StringArray.create(0)
+	for line in outputLines(text) 'lines'
+		if line.startsWith(prefix) then found.push(line.clone())
+	end 'lines'
+	return found
+end 'linesStarting'
+
+// toolsLine is the line of the runs of the tests that have a deadline row, or "" when no such test ran.
+export function toolsLine(text String) returns String
+	let found = linesStarting(text, prefix: toolRunsPrefix)
+	if found.count() == 0 then return ""
+	return found.get(0).clone()
+end 'toolsLine'
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+// digitsEnd is where the decimal digits of the text from the byte at start end.
+function digitsEnd(text String, start Count) returns Count
+	var stop = start
+	while stop < text.byteLength() and text.byteAt(stop) >= digitZero and text.byteAt(stop) <= digitNine 'digits'
+		stop = stop + 1
+	end 'digits'
+	return stop
+end 'digitsEnd'
+
+// countedAt is where the number and the word after it end in the line from start, `<digits><word>`, or nothing.
+function countedAt(line String, start Count, word String) returns Option with Count
+	let after = digitsEnd(line, start: start)
+	if after == start then return Option.none
+	if not line.sliceBytes(after, endPos: line.byteLength()).startsWith(word) then return Option.none
+	return Option.some(try after + word.byteLength() otherwise panic("gate: a line past the count"))
+end 'countedAt'
+
+// countsOf is the runner's count of the run, `<n> passed, <n> failed, <n> skipped`, from the start of the first line that has it,
+// or "" when it printed none.
+export function countsOf(text String) returns String
+	for line in outputLines(text) 'lines'
+		let passed = countedAt(line, start: 0, word: " passed, ")
+		if not passed.isSome() then continue 'lines'
+		let failed = countedAt(line, start: passed.unwrap(), word: " failed, ")
+		if not failed.isSome() then continue 'lines'
+		let skipped = countedAt(line, start: failed.unwrap(), word: " skipped")
+		if not skipped.isSome() then continue 'lines'
+		return line.sliceBytes(0, endPos: skipped.unwrap()).clone()
+	end 'lines'
+	return ""
+end 'countsOf'
+
+// lostLines are the lines of the tests of the list that did not pass: `LOST file.md: test: what`, and the runner's line of how
+// many tests of the list did not pass.
+export function lostLines(text String) returns StringArray
+	var lost = StringArray.create(0)
+	for line in outputLines(text) 'lines'
+		if line.startsWith("LOST ") 'lost'
+			lost.push(line.clone())
+			continue 'lines'
+		end 'lost'
+		let tests = countedAt(line, start: 0, word: " tests of ")
+		if tests.isSome() and line.endsWith(" did not pass") then lost.push(line.clone())
+	end 'lines'
+	return lost
+end 'lostLines'
+
+// noCount is the failure of a spec runner that printed no count, with what it printed and how it ended.
+export function noCount(out sys.Ran) returns sys.Failure
+	return sys.fail("{out.output}\nthe spec runner printed no count: {out.endText()}")
+end 'noCount'
+
+// scopedCount is the count of the scoped rows of specs/passed.txt as it is.
+function scopedCount() returns String throws sys.Failure
+	return passedrows.scopedCount(try passedrows.read(passedPath()))
+end 'scopedCount'
+
+// required is the spec step: it runs every spec test (or replays the results of an earlier run of the same inputs, specRun), and
+// fails when a test that specs/passed.txt lists does not pass (the line "LOST file.md: test: what"). The tests that pass and are
+// not listed are counted (the line "NEW file.md: test"), so that the list can be extended. A run that records also writes the
+// list again in the same run, as `gate specs --record` does: the new passes are added, a listed test that its spec file now skips is
+// dropped (the line "DROPPED"), and a listed test that fails stays, so the gate fails on it until it is fixed.
+export function required(compiler String, recording bool, interpret bool, namesScoped bool) throws sys.Failure
+	var flags = StringArray.create(0)
+	flags.push(requireFlag.clone())
+	if recording then flags.push(recordPassedFlag.clone())
+	let run = try specRun(compiler, interpret: interpret, classifying: flags)
+	try requiredOf(run, compiler: compiler, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
+		if run.replayed != "" then print("{run.replayed}\n")
+		throw error
+	end 'failed'
+	if run.replayed != "" then print("{run.replayed}\n")
+end 'required'
+
+function requiredOf(run SpecRun, compiler String, recording bool, namesScoped bool) throws sys.Failure
+	let out = run.ran.output.clone()
+	let tools = toolsLine(out)
+	if tools != "" then print("{tools}\n")
+	let counts = countsOf(out)
+	if counts == "" then throw noCount(run.ran)
+	if not run.ran.succeeded then throw sys.fail("{lostLines(out).joined(separator: "\n")}\nspecs: {counts}")
+	let news = linesStarting(out, prefix: "NEW ").count()
+	if recording then try recordOnLinux(compiler)
+	let rows = try passedrows.read(passedPath())
+	let scoped = passedrows.scopedCount(rows)
+	if recording 'recording'
+		print("specs: {counts}; {news} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {scoped}\n")
+	end 'recording' else 'requiring'
+		print("specs: {counts}; {news} new, to add to specs/passed.txt with: {recordCommand}; {scoped}\n")
+	end 'requiring'
+	let names = passedrows.scopedNames(rows)
+	if namesScoped and names.count() > 0 then print("{passedrows.scopedHeading}\n{names.joined(separator: "\n")}\n")
+end 'requiredOf'
+
+// runFailure is the failure of a run of the spec tests that did not end as required.
+function runFailure(out sys.Ran) returns sys.Failure
+	return sys.fail("spec-test: {out.ending}")
+end 'runFailure'
+
+// record writes specs/passed.txt again from a run of every spec test as specs/ are (`gate specs --record`), under the pins
+// of the hash's seed and tier and with the interpreter, so that what it records is what the gate's spec step requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and
+// records what passes under the processor's own hash tier.
+function record() throws sys.Failure
+	let compiler = try compilers.Builder.make().current()
+	var flags = StringArray.create(0)
+	flags.push(recordPassedFlag.clone())
+	let run = try specRun(compiler, interpret: true, classifying: flags)
+	if run.replayed != "" then print("{run.replayed}\n")
+	if not run.ran.succeeded 'failed'
+		print(run.ran.output)
+		throw runFailure(run.ran)
+	end 'failed'
+	try recordOnLinux(compiler)
+	let out = run.ran.output.clone()
+	print("specs: {countsOf(out)}; {linesStarting(out, prefix: "NEW ").count()} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
+end 'record'
+
+// assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.
+export function assertWsl() throws sys.Failure
+	var args = StringArray.create(0)
+	args.append(["--exec", "/bin/true"])
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "wsl.exe", args: args) otherwise (error) 'missing'
+		throw sys.fail("the Linux corpus runs under WSL, and wsl.exe is not installed: install WSL (wsl --install)")
+	end 'missing'
+	if not out.succeeded then throw sys.fail("the Linux corpus runs under WSL, and its default distribution cannot run a program: install one (wsl --install -d Ubuntu) and start it once")
+end 'assertWsl'
+
+// recordOnLinux is the step that runs, on a Windows host that has WSL, the spec tests of the rows scoped without x64-linux for
+// x64-linux under WSL, and records each pass in specs/passed.txt. The Windows gate holds the spec tests to the host's own target,
+// so a row that another host recorded under a scope that leaves x64-linux out would never gain it but from the Linux gate's own
+// run; this step adds x64-linux to the scope of each that passes, and never adds a row or touches one that every target holds
+// (docs/COMPILER.md, "Tests", scoped rows). Linux and the Mac run every spec test for their own target, and a Windows host without WSL says
+// so in one line and goes on: a recording that is only a later gate's to make is no failure.
+function recordOnLinux(compiler String) throws sys.Failure
+	if hosts.target() != "x64-windows" then return
+	let start = sys.now()
+	let before = try passedrows.read(passedPath())
+	let lacking = passedrows.scopedWithout(before, target: linuxTarget)
+	if lacking.count() == 0 'none'
+		print("{linuxStep}: no row of {passedName} is scoped without {linuxTarget}\n")
+		return
+	end 'none'
+	try assertWsl() otherwise (error) 'noWsl'
+		print("{linuxStep}: skipped on this host, {lacking.count()} rows of {passedName} lack {linuxTarget} and are left to the Linux gate: {error.text()}\n")
+		return
+	end 'noWsl'
+	let env = environment()
+	let runner = try envRunner(compiler)
+	var args = StringArray.create(0)
+	args.push("spec-test")
+	args.push(try sys.absolute(specsDirectory))
+	args.append(["--target={linuxTarget}", recordPassedFlag, onlyScopedElsewhereFlag])
+	args.push("{envRunnerFlag}{runner}")
+	let out = try inScratch(compiler, args: args, env: env)
+	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
+	let after = try passedrows.read(passedPath())
+	let gained = passedrows.gainedTarget(before, after: after, target: linuxTarget)
+	let took = sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
+	print("{linuxStep}: {lacking.count()} rows of {passedName} lacked {linuxTarget}; {countsOf(out.output)}; {gained.count()} gained it, {try lacking.count() - gained.count() otherwise panic("gate: more rows gained the target than lacked it")} did not pass and stay as they were ({took})\n")
+	for key in gained 'gained'
+		print("  gained {linuxTarget}: {key}\n")
+	end 'gained'
+	let failed = linesStarting(out.output, prefix: "FAIL ")
+	if failed.count() > 0 then print("{failed.joined(separator: "\n")}\n")
+end 'recordOnLinux'

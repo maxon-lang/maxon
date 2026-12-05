@@ -13,7 +13,7 @@ category: system
 on every processor the machine reports, so every multi-processor property the scheduler has — the ring's
 head CAS under contention, the Dekker fence on its publish, the four stealing rounds, the handoff of a P
 off a blocked M — runs under the ordinary program, not only under a driver script that sets the variable
-by hand (`scripts/multicore-stress/pin-matrix.sh`).
+by hand (`tools/scripts/multicore-stress/pin-matrix.sh`).
 
 ⭐ **THE DEFAULT IS NOT A CONSTANT, WHICH IS WHY IT IS NOT A CONSTANT SUBSTITUTION.** A
 processor count is a fact about the machine, so `emitResolveMaxProcs` reads `StdOp.osCpuCount` at scheduler

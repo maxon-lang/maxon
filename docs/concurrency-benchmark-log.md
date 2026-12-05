@@ -2,7 +2,7 @@
 
 Wall time, CPU time and peak working set of the Maxon programs under `bench/concurrency/` against their
 Go twins (`bench/concurrency/<workload>/main.go`), both built and run on this machine by
-`scripts/bench-concurrency.py`. **Read the tables downwards**: each row is one measurement of one
+`tools/scripts/bench-concurrency.py`. **Read the tables downwards**: each row is one measurement of one
 workload at one processor count, dated, and the ratio columns are the numbers the optimization loop drives
 at 1.0.
 

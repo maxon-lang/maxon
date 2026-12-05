@@ -54,9 +54,9 @@ Two things the Maxon program does NOT do, on purpose:
 ## The harness
 
 ```
-python scripts/bench-fannkuch.py --n 11 --runs 5 --profile           # measure the slot compiler
-python scripts/bench-fannkuch.py --n 11 --runs 5 --ref <pre-sha> --note "..."   # A/B against a control
-python scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # the headline size
+python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --profile           # measure the slot compiler
+python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --ref <pre-sha> --note "..."   # A/B against a control
+python tools/scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # the headline size
 ```
 
 It builds the C reference (cached on source hash + clang version + flags), builds the example with
@@ -66,15 +66,15 @@ read), runs every binary interleaved after one warm-up, verifies stdout and the 
 per arm with the ratio against C, the emitted-code census of each Maxon binary, and with `--profile`
 the `maxon profile run` hot-function table. `--note` appends a row per Maxon arm to
 `docs/fannkuch-benchmark-log.md`. `--ref <sha>` builds a compiler from that commit in a worktree under
-`out/ref-<sha>/tree/` with that worktree's own `scripts/fetch-seed.sh` and
-`scripts/build-from-seed.sh` (seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
+`out/ref-<sha>/tree/` with that worktree's own `tools/scripts/fetch-seed.sh` and
+`tools/scripts/build-from-seed.sh` (seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
 The worktree is deleted as soon as it is built; `out/ref-<sha>/` keeps the binary and the `stdlib/`,
 `runtime/` and `scriptlib/` directories it finds by walking up from itself, and a later run with the
 same sha reuses it. `--keep-refs N` (default 8) keeps N refs, the run's own among them, and deletes the
 least recently used beyond that.
 
 `out/` is gitignored and carries a `.maxonignore`, which the VS Code Test Explorer, the language
-server and `maxon build` skip; `python scripts/bench_common.py bench/fannkuch/out` marks and prunes a
+server and `maxon build` skip; `python tools/scripts/bench_common.py bench/fannkuch/out` marks and prunes a
 directory without a run. A run holds an OS lock on `out/` for its whole life; a second run on the same
 `out/` is refused, naming the holder, and takes its own `--out-dir`. `--out-dir` may not be a checkout
 (a directory holding `.git`) or this repository's root or one of its parents.
@@ -83,7 +83,7 @@ The `/fannkuch-iterate` skill is the procedure that drives one round.
 
 ## Census before and after the rewrite (same slot compiler, 2026-09-08)
 
-`scripts/emitted-code-count.py` on the example, so the roadmap's earlier fannkuch figures can be
+`tools/scripts/emitted-code-count.py` on the example, so the roadmap's earlier fannkuch figures can be
 placed: the rewrite changed the corpus, and rows dated before it do not compare with rows after.
 
 | program | ops | jmp | imul-imm | idiv | call-direct | mgd-call | im-blocks | mov |
@@ -155,7 +155,7 @@ EC22 rel8 (size only), EC21/EC23 (measured empty by `docs/emitted-code-roadmap.m
   −5.8% on nbody.
 - A before/after across a source change is not an A/B; build the control from the pre-change commit
   with `--ref` and run both arms in one session.
-- `scripts/sample_profile.py` is the other profiler (per-sample, call edges); `maxon profile run` is
+- `tools/scripts/sample_profile.py` is the other profiler (per-sample, call edges); `maxon profile run` is
   what the harness uses.
 - `rsi`/`rdi` are caller-saved in Maxon's ABI and x64 has five callee-saved GPRs: check the ABI before ranking
   a register candidate. Per-instruction samples on slot moves just after a call return are skid.

@@ -4,8 +4,8 @@ The spec tests, edited by hand as any test is. They were maxon's spec tests, con
 from the maxon specs that `SOURCE` pins (`tree <hash> commit <commit>`: the git tree hash of maxon's `specs/` and the commit it
 was taken at); since then no step of the gate converts or rewrites them. A test is added, changed or skipped in its file (a
 `<!-- skip: reason -->`, `<!-- manual: reason -->` or `<!-- native: reason -->` line after its marker), and a language change
-that makes a listed test wrong edits that test. The runner alone writes `passed.txt`: `.\specs.ps1` (`.\gate.ps1 specs
---record`) writes it again from a run of every test.
+that makes a listed test wrong edits that test. The runner alone writes `passed.txt`: `.\tools\gate.ps1 specs --record`
+writes it again from a run of every test.
 
 The files keep maxon's format (`docs/SPECS.md` in the maxon repository): front matter, prose, and under `## Tests` each
 test as `<!-- test: name -->`, optional directives, a ```` ```maxon ```` block and the expectation blocks
@@ -59,7 +59,7 @@ project`, for E3008), and is otherwise left as it was. A test that runs a progra
 collection, E3186) gets `<!-- skip: language difference: a loop holds the collection it walks -->`. Prose and expectation
 blocks are not touched.
 
-`bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs` (after `maxon-bin\.maxon\maxon.exe build convert --output=bin\convert.exe`) prints the tests converted cleanly and skipped, and
+`bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs` (after `maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe`) prints the tests converted cleanly and skipped, and
 the kinds of warning by the number of tests they block, most blocking first.
 
 ## The list of passed tests
@@ -68,10 +68,10 @@ the kinds of warning by the number of tests they block, most blocking first.
 lands unskips or fixes tests, so the numbers below only go up.
 
 `passed.txt` lists the tests that pass, one `file.md: test name` per line, sorted. Only the runner writes it. Until the
-parallel driver of Phase 3 makes the full run fast, a test that has passed is not run again: `.\check.ps1` runs
+parallel driver of Phase 3 makes the full run fast, a test that has passed is not run again: `.\tools\gate.ps1 check` runs
 `spec-test specs --skip-passed`, which skips the listed tests without compiling them (the one reason `passed before
 (specs/passed.txt)`), runs the rest and prints `NEW file.md: test` for each of those that passes now. `--record-passed` with
-`--skip-passed` then writes the list again as the old one plus those tests (`specs.ps1` does this after a regeneration);
+`--skip-passed` then writes the list again as the old one plus those tests (`gate specs --record` does this after a regeneration);
 alone it is the full run that writes the list for the first time, and a usage error when the list exists. A regression in a
 listed test therefore shows only once Phase 3 brings the full run back, and plain `spec-test specs` (a full run, which reads
 and writes nothing) is the way to see it before. The table below is the history of full runs; the gate's runs are shorter.

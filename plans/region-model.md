@@ -36,10 +36,10 @@ The region design (#30) is encoded four times, and nothing checked in says where
 
 1. the rulings, as prose on #30 and the wiki's `Design-verona-regions`;
 2. the compiler;
-3. **capmodel**, the executable model: a Python repository outside this tree, whose rule set (`core-m3w-fa25`) is named here only by `DEFAULT_RULESET` in `scripts/model-specs/model_corpus.py` and by the prose of each `specs/model-*.md` case;
+3. **capmodel**, the executable model: a Python repository outside this tree, whose rule set (`core-m3w-fa25`) is named here only by `DEFAULT_RULESET` in `tools/scripts/model-specs/model_corpus.py` and by the prose of each `specs/model-*.md` case;
 4. the model-spec generator, which carries two further hand encodings: `rules.py`'s `RULE_CODES` (model rule to diagnostic) and `mx_translate.py`'s `Translator` (model program to Maxon text).
 
-`scripts/model-specs/generate.py` is the only place the encodings meet. Its `classify` sorts every translated corpus program into a bucket, and `write_specs` writes only the `AGREEING` buckets to `specs/model-*.md` (2,240 cases). Every other bucket goes to `report.md` and `entries.json` in a scratch directory (`report`), and `main`'s exit status counts only the written cases. So a disagreement is recorded nowhere in the tree, the run that finds one passes, and each one becomes an issue only if someone restates it by hand. No workflow and no skill runs the generator.
+`tools/scripts/model-specs/generate.py` is the only place the encodings meet. Its `classify` sorts every translated corpus program into a bucket, and `write_specs` writes only the `AGREEING` buckets to `specs/model-*.md` (2,240 cases). Every other bucket goes to `report.md` and `entries.json` in a scratch directory (`report`), and `main`'s exit status counts only the written cases. So a disagreement is recorded nowhere in the tree, the run that finds one passes, and each one becomes an issue only if someone restates it by hand. No workflow and no skill runs the generator.
 
 Three shapes follow from that one gap:
 
@@ -59,7 +59,7 @@ Three shapes follow from that one gap:
 
 This is how Go holds its two type checkers together (`cmd/compile/internal/types2` and `go/types`): both run one corpus, `internal/types/testdata`, whose programs carry their expected errors, and one list of error codes, `internal/types/errors`. Maxon adopts the shared corpus with one verdict per program. It does not adopt Go's generation of one checker from the other (`go/types/generate_test.go`), because that would remove the independence the model exists for.
 
-1. **The ledger.** `scripts/model-specs/ledger.tsv`, checked in. A header records the rule set and the model's stamp (`model_corpus.model_stamp`). One row per translated program that is not an agreeing case:
+1. **The ledger.** `tools/scripts/model-specs/ledger.tsv`, checked in. A header records the rule set and the model's stamp (`model_corpus.model_stamp`). One row per translated program that is not an agreeing case:
    - the program (`family`, `origin`, `ident`);
    - its bucket;
    - the side that owes the change: `model`, `compiler`, `translator`, `corpus` or `by-construction`;
@@ -101,14 +101,14 @@ Each stage regenerates `specs/model-*.md`, so the stages share an area and land 
 
 1. **The ledger and its gate.**
    - Changes: design points 1 to 3; `codes_of` fails on an unmapped rule; `docs/SPECS.md`'s "Model-derived specs" describes the ledger and names no rule set in its command line.
-   - Area: `scripts/model-specs/generate.py`, `rules.py`, new `ledger.tsv`, `docs/SPECS.md`.
+   - Area: `tools/scripts/model-specs/generate.py`, `rules.py`, new `ledger.tsv`, `docs/SPECS.md`.
    - Depends on: none.
    - Discharges: #248.
    - Shown by: a self-test over synthetic entries (no model needed) that is red for an unowned disagreement, a stale row, an unknown program and an unmapped rule; then a run against fa25 with an empty ledger, which fails naming every disagreement. The first ledger gives every row an owner: this issue for the model, corpus and translator rows below, the compiler-agreement issues for the rest. A disagreement no issue owns is reported for filing, not ledgered without an owner.
 
 2. **Expressibility, binding kind and place doors.**
    - Changes: a type that reaches itself through fields or payloads is skipped as "recursive type" (a cycle through service handles stays, since the model judges it as R-HANDLE-CYCLE); a name passed to a `mutable` parameter is a `var`, and a payload passed by reference is moved into a `var` by a canonicalisation the model re-judges, or skipped where an arm cannot hold it; a path over a `cond` at a `modify` head or a store target is skipped as "a path over a cond has no Maxon spelling".
-   - Area: `scripts/model-specs/mx_translate.py`, `model_prune.py`, `ledger.tsv`, `specs/model-*.md`, `docs/SPECS.md` (its list of skip reasons).
+   - Area: `tools/scripts/model-specs/mx_translate.py`, `model_prune.py`, `ledger.tsv`, `specs/model-*.md`, `docs/SPECS.md` (its list of skip reasons).
    - Depends on: stage 1.
    - Discharges: #262, #264, #265.
    - Shown by: the ledger gate: the rows for hand-AP `g1-recursive-closed`; hand-FA25 `c-clear-field`, `a-clear-field`, `c-fill-field`, `a-fill-field`; hand-AB `s-slot-param-payload`; hand-AO `f1-modify-cond-path-iso` and `s1-stmt-open-cond-iso-field-write` are stale after the change, and the skip counts move by exactly the skipped programs. `s-slot-param-payload` must end as an agreeing refusal (E3224).
@@ -119,7 +119,7 @@ Each stage regenerates `specs/model-*.md`, so the stages share an area and land 
      - An unhandled send propagates its failure, so it stays a throw point (#30 rulings 35 and 36): a bare `try` in a function that declares the send error. Where the position cannot propagate, the program is skipped by name. `otherwise ignore` and `otherwise panic` are no longer written for a model send that has no handler.
      - A dropped reply is bound and cancelled. It is never awaited: an `await` adds a wait the model program does not have and changes the waiting rules' verdicts.
      - A `translation` bucket entry, and a run-time failure, fail the generator.
-   - Area: `scripts/model-specs/mx_translate.py`, `generate.py`, `ledger.tsv`, `specs/model-*.md`, `docs/SPECS.md`.
+   - Area: `tools/scripts/model-specs/mx_translate.py`, `generate.py`, `ledger.tsv`, `specs/model-*.md`, `docs/SPECS.md`.
    - Depends on: stage 2.
    - Discharges: #260, #261, #266.
    - Shown by: the ledger gate. Hand-FA14 `s-nofactory-send-live` and `a-sp-factory-sends` become agreeing refusals (R-LIN-DROP); finding-AA `send-full-await` runs to exit 0; hand-AP `g1-service-field` and hand-FA15 `c6-factory-param` leave the `translation` bucket. The verdict diff of the whole regeneration is read: every case whose expectation flips is explained by one of the three send changes. Hand-AC `wc-send-let-promise-linear` (#253) is re-read under open question 3.
@@ -127,14 +127,14 @@ Each stage regenerates `specs/model-*.md`, so the stages share an area and land 
 
 5. **The model moves in-tree.** Made before stage 4.
    - Changes: the model's checker, its run-time oracle and its hand corpora (everything `model_corpus.py` imports, and the finding families it reads) are copied into this tree; the campaign reports stay out. The generator finds the model in the tree and takes no checkout argument. The model's own tests run from the tree. `docs/SPECS.md`'s "Model-derived specs" gives the one command.
-   - Area: a new directory for the model beside `scripts/model-specs/`, `model_corpus.py`, `generate.py`, `docs/SPECS.md`.
+   - Area: a new directory for the model beside `tools/scripts/model-specs/`, `model_corpus.py`, `generate.py`, `docs/SPECS.md`.
    - Depends on: stage 3.
    - Needs: the capmodel checkout stages 1 to 3 were run against. A session without one parks this stage and stage 4.
    - Shown by: a regeneration from the in-tree model writes `specs/model-*.md` and the ledger byte for byte as the checkout did, and the ledger's stamp is then the tree's.
 
 6. **A disagreement is a spec case.**
    - Changes: the generator writes each ledger row whose side is `model`, `compiler` or `corpus` as a case in `specs/model-open.md`, pinned to the compiler's current answer, its prose naming the owing side, the ruling and the issue. A `by-construction` row is not written: it is never run.
-   - Area: `scripts/model-specs/generate.py`, `spec_writer.py`, new `specs/model-open.md`, `docs/SPECS.md`.
+   - Area: `tools/scripts/model-specs/generate.py`, `spec_writer.py`, new `specs/model-open.md`, `docs/SPECS.md`.
    - Depends on: stage 3, so no row is a translator's.
    - Shown by: `spec-test --filter=model-open` is green; a row removed from the ledger removes its case; the commit that closes a disagreement turns its case red until the regeneration moves it to an agreeing file.
 
@@ -145,7 +145,7 @@ Each stage regenerates `specs/model-*.md`, so the stages share an area and land 
      - the hand program `bm-nowin-keep` stores `y.p` (#267).
    - Evidence the round owes: for each switch, its tests and a mutation gate; a hand corpus of the programs the members name and their variants; one gadget per accepting switch at 2,000 programs per oracle; a verdict diff over the corpus programs the switches can touch; the standing tests; one red team on the changed surface. The refusing switches owe their tests and the verdict diff. #257's own list stands: the ten corpus programs; a call arm in each of the `cond`, `match` and `try … otherwise` merges and nested; `m1-arm-moves-arm-names` and `-rev`; a consuming-call arm against a bare arm of one linear variable; refused controls (a call arm that only reads, a linear variable moved in one arm only, two different linear variables).
    - Changes, in this tree: `DEFAULT_RULESET` and `HAND_FAMILIES` in `model_corpus.py`, the ledger's header, the regenerated `specs/model-*.md`, and the removal of every `model` and `corpus` row the round closes.
-   - Area: the in-tree model; `scripts/model-specs/model_corpus.py`, `ledger.tsv`, `specs/model-*.md`.
+   - Area: the in-tree model; `tools/scripts/model-specs/model_corpus.py`, `ledger.tsv`, `specs/model-*.md`.
    - Depends on: stages 5 and 6 (so the round is a commit here, and its verdict diff is not mixed with translator churn), and open question 3.
    - Discharges: #253, #254, #255, #256, #257, #258, #259, #267.
    - Shown by: the ledger gate, which fails on the fa25 ledger once the model accepts or refuses the named programs, and passes when their rows are gone.

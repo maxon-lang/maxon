@@ -10,7 +10,7 @@ category: semantics
 ## Documentation
 
 These cases are programs of the capmodel executable model, translated to Maxon by
-`scripts/model-specs/generate.py` (`docs/SPECS.md`, "Model-derived specs") and pinned to the model's verdict on
+`tools/scripts/model-specs/generate.py` (`docs/SPECS.md`, "Model-derived specs") and pinned to the model's verdict on
 acquire blocks over service states. A program the model accepts runs and exits 0; one it refuses fails to compile, with the diagnostic
 the compiler gives. A case is written only where the compiler and the model agree, so the suite fails
 the day the compiler stops agreeing with a verdict the model pinned. The rule set is `core-m3w-fa25`.

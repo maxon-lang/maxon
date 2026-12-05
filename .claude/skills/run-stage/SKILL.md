@@ -23,7 +23,7 @@ spawns no agents.
   `docs/LANGUAGE_REFERENCE.md` ~420 KB; search them with Grep and read line ranges. Each subagent gets one narrow task,
   file paths (never pasted contents), reads big files only by search and line ranges, passes large intermediate results
   through scratch files, and returns a short summary. A fresh subagent per task; do not reuse one across tasks.
-- **A repetitive multi-file change is made by a tool first**: a command of the compiler or of the gate (`gate/`)
+- **A repetitive multi-file change is made by a tool first**: a command of the compiler or of the gate (`tools/gate/`)
   (as the converter is), run once, reviewed by its diff. Hand edits across many files are a sign the tool is missing.
 - **Open decisions go to the user**, batched in one message, the recommended option first, before delegating any work
   that depends on them.
@@ -31,7 +31,7 @@ spawns no agents.
 ## Decisions that hold (do not re-argue)
 
 - The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The generators
-  (`gen/`) and the gate (`gate/`, started by `.\gate.ps1`) are Maxon programs too; the repository holds no Go but the
+  (`tools/gen/`) and the gate (`tools/gate/`, started by `.\tools\gate.ps1`) are Maxon programs too; the repository holds no Go but the
   benchmarks' comparison peers.
 - Compatible with current maxon (`C:\Users\Eric\Dev\maxon`: `maxon-bin/`, `stdlib/`, `specs/`, `docs/`) except deliberate
   minimaxon changes, recorded in docs/DIFFERENCES.md "Where it differs from Maxon". Where maxon code is not converted it is still
@@ -61,7 +61,7 @@ spawns no agents.
    `git -C <worktree> diff --cached --binary --no-renames HEAD > <scratch>/task.patch`, then
    `git apply --3way <scratch>/task.patch` in the main tree (a plain `git diff` after `add -N` breaks when the agent
    moved a file with `git mv`). Resolve conflicts by script where both sides ran a rewrite (take the main tree's side
-   and re-run the rewrite on those files), run `.\gate.ps1 generate` on the
+   and re-run the rewrite on those files), run `.\tools\gate.ps1 generate` on the
    merged tree, then `git worktree remove --force`. The main tree is for merging only: every agent gets a worktree.
    Run git against a worktree with `git -C`, never `cd` into it (the shell's working directory would stay there). Then run the checks once, on the merged tree. A failure goes to a fresh subagent with
    the failing output saved to a scratch file; `opus` when the cause is not obvious.
@@ -97,8 +97,8 @@ A standing rule, applied after every task or workflow round and before merging.
   files, which repos).
 - State the working directory, the shell (PowerShell is primary; Bash is Git Bash) and that Go is at
   `C:\Program Files\Go\bin` if not on `PATH`, so agents do not repeat `cd` or rediscover.
-- State the standard facts: the `maxon-bin/` modules (re-list with Glob before briefing), the gates (`.\check.ps1`, and
-  `.\build.ps1` then `.\maxon-bin\.maxon\maxon.exe check maxon-bin`, which compiles `maxon-bin` without writing an executable and exits 0
+- State the standard facts: the `maxon-bin/` modules (re-list with Glob before briefing), the gates (`.\tools\gate.ps1 check`, and
+  `.\tools\gate.ps1 build` then `.\maxon-bin\.maxon\maxon.exe check maxon-bin`, which compiles `maxon-bin` without writing an executable and exits 0
   silently when clean), and that the Write tool creates missing directories.
 - Ask agents to prefer Read with offset/limit and Grep over `cat`/`sed`/`grep` through the shell. An auto-mode reminder
   tells them otherwise; following it works but costs more output.
@@ -108,7 +108,7 @@ A standing rule, applied after every task or workflow round and before merging.
 From the repository root (Go is at `C:\Program Files\Go\bin` if not on `PATH`):
 
 ```powershell
-.\check.ps1
+.\tools\gate.ps1 check
 ```
 
 It builds the compiler from the seed, regenerates, and runs
@@ -116,7 +116,7 @@ every suite (docs/COMPILER.md "Tests"); it must end with `all checks passed`. AG
 
 ## Self compile time
 
-The landing records how long the seed, C1 and C2 take to build `maxon-bin/`: `gate land` runs `.\gate.ps1 selftime`
+The landing records how long the seed, C1 and C2 take to build `maxon-bin/`: `gate land` runs `.\tools\gate.ps1 selftime`
 after each push that changes `maxon-bin/` or `runtime/` and pushes the row of `docs/self-compile-times.md` itself (docs/COMPILER.md,
 "Tests"). Do not run it after a task. Report the `Landed:` line's number with the task, and say so when it says `WATCH`: a
 jump is looked into only for an algorithmic blow-up.
@@ -134,8 +134,8 @@ Read (by Grep and line ranges; the large ones are never read whole):
 Decisions that apply: <the relevant ones, quoted short>. Do not re-argue them.
 Skills to use: <language-change | write-self | convert-from-maxon | none>.
 Rules: AGENTS.md applies (no workarounds, no silent unhandled cases, no magic values, comments say why). Converted
-  files are regenerated, never hand-edited. Repetitive changes across many files: write a tool (a command of the compiler or of gate/) first.
-Checks when done: .\check.ps1 (it ends with `all checks passed`). Do not commit.
+  files are regenerated, never hand-edited. Repetitive changes across many files: write a tool (a command of the compiler or of tools/gate/) first.
+Checks when done: .\tools\gate.ps1 check (it ends with `all checks passed`). Do not commit.
 Context: implement directly; do not spawn agents and do not use the run-stage skill. Read big files only by search
   and line ranges. Keep large intermediate output in <scratch path>, not in your reply.
 Worktree: <path, changes left uncommitted; or "main tree" and the disjoint paths you own>.
@@ -153,11 +153,11 @@ git worktree add --detach .claude/worktrees/<task> HEAD
 
 - The brief names the worktree's absolute path as the agent's tree, says every command starts with `cd` into it and
   every Read/Edit/Write path lies under it, and that the main tree must not be touched.
-- An agent's PowerShell and Bash tools start in the main checkout every call, so `.\check.ps1` or `.\specs.ps1`
+- An agent's PowerShell and Bash tools start in the main checkout every call, so `.\tools\gate.ps1 check` or `.\tools\gate.ps1 specs --record`
   written relative runs the main tree's script on the main tree. The brief
-  gives each script by its absolute path in the worktree (`pwsh -NoProfile -File <worktree>\check.ps1`).
+  gives each script by its absolute path in the worktree (`pwsh -NoProfile -File <worktree>\tools\gate.ps1 check`).
 - A feature task edits the spec tests its feature changes or unskips in their files and runs those files; the main
-  session runs `specs.ps1` after merging, which adds the new passes to `specs/passed.txt`.
+  session runs `gate specs --record` after merging, which adds the new passes to `specs/passed.txt`.
 - `git stash` is one stack shared by every worktree: an agent that stashes to build a "before" compiler can pop
   another agent's work. The brief says never to use it; a "before" measurement is taken first, on the unchanged
   tree, or from a copy of the tree in the scratch directory.

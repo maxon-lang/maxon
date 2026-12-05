@@ -85,25 +85,25 @@ milestone, and an issue that is `Ready` with no assignee is free to take; commen
 ## Building from source
 
 Maxon is written in Maxon, so building it needs a Maxon compiler as a seed: a frozen compiler,
-published as a `seed-*` pre-release and pinned by `scripts/seed-tag`. No binary is committed. You need
+published as a `seed-*` pre-release and pinned by `tools/scripts/seed-tag`. No binary is committed. You need
 Git (on Windows, Git for Windows, which includes Git Bash) and an authenticated
 [GitHub CLI](https://cli.github.com/), which downloads the seed. On Windows the checkout needs
 `core.longpaths=true`. Node.js 22.12 or later is needed only to build the website.
 
-Every command of the repository is a command of the gate, a Maxon program in `gate/`: `.\gate.ps1 <command>`
-in PowerShell on Windows and `./gate.sh <command>` on Linux and macOS.
+Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>`
+in PowerShell on Windows and `./tools/gate.sh <command>` on Linux and macOS.
 
 ```bash
 git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
 cd maxon
 
-./gate.sh build                    # the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
-./check.sh                         # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
+./tools/gate.sh build                    # the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
+./tools/gate.sh check                         # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 
 ```powershell
-.\build.ps1                        # maxon-bin\.maxon\maxon.exe
-.\check.ps1                        # the gate on Windows
+.\tools\gate.ps1 build                        # maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 check                        # the gate on Windows
 ```
 
 Run a compiler that lives inside the checkout, never an installed one: the compiler finds `stdlib/` and
@@ -114,13 +114,13 @@ sources against the release's library. Run a program with the freshly built comp
 maxon-bin/.maxon/maxon execute examples/basic.maxon
 ```
 
-Files named `*_gen.*` are written by the generators of `gen/`; edit the table or the grammar they come
-from and run `.\gate.ps1 generate`. See [Compiler Development](/docs/cli/compiler-development/) for the
+Files named `*_gen.*` are written by the generators of `tools/gen/`; edit the table or the grammar they come
+from and run `.\tools\gate.ps1 generate`. See [Compiler Development](/docs/cli/compiler-development/) for the
 seed and the gate in full.
 
 ### Landing a change
 
-A change reaches `main` with `gate land` (`.\gate.ps1 land`, `./gate.sh land`), run in the worktree of
+A change reaches `main` with `gate land` (`.\tools\gate.ps1 land`, `./tools/gate.sh land`), run in the worktree of
 your branch with the work committed. It runs the focused gate on the branch, rebases onto `origin/main`,
 repeats as much of the gate as what `main` gained calls for, takes the landing lock (the branch
 `land-lock` of the origin, so that agents on several machines push one at a time) and pushes
@@ -140,7 +140,7 @@ Maxon's tests are of four kinds, all run by the gate:
 - **Fuzz**: `maxon fuzz`.
 
 Add a test when a bug would otherwise come back, or nothing in the corpus covers a feature, and make
-sure `.\check.ps1` (`./check.sh`) passes before you open a pull request.
+sure `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes before you open a pull request.
 
 ## Pull requests
 
@@ -148,7 +148,7 @@ sure `.\check.ps1` (`./check.sh`) passes before you open a pull request.
   [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the design can
   be agreed on.
 - Keep changes focused: one logical change per pull request.
-- Make sure the compiler builds cleanly and `.\check.ps1` (`./check.sh`) passes.
+- Make sure the compiler builds cleanly and `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes.
 - Format Maxon source with `maxon fmt`, and match the style of the surrounding code. Maxon favors
   explicit, readable code over clever or terse code, in the compiler as much as in the language.
 

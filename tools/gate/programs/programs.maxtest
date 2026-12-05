@@ -1,0 +1,30 @@
+// The stamp of a built program follows what it was built from.
+
+function written(path String, text String)
+	try sys.makeDirectories(try sys.directoryOf(path)) otherwise panic("cannot make the directory of {path}")
+	try sys.writeText(path, text: text) otherwise panic("cannot write {path}")
+end 'written'
+
+function keyOf(root String, compiler String) returns String
+	return try key(root, compiler: compiler, source: converterSource) otherwise panic("no key")
+end 'keyOf'
+
+test 'the key of a program follows its source, the runtime, the library and the compiler'
+	let root = try sys.temporaryDirectory("maxon-programkey-") otherwise panic("no directory")
+	written(sys.joined(sys.joined(root, rel: converterSource), rel: "main.maxon"), text: "a")
+	written(sys.joined(sys.joined(root, rel: "runtime"), rel: "rt.maxon"), text: "r")
+	written(sys.joined(sys.joined(root, rel: "stdlib"), rel: "lib.maxon"), text: "l")
+	let compiler = sys.joined(sys.joined(root, rel: "bin"), rel: "maxon.exe")
+	written(compiler, text: "c")
+	let first = keyOf(root, compiler: compiler)
+	if keyOf(root, compiler: compiler) != first then panic("the key of unchanged inputs changed")
+	var seen = StringArray.create(0)
+	seen.push(first.clone())
+	for change in [[converterSource, "main.maxon", "b"], [converterSource, "new.maxon", "n"], ["runtime", "rt.maxon", "s"], ["stdlib", "lib.maxon", "m"], ["bin", "maxon.exe", "d"]] 'changes'
+		written(sys.joined(sys.joined(root, rel: change.get(0)), rel: change.get(1)), text: change.get(2))
+		let k = keyOf(root, compiler: compiler)
+		if seen.contains(k) then panic("a change of {change.get(0)}/{change.get(1)} left a key it had before")
+		seen.push(k.clone())
+	end 'changes'
+	sys.removeTree(root)
+end 'the key of a program follows its source, the runtime, the library and the compiler'
