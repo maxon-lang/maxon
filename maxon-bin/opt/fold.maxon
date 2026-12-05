@@ -200,7 +200,7 @@ export type Fold
 					try defs.instr.set(r, value: ir.indexOf(k)) otherwise panic("Defs.instr: an index past the end")
 				end 'writes'
 				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then self.addEdge(fail)
+				if fail != ir.noBlock then addOne(livePreds, i: ir.blockIndex(fail))
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blockAt(b).term, out: regs)
@@ -213,8 +213,7 @@ export type Fold
 			let firstPair = pairFrom.count()
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.outAt(e))
-				let operand = successors.outAt(e)
-				self.addEdge(operand)
+				addOne(livePreds, i: t)
 				var seen = false
 				for q in firstPair upto pairFrom.count() 'seen'
 					if (try pairTo.get(q) otherwise panic("pairTo: index out of range")) == t then seen = true
@@ -257,8 +256,8 @@ export type Fold
 
 	function addUse(mutates self, r ir.Reg, item Count)
 		let i = regIndex(r)
-		putCount(useItem, at: useCount, v: item)
-		putCount(useNext, at: useCount, v: noLink)
+		put(useItem, at: useCount, v: item)
+		put(useNext, at: useCount, v: noLink)
 		useCount = plusOne(useCount)
 		let link = useCount
 		if (try useTail.get(i) otherwise panic("useTail: index out of range")) == noLink 'first'
@@ -268,11 +267,6 @@ export type Fold
 		end 'more'
 		try useTail.set(i, value: link) otherwise panic("useTail: index out of range")
 	end 'addUse'
-
-	function addEdge(mutates self, target ir.BlockID)
-		let t = ir.blockIndex(target)
-		try livePreds.set(t, value: plusOne(try livePreds.get(t) otherwise panic("livePreds: index out of range"))) otherwise panic("livePreds: index out of range")
-	end 'addEdge'
 
 	// dropEdge takes away an edge into target: its parameters may have become trivial, and a block that nothing enters
 	// any more dies.
@@ -286,7 +280,7 @@ export type Fold
 	function kill(mutates self, b Count)
 		if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
 		try blockDead.set(b, value: true) otherwise panic("blockDead: index out of range")
-		putCount(dying, at: dyingTop, v: b)
+		put(dying, at: dyingTop, v: b)
 		dyingTop = plusOne(dyingTop)
 	end 'kill'
 
@@ -320,8 +314,8 @@ export type Fold
 		successors.clear()
 		ir.visitTerm(successors, f: f, t: t)
 		for e in 0 upto successors.out.count() 'add'
-			let operand = successors.outAt(e)
-			self.addEdge(operand)
+			let target = ir.blockIndex(successors.outAt(e))
+			addOne(livePreds, i: target)
 		end 'add'
 		self.dropTermEdges(f, b: b)
 		f.blockAt(b).term = t
@@ -340,7 +334,7 @@ export type Fold
 			if (try queuedParam.get(index) otherwise panic("queuedParam: index out of range")) then return
 			try queuedParam.set(index, value: true) otherwise panic("queuedParam: index out of range")
 		end 'param'
-		putCount(queue, at: tail, v: it)
+		put(queue, at: tail, v: it)
 		tail = plusOne(tail)
 	end 'push'
 
@@ -691,15 +685,15 @@ export type Fold
 	function growRegs(mutates self, f ir.IrFunction)
 		while regCount < f.regs.count() 'grow'
 			let r = regCount
-			putReg(repl, at: r, v: ir.regOf(r))
-			putFlag(known, at: r, v: false)
-			putWord(value, at: r, v: 0)
-			putCount(useHead, at: r, v: noLink)
-			putCount(useTail, at: r, v: noLink)
-			putCount(paramOf, at: r, v: 0)
-			putFlag(defs.defined, at: r, v: false)
-			putIndex(defs.instr, at: r, v: ir.noDef)
-			putFlag(defs.lowWord, at: r, v: false)
+			put(repl, at: r, v: ir.regOf(r))
+			put(known, at: r, v: false)
+			put(value, at: r, v: 0)
+			put(useHead, at: r, v: noLink)
+			put(useTail, at: r, v: noLink)
+			put(paramOf, at: r, v: 0)
+			put(defs.defined, at: r, v: false)
+			put(defs.instr, at: r, v: ir.noDef)
+			put(defs.lowWord, at: r, v: false)
 			regCount = plusOne(r)
 		end 'grow'
 	end 'growRegs'
@@ -711,12 +705,12 @@ export type Fold
 		let r = regIndex(x.dst)
 		f.instrs.push(x)
 		ir.pushSpan(f, span: span)
-		putFlag(dead, at: j, v: false)
-		putCount(instrBlock, at: j, v: b)
-		putFlag(queuedInstr, at: j, v: false)
-		putCount(chainFirst, at: anchorOf(j), v: noLink)
-		putCount(chainLast, at: anchorOf(j), v: noLink)
-		putCount(chainNext, at: j, v: noLink)
+		put(dead, at: j, v: false)
+		put(instrBlock, at: j, v: b)
+		put(queuedInstr, at: j, v: false)
+		put(chainFirst, at: anchorOf(j), v: noLink)
+		put(chainLast, at: anchorOf(j), v: noLink)
+		put(chainNext, at: j, v: noLink)
 		try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
 		try defs.instr.set(r, value: ir.indexOf(j)) otherwise panic("Defs.instr: an index past the end")
 		self.chainPush(anchor, j: j)
@@ -743,13 +737,9 @@ export type Fold
 			let t = f.blockAt(b).term.clone()
 			let cond = ir.branchCond(t)
 			if self.isKnown(cond) 'known'
-				if self.valueOf(cond) != 0 'yes'
-					self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfTrue(t), argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t))))
-				end 'yes' else 'no'
-					self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfFalse(t), argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t))))
-				end 'no'
-			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and self.sameArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
-				self.replaceTerm(f, b: b, t: ir.newJumpWith(ir.branchIfTrue(t), argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t))))
+				self.replaceTerm(f, b: b, t: takenSide(t, holds: self.valueOf(cond) != 0))
+			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and sameEdgeArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
+				self.replaceTerm(f, b: b, t: takenSide(t, holds: true))
 			end 'same'
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let t = f.blockAt(b).term.clone()
@@ -778,13 +768,6 @@ export type Fold
 			self.queueParams(f, b: ir.blockIndex(successors.outAt(e)))
 		end 'edges'
 	end 'visitTerm'
-
-	function sameArgs(f ir.IrFunction, a Count, b Count, count Count) returns bool
-		for i in 0 upto count 'each'
-			if f.argAt(sum(a, b: i)) != f.argAt(sum(b, b: i)) then return false
-		end 'each'
-		return true
-	end 'sameArgs'
 
 	// visitParam removes the parameter blockParams[e] where every edge into its block that is not dead passes one value or
 	// the parameter itself: it is that value from here on. Where they pass constants that are all the same but in
@@ -844,7 +827,7 @@ export type Fold
 	function killUnreached(mutates self, mutates f ir.IrFunction) returns bool
 		zeroFlags(reached, n: blocks)
 		try reached.set(0, value: true) otherwise panic("reached: index out of range")
-		putCount(walk, at: 0, v: 0)
+		put(walk, at: 0, v: 0)
 		walkTop = 1
 		while walkTop > 0 'walk'
 			walkTop = walkTop - 1
@@ -875,7 +858,7 @@ export type Fold
 	function reach(mutates self, b Count)
 		if (try reached.get(b) otherwise panic("reached: index out of range")) then return
 		try reached.set(b, value: true) otherwise panic("reached: index out of range")
-		putCount(walk, at: walkTop, v: b)
+		put(walk, at: walkTop, v: b)
 		walkTop = plusOne(walkTop)
 	end 'reach'
 
@@ -890,7 +873,7 @@ export type Fold
 	end 'blockOrder'
 
 	function ordered(mutates self, k Count)
-		putCount(order, at: orderCount, v: k)
+		put(order, at: orderCount, v: k)
 		orderCount = plusOne(orderCount)
 	end 'ordered'
 
@@ -959,7 +942,7 @@ export type Fold
 		let i = regIndex(r)
 		if (try regLive.get(i) otherwise panic("regLive: index out of range")) then return
 		try regLive.set(i, value: true) otherwise panic("regLive: index out of range")
-		putReg(marks, at: marksTop, v: r)
+		put(marks, at: marksTop, v: r)
 		marksTop = plusOne(marksTop)
 	end 'markReg'
 
@@ -974,9 +957,9 @@ export type Fold
 		var n = 0 as Count
 		for b in 0 upto blocks 'number'
 			if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) 'gone'
-				putBlock(newID, at: b, v: ir.noBlock)
+				put(newID, at: b, v: ir.noBlock)
 			end 'gone' else 'kept'
-				putBlock(newID, at: b, v: ir.blockOf(n))
+				put(newID, at: b, v: ir.blockOf(n))
 				n = plusOne(n)
 			end 'kept'
 		end 'number'
@@ -1099,61 +1082,21 @@ end 'linkIndex'
 // zeroCounts makes the first n elements of a 0, growing it to n if it is shorter.
 function zeroCounts(mutates a Array with Count, n Count)
 	for i in 0 upto n 'each'
-		putCount(a, at: i, v: 0)
+		put(a, at: i, v: 0)
 	end 'each'
 end 'zeroCounts'
 
 function zeroFlags(mutates a Array with bool, n Count)
 	for i in 0 upto n 'each'
-		putFlag(a, at: i, v: false)
+		put(a, at: i, v: false)
 	end 'each'
 end 'zeroFlags'
 
-// putCount sets the element at, which is at most the length, to v.
-function putCount(mutates a Array with Count, at Count, v Count)
+// put sets the element at, which is at most the length, to v.
+function put(mutates a Array with T, at Count, consumes v T) uses T where T implements Droppable
 	if at < a.count() 'inside'
 		a.set(at, value: v)
 		return
 	end 'inside'
 	a.push(v)
-end 'putCount'
-
-function putFlag(mutates a Array with bool, at Count, v bool)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putFlag'
-
-function putWord(mutates a ir.WordList, at Count, v ir.Word)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putWord'
-
-function putReg(mutates a ir.RegList, at Count, v ir.Reg)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putReg'
-
-function putBlock(mutates a ir.BlockIDList, at Count, v ir.BlockID)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putBlock'
-
-function putIndex(mutates a Array with ir.Index, at Count, v ir.Index)
-	if at < a.count() 'inside'
-		a.set(at, value: v)
-		return
-	end 'inside'
-	a.push(v)
-end 'putIndex'
+end 'put'

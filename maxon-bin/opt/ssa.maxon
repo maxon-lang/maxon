@@ -409,39 +409,30 @@ export type Ssa
 	function instr(mutates self, mutates f ir.IrFunction, k Count)
 		f.renameReadsAt(k, names: repl)
 		let op = f.instrAt(k).op
-		if op == ir.Opcode.opLoadSlot 'load'
-			let v = ir.loadSlotSlot(f.instrAt(k))
-			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
-				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
-				return
-			end 'stays'
+		if op == ir.Opcode.opLoadSlot or op == ir.Opcode.opStoreSlot or op == ir.Opcode.opMoveSlot or op == ir.Opcode.opDropSlot 'slot'
+			self.slotInstr(f, k: k, op: op)
+		end 'slot' else if op == ir.Opcode.opSlotAddr 'addr'
+			ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(ir.slotAddrSlot(f.instrAt(k))) otherwise panic("newSlot: index out of range"))
+		end 'addr'
+	end 'instr'
+
+	// slotInstr renames the instruction instrs[k], of op, which loads, stores, moves or drops a slot: a slot that stays is
+	// renumbered, and a promoted one's value is read from and written to the registers that hold it.
+	function slotInstr(mutates self, mutates f ir.IrFunction, k Count, op ir.Opcode)
+		let v = ir.instrSlot(f.instrAt(k))
+		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+			ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
+			return
+		end 'stays'
+		if op == ir.Opcode.opLoadSlot or op == ir.Opcode.opMoveSlot 'reads'
 			let value = self.valueOf(f, v: v)
 			try repl.set(regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
+			if op == ir.Opcode.opMoveSlot then self.set(v, r: knownEmpty)
 			try keep.set(k, value: false) otherwise panic("keep: index out of range")
-		end 'load' else if op == ir.Opcode.opStoreSlot 'store'
-			let v = ir.storeSlotSlot(f.instrAt(k))
-			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
-				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
-				return
-			end 'stays'
+		end 'reads' else if op == ir.Opcode.opStoreSlot 'store'
 			self.set(v, r: ir.storeSlotSrc(f.instrAt(k)))
 			try keep.set(k, value: false) otherwise panic("keep: index out of range")
-		end 'store' else if op == ir.Opcode.opMoveSlot 'move'
-			let v = ir.moveSlotSlot(f.instrAt(k))
-			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
-				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
-				return
-			end 'stays'
-			let value = self.valueOf(f, v: v)
-			try repl.set(regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
-			self.set(v, r: knownEmpty)
-			try keep.set(k, value: false) otherwise panic("keep: index out of range")
-		end 'move' else if op == ir.Opcode.opDropSlot 'drop'
-			let v = ir.dropSlotSlot(f.instrAt(k))
-			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
-				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
-				return
-			end 'stays'
+		end 'store' else if op == ir.Opcode.opDropSlot 'drop'
 			let value = try cur.get(v) otherwise panic("cur: index out of range")
 			if value == knownEmpty 'empty'
 				try keep.set(k, value: false) otherwise panic("keep: index out of range")
@@ -452,10 +443,10 @@ export type Ssa
 			let ty = f.instrAt(k).c
 			_ = exchange(f.instrAt(k), value: ir.newDrop(value, ty: ty))
 			self.set(v, r: knownEmpty)
-		end 'drop' else if op == ir.Opcode.opSlotAddr 'addr'
-			ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(ir.slotAddrSlot(f.instrAt(k))) otherwise panic("newSlot: index out of range"))
-		end 'addr'
-	end 'instr'
+		end 'drop' else 'other'
+			panic("opt: an instruction that names no slot is renamed as one")
+		end 'other'
+	end 'slotInstr'
 
 	// valueOf is the register that holds the value of the promoted slot v here.
 	function valueOf(mutates self, mutates f ir.IrFunction, v Count) returns ir.Reg
