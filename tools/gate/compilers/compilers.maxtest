@@ -1,4 +1,4 @@
-// The environment that every build by the seed is given holds the build cache off.
+// The environment that every build by the seed is given holds the build cache off, and a tree is built by a seed of its own.
 
 test 'the environment of a seed build has the build cache off'
 	let seedRun = cacheOffEnvironment()
@@ -18,3 +18,121 @@ test 'a cache-off environment keeps the other variables and replaces the cache v
 	let before = try env.get(selftouch.cacheVariable) otherwise panic("the environment given is changed")
 	if before != "/some/cache" then panic("the environment given is changed to {before}")
 end 'a cache-off environment keeps the other variables and replaces the cache variable'
+
+// The seed a tree is built with. A directory under the system's temporary one holds a tree that pins the release seed-a and a
+// stand-in for the repository's seed, and the test removes it.
+
+let standInContent = "not a compiler"
+
+let pinnedRelease = "seed-a"
+
+function recordOf(release String) returns String
+	return "{release} {hosts.target()}\n"
+end 'recordOf'
+
+function seedWithRecord(path String, record String) returns String throws sys.Failure
+	try sys.makeDirectories(try sys.directoryOf(path))
+	try sys.writeText(path, text: standInContent)
+	try sys.writeText("{path}{seedRecordSuffix}", text: record)
+	return path.clone()
+end 'seedWithRecord'
+
+// Staged is a tree and the repository's stand-in seed, with the tree's own place for a seed.
+type Staged
+	var parent as String
+	var tree as String
+	var rootSeed as String
+	var own as String
+
+	// make stages the tree with its pin at pinFile and the repository's seed with the record, and the tree's own seed with its record
+	// where ownRecord says one.
+	static function make(pinFile String, rootRecord String, ownRecord String) returns Staged
+		let parent = try sys.temporaryDirectory("seedfor-") otherwise panic("no temporary directory")
+		let tree = sys.joined(parent, rel: "tree")
+		let pinPath = sys.joined(tree, rel: pinFile)
+		try sys.makeDirectories(try sys.directoryOf(pinPath)) otherwise panic("the tree was not staged")
+		try sys.writeText(pinPath, text: "{pinnedRelease}\n") otherwise panic("the pin was not written")
+		let rootSeed = try seedWithRecord(sys.joined(parent, rel: "root-seed"), record: rootRecord) otherwise panic("the seed was not staged")
+		let own = sys.joined(tree, rel: hosts.seedPath(hosts.target()))
+		if ownRecord != "" then _ = try seedWithRecord(own, record: ownRecord) otherwise panic("the own seed was not staged")
+		return Staged{parent: parent, tree: tree, rootSeed: rootSeed, own: own}
+	end 'make'
+
+	function remove()
+		sys.removeTree(parent)
+	end 'remove'
+end 'Staged'
+
+// refusalFor is what compilers says to a tree with the pin at pinFile when the repository's seed has the record, which it must refuse,
+// and gives the tree no seed.
+function refusalFor(pinFile String, rootRecord String) returns String
+	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
+	_ = try seedCopiedInto(staged.tree, rootSeed: staged.rootSeed) otherwise (error) 'refused'
+		let copied = File.exists(try sys.pathOf(staged.own) otherwise panic("no path"))
+		staged.remove()
+		if copied then panic("the repository's seed was copied into a tree it was refused for")
+		return error.text().clone()
+	end 'refused'
+	staged.remove()
+	panic("a tree was given the seed that it must be refused")
+end 'refusalFor'
+
+test 'a tree that pins the repository seed is given a copy of it and its record'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	let given = try seedCopiedInto(staged.tree, rootSeed: staged.rootSeed) otherwise (error) 'refused'
+		staged.remove()
+		panic("the tree was refused: {error.text()}")
+	end 'refused'
+	let copy = try sys.readText(staged.own) otherwise panic("the seed was not copied")
+	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise panic("the record was not copied")
+	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
+	staged.remove()
+	if given != want then panic("the seed is {given}, want {want}")
+	if copy != standInContent then panic("the copy holds {copy}")
+	if record != recordOf(pinnedRelease) then panic("the record holds {record}")
+end 'a tree that pins the repository seed is given a copy of it and its record'
+
+test 'a tree whose own seed is of the pinned release keeps it'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
+	let given = try seedCopiedInto(staged.tree, rootSeed: staged.rootSeed) otherwise (error) 'refused'
+		staged.remove()
+		panic("the tree was refused: {error.text()}")
+	end 'refused'
+	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
+	staged.remove()
+	if given != want then panic("the seed is {given}, want {want}")
+end 'a tree whose own seed is of the pinned release keeps it'
+
+test 'a tree that pins another seed than the repository one is refused and told the fix'
+	let said = refusalFor(seedPinFile, rootRecord: recordOf("seed-b"))
+	if not said.contains(fetchSeedScript) or not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
+	if not said.contains("seed-b") then panic("the refusal does not name the repository's seed: {said}")
+end 'a tree that pins another seed than the repository one is refused and told the fix'
+
+test 'a seed of the pinned release for another target is not the repository seed'
+	let said = refusalFor(seedPinFile, rootRecord: "{pinnedRelease} no-such-target\n")
+	if not said.contains(fetchSeedScript) then panic("the refusal does not name the fix: {said}")
+end 'a seed of the pinned release for another target is not the repository seed'
+
+test 'a tree with no pin at the path of tools is refused'
+	let said = refusalFor("scripts/seed-tag", rootRecord: recordOf(pinnedRelease))
+	if not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
+end 'a tree with no pin at the path of tools is refused'
+
+test 'the repository is built by its own seed, however its path is spelled'
+	let want = try sys.absolute(try seed()) otherwise panic("the repository has no seed")
+	let byDot = try seedFor(".") otherwise panic("the repository was refused")
+	let byPath = try seedFor(try sys.absolute(".")) otherwise panic("the repository was refused by its path")
+	if byDot != want or byPath != want then panic("the seeds are {byDot} and {byPath}, want {want}")
+end 'the repository is built by its own seed, however its path is spelled'
+
+test 'a tree that is not the repository is not built by the repository seed'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
+	_ = try seedFor(staged.tree) otherwise (error) 'refused'
+		staged.remove()
+		if not error.text().contains(fetchSeedScript) then panic("the refusal does not name the fix: {error.text()}")
+		return
+	end 'refused'
+	staged.remove()
+	panic("the repository's seed was given to a tree that pins another release")
+end 'a tree that is not the repository is not built by the repository seed'

@@ -36,6 +36,64 @@ export function seed() returns String throws sys.Failure
 	return path
 end 'seed'
 
+let seedPinFile = "tools/scripts/seed-tag"
+
+let seedRecordSuffix = ".tag"
+
+let fetchSeedScript = "tools/scripts/fetch-seed.sh"
+
+// seedFor is the seed that builds the tree, as an absolute path: the repository's for the repository (the gate's working directory), else
+// the one in the tree's own .bootstrap/, because a seed resolves runtime/, stdlib/ and maxon-bin/ from its own location.
+export function seedFor(tree String) returns String throws sys.Failure
+	let rootSeed = try seed()
+	if (try physicalPath(tree)) == (try physicalPath(".")) then return try sys.absolute(rootSeed)
+	return try seedCopiedInto(tree, rootSeed: rootSeed)
+end 'seedFor'
+
+// physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
+function physicalPath(path String) returns String throws sys.Failure
+	let at = try sys.pathOf(path)
+	let physical = try at.resolvedPhysically() otherwise throw sys.fail("gate: {path} is not a directory that exists")
+	return physical.toString()
+end 'physicalPath'
+
+// seedCopiedInto is the seed in the tree's .bootstrap/: the one it holds of the release it pins, else a copy of the repository's when that is
+// the release, else the tree is refused.
+function seedCopiedInto(tree String, rootSeed String) returns String throws sys.Failure
+	let pinPath = sys.joined(tree, rel: seedPinFile)
+	if not File.exists(try sys.pathOf(pinPath)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag): pass a compiler of your own (gate selfab: --base-compiler)")
+	let pin = (try sys.readText(pinPath)).trim().clone()
+	if pin == "" then throw sys.fail("gate: {pinPath} is empty, so there is no seed to build {tree} with: pass a compiler of your own (gate selfab: --base-compiler)")
+	let expected = "{pin} {hosts.target()}"
+	let ownSeed = sys.joined(tree, rel: hosts.seedPath(hosts.target()))
+	if (try seedHolds(ownSeed, record: expected)) then return try sys.absolute(ownSeed)
+	if not (try seedHolds(rootSeed, record: expected)) 'differs'
+		throw sys.fail("gate: {tree} pins the seed {pin}, which the repository's seed is not ({try seedRecordOf(rootSeed)}), and a seed finds the library of its own location: run {fetchSeedScript} in {tree}, or pass a compiler of your own (gate selfab: --base-compiler)")
+	end 'differs'
+	let ownRecord = "{ownSeed}{seedRecordSuffix}"
+	// The record goes first and comes last, so that an interrupted copy leaves a seed that reads as stale.
+	sys.remove(ownRecord)
+	try sys.makeDirectories(try sys.directoryOf(ownSeed))
+	try sys.copyFile(rootSeed, to: ownSeed)
+	try sys.writeText(ownRecord, text: "{expected}\n")
+	return try sys.absolute(ownSeed)
+end 'seedCopiedInto'
+
+// seedHolds is whether the seed is there and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
+function seedHolds(seedPath String, record String) returns bool throws sys.Failure
+	let path = "{seedPath}{seedRecordSuffix}"
+	if not File.exists(try sys.pathOf(seedPath)) or not File.exists(try sys.pathOf(path)) then return false
+	let text = try sys.readText(path)
+	return text == record or text == "{record}\n" or text == "{record}\r\n"
+end 'seedHolds'
+
+// seedRecordOf is what the seed's record says, for a message.
+function seedRecordOf(seedPath String) returns String throws sys.Failure
+	let path = "{seedPath}{seedRecordSuffix}"
+	if not File.exists(try sys.pathOf(path)) then return "unrecorded"
+	return (try sys.readText(path)).trim().clone()
+end 'seedRecordOf'
+
 // cacheOffIn is a copy of env in which the compiler neither reads nor writes its build cache.
 export function cacheOffIn(env EnvMap) returns EnvMap
 	var off = env.clone()
