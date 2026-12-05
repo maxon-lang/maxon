@@ -21,7 +21,9 @@ and no issue is assigned twice.
 
 ## 2. Which issue?
 
-Take the highest priority first (`P0`, then `P1`, `P2`, `P3`; the Roadmap's `Priority` field). Within one
+An open `metrics` finding for this worker's own landing comes before any other issue
+("Watching the compiler's speed and memory" in the orchestrator's instructions). Otherwise take the
+highest priority first (`P0`, then `P1`, `P2`, `P3`; the Roadmap's `Priority` field). Within one
 priority prefer:
 1. work that unblocks other tasks;
 2. the next milestone's open issues;
@@ -76,7 +78,8 @@ the panel and `fleet.mjs` find the owner. The body holds:
 6. what it must not touch, naming the tasks that own neighbouring areas;
 7. `Waits on: #<task>, …` as the first line, if it is parked behind other tasks;
 8. `Scope: fixed.` Work a ruling or a finding adds is a new task, unless this task's red set cannot go
-   green without it.
+   green without it;
+9. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`.
 
 ## 6. Send ASSIGN
 

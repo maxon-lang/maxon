@@ -272,7 +272,7 @@ function readFleet() {
     .filter(comment => comment.body.startsWith(`<!-- fleet-${kind}:`))
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
-  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), names };
+  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), names };
 }
 
 function configDir() {
@@ -776,6 +776,180 @@ function commandWaiting() {
   for (const task of parked) console.log(parkedLine(task));
 }
 
+const METRICS_FILE = 'docs/self-compile-times.md';
+const METRICS_TABLE_HEAD = '| Date |';
+const METRICS_HOST_HEADING = 'Host';
+const METRICS_CELLS_AFTER_STAGE = 10;
+const METRICS_COORDINATOR_HOST = 'coordinator';
+const METRICS_DEFAULT_TARGET = 'x64-windows';
+const LINES_PER_THOUSAND = 1000;
+const MEDIAN_ROWS = 5;
+const MIN_MEDIAN_ROWS = 3;
+const BASELINE_KIND = 'baseline';
+const GATE_KIND = 'gate';
+const GATE_ROWS_KEPT = 20;
+const DRIFT_OVER = 1.10;
+const GATE_OVER = 1.15;
+
+const LANDING_METRICS = [
+  { name: 'C2 ms', of: row => row.c2, over: 1.03, landings: 2 },
+  { name: 'C2 ms per 1000 lines', of: row => row.c2 / row.lines * LINES_PER_THOUSAND, over: 1.03, landings: 2 },
+  { name: 'peak MB', of: row => row.peak, over: 1.05, landings: 1 },
+];
+
+const DRIFT_METRICS = [
+  { name: 'C2 ms per 1000 lines', of: row => row.c2 / row.lines * LINES_PER_THOUSAND },
+  { name: 'peak MB per 1000 lines', of: row => row.peak / row.lines * LINES_PER_THOUSAND },
+];
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function percentOver(value, reference) {
+  return ((value / reference - 1) * 100).toFixed(1);
+}
+
+function metricsHost(cell) {
+  if (cell === '') return `${METRICS_COORDINATOR_HOST} ${METRICS_DEFAULT_TARGET}`;
+  return cell.includes(' ') ? cell : `${METRICS_COORDINATOR_HOST} ${cell}`;
+}
+
+function selfCompileRows() {
+  const file = get(`repos/${PUBLIC_REPO}/contents/${METRICS_FILE}?ref=${MAIN_BRANCH}`).data;
+  const lines = Buffer.from(file.content, file.encoding).toString('utf8').split(/\r?\n/);
+  const hosts = new Map();
+  let hasHost = false;
+
+  for (const line of lines) {
+    if (!line.startsWith('|')) {
+      hasHost = false;
+      continue;
+    }
+    const cells = line.split('|').slice(1, -1).map(cell => cell.trim());
+    if (line.startsWith(METRICS_TABLE_HEAD)) {
+      hasHost = cells.includes(METRICS_HOST_HEADING);
+      continue;
+    }
+    if (!hasHost || cells.length < METRICS_CELLS_AFTER_STAGE + 3) continue;
+
+    const [sourceLines, , , c2, , peak, , host] = cells.slice(-METRICS_CELLS_AFTER_STAGE);
+    const row = { commit: cells[1], lines: Number(sourceLines), c2: Number(c2), peak: Number(peak) };
+    if (!Number.isFinite(row.lines) || !Number.isFinite(row.c2)) continue;
+
+    const key = metricsHost(host);
+    hosts.set(key, [...(hosts.get(key) ?? []), row]);
+  }
+
+  return hosts;
+}
+
+function landingFindings(host, rows) {
+  const findings = [];
+  for (const metric of LANDING_METRICS) {
+    const measured = rows.map(row => ({ row, value: metric.of(row) })).filter(entry => Number.isFinite(entry.value));
+    const recent = measured.slice(-metric.landings);
+    const before = measured.slice(-(metric.landings + MEDIAN_ROWS), -metric.landings).map(entry => entry.value);
+    if (recent.length < metric.landings || before.length < MIN_MEDIAN_ROWS) continue;
+
+    const reference = median(before);
+    if (!recent.every(entry => entry.value > reference * metric.over)) continue;
+
+    const last = recent[recent.length - 1];
+    const span = metric.landings > 1 ? ` on its last ${metric.landings} landings` : '';
+    findings.push({
+      key: `${host} ${last.row.commit} ${metric.name}`,
+      line: `${host}: ${metric.name} is ${last.value.toFixed(1)} at ${last.row.commit}, ${percentOver(last.value, reference)}% over the median ${reference.toFixed(1)}${span}`,
+    });
+  }
+  return findings;
+}
+
+function recentMedian(rows, metric) {
+  const values = rows.map(metric.of).filter(Number.isFinite).slice(-MEDIAN_ROWS);
+  return values.length < MIN_MEDIAN_ROWS ? null : median(values);
+}
+
+function driftFindings(host, rows, baseline) {
+  const findings = [];
+  for (const metric of DRIFT_METRICS) {
+    const pinned = baseline.figures[metric.name];
+    const current = recentMedian(rows, metric);
+    if (pinned === undefined || current === null || current <= pinned * DRIFT_OVER) continue;
+
+    findings.push({
+      key: `${host} drift ${metric.name} ${baseline.commit}`,
+      line: `${host}: ${metric.name} is ${current.toFixed(2)}, ${percentOver(current, pinned)}% over the ${pinned.toFixed(2)} pinned at ${baseline.commit}`,
+    });
+  }
+  return findings;
+}
+
+function gateFindings(fleet) {
+  const findings = [];
+  for (const { key: machine, data: rows } of fleet.gates) {
+    const last = rows[rows.length - 1];
+    const before = rows.slice(-(MEDIAN_ROWS + 1), -1).map(row => row.seconds);
+    if (before.length < MIN_MEDIAN_ROWS) continue;
+
+    const reference = median(before);
+    if (last.seconds <= reference * GATE_OVER) continue;
+
+    findings.push({
+      key: `${machine} gate ${last.commit}`,
+      line: `${machine}: the landing gate of ${last.commit} worked ${last.seconds} s, ${percentOver(last.seconds, reference)}% over the median ${reference} s`,
+    });
+  }
+  return findings;
+}
+
+function metricsFindings(fleet) {
+  const findings = gateFindings(fleet);
+  for (const [host, rows] of selfCompileRows()) {
+    findings.push(...landingFindings(host, rows));
+    const baseline = fleet.baselines.find(entry => entry.key === host);
+    if (baseline) findings.push(...driftFindings(host, rows, baseline.data));
+  }
+  return findings;
+}
+
+function commandBaseline(options) {
+  const fleet = readFleet();
+  const hosts = selfCompileRows();
+  const chosen = options.host === undefined ? [...hosts.keys()] : [options.host];
+
+  for (const host of chosen) {
+    const rows = hosts.get(host);
+    if (!rows) fail(`no self-compile row for host "${host}"; the hosts are ${[...hosts.keys()].join(', ')}`);
+
+    const figures = {};
+    for (const metric of DRIFT_METRICS) {
+      const current = recentMedian(rows, metric);
+      if (current !== null) figures[metric.name] = Number(current.toFixed(3));
+    }
+    if (Object.keys(figures).length === 0) continue;
+
+    const commit = rows[rows.length - 1].commit;
+    upsertComment(fleet.issue, fleet.baselines.find(entry => entry.key === host)?.comment, BASELINE_KIND, host, { commit, figures });
+    console.log(`baseline of ${host} pinned at ${commit}: ${JSON.stringify(figures)}`);
+  }
+}
+
+function commandGate(options) {
+  const machine = required(options, 'machine');
+  const commit = required(options, 'commit');
+  required(options, 'seconds');
+  const worked = seconds(options, 'seconds', 0);
+
+  const fleet = readFleet();
+  const stored = fleet.gates.find(entry => entry.key === machine);
+  const rows = [...(stored?.data ?? []).filter(row => row.commit !== commit), { commit, seconds: worked, at: Math.round(nowSeconds()) }].slice(-GATE_ROWS_KEPT);
+  upsertComment(fleet.issue, stored?.comment, GATE_KIND, machine, rows);
+  console.log(`gate of ${commit} on ${machine}: ${worked} s (${rows.length} recorded)`);
+}
+
 function redMain() {
   const runs = JSON.parse(gh(['run', 'list', '-R', PUBLIC_REPO, '--branch', MAIN_BRANCH, '--workflow', CI_WORKFLOW, '--limit', String(MAIN_RUNS_SCANNED), '--json', 'conclusion,headSha,status,url']));
   const latestVerdict = runs.find(run => run.status === RUN_COMPLETED && RUN_VERDICTS.includes(run.conclusion));
@@ -804,6 +978,10 @@ const WAKE_CHECKS = [
       key: `${entry.account} ${entry.pace}`,
       line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}`,
     })),
+  },
+  {
+    name: 'metrics',
+    findings: ({ fleet }) => metricsFindings(fleet),
   },
   {
     name: 'unprioritized',
@@ -910,6 +1088,8 @@ const COMMANDS = {
   status: commandStatus,
   name: commandName,
   budget: commandBudget,
+  baseline: commandBaseline,
+  gate: commandGate,
 };
 
 const [name, ...rest] = process.argv.slice(2);

@@ -115,8 +115,13 @@ on the other account. Your fleet id is `orchestrator`.
   of its workers can report one. It exits with a digest, one line per finding under the check that found
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (the
   latest `ci` run on `main` failed), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
-  account's action changed), `unprioritized` (an open Roadmap issue without a priority) and `release` (a
-  parked task with nothing open left to wait on). What already held when it started is listed under
+  account's action changed), `unprioritized` (an open Roadmap issue without a priority), `release` (a
+  parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
+  against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
+  on the last two landings, or peak MB more than 5% over on the last landing; the median of the last
+  five rows, in C2 ms per 1000 lines or peak MB per 1000 lines, more than 10% over the host's pinned
+  baseline; or a machine's last recorded landing gate more than 15% over the median of its previous
+  five). What already held when it started is listed under
   `standing`. With nothing fired it exits after 50 minutes, listing `standing`. Either wakes you. Start
   it again before every turn ends. Never end a turn with it not running.
 - `… ack --as orchestrator <id> …` — mark messages read, once acted on.
@@ -127,6 +132,9 @@ on the other account. Your fleet id is `orchestrator`.
   — every session's last heartbeat and context size. `… budget` — the sizing below. `… waiting` — the
   parked tasks. `… name --account <label> --name <text>` — names an account, shown by `status`, `budget`
   and the digest; the name is kept in the fleet repository, never in this public one.
+- `… baseline [--host "<Host cell>"]` — pins a host's (every host's, without `--host`) current medians as
+  its drift baseline, kept in the fleet repository. `… gate --machine <worker's machine> --commit <sha>
+  --seconds <working seconds>` — records one landing gate's working time, waiting for locks excluded.
 
 ## The loop
 
@@ -138,7 +146,8 @@ before it started: act on each line as below.
 check, in this order. A `standing` line you have already acted on needs nothing more, except a `silent`
 owner you have already sent a `PING`:
 
-1. `message`: act on every message (table below); `ack` each one.
+1. `message`: act on every message (table below); `ack` each one. A `metrics` finding is dealt with as
+   "Watching the compiler's speed and memory" says.
 2. `main-red`: a red lane on main is a `ci-red` issue (the `fleet-worker` skill's `ci-red.md`). Ask the
    culprit (the same file) with one `send` to every live session in `status`
    rather than `SendMessage`, and assign it — to the culprit if one answers by the next wake, otherwise
@@ -214,6 +223,22 @@ A window at its target takes no new work on that account until it resets; the ot
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
 on that account. The fleet can only grow into sessions the user has started: when `budget` wants more
 workers than an account has, ask the user once whether to start more sessions on it.
+
+## Watching the compiler's speed and memory
+
+- **On every `DONE`,** read its `Landed:` line: record its working gate time with `fleet.mjs gate`
+  (working time, never the time spent waiting for a lock), and read its `WATCH`.
+- **A `metrics` finding, or a `WATCH` on a `DONE`, is dealt with at once, never filed as an issue for
+  later.** Before that worker gets any other task, assign it the regression as its next task: measure
+  again on a quiet machine to tell noise from a real rise, find the landing and the mechanism, and fix
+  it or revert it. Dispatch the `planner` first when the fix is a design choice. Notify the user
+  (PushNotification) with the figure, the landing and who has it.
+- **A rise of about 1% is noise;** the lines the tool uses are the ones that count. A slow host is itself
+  a finding.
+- **Drift is judged against the pinned baseline.** Re-pin with `fleet.mjs baseline` only after a rise has
+  been fixed, or accepted by the user's word.
+- **No time is compared that includes waiting for a lock.** A build with the cache off is not a limit by
+  itself: the cached rebuild is what counts.
 
 ## Scope and holding
 

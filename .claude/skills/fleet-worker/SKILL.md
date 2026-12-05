@@ -69,6 +69,11 @@ skill and never this one.
   none of them yourself, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
   hands you the next issue. Your fix's
   commit still carries `Fixes #<n>` for the issue it was assigned.
+- **The `DONE` carries the landing's `Landed:` line whole** (gate total, slowest steps, self-compile
+  figures) and its `WATCH` when it prints one. A landing whose line says `WATCH` is not finished: before
+  `DONE` measure again (`gate selftime`) on a quiet machine. If the rise stands, find the cause and fix it
+  in a following landing, or send a `FOUND` with the figures. If it does not stand, the `DONE` says so
+  with both rows.
 - **When the orchestrator asks whether your task pushed a commit that turned CI red, answer it.** If the
   commit is yours, say so, and fix the red before your next push, ahead of the rest of your task
   (`ci-red.md`).
