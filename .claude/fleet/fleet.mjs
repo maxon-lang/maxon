@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { unprioritizedIssues } from '../roadmap/unprioritized.mjs';
 
 const TARGET_PERCENT = 95;
+const START_BELOW_PERCENT = 85;
 const STATUS_LINE_LIMIT_KINDS = { five_hour: 'session', seven_day: 'weekly_all' };
 const USAGE_COMMAND = '/usage';
 const LIVE_HEARTBEAT_MINUTES = 30;
 const SILENT_HEARTBEAT_MINUTES = 60;
-const RATE_SPAN_HOURS = 2;
 const MIN_RATE_SPAN_MINUTES = 20;
 const HISTORY_HOURS = 12;
 const HISTORY_SPACING_SECONDS = 240;
@@ -21,6 +21,9 @@ const DEFAULT_WAKE_MAX_SECONDS = 3000;
 const WAITING_HEARTBEAT_SECONDS = 600;
 const WAIT_TIMEOUT_EXIT = 3;
 const ACCOUNT_LABEL_LENGTH = 8;
+const SCOPE_SEPARATOR = ':';
+const PAUSE_ACTION = 'pause';
+const PACE = { start: 'start', hold: 'hold', pause: 'pause' };
 const ACCOUNT_NAME_KIND = 'account';
 const ACCOUNT_NAME_WIDTH = 12;
 const ORCHESTRATOR_ID = 'orchestrator';
@@ -353,7 +356,7 @@ function account(options) {
 
 function limitKey(limit) {
   const model = limit.scope?.model?.display_name;
-  return model ? `${limit.kind}:${model}` : limit.kind;
+  return model ? `${limit.kind}${SCOPE_SEPARATOR}${model}` : limit.kind;
 }
 
 async function sdkUsage() {
@@ -417,28 +420,26 @@ function commandInit() {
 const ASSIGN_KIND = 'ASSIGN';
 const OVER_BUDGET_OPTION = 'over-budget';
 const OVER_BUDGET_CONSENT = 'yes';
-const PAUSE_ACTION = 'pause';
 
-function recipientAccount(to, options) {
-  if (options.account !== undefined) {
-    if (!ACCOUNT_LABEL_PATTERN.test(options.account)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
-    return options.account;
-  }
-  const beat = readFleet().heartbeats.find(entry => entry.key === to);
-  if (!beat) fail(`${to} has no heartbeat, so its account's budget is unknown; pass --account <label> for the account it will run on`);
-  return beat.data.account;
+function recipient(to, options) {
+  if (options.account !== undefined && !ACCOUNT_LABEL_PATTERN.test(options.account)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
+  const beat = readFleet().heartbeats.find(entry => entry.key === to)?.data;
+  if (options.account === undefined && !beat) fail(`${to} has no heartbeat, so its account's budget is unknown; pass --account <label> for the account it will run on`);
+  return options.account ?? beat.account;
 }
 
 function requireBudgetRoom(to, options) {
-  const acct = recipientAccount(to, options);
+  const acct = recipient(to, options);
   const entry = budgetPlan().find(row => row.account === acct);
   if (!entry || !entry.action.startsWith(PAUSE_ACTION)) return;
+
+  const reason = `account ${acct} reads "${entry.action}"`;
   if (options[OVER_BUDGET_OPTION] === OVER_BUDGET_CONSENT) {
-    console.error(`fleet: account ${acct} reads "${entry.action}"; sending the ASSIGN to ${to} anyway (--${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT})`);
+    console.error(`fleet: ${reason}; sending the ASSIGN to ${to} anyway (--${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT})`);
     return;
   }
   const windows = entry.windows.map(window => `${window.key} ${window.used}% (${window.why})`).join('; ');
-  fail(`refusing ASSIGN to ${to}: account ${acct} reads "${entry.action}" (${windows}). A paused account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
+  fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). A paused account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
 }
 
 function commandSend(options) {
@@ -581,32 +582,44 @@ function commandStatus() {
 
 function openLimits(sample, now) {
   return Object.fromEntries((sample?.limits ?? [])
-    .filter(limit => limit.resetsAt > now && limit.active !== false)
+    .filter(limit => limit.resetsAt > now)
     .map(limit => [limit.key, { used: limit.used, resetsAt: limit.resetsAt }]));
 }
 
-function perConsumerRate(history, key, current, now) {
+function burnRate(history, key, current, now) {
   const points = history.filter(point =>
     point.limits?.[key] &&
     Math.abs(point.limits[key].resetsAt - current.resetsAt) < SAME_WINDOW_TOLERANCE_SECONDS &&
-    point.at >= now - RATE_SPAN_HOURS * 3600);
+    point.at >= now - HISTORY_HOURS * 3600);
   if (points.length < 2) return null;
   const first = points[0];
   const last = points[points.length - 1];
   const spanHours = (last.at - first.at) / 3600;
   if (spanHours * 60 < MIN_RATE_SPAN_MINUTES) return null;
-  const meanConsumers = points.reduce((sum, point) => sum + point.consumers, 0) / points.length;
-  if (meanConsumers === 0) return null;
-  return (last.limits[key].used - first.limits[key].used) / spanHours / meanConsumers;
+  return (last.limits[key].used - first.limits[key].used) / spanHours;
 }
 
-function allowedConsumers(current, rate, now) {
-  const headroom = TARGET_PERCENT - current.used;
-  if (headroom <= 0) return { limit: 0, why: `at ${current.used}%` };
-  if (rate === null) return { limit: Infinity, why: 'burn rate not yet measured' };
-  if (rate <= 0) return { limit: Infinity, why: 'no measurable burn' };
+function windowPace(current, rate, now) {
+  if (current.used >= TARGET_PERCENT) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
+  if (rate === null) return { pace: PACE.start, projected: null, why: 'burn rate not yet measured' };
+
   const hoursLeft = (current.resetsAt - now) / 3600;
-  return { limit: headroom / (rate * hoursLeft), why: `${rate.toFixed(2)}%/h per consumer, ${hoursLeft.toFixed(1)} h left` };
+  const projected = current.used + rate * hoursLeft;
+  const why = `${rate.toFixed(2)}%/h, ${hoursLeft.toFixed(1)} h left, ${Math.round(projected)}% at the reset`;
+
+  if (projected > TARGET_PERCENT) return { pace: PACE.pause, projected, why };
+  return { pace: projected <= START_BELOW_PERCENT ? PACE.start : PACE.hold, projected, why };
+}
+
+function paceAction(pace, working) {
+  if (pace === PACE.start) return 'start 1';
+  if (pace === PACE.hold) return 'hold';
+  return working > 0 ? `${PAUSE_ACTION} 1` : `${PAUSE_ACTION} (start nothing)`;
+}
+
+function slowest(paces) {
+  if (paces.includes(PACE.pause)) return PACE.pause;
+  return paces.includes(PACE.hold) ? PACE.hold : PACE.start;
 }
 
 function budgetPlan(fleet = readFleet()) {
@@ -632,7 +645,7 @@ function budgetPlan(fleet = readFleet()) {
     const limits = openLimits(sample, now);
 
     if (liveSample && (history.length === 0 || liveSample.at - history[history.length - 1].at >= HISTORY_SPACING_SECONDS)) {
-      history.push({ at: liveSample.at, consumers: working, limits });
+      history.push({ at: liveSample.at, limits });
     }
 
     const newest = history[history.length - 1];
@@ -640,22 +653,28 @@ function budgetPlan(fleet = readFleet()) {
     if (JSON.stringify(history) !== recorded) upsertComment(issue, stored?.comment, 'history', acct, history);
 
     const windows = Object.entries(limits).map(([key, current]) => {
-      const allowed = allowedConsumers(current, perConsumerRate(history, key, current, now), now);
-      return { key, used: current.used, resetsAt: new Date(current.resetsAt * 1000).toISOString(), why: allowed.why, limit: allowed.limit };
+      const rate = burnRate(history, key, current, now);
+      const paced = windowPace(current, rate, now);
+      return {
+        key,
+        accountWide: !key.includes(SCOPE_SEPARATOR),
+        used: current.used,
+        resetsAt: new Date(current.resetsAt * 1000).toISOString(),
+        rate: rate === null ? null : Number(rate.toFixed(2)),
+        projected: paced.projected === null ? null : Math.round(paced.projected),
+        why: paced.why,
+        pace: paced.pace,
+      };
     });
 
-    const limit = Math.min(Infinity, ...windows.map(window => window.limit));
-    for (const window of windows) window.limit = window.limit === Infinity ? 'unbounded' : Number(window.limit.toFixed(2));
-    const ceiling = limit === Infinity ? working + 1 : Math.floor(limit);
-    const target = sample ? Math.max(0, Math.min(ceiling, working + 1, available)) : working;
+    const accountWide = windows.filter(window => window.accountWide).map(window => window.pace);
     const paced = !sample ? 'hold (no usage sample)'
-      : target > working ? `start ${target - working}`
-        : target < working ? `pause ${working - target}`
-          : 'hold';
+      : accountWide.length === 0 ? 'hold (no open account-wide window)'
+        : paceAction(slowest(accountWide), working);
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
-    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, target, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows });
   }
 
   return plan;
@@ -781,7 +800,10 @@ const WAKE_CHECKS = [
   },
   {
     name: 'budget',
-    findings: ({ fleet }) => budgetPlan(fleet).map(entry => ({ key: `${entry.account} ${entry.pace}`, line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}` })),
+    findings: ({ fleet }) => budgetPlan(fleet).map(entry => ({
+      key: `${entry.account} ${entry.pace}`,
+      line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}`,
+    })),
   },
   {
     name: 'unprioritized',

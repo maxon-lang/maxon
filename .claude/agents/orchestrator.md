@@ -188,19 +188,22 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 so the binding window is each account's weekly one — and the two reset on different days. An account
 whose reset is near can carry more workers, because what it does not spend by then is lost; `budget`
 already weighs that, since each account is paced against its own reset. `budget` reads every heartbeat's usage sample, keeps
-each account's history in the fleet issue, measures the burn per working worker (you are not counted),
-and prints for each account how many workers it can carry until the binding window
-resets, with an `action`:
+each account's history in the fleet issue, measures for each open usage window how fast the account's
+own usage burns down (percent per hour over that window's stored history), projects it linearly to the
+window's reset, and prints for each account an `action`. Only account-wide windows (`weekly_all`) decide
+the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the output and never pace the
+account. Nothing is tracked per worker or per model.
 
-- **`start N`** — assign tasks to N of that account's idle or paused workers. `budget` never proposes
-  more than one extra worker per wake, so the rate it measures keeps up with the change; ramp over
-  several wakes.
-- **`pause N`** — the account will not reach its reset at the current burn. Start no new worker and
-  assign no new task on it; a worker already on a task finishes it. Pause a working session only when
-  the user asks: a paused worker keeps its task and its tree, stops at its next step boundary, and
-  waits at no cost until `RESUME`, never in the middle of its §8 gates or its push.
-- **`hold`** — change nothing. `hold (no usage sample)` means no live session on that account has
-  reported usage yet; it is not a licence to start workers there.
+- **`start 1`** — the projection at the reset is at or under 85%, or no burn rate is measured yet:
+  assign a task to one of that account's idle or paused workers. `budget` proposes one worker per wake,
+  so the rate it measures keeps up with the change; ramp over several wakes.
+- **`pause 1`** or **`pause (start nothing)`** — the projection passes 95%, or a window is at 95%. Start
+  no new worker and assign no new task on it; a worker already on a task finishes it. Pause a working
+  session only when the user asks: a paused worker keeps its task and its tree, stops at its next step
+  boundary, and waits at no cost until `RESUME`, never in the middle of its §8 gates or its push.
+- **`hold`** — the projection lies between 85% and 95%: change nothing. `hold (no usage sample)` means
+  no live session on that account has reported usage yet, and `hold (no open account-wide window)` that
+  the sample lists none; neither is a licence to start workers there.
 
 A heartbeat names the account its session runs on, and its usage sample is recorded under the account
 the machine's `claude` login reads, which can be the other account; cloud sessions report none. With no
@@ -210,7 +213,7 @@ to keep one desktop session on each account when its sample grows stale.
 A window at its target takes no new work on that account until it resets; the other account carries
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
 on that account. The fleet can only grow into sessions the user has started: when `budget` wants more
-workers than an account has, ask the user once whether to start that many more sessions on it.
+workers than an account has, ask the user once whether to start more sessions on it.
 
 ## Scope and holding
 
