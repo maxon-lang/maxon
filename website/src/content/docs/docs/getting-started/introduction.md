@@ -13,7 +13,7 @@ languages trade clarity for keystrokes, Maxon spends the keystrokes: constraints
 structure is named, and nothing is left implicit to puzzle out later.
 
 Maxon is a compiled programming language with from-scratch native backends. It compiles
-directly to standalone native executables, and to WebAssembly — no LLVM, no virtual machine,
+directly to standalone native executables — no LLVM, no virtual machine,
 and no external runtime.
 
 Three things follow from the philosophy:

@@ -7,8 +7,7 @@ sidebar:
 
 A Maxon program is every `.maxon` file in a project directory, compiled together. There are no import
 statements: a file sees its own declarations, the declarations other files make visible, and the standard
-library. A program that is one file also sees the scriptlib packages
-([The scriptlib directory](/docs/cli/#the-scriptlib-directory)).
+library. Maxon's scriptlib packages return in a later release.
 
 ## Automatic Derivation
 
@@ -34,15 +33,14 @@ program. A top-level name is declared once per directory, whatever its visibilit
 one directory is **E3006** (see [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Two modifiers widen
 visibility:
 
-| Modifier | Visible to | Checked for unused declarations |
-|----------|------------|---------------------------------|
-| *(none)* | files in the declaring directory and its subdirectories | yes (**E3219**, **E3062**) |
-| `export` | every file | yes (**E3092**) |
-| `public` | every file | no |
+| Modifier | Visible to |
+|----------|------------|
+| *(none)* | files in the declaring directory and its subdirectories |
+| `export` | every file |
+| `public` | every file |
 
-E3219 and E3092 are [lint rules](/docs/cli/#maxon-lint), reported by `maxon lint`, `maxon spec-test`
-and the MCP `check` tool; `maxon build` compiles a program that holds an unused declaration. E3062 is
-reported by every compile.
+The checks for unused declarations (maxon's E3219 and E3092) are lint rules, and `lint` returns in a later release;
+every compile accepts a program that holds an unused declaration.
 
 ```text
 project/
@@ -96,17 +94,9 @@ the same rule: an instance field at the narrower of its own modifier and its typ
 nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
 `with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
 and a [struct-backed](/docs/language/enums-unions/#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.
-Naming a narrower type is [E3167](/docs/cli/error-codes/#e3167--semanticsignaturetypelessvisiblethandeclaration) (`exported field
+Naming a narrower type is **E3167** (`exported field
 'feature.Shelf.box' names unexported type 'Box' in its type`); the fix is to raise the type to the surface's
 tier, or to narrow the surface.
-
-An unmarked top-level `function`, `let`, `type`, `enum`, `union` or `interface` that nothing live in its
-directory subtree names is **E3219** (`unused function: 'helper' is not exported and nothing live in its
-directory names it; delete it`). A declaration is live when code that is not itself an unmarked top-level
-declaration names it (an `export` or `public` declaration, `main`, a test, a method), or a live unmarked
-declaration does, so declarations that only name each other, or a function that only calls itself, are all
-reported. A name spelled in a branch of `#if` the target excludes counts as a use. An unmarked typealias
-nothing in its subtree names is **E3062**. `maxon lint` reports E3219 once the program has no other error.
 
 ## `export`
 
@@ -114,28 +104,22 @@ nothing in its subtree names is **E3062**. `maxon lint` reports E3219 once the p
 export typealias Score = int(i64.min to i64.max)
 
 export function publicAdd(a Score, b Score) returns Score
-	return a + b
+	return try a + b otherwise panic("overflow")
 end 'publicAdd'
 
-function privateHelper(x Score) returns Score     // visible to this directory's subtree
-	return x * 2
+function privateHelper(x Score) returns Score // visible to this directory's subtree
+	return try x * 2 otherwise panic("overflow")
 end 'privateHelper'
 ```
 
 Calling `privateHelper` from a file outside the declaring directory's subtree is **E3008** (`function
 'privateHelper' is not exported`).
 
-`export` also states an expectation: **this program uses the declaration from outside its directory.** When
-nothing outside the declaring directory's subtree refers to it, [`maxon lint`](/docs/cli/#maxon-lint)
-reports **E3092** (`exported function 'geometry.perimeter' is never referenced outside its declaring
-directory`): an unmarked declaration already serves every reader it has. The rule includes the root
-directory, so in a program whose files all sit in one directory every `export` is reported. `maxon lint`
-runs these checks on every program that otherwise compiles, a one-file program included. The entry point, every target a `.maxproj` file declares and every task a
+`export` states that **this program uses the declaration from outside its directory.** The entry point, every target a `.maxproj` file declares and every task a
 `.maxtasks` file declares are exempt, because the driver calls them by name. A type an exported surface names —
 a signature, a binding, a field, a payload, a typealias's target or a clause — is exempt while that declaration
 is itself referenced from outside its directory, or while the type owning the surface is itself exempt at that
-tier: the surface requires the wider tier, so dropping the modifier would only trade E3092 for
-[E3167](/docs/cli/error-codes/#e3167--semanticsignaturetypelessvisiblethandeclaration). Every typealias form — ranged, function,
+tier: the surface requires the wider tier Every typealias form — ranged, function,
 generic-instance and tuple — is audited, and a use credits exactly the declaration it means, a use reached only
 through a called function's signature included.
 
@@ -149,7 +133,7 @@ surface `public`; the standard library does so throughout.
 public typealias Length = int(0 to 1000)
 
 public function area(width Length, height Length) returns Length
-	return width * height
+	return try width * height otherwise panic("overflow")
 end 'area'
 ```
 
@@ -164,13 +148,13 @@ name. With `geometry/area.maxon`:
 public typealias Length = int(0 to 1000)
 
 public function area(width Length, height Length) returns Length
-	return width * height
+	return try width * height otherwise panic("overflow")
 end 'area'
 ```
 
 `main.maxon`:
 
-```maxon
+```maxon fragment
 function main() returns ExitCode
 	let a = geometry.area(3, height: 4)
 	let side = 7 as geometry.Length
@@ -197,7 +181,7 @@ type declares the member written after it, a static or a static function. A dire
 with a type or a primitive: beside a `type Point`, `Point.helper()` calls the directory `Point`'s `helper`
 and `Point.create()` the type's static, and `byte.helper()` calls `byte/`'s `helper`. Reading an
 undeclared member of a directory is **E2073**. A call whose qualifier names
-no binding, directory or type is [E3004](/docs/cli/error-codes/#e3004--callunknownfunction), and the
+no binding, directory or type is **E3004**, and the
 message names the qualifier: for `foo.bar.baz()`, nothing declares a binding, directory or type `foo.bar`.
 
 Three qualifiers are reserved. `export.X` names a declaration at the project root, `stdlib.X` one in the
@@ -211,7 +195,7 @@ keyword.
 A directory declares each top-level name once, in one namespace for every kind — a `type`, `enum`, `union`,
 `interface`, `typealias`, top-level `let` or `var`, and `function` — whether the declaration is unmarked,
 `export` or `public`. A second declaration of the name in the same directory is
-[E3006](/docs/cli/error-codes/#e3006--duplicatedefinition), in one file or across the files of the
+**E3006**, in one file or across the files of the
 directory (`duplicate definition of 'Point' — already declared as `type Point``), and a typealias against a
 typealias is **E3061**. The declaration kept is the earlier one in a file, and across files the one in the
 file whose absolute path, with `/` separators, sorts first byte by byte; each other one is reported at its
@@ -224,7 +208,7 @@ decides:
 1. the referring file's own directory's declaration;
 2. else the project root's;
 3. else the one declaration the file may name;
-4. else it is ambiguous: **E3063** for a type name and **E3095** for a binding or a function, each listing the
+4. else it is ambiguous: an error naming each candidate, for a type name, a binding or a function, each listing the
    spellings that resolve it (`export.Name` for a declaration at the project root).
 
 Only a declaration the referring file may name is a candidate: an unmarked declaration counts only inside its
@@ -237,11 +221,11 @@ the case; a case that resolves to no single declaration is reported in that file
 so a file reads its own directory's declaration bare and reaches another directory's through the directory:
 
 ```text
-error E3063: app/main.maxon:7:11: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, lib.Score
+error: app/main.maxon:7:11: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, lib.Score
 ```
 
 **A function name or a top-level binding** resolves by the same order, and a bare call, function value or
-read that reaches several declarations none nearer is **E3095** in every form it takes — plain, under `try`,
+read that reaches several declarations none nearer is an error in every form it takes — plain, under `try`,
 or spawned with `async` (`Ambiguous bare-name call to 'describe': more than one visible declaration matches it.
 Qualify it as one of: alpha.describe, beta.describe`) — worded for a function value, an enum case's backing or
 a read where the name is one. A call (`api.format(...)`), a function value (`let f = api.format`), a
@@ -260,10 +244,10 @@ names in project files, while the library's generics, such as `sort` and `contai
 constraints. `int`, `float`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
 protocols. A `b"…"` literal's element is the type the file's bare `Byte` names when that is an integer alias —
 the file's own, else the one project alias it sees, else the library's; a `type Byte` leaves the literal on the
-library's, and an ambiguous bare `Byte` refuses the literal with **E3063**.
+library's, and an ambiguous bare `Byte` refuses the literal with an error.
 
 Source comes in three layers, lowest first: the standard library with the
-runtime tier, the [scriptlib](/docs/cli/#the-scriptlib-directory) packages, and the program. A file
+runtime tier, the scriptlib packages (a later release), and the program. A file
 sees the members its own layer and the layers below it declare. A method, a static method or a nested
 typealias that a program's `extension` adds to a library type is therefore the program's alone: a library
 file that spells the same name, as a bare call to one of its own functions or as a member, keeps the

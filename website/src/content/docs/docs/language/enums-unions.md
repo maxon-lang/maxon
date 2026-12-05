@@ -24,9 +24,8 @@ end 'Direction'
 function main() returns ExitCode
 	let dir = Direction.north
 	if dir == Direction.north 'up'
-		print("{dir.name}\n")      // north
+		print("{dir.name}\n") // north
 	end 'up'
-
 	return 0
 end 'main'
 ```
@@ -54,7 +53,7 @@ enum Direction
 end 'Direction'
 
 function main() returns ExitCode
-	print("{Direction.north.opposite().name}\n")    // south
+	print("{Direction.north.opposite().name}\n") // south
 	return 0
 end 'main'
 ```
@@ -122,10 +121,9 @@ end 'lookup'
 
 function main() returns ExitCode
 	for color in Color.allCases 'each'
-		print("{color.name}={color.ordinal} ")      // red=0 green=1 blue=2
+		print("{color.name}={color.ordinal} ") // red=0 green=1 blue=2
 	end 'each'
-
-	print("\n{lookup("blue").name} {lookup("purple").name}\n")   // blue red
+	print("\n{lookup("blue").name} {lookup("purple").name}\n") // blue red
 	return 0
 end 'main'
 ```
@@ -154,7 +152,7 @@ end 'Instruction'
 
 function main() returns ExitCode
 	let op = Instruction.load
-	print("{op.rawValue.latency} {op.rawValue.isMemory}\n")    // 4 true
+	print("{op.rawValue.latency} {op.rawValue.isMemory}\n") // 4 true
 	return 0
 end 'main'
 ```
@@ -218,7 +216,7 @@ function callGreet(g Greeter) returns Integer
 end 'callGreet'
 
 function main() returns ExitCode
-	return callGreet(Step.one)    // 41
+	return callGreet(Step.one) // 41
 end 'main'
 ```
 
@@ -256,10 +254,10 @@ are allowed:
 
 ```maxon
 enum Priority
-	low          // 0
-	medium       // 1
+	low // 0
+	medium // 1
 	high = 10
-	critical     // 11
+	critical // 11
 end 'Priority'
 
 enum Temperature
@@ -303,11 +301,11 @@ the function value:
 typealias Operand = int(i64.min to i64.max)
 
 function doubleFn(x Operand) returns Operand
-	return x * 2
+	return try x * 2 otherwise 0
 end 'doubleFn'
 
 function tripleFn(x Operand) returns Operand
-	return x * 3
+	return try x * 3 otherwise 0
 end 'tripleFn'
 
 enum Op
@@ -317,7 +315,7 @@ end 'Op'
 
 function main() returns ExitCode
 	let f = Op.tripleOp.rawValue
-	print("{f(14)}\n")     // 42
+	print("{f(14)}\n") // 42
 	return 0
 end 'main'
 ```
@@ -341,12 +339,12 @@ function isJson(c ContentType) returns bool
 end 'isJson'
 ```
 
-Comparing `.rawValue` itself with `==` is **E3097** — compare the case (`value == Type.case`) instead.
+Comparing `.rawValue` itself with `==` is an error — compare the case (`value == Type.case`) instead.
 
 ### Match
 
 A match on an enum names every case, bare (**E2026** lists any that are missing). `Type.case` in an arm is
-**E3075**, a plain `default` arm is **E2046**, and covering a case twice is **E2027**. An arm covering
+**E3075**, a plain `default` arm is **E2046**, and covering a case twice is an error. An arm covering
 several cases lists them with `or`, one per line:
 
 ```maxon
@@ -380,11 +378,11 @@ enum JsonByte
 end 'JsonByte'
 
 function main() returns ExitCode
-	let out = ByteArray.create(0)
-	out.push(JsonByte.lBracket)                     // pushes 0x5B
+	var out = ByteArray.create(0)
+	out.push(JsonByte.lBracket) // pushes 0x5B
 	out.push(JsonByte.space)
-	let first = try out.get(0) otherwise 0
-	print("{first == JsonByte.lBracket}\n")         // true
+	let first = out.get(0)
+	print("{first == JsonByte.lBracket}\n") // true
 	return 0
 end 'main'
 ```
@@ -413,7 +411,7 @@ end 'TokenKind'
 | E3031 | duplicate raw value |
 | E3032 | raw values of different backing types in one enum |
 | E3034 | an unknown case (`Color.purple`), or a literal `fromName`/`fromRawValue` argument that matches no case |
-| E3097 | comparing `.rawValue` with `==` |
+| *(refused)* | comparing `.rawValue` with `==` |
 
 ## Unions
 
@@ -462,30 +460,20 @@ through it, so a field store or a `push` on the record or array it holds is lega
 payload, assign the union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
 a value type.
 
-A payload takes the capability words a field does, written before its type: `named(text immutable
-ByteArray)`. An `immutable` payload holds frozen data. What is stored into it must be `immutable` (a `b"…"`
-literal, a constant `let`, a `freeze`d value, or data read from another `immutable` slot); a plain
-`ByteArray` is **E3196**. A payload that is not declared `immutable` cannot hold immutable data: storing a
-constant name into `named(text ByteArray)` is **E3196** (``cannot store an immutable 'ByteArray' into
-'Label.named.text', which holds a mutable 'ByteArray'; declare the payload `immutable ByteArray` ``). A
-`match` binding of an `immutable` payload is `immutable`, so a write through it is **E3207**.
-
 ```maxon
 typealias Weight = int(0 to 100)
 
 union Op
-	call(callee immutable ByteArray, weight Weight)
+	call(callee ByteArray, weight Weight)
 	nop
 end 'Op'
 
 function main() returns ExitCode
 	let op = Op.call(b"emit", weight: 3)
-
 	match op 'show'
-		call(callee, weight) then print("{callee.count()} {weight}\n")    // 4 3
+		call(callee, weight) then print("{callee.count()} {weight}\n") // 4 3
 		nop then print("nop\n")
 	end 'show'
-
 	return 0
 end 'main'
 ```
@@ -497,7 +485,7 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 - The number of bindings matches the case's payload fields.
 - Discard one binding with `_`: `failure(_, message)`.
 - To ignore the whole payload, omit the parentheses: `success then …`. Writing `success(_)` with every
-  binding discarded is **E3081**.
+  binding discarded is an error.
 - An `or`-chain can list payload cases bare; their payloads are not accessible in that arm.
 - An arm that binds a payload covers exactly one case: every case in the arm's `or`-chain must bind the
   slots the arm reads, so a binding beside a payload-less or bare case (`stay or walk(dir)`) is **E3129**.
@@ -509,9 +497,8 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 A match binding names the payload the matched union holds, and it is a `let`. Writing a field of a payload
 record in place (`value.count = value.count + 1`) or handing the record to a function that writes it is legal
-whatever the scrutinee is. An `isolated` payload of a union that is not linear and not held in an `isolated`
-variable is lent to the arm: see [Match Arms That Lend an `isolated`
-Payload](/docs/language/regions/#match-arms-that-lend-an-isolated-payload).
+whatever the scrutinee is. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
+[Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
 
 ### Comparing Union Values
 
@@ -557,15 +544,15 @@ union Shape
 
 	function area() returns Amount
 		return match self 'calc'
-			circle(r) gives 3 * r * r
-			square(s) gives s * s
+			circle(r) gives try 3 * r * r otherwise 0
+			square(s) gives try s * s otherwise 0
 			point gives 0
 		end 'calc'
 	end 'area'
 end 'Shape'
 
 function main() returns ExitCode
-	print("{Shape.square(4).area()}\n")    // 16
+	print("{Shape.square(4).area()}\n") // 16
 	return 0
 end 'main'
 ```
@@ -609,6 +596,7 @@ independent: `match` reads the payload and `.rawValue` reads the record.
 
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Slot = int(0 to 255)
 
 type OpMeta
@@ -624,7 +612,7 @@ end 'MachineOp'
 
 function main() returns ExitCode
 	let op = MachineOp.load(1, addr: 2)
-	print("{op.rawValue.latency} {op.rawValue.isMemory}\n")    // 4 true
+	print("{op.rawValue.latency} {op.rawValue.isMemory}\n") // 4 true
 	return 0
 end 'main'
 ```
@@ -661,7 +649,7 @@ end 'kindOf'
 
 function main() returns ExitCode
 	let s = Shape.square(3)
-	print("{kindOf(s.rawValue as Amount)}\n")    // square
+	print("{kindOf(try s.rawValue as Amount otherwise 0)}\n") // square
 	return 0
 end 'main'
 ```

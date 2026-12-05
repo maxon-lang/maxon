@@ -120,10 +120,6 @@ export default defineConfig({
           items: [{ autogenerate: { directory: 'docs/spec' } }],
         },
         {
-          label: 'Compiler Internals',
-          items: [{ autogenerate: { directory: 'docs/internals' } }],
-        },
-        {
           label: 'Project',
           items: [
             { label: 'Release notes', link: '/docs/release-notes/' },

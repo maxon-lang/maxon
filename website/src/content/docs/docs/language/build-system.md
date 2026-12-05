@@ -57,7 +57,7 @@ end 'build'
 
 A build that states no output is written to `.maxon/<name>`, `<name>` being the project file's own name —
 `.maxon/hello` here. A stated output omits the extension: the compiler adds the target's (`.exe` on
-Windows, `.wasm` for `wasm32-wasi`, none on Linux and macOS). Relative paths resolve against the project
+Windows, none on Linux and macOS). Relative paths resolve against the project
 file's directory.
 
 `maxon build` with no path builds the project's only target. **A project with several targets** names
@@ -77,8 +77,7 @@ end 'gen_tool'
 ```
 
 `maxon build` with no argument then lists `app` and `gen-tool` and compiles nothing; `maxon build app`
-and `maxon build gen-tool` build one each. Every target is an entry point of the project file, so an
-exported target is exempt from **E3092**.
+and `maxon build gen-tool` build one each. Every target is an entry point of the project file.
 
 **One project per tree.** A `.maxproj` file inside another project's directory tree is **E2074**, reported
 from either project; a directory holds one `.maxproj` file at most.
@@ -109,10 +108,9 @@ describes **one** build; describing a second in the same run is an error.
 
 ```maxon
 export function build() returns ExitCode
-	let sources = StringArray.create(0)
+	var sources = StringArray.create(0)
 	sources.push("src")
 	sources.push("vendor/thirdparty")
-
 	Build.buildWithConfig(BuildConfig.create(sources, output: "out/myprogram"))
 	return 0
 end 'build'
@@ -152,4 +150,4 @@ end 'check_format'
 **A `.maxtasks` file marks nothing**, so it can sit in any directory: what says where a project begins is
 a `.maxproj` file. A task may describe a build, as `build` does above, and the compiler performs it once
 the task exits 0; with no stated output it is written to `.maxon/<name>`, `<name>` being the task file's
-own. Every task is an entry point, exempt from **E3092** like a target.
+own. Every task is an entry point, like a target.

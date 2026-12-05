@@ -52,7 +52,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonNode.numberNode(value JsonFloat)` | A number |
 | `JsonNode.stringNode(value String)` | A string |
 | `JsonNode.arrayNode(children JsonNodeIdArray)` | An array of already-added nodes |
-| `JsonNode.objectNode(keys StringArray, children JsonNodeIdArray)` | An object; `keys[i]` names `children[i]` |
+| `JsonNode.objectNode(keys StringArray, children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
 
 ### Kinds and errors
 
@@ -70,21 +70,20 @@ function main() returns ExitCode
 		print("invalid JSON: {e}\n")
 		return 1
 	end 'bad'
-
 	let name = try doc.getString(doc.root, key: "name") otherwise "?"
 	let stars = try doc.getInt(doc.root, key: "stars") otherwise 0
 	let tags = try doc.getChild(doc.root, key: "tags") otherwise 0
 	let second = try doc.arrayAt(tags, index: 1) otherwise 0
 	print("{doc.rootKind()} {name} {stars} {doc.get(second).stringValue}\n")
-
-	let built = JsonDoc.create()
-	let keys = StringArray.create(0)
-	let children = JsonNodeIdArray.create(0)
+	var built = JsonDoc.create()
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
 	keys.push("ok")
 	children.push(built.add(JsonNode.boolNode(true)))
 	keys.push("score")
 	children.push(built.add(JsonNode.numberNode(1.5)))
-	built.root = built.add(JsonNode.objectNode(keys, children: children))
+	let root = built.add(JsonNode.objectNode(keys, children: children))
+	built.root = root
 	print("{Json.stringify(built)}\n")
 	return 0
 end 'main'
@@ -115,12 +114,10 @@ function main() returns ExitCode
 	let text = Base64.encode("Maxon".toByteArray())
 	let back = try Base64.decode(text) otherwise return 1
 	print("{text} {String.from(back)}\n")
-
 	let unpadded = try Base64.decode("TWF4b24") otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{unpadded.count()}\n")
 	return 1
 end 'main'
@@ -157,13 +154,10 @@ decoded with `Base64.decode`.
 function main() returns ExitCode
 	let text = try Pem.encode("PUBLIC KEY", data: "key bytes".toByteArray()) otherwise return 1
 	print(text)
-
 	let blocks = try Pem.decode("a comment line\n{text}") otherwise return 1
-
 	for block in blocks 'each'
 		print("{block.label}: {String.from(block.bytes)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -240,25 +234,21 @@ octet are not part of the string.
 ```maxon
 function hex(bytes ByteArray) returns String
 	var text = ""
-
 	for b in bytes 'each'
-		text.append("{b:02x}")
+		text = "{text}{b:02x}"
 	end 'each'
-
 	return text
 end 'hex'
 
 function main() returns ExitCode
-	let outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
-	let numbers = try outer.enterSequence() otherwise return 1
+	var outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
+	var numbers = try outer.enterSequence() otherwise return 1
 	let first = try numbers.readInteger() otherwise return 1
 	print("{hex(first)} {numbers.isAtEnd()}\n")
-
 	_ = try numbers.readInteger() otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -305,19 +295,16 @@ every way of splitting a message gives its one-call digest.
 ```maxon
 function hex(bytes ByteArray) returns String
 	var text = ""
-
 	for b in bytes 'each'
-		text.append("{b:02x}")
+		text = "{text}{b:02x}"
 	end 'each'
-
 	return text
 end 'hex'
 
 function main() returns ExitCode
-	let digest = Digest.create(HashAlgorithm.sha256)
+	var digest = Digest.create(HashAlgorithm.sha256)
 	digest.update("a".toByteArray())
 	digest.update("bc".toByteArray())
-
 	print("{hex(digest.finalize())}\n")
 	print("{sha384("abc".toByteArray()).count()} {sha512("abc".toByteArray()).count()}\n")
 	return 0
@@ -346,11 +333,9 @@ function main() returns ExitCode
 	let tag = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	let received = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	var hex = ""
-
 	for b in tag 'each'
-		hex.append("{b:02x}")
+		hex = "{hex}{b:02x}"
 	end 'each'
-
 	print("{hex} {constantTimeEqual(tag, b: received)}\n")
 	return 0
 end 'main'
@@ -379,12 +364,10 @@ function main() returns ExitCode
 	let secret = "shared secret".toByteArray()
 	let key = try hkdf(HashAlgorithm.sha256, salt: ByteArray.create(0), inputKeyMaterial: secret, info: "client key".toByteArray(), length: 16) otherwise return 1
 	print("{key.count()}\n")
-
 	_ = try hkdf(HashAlgorithm.sha256, salt: ByteArray.create(0), inputKeyMaterial: secret, info: ByteArray.create(0), length: 8161) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -432,12 +415,10 @@ supply random bytes, `signPkcs1v15` and `signPss` panic.
 ```maxon
 function main() returns ExitCode
 	let message = "hello".toByteArray()
-
 	_ = try Rsa.verifyPss(ByteArray.create(0), hash: HashAlgorithm.sha256, message: message, signature: ByteArray.create(0)) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -452,8 +433,7 @@ for any other. `seal` accepts up to 2^36 − 32 bytes of plaintext, the most its
 covers. The AES block, counter-mode and Galois-mode (GHASH) operations run on AES-NI on x64 (with PCLMULQDQ, SSSE3 and SSE4.1)
 and on the ARMv8 Crypto extension on arm64 (with PMULL) when the CPU provides them, and on a
 constant-time software cipher otherwise, including on `wasm32-wasi`; on either path the time taken does
-not depend on the key or the data. `seal` and `open` are pure calls on every target: discarding the result with `_ =`
-is E3064, and for `open` the result is also the authentication check.
+not depend on the key or the data. For `open` the result is also the authentication check.
 
 `sealInto(output ByteArray, at ElementIndex, nonce ByteArray, plaintext ByteArray, additionalData ByteArray)`
 writes what `seal` returns into `output` from index `at`, an array the caller owns and may reuse from one call
@@ -481,8 +461,7 @@ on either path the time taken is independent of the key and the data.
 The `Into` forms reuse an array the caller owns: they grow `output` to `at + 16` bytes, zero-filled, when it is
 shorter, keep the bytes outside the block, and leave `output` as it was when they throw.
 
-`encryptBlock`, `decryptBlock` and `xorKeyStream` are pure calls on every target: discarding the result with `_ =` is
-E3064. The `Into` forms write the caller's array.
+The `Into` forms of `encryptBlock`, `decryptBlock` and `xorKeyStream` write the caller's array.
 
 `AesCounter` is the 32-bit big-endian block counter of counter mode, `int(0 to u32.max)`.
 `AesKeyStreamError` has two cases: `invalidNonceLength` for a nonce of a size other than 12 bytes, and `counterOverflow`
@@ -512,17 +491,14 @@ XOR of their plaintexts, and let an attacker forge tags.
 function main() returns ExitCode
 	let key = ByteArray.create(32)
 	let nonce = ByteArray.create(12)
-
 	let aead = try ChaCha20Poly1305.create(key) otherwise return 1
 	let sealed = try aead.seal(nonce, plaintext: "hello".toByteArray(), additionalData: "v1".toByteArray()) otherwise return 1
 	let opened = try aead.open(nonce, sealed: sealed, additionalData: "v1".toByteArray()) otherwise return 1
 	print("{sealed.count()} {opened.count()}\n")
-
 	let forged = try aead.open(nonce, sealed: sealed, additionalData: "v2".toByteArray()) otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{forged.count()}\n")
 	return 1
 end 'main'
@@ -594,11 +570,10 @@ Both calls run in time independent of the private key. Derive keys from the shar
 
 ```maxon
 function main() returns ExitCode
-	let alice = ByteArray.create(0)
+	var alice = ByteArray.create(0)
 	alice.growFilled(32, value: 1)
-	let bob = ByteArray.create(0)
+	var bob = ByteArray.create(0)
 	bob.growFilled(32, value: 2)
-
 	try 'agree'
 		let fromAlice = EcdhP256.sharedSecret(alice, peerPublicKey: EcdhP256.publicKey(bob))
 		let fromBob = EcdhP256.sharedSecret(bob, peerPublicKey: EcdhP256.publicKey(alice))
@@ -609,7 +584,6 @@ function main() returns ExitCode
 			invalidPublicKey then print("bad public key\n")
 		end 'why'
 	end 'refused'
-
 	return 0
 end 'main'
 ```
@@ -778,7 +752,6 @@ function main() returns ExitCode
 		print("{e}\n")
 		return 0
 	end 'refused'
-
 	print("{chain.count()}\n")
 	return 1
 end 'main'
@@ -810,21 +783,20 @@ and mixing the seed into the table itself is
 [maxon-lang/maxon#79](https://github.com/maxon-lang/maxon/issues/79).
 
 The tier is chosen once, before `main`: `aes` (`AESENC` on x64, `AESE` and `AESMC` on arm64) when the CPU
-has AES, else `software`, which is one function on every target and the tier `wasm32-wasi` always runs.
-Each tier is a different hash. [`MAXON_HASH_TIER`](/docs/cli/#environment-variables) forces one, and
-[`MAXON_HASH_SEED`](/docs/cli/#environment-variables) pins the process seed and the seeds
-[`HashSeed.random()`](#hashseed) draws.
+has AES, else `software`, which is one function on every target.
+Each tier is a different hash. `MAXON_HASH_TIER` forces one, and `MAXON_HASH_SEED` pins the process seed and the seeds
+[`HashSeed.random()`](#hashseed) draws. Both are a testing switch: a program reads them only when it was built with the
+`--hash-env` flag of `build`, `execute` and `interp`, which the test runners imply for every program they build; a program
+built without it draws its secret from the system's entropy and takes the best tier its processor runs.
 
 ```maxon
 function main() returns ExitCode
-	let first = Hasher.create()
+	var first = Hasher.create()
 	first.combineBytes("ab".toByteArray())
 	first.combine(7)
-
-	let second = Hasher.create()
+	var second = Hasher.create()
 	second.combineBytes("ab".toByteArray())
 	second.combine(7)
-
 	print("{first.finalize() == second.finalize()}\n")
 	return 0
 end 'main'
@@ -857,10 +829,9 @@ everywhere.
 ```maxon
 function main() returns ExitCode
 	let seed = HashSeed.random()
-	let hasher = KeyedHasher.create(seed)
+	var hasher = KeyedHasher.create(seed)
 	hasher.combineBytes("ab".toByteArray())
 	hasher.combine(7)
-
 	let direct = KeyedHasher.combined(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "ab".toByteArray()), value: 7)
 	print("{hasher.finalize() == direct}\n")
 	return 0
@@ -875,10 +846,10 @@ Every `KeyedHasher` fold starts from a `HashSeed`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 70 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
+| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 70 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
 | `toBytes()` | `ByteArray` | — | The seed as exactly 8 bytes. |
 | `HashSeed.fromBytes(bytes ByteArray)` | `HashSeed` | `HashSeedError` | The seed 8 bytes spell; any other count throws `HashSeedError.wrongByteCount`. |
 
 A seed written with `toBytes` and read back with `fromBytes` is the same seed, so a seed stored beside the
 digests it made keys them in a later process on the same tier. The compiler's
-[library cache](/docs/cli/#the-library-cache) keeps its seed this way.
+build cache keeps its seed this way.

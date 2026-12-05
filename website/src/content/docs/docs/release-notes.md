@@ -13,6 +13,977 @@ Downloads for each release are on the
 [GitHub releases page](https://github.com/maxon-lang/maxon/releases), and the install instructions are in
 [Installation](/docs/getting-started/installation/).
 
+## 0.6.0 — 2026-12-05
+
+This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of
+this repository (`maxon-bin/`) from this release on. It keeps Maxon's syntax, error codes and runtime behaviour except where this
+list says otherwise, and it builds a program, and itself, quickly. Every difference below is a change made on purpose; the complete
+list, with the reason for each, is [docs/DIFFERENCES.md](https://github.com/maxon-lang/maxon/blob/main/docs/DIFFERENCES.md). The
+[blog post](/blog/the-new-compiler/) says what changed and why.
+
+Upgrade with `maxon upgrade`, or with the install script (see [Installation](/docs/getting-started/installation/)). A project
+that compiled with 0.5.x may need the changes below; run `maxon check` first, and each error code names what to change. A few
+commands of the previous compiler are not in this release and return in a later one (see **Not in this release** below).
+
+### Breaking changes
+
+#### Syntax
+
+- Attributes are written without brackets, on a line of their own above what they apply to: `@workers n`, `@policy Keep`. The operand
+  follows after one space and runs to the end of the line; `@workers(n)` is refused.
+  Fix: write the attribute as the word and its operand, with no brackets and no call.
+- A parameter's convention is a verb before its name: `consumes item T`, `mutates self`, `sets result Ast`, and `destructs self` for a
+  destructor.
+  Fix: write `mutates` where a parameter was `mutable`.
+- A loop that changes its elements says so: `for mutates x in xs`. A plain `for x in xs` lends each element read-only, and changing the
+  variable, calling a `mutates` method on it or storing into a field of it is `E2013`.
+  Fix: write `mutates` after `for`, where the array is a place the function may write.
+- `@heap` before a `let` or `var` is a syntax error; where a value lies is the compiler's choice.
+  Fix: delete the attribute.
+- `a is b` and `a is not b` are not in the grammar. A value has one owner, so whether two names stand for one object says nothing a
+  program can use.
+  Fix: compare the values with `==`.
+- A single-line `if` exists: `if count == 0 then return`. A `'...'` or `"..."` string ends at its line (`E1002`) and a newline in a string
+  is written `\n`.
+  Fix: replace a literal that spans lines with `\n`.
+- A syntax error is the grammar's own, `Expected X but got Y`, where the previous compiler chose among `E2001`, `E2004`, `E2007`,
+  `E2008`, `E2010`, `E2015`, `E2042` and `E2043`.
+  Fix: read the message; the code is not the one the previous compiler gave.
+- The reserved words are exactly the keywords the grammar uses: `parallel`, `service`, `requires`, `noncopyable`, `destructs`, `mutates`,
+  `consumes` and `sets` are reserved, and a word that Maxon reserves for a feature this compiler lacks is an ordinary name.
+  Fix: rename a declaration that uses one.
+- A directive (`#if`, `#else`, `#endif`) stands at the indent of the code around it, and every branch parses, including the ones the
+  target leaves out.
+  Fix: indent the directive and make each branch valid.
+- Source text follows Zig's rules: malformed UTF-8 in a comment, and control characters, are errors.
+  Fix: remove them or write them as escapes.
+
+#### Ownership and borrowing
+
+- A value has one owner. Binding a place (`let b = a`), storing it, returning it, and passing it to a `consumes` parameter move it, and
+  using the old name afterwards is `E3102`. Names no longer share one record by a reference count.
+  Fix: write `a.clone()` where the program needs two values.
+- A `let`, a `let` parameter, a `let` field and a match binding are read-only places: a store into a field of one, a `mutates` method
+  on it or passing it as a `mutates` argument is `E2013`. A temporary is not changed either.
+  Fix: declare it `var`, or bind a temporary to a `var` first.
+- A read of an element (`get`, `first`, `last`, a `Map`'s `get`) lends it: the collection still owns the element. A lend ends at its
+  last use, and a change to the lender before a later read is `E3186`.
+  Fix: take a copy with `.clone()` where the program keeps the element.
+- No two names reach one place in a call: a place passed `mutates`, `consumes` or `sets` overlaps no other argument (`E3186`).
+  Fix: copy one of the arguments first.
+- A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and so do `Map.insert`, `Map.upsert` and
+  `Set.insert` with the key or value they keep.
+  Fix: pass `x.clone()` where the argument is used afterwards.
+- A closure borrows what it reads. It does not capture a promise (`E3141`), and generic code may not store a function value that
+  borrows.
+  Fix: pass the value as an argument instead of capturing it.
+- A type opts out of copying with `is noncopyable` and out of dropping with a destructor (`destructs self`). A generic body copies or
+  drops a value of its type parameter only under `where T implements Copyable` or `Droppable`.
+  Fix: add the bound.
+- Frozen and fresh data are different types: a value of `frozen with T` joined with a fresh one in a match, a ternary or an
+  assignment is `E3005`.
+  Fix: freeze or copy one side.
+- An open file, a socket and a shared segment are linear values: nothing but their `close()` ends them, and a function that leaves one open
+  is `E3919`. A close throws, as Go's does, so it is written with `try`.
+  Fix: end the value on every path, and write `try file.close()`.
+- A service has one owner, which its scope ends, and its handles own nothing. `spawn` gives a `T.owner`, a linear value that is ended
+  with `shutdown()` and `wait()`, where the previous compiler counted handles and ended a service when the last was dropped.
+  Fix: end the owner before the end of the function that spawned the service.
+
+#### Arithmetic and types
+
+- Arithmetic that can fail needs a proof or a `try`. `+`, `-`, `*`, `/`, `shl` and unary `-` whose result is past the range of its type
+  fail with `overflow` at the full word too, where the previous compiler wrapped, and `7 shl 65` is a failure rather than 0.
+  Fix: write `try ... otherwise ...`, or state a condition the compiler can use to prove the range.
+- A folded constant that does not fit its type is `E3005` at compile time.
+  Fix: use a type that holds the value.
+- A type parameter that only bare literals fix is the range they span (`pick(2, b: 1)` gives `T` = `int(1 to 2)`), and a `for` over a
+  `let` set or list of bare numbers binds the range they span.
+  Fix: state the type, or cast to the type the program means.
+- A full-range integer and a `Count` have no common word: their sum is `E3005`.
+  Fix: cast one operand.
+- `min` and `max` of two integers are an integer, not a float.
+  Fix: delete the `trunc` and the cast back.
+- A range that names no alias is a type, so a `let` of a number whose range only the analysis gives is accepted without a cast.
+- `ParseError` has the case `outOfRange`, for a well-formed number the type cannot hold; `invalidFormat` is for text that is not one.
+  Fix: a `match` over `ParseError` names both.
+- An explicit `try ... otherwise` covers every throwing call of its expression, and a `throws` names an enum or a union, never the
+  `Error` interface (`E3113`).
+  Fix: name the error type.
+- An interface whose requirement names `Self` or is static is a bound only, never the type of a value (`E3905`).
+  Fix: use it as a bound, or declare an interface without such a requirement.
+- A generic type is written with its arguments, and two overlapping conditional conformances are refused (`E3941`).
+  Fix: write `Box with T`, and make the conditions disjoint.
+
+#### Services and concurrency
+
+- A service is declared with `service`, and a `type` that a `spawn` starts is refused. Its factory is called by a
+  `spawn` alone (`E3972`), and `wait`, `shutdown` and `stopNow` are not names a service may declare (`E3973`).
+  Fix: change `type` to `service` (`maxon rewrite --services <path>` does it), rename the method, and let `maxon rewrite --owners <path>`
+  write the ends of the owners a program leaves unended.
+- A mailbox has no capacity: write `spawn T.create()`, not `spawn(capacity: n)`. A send never waits for room and fails only with
+  `serviceStopped`; `mailboxFull` and `sendTimeout:` are gone. A message kind names what becomes of its work while the service is behind
+  with `@policy`.
+  Fix: delete the capacity and the timeout, and choose a policy where the default does not fit.
+- There is no `acquire`, no cown and no `default Key` registry. A service is the unit of shared state, and a program passes the
+  handles of its services explicitly.
+  Fix: send a message to the service that holds the state.
+- There is no `SharedValue`: a setting that changes lives in one service, and a reader asks for it.
+  Fix: make the setting a service.
+- `Scheduler.processorCount()` is a `WorkerCount` (at least 1), and the default count is the processors available to the process, as
+  Go's GOMAXPROCS is: the affinity mask and a control group's CPU quota.
+- An async call lends its coroutine what it passes: the caller may read it but not change, move or pass it `mutates` until the promise
+  is awaited (`E3943`). A value bound to its green thread reaches no other. A promise leaves an array only by a door that removes it.
+  Fix: await the promise first, or pass a copy.
+- `async` may start a function that never waits (`E3073` is not reported).
+- `Process.exit(code)` ends the process at once, as Go's `os.Exit` does: nothing is dropped and no service finishes.
+  Fix: end the services the program owns before calling it.
+- `parallel i in a upto b` and `parallel x in xs` are statements that run their body once for each index or element across the
+  processors. They are new, and `parallel` is a reserved word.
+
+#### Modules and projects
+
+- Modules are Go's. Another module's names are always qualified by its path (`net.http.parse()`, and `export.X` for the project root's),
+  `export` reaches the tree rooted at the declaring module's parent as Go's `internal/` does, and `public` reaches everyone. A cycle of
+  modules is `E2012`, and a second binding of a name in a scope is `E3006`.
+  Fix: qualify the names, move what two modules share to a third, and give a second value a new name.
+- A project file's build names one source root, and a `.maxproj` target with several `sources` is refused.
+  Fix: name the one directory that holds them all.
+- A define names a constant of the program's own modules only: `--define=NAME=VALUE` of a library constant is `E3149`.
+- The standard library's modules sit in group directories, and a program names the public declarations of every library module bare.
+  The names that maxon's `stdlib/helpers/` declared public are library-internal here.
+  Fix: use the public API; open a request for one that a program needs.
+- A top-level directory named `scriptlib` is refused (`E3182`).
+- The compiler reports a member a type lacks as `E2015` for the types it provides and `E4006` otherwise, and it checks only the rules the
+  generated code depends on: the style rules (`E3012` unused names, `E3062`, `E3077`, `E2048`, `E3010`, `E3081`, `E3087`, `E3097`) are not
+  checked, and nor are the lint rules (`E3064`, `E3065`, `E3092`, `E3219`).
+  Fix: none; programs that were clean stay clean.
+
+#### Standard library
+
+- `Slot` is `Cell`, and `Option with T` (`some`, `none`, `isSome()`, `unwrap()`) is in the library.
+  Fix: rename `Slot`.
+- Strings are built by interpolation: there is no `StringBuilder` and no `String.append`. `s = "{s}{x}"` appends in place. A slice of a
+  String (`slice`, `trim`, `sliceBytes`) is a view, and keeping one takes a copy.
+  Fix: use interpolation, and `.clone()` a slice that outlives its string.
+- An array's `slice` is a view (`ArrayView with T`), and `toArray()` is the copy. Library functions that only read bytes take a view.
+  Fix: call `toArray()` where the program changes or keeps the slice.
+- `List with T` is a ring buffer over an array: `get(i)` is O(1), and `insert` and `remove` in the middle are O(n). `__ManagedList`, and
+  the raw memory surface of maxon, are not provided; `Array` has the counterparts, with `swapRemove(at)` added.
+  Fix: use `Array` or `List`, and a `SlotMap` for a linked structure.
+- `Timestamp` is `Timestamp{seconds, nanos}`, as Go's `time.Time` holds a moment, and not a count of whole seconds. `FileInfo.createdTime`
+  is `time(stamp)` or `notReported`, never the inode change time.
+  Fix: use `Timestamp.fromUnixSeconds(x)` and `.unixSeconds()`.
+- `Log` has no program-wide default: a program makes a `LogRoot`, a `Logger.console()` or a `Logger.file(path)` and passes `Logger`s.
+  Fix: pass a logger.
+- `TrustStore.systemRoots()` and the system root pool are gone: a chain under the system's trust is verified through the platform, as
+  current Go does. `X509VerifyError` gains `platformRefused`, and an `X509.parse` of a certificate with a signature algorithm that cannot
+  be verified succeeds, as in Go.
+  Fix: use the platform's verification; a `match` over `X509VerifyError` names the new case.
+- The HTTP server is a new design: `HttpServer.bind(host, port:)` gives a linear server that `close()` or `serve(handler, config:)` ends,
+  and a handler is `handle(consumes exchange HttpExchange) returns HttpAnswered`. The field names and values are unions.
+  Fix: port a handler to the exchange; see the Networking page.
+- A `Character` is two words and a `String` is two words in place; `cstring` costs a copy in each row that takes one.
+- `HeapStats` and `Scheduler.counters()` give only what the runtime counts; the slab, census and raw allocation
+  figures and `timerScanSteps` have no counterpart.
+- `TraceCapture` is not brought over from maxon. `Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are new.
+
+#### Commands and build
+
+- Debug info is written only with `--debug-info`; maxon wrote it by default and turned it off with `--no-debug-info`.
+  Fix: add `--debug-info` to a build that is debugged.
+- `test` runs the processes of its files at once, and prints each file's report in the order of the files. A file of tests with a line
+  `// runs: alone` runs after the others, one process at a time.
+- `maxon build` keeps each module's code in the build cache's `modules` directory, found as before (`MAXON_RUN_CACHE_ROOT`).
+- `MAXON_HASH_SEED` and `MAXON_HASH_TIER` are read only by a program built with `--hash-env`.
+- A diagnostic with a maxon code has maxon's code and position; its text is the new compiler's own.
+- `--debugstream` writes the log family of the debug stream only: there is no per-allocation or scheduler trace.
+
+#### Rules the previous compiler gained since 0.5.0
+
+- While a `match` arm binds the payload of a union that holds an OS handle (a `TcpClient`, `TcpListener`,
+  `HttpServer`, `StreamingSubprocess` or `SharedSegment`, or a type holding one), the arm borrows the union and
+  the record whose field is matched (`match self.pending 'p' … ready(c) then …`): writing that record
+  (`self.count = 1`) or passing it to a function that writes it is E3197 / E3207, and copying or storing the
+  matched union or its holder inside the arm, as a store into a field or a call whose parameter keeps it, is
+  E3214. A call that only reads it stays legal.
+  Fix: write through the binding, or make the write, copy or store before or after the `match`.
+
+- Inside a `match` arm that binds a payload, each variable the `match` reads stays put, whatever the union
+  holds: `s` in `match s`, `h` in `match h.u`, the container `xs` in `match try xs.get(i) otherwise …` and an
+  argument `v` of a call subject in `match next(v)`. Reassigning it, rebinding it in a tuple assignment or
+  passing it to a `mutable` parameter there is E3203 (`'v' roots what 'm' lends or iterates and cannot be
+  reassigned or passed by reference inside it`). An arm that binds nothing may still reassign it, and an
+  argument or index of a value type (`i` in `xs.get(i)`) stays free.
+  Fix: assign the variable after the `match`, from a value the arm gives; for a call subject, bind the result
+  first (`let r = next(v)`) and match `r`.
+
+- Inside a `match` that lends its subject, a value made from a variable the `match` holds is held too, and is
+  not sent, handed to a `spawn` factory or replied inside the `match`: a call result the held variable can
+  reach (`idSlot(u)` in `match u`), the result of a closure that captured it, an element popped out of a
+  matched container (`a.pop()` in `match try a.get(0) otherwise …`), a copy (`w = a`), and a record a held
+  value is stored into (`box.item = a.pop()`), also through a field alias made before the `match` (after
+  `let inner = crate.b`, `inner.item = a.pop()` holds `crate`). That is E3200 (``'idSlot(u)' crosses to the
+  service it is sent to only as the whole of its region, and it may still name 'u', which the `match` 'm'
+  holds across its arms; hand it over before or after the `match` ``). The `match` holds the container of an
+  element read, each argument of a call subject whose type is not a value type, and every record on a field
+  path (`self` in `match self.f`, `crate` in `match inner.u`), and sending one of them there is E3214
+  (``cannot hand 'a' to the service it is sent to: 'a' is matched by the arm this call is in, which lends it
+  to its bindings; move it before or after the `match` ``).
+  Fix: hand the value over before or after the `match`. Binding a field-path subject with `let` before the
+  `match` holds the same records, so move the send out of the `match`.
+
+- A variable moved before an `if` and refilled in only some of its branches is moved after the `if`, so a
+  read of it there is E3102.
+  Fix: refill it in every branch, or leave the moved value unread until the next assignment.
+
+- `module` is not a visibility modifier: it is an ordinary identifier, and written before a declaration it is
+  a syntax error (`E2001 … Expected function declaration, got 'module'`; in a type body `E2010 … Expected
+  'function' but got 'module'`). An unmarked declaration has the visibility `module` gave.
+  Fix: delete the word `module` before each declaration.
+
+- An unmarked declaration is visible to every file in its declaring directory and that directory's
+  subdirectories: a top-level `function`, `let`, `type`, `enum`, `union`, `interface` or `typealias`, a
+  method, a static member, a nested typealias and a field alike. A file outside the subtree that names one is
+  E3008 (`function 'helper' is not exported`), and E3014 (`field 'Box.v' is not exported`) for a field;
+  another type, a free function or an `extension` in the type's directory reads and writes its unmarked
+  fields. E3062 counts a use anywhere in the subtree. E3167 calls the unmarked tier `unexported`.
+  Fix: nothing for most code. Delete a typealias E3062 reports.
+
+- `maxon build` does not report an unused `export`: E3092 (`exported function 'lib.helper' is never
+  referenced outside its declaring directory`) is reported by `maxon lint`, `spec-test` and the MCP `check`
+  tool, where `build` reported it for an `export` nothing outside its file named. It counts the declaring
+  directory's subtree, the root directory included, so an `export` in a program whose files all sit in one
+  directory is reported; `public` stays exempt. E3088 (a `module` declaration used outside its subtree), E3093
+  (an `export` that could be `module`) and E3094 (a `module` declaration nothing outside its file uses) are
+  retired.
+  Fix: drop `export`, or write `public` for API surface; a tool or script that read E3092, E3093 or E3094 from
+  `maxon build` runs `maxon lint` and matches E3008, E3092 and E3219.
+
+- An OS handle (`TcpClient`, `TcpListener`, `HttpServer`, `StreamingSubprocess`, `SharedSegment`) and every
+  type that holds one has one name that owns it. Binding one with `let b = a`, from a `let` source as from a
+  `var`, pushing it into a container, storing it in a field or a payload, or handing it to a `spawn` or to a
+  parameter the callee keeps moves it, so reading the old name afterwards is E3102. A parameter of such a type
+  is moved by the function that keeps it (`shelf.push(c)`, `let first = c`, a field or payload store), so a
+  later read of it on a path that follows is E3102, as is the same move inside a loop that goes round again.
+  Binding, returning or storing a handle read out of a field or an element (`let t = items.get(0)`), or
+  handing it to a parameter the callee keeps, is E3214: the field or element goes on owning it, and a call
+  that only reads it (`show(items.get(0))`) stays legal. `StreamingSubprocess.handle` is private.
+  Fix: read what you need from a handle before it moves, or through the name it moved to; move a parameter
+  once on each path; let one owner hold a handle and lend it to calls; take it out of a container with
+  `removeFirst`, `pop` or `remove`.
+
+- `HttpServerError` has the case `deferralUnavailable`, which `HttpExchange.respondLater` throws for an exchange
+  `HttpServer.accept` returned, and `HttpHandlerFault` has the case `threwAfterDeferring`, so a `match` over either
+  that names every case no longer covers it.
+  Fix: add a `deferralUnavailable` arm to each `match` over `HttpServerError` and a `threwAfterDeferring` arm to
+  each `match` over `HttpHandlerFault`.
+
+- A service type's state may not reach a handle to its own type: directly (`var me as Echo.handle`), through other
+  service types' handles (`Ping` holds a `Pong.handle` and `Pong` holds a `Ping.handle`), or through an interface
+  handle whose conformers include it (`Hub implements Listener` holding a `Listener.handle`). It is E4014, with the
+  cycle in the message: a service's handle is counted by its holder, so a cycle of handles is never freed and the
+  leak gate exits 101. A handle that a message carries is not state and is not a cycle.
+  Fix: pass the handle with each message (`start(oracle Oracle.handle, me Asker.handle)`) instead of keeping it in a
+  field, or give the two services distinct types.
+
+- A service type's state may not hold an interface value while a generic builds a conformer of that interface at a
+  type parameter. `Wrap with T` that returns a `Gen with T` as a `Sink` makes, for `Wrap with Echo.handle`, a
+  `Gen with Echo.handle` that no source text spells, so a state field `var sink as Sink` reaches the handle of every
+  service, and a cycle through it is E4014. The rule does not trace which instantiation is stored, so it also refuses
+  a program whose interface field and parametric conformer never meet.
+  Fix: pass the handle as an argument to the call that needs it, keep the interface value out of the service's state,
+  or build the conformer at a concrete type instead of a type parameter.
+
+- A message or a `spawn` factory that may wait on another party while it holds its own service is E3221, and E3139,
+  the await-cycle check, is removed. Waiting is an `await` of a message reply or of a promise whose coroutine the
+  compiler cannot see, `awaitAny`, the spawn of a throwing factory, and a call to a function that does one of
+  these, which includes `HttpServer.serve` and `TraceCapture.stopCapture`, whether or not a cycle of services
+  awaits each other. The diagnostic names the chain from the message to the wait.
+  Fix: send the request with the service's handle and handle the reply in another message (pass the asker's handle
+  with the request, or answer through `reply.later()` and `Reply.answer`), or make the wait from `main`, a test
+  body or a coroutine, which hold no service.
+
+- `Subprocess` takes its working directory as a `WorkingDirectory`, not a `FilePath`: a child that starts in the
+  parent's directory is `WorkingDirectory.inherit` and one that starts elsewhere is `WorkingDirectory.at(path)`, in
+  `Subprocess.run`, `Configuration.create`, `Configuration.workingDirectory`, `StreamingSubprocess.spawnWithCwd`,
+  `spawnWithEnvironment` and `spawnTraceable`. An empty path no longer means the parent's directory:
+  `at(FilePath.empty())` fails with `SubprocessError.spawnFailed`.
+  Fix: replace `workingDirectory: dir` with `workingDirectory: WorkingDirectory.at(dir)`, and an empty path
+  (`FilePath.empty()`, `FilePath.from("")`) with `WorkingDirectory.inherit`, or omit the argument where it defaults.
+
+- A type that declares two fields of one name is E3006 (`Duplicate field 'count' in type 'Counter'`), reported
+  at the second; the type keeps the first.
+  Fix: rename or remove the repeated field.
+
+- A block may not reuse the label of a block that encloses it, and the name of the enclosing function, method,
+  `type`, `enum`, `union`, `interface` or `extension` counts as that block's label: `if x 'flipped'` inside
+  `function flipped`, a `while … 'scan'` inside another `'scan'`, or a block labelled `'Shade'` in a method of
+  `union Shade` is E2081. `end '<label>'` closes the innermost block it names, so a repeated label made the
+  closer ambiguous. Two blocks that do not enclose one another may still share a label.
+  Fix: rename the inner block's label.
+
+- A `match` binding of a union payload is never reassigned: `full(value) then value = 42` is E2013 whatever
+  the scrutinee, a `var` included, and a `var` that is only matched is E3077.
+  Fix: give a union a new payload by assigning it a new case (`b = Box.full(42)`); write `let` for a `var`
+  that is only matched.
+
+- `+`, `-` and `*` over a full-width unsigned alias (`int(0 to u64.max)`, which `Count`, `ElementIndex` and
+  `BytePos` are) are range-checked where they are computed: a carry out of bit 63, a borrow
+  (`a.count() - b.count()` with `b` larger) or a product past `u64.max` panics with `Range check failed:
+  value outside typealias 'T'`, in a `let`, a loop bound or an argument alike. They used to wrap to a valid
+  bit pattern that no later check could tell from a real count. A check is omitted where the compiler proves
+  the result fits, and a result it can compute that leaves the range (both operands constants) is E3005
+  (`The result of 2 - 3 is outside the range of 'Count' …`).
+  Fix: guard the computation (`if a.count() >= b.count()`), or write `for i in 0 to n - 1` as `for i in 0 upto n`; arithmetic that
+  is meant to wrap modulo 2^64 (hashes, generators, address distances) is written over a `bits(64)` alias.
+- Unary `-` over a value of a full-width unsigned alias (`-n` with `n` a `Count`) is E3218: the negation of any
+  value above 0 is outside `int(0 to u64.max)`, and it used to wrap to a different positive number.
+  Fix: convert to a signed alias first (`-(n as Delta)` for an `int(-1000 to 1000)` `Delta`), or, where the
+  wrap is meant, do the arithmetic over a `bits(64)` alias.
+- A cast to an alias that the arithmetic result already has, such as `(at - 1) as ElementIndex` over an
+  `ElementIndex`, is E3010: the result of arithmetic on a full-width unsigned alias is already that alias.
+  Fix: delete the `as`.
+- `SubprocessError` has four more cases and one fewer. `treeNotEnded(elapsedMs, stdout, stderr, osError)` is
+  thrown for a deadline whose kill could not fully end the child's process tree, which threw `ioFailed`;
+  `detachRefused(osError)` for a `runDetached()` the enclosing Windows job refuses breakaway to, which threw
+  `spawnFailed`; `busy`, for a spawn of an executable that is open for writing
+  (a sharing violation on Windows, `ETXTBSY` on Linux; macOS starts it), which threw `spawnFailed`; and
+  `statusLost(stdout, stderr)`, by `Subprocess.run` and `StreamingSubprocess.wait`, for a child that ended while
+  another process took its exit status (on macOS, a program killed while a debugger's stub held it; on Linux,
+  a child reaped by another process). `endOfStream` is removed, with the readers that
+  threw it: a child's output is read through a `StreamReader`, and `StreamingSubprocess.readStdoutLine`,
+  `readStdoutLineCapped`, `readStdoutBytes`, `readStderrLine`, `readStderrLineCapped`, `tryReadStdoutLine`,
+  `tryReadStderrLine`, `LinePoll` and `endedTheStream()` are removed. `takeStdout()` and `takeStderr()` each
+  hand out the stream once, as an `isolated ChildOutputReader`, whose `readLine()` answers a `LineOrEnd`
+  (`line(text)`, `ended`) and throws `StreamError`, and whose `readBytes(n)` answers a `ByteArray`. A `match`
+  over `SubprocessError` that lists every case is no longer exhaustive (E2026), and an `endOfStream` arm is
+  E3034.
+  Fix: add arms for `treeNotEnded`, `detachRefused`, `busy` and `statusLost`, or give the `match` a `default throws`,
+  and delete `endOfStream` arms; code that told the first two failures apart by the reason text of `ioFailed`
+  or `spawnFailed` matches the cases. Take the reader once (`let out = try child.takeStdout()`) and read from
+  it: match `try out.readLine()` for `line(text)`, and treat `ended` where `endOfStream` was caught;
+  `String.from(try out.readBytes(n))` for the bytes. A loop that polled with `tryReadStdoutLine` reads each
+  stream in a service of its own and `awaitAny`s over the replies beside a timer.
+- `let` means the name is never reassigned, so a `var` that is never reassigned is E3077 whatever else is done
+  with it: a `var` that is only written through by a field store, a `push` or a call whose callee writes the
+  parameter, or only moved into another binding, is reported. A `var` bound from a record, from state something
+  else writes (`var node = holder.box`) or from a read-only value is reported alike, and so is a `var` bound to
+  a literal array or map that is written through.
+  Fix: write `let` (the compiler lists each site); write `let items = [..].clone()` where a `var` held a literal
+  container that is written through, since a plain `let` of a literal is constant data (E3207).
+- A `var` cannot start from a bare number: `var x = 10` is E2004 (`A var cannot start from a bare number:
+  write 'var name = expr as Type'`).
+  Fix: write the type the variable counts in, `var x = 10 as T` with a ranged alias `T`.
+- A field's default gives the field its type: `var count as Count = 1` and `let count as Count = 1` in a type
+  body are E2010 (`Expected newline but got '='`).
+  Fix: write the type on the default, `var count = 1 as Count` (`let count = 1 as Count` for a `let` field).
+- Constant data is `immutable`: a `let` bound to a literal, a `b"…"` byte string, a constant record or array
+  literal or another constant `let` (module, `static`, field or local), and every inline `b"…"` literal. Storing
+  one into a plain `ByteArray` field, array element or union payload is E3196 (a module `let` array stored as
+  `Holder.nums(defaults)` included), returning one from an unmarked result is E3209, and writing through it
+  (`upsert` on a `let` bound to a `Map` literal included) or passing it to a parameter the callee writes is
+  E3207; each compiled before. The same holds through a `String` field of a `static` or module `let` (`append`
+  on it is E3207), a closure that returns such data (writing its result is E3207, and it converts only to a
+  function type that declares `returns immutable`, E3210), and a field default that names it
+  (`var names = sharedNames`, E3196).
+  Fix: declare the holder `immutable ByteArray` (a field, an `Array with immutable ByteArray` element, a union
+  payload `named(name immutable ByteArray)`) and the result `returns immutable ByteArray`; to get a mutable
+  array build it with `ByteArray.create` and `push`, or `"text".toByteArray()`, or take `.clone()`, as in
+  `let counts = [..].clone()` for a literal that is written; build a field default fresh, or declare the field
+  `immutable`.
+- A `Map` key and a `Set` element are `immutable` slots: `Map.insert`, `Map.upsert` and `Set.insert` take an
+  `immutable` key or element, so a record or array key built at run time is E3207 until it is frozen, and so is
+  a key of a `Map` literal that something may still write (`[pick(buf): 1 as Count]`, with `pick` returning its
+  argument). Numbers, `String` and other value types need nothing. A generic body that keeps its type parameter
+  in such a slot (a `Set` of `T`, a `Map` key `T`) takes frozen arguments at every instantiation, so a
+  collection of writable records passed to it is E3207.
+  Fix: write `freeze` before the fresh key or element (`counts.upsert(freeze ByteArray.create(3), value: 7)`),
+  and freeze a copy of one something else holds (`[freeze pick(buf).clone(): 1 as Count]`); `freeze` or
+  `.clone()` the argument of a generic body that keeps its elements frozen.
+- The `CharacterSet` presets are `public static let` constants, so `CharacterSet.whitespaces()` is refused.
+  Fix: drop the parentheses (`CharacterSet.whitespaces`, `CharacterSet.decimalDigits`, `CharacterSet.letters`, …);
+  `CharacterSet.from(chars)` is unchanged.
+- An `Array` or `ByteArray` is created with a capacity: `Items.create()` with no argument is E3195.
+  Fix: write `create(0)` for an empty array, `create(n)` for `n` zero elements in one allocation, or
+  `create(n, zeroed: false)` for an empty array with room for `n`; a collection whose length is fixed after the
+  fill is a `FixedArray`.
+- `InputSource.delayed(data)` is removed, with the fixed one-second stdin feed it stood for.
+  Fix: to feed a child after it prints a marker, run it as a `StreamingSubprocess`, take its reader once
+  (`let out = try child.takeStdout()`) and match `try out.readLine()` (`line(text)`, `ended`) until the marker
+  line, then call `child.writeStdinLine(...)` and `child.closeStdin()`; where the child only needs to block on
+  stdin, use `InputSource.hold`.
+- A `with` list names at most 64 type arguments; a longer one is E2015.
+  Fix: group the arguments into a smaller number of types, such as a record type passed as one argument.
+- `Vector` is renamed `FixedArray`, and its iterator typealias `Vector.VectorIter` is
+  `FixedArray.FixedArrayIter`; `Vector with 3 Int` is an unknown type (E2010). A constant `FixedArray` index at
+  or past the size is E3005 at compile time. A sum, difference or product of values whose ranges are known
+  carries the range those ranges give, and a `FixedArray` `get` or `set` whose index, or a `/` or `mod` whose
+  divisor, is proven by a constant, a ranged type, a counted loop's bounds or such arithmetic to land inside the
+  size or to exclude 0 cannot throw, so a `try` on it is E3055 (`try (100 / i)` in `for i in 1 upto 10`).
+  Fix: rename `Vector` to `FixedArray` and `VectorIter` to `FixedArrayIter`; correct a constant index, or pass
+  a deliberate out-of-range index through a value computed at run time; drop the `try … otherwise` from an
+  access or a division that cannot throw and write it bare.
+- An `export` or `public` top-level `let`, or `static let`
+  member, whose type is less visible than the binding is E3167 (`exported constant 'api.BIG' names
+  unexported enum 'Status' in its type`). The type is the one the initializer gives it, inferred or
+  not, and includes the typealias the initializer was spelled through (`50 as Small`,
+  `Tallies.create()`).
+  Fix: widen the type to the binding's tier (`export enum Status`, `export typealias Small`, or
+  `public` for a `public` binding), or narrow the binding (`let BIG` without `export`).
+- Every other surface a declaration exposes is held to E3167 too: an instance field marked
+  `export` or `public` (at the narrower of its own and its type's tier), a union case's payloads, a
+  typealias's target, an `implements` clause and its `with` arguments, a type's or generic function's
+  `where` clause, an interface's `extends` clause, and a struct-backed enum's backing record
+  (`exported field 'api.Holder.mode' names unexported enum 'Mode' in its type`).
+  Fix: widen the named type to the surface's tier (`export enum Mode`), or narrow the surface (drop the
+  `export` from `export var mode as Mode`).
+- A declaration whose name contains `unionCases`, such as a method `Holder.unionCasesFor` or an extension
+  method `int.unionCasesFor`, is held to E3167 like any other.
+  Fix: widen the type its signature names to the declaration's tier, or narrow the declaration.
+- `URL.host()` answers an IP literal without its brackets (`::1` for `http://[::1]/`), where it answered
+  `[::1]`; the new `URL.authorityHost()` answers the bracketed spelling. An `HttpRequest`'s URL read in a
+  handler follows the same rule.
+  Fix: call `authorityHost()` where the brackets are wanted, such as building an authority or a `Host`
+  header by hand; code that stripped the brackets itself can drop that step.
+- An interface requirement returning one typealias of a generic instance is not met by a method returning
+  another typealias of that instance (E3016), as a parameter already was not.
+  Fix: declare the method's return with the requirement's own typealias.
+- A declared type named like a generic instance (`type Array_Byte`) and the instance itself (`ByteArray`)
+  no longer meet each other's interface requirements (E3016).
+  Fix: declare the method with the type the requirement names, or rename the declared type.
+- An argument passed through an interface value or a `where` constraint is checked against the
+  requirement's declared type as a direct call's is: a value of another generic instance, of another
+  typealias of the same instance, or a non-`Character`/`CString` value for a `Character` or `CString`
+  parameter is E3005.
+  Fix: pass a value of the requirement's type, re-branding an instance with `as` (`xs as IntArray`).
+- A call's result wears the typealias its callee returns as the callee's declaring file resolves it, a
+  directory-qualified `returns alpha.Numbers` included, so passing it where another declaration of that
+  alias name is expected is E3005.
+  Fix: convert the result with `as`, or declare the destination with the typealias the callee returns.
+- A `match` payload binding wears the typealias its payload was declared with, as the union's declaring
+  file resolves it, so passing it where another typealias of the same instance is expected is E3005.
+  Fix: convert the binding with `as`, or declare the parameter with the payload's typealias.
+- An element of another enum stored into an array by `push`, `set`, `insert` or `fill` is refused (E3005).
+  Fix: store a value of the element's own enum.
+- A member of your own type named `pop`, `remove`, `removeFirst` or `removeLast` that hands back a promise is
+  judged by its body, and one that returns a borrow (`self.items.last()`) is E3141; so is a generic static
+  that hands back a promise one of its arguments still holds.
+  Fix: return what a library `pop`/`remove` takes out of the field, or have the declaration the call binds
+  take that argument.
+- A function value is checked against the declared function type wherever it is stored, as it is where it is
+  passed, returned or cast: a function whose parameter is narrower or whose result is wider than the declared
+  function type's (a ranged alias, or a bare `int` in the type's declaration, against a function over a
+  narrower alias), stored into a field (`h.op = f`, `self.op = f`, a struct literal), a tuple element
+  (`t.0 = f`), an array element (`push`, `set`, a typed array literal) or a `let`, is E3005. A closure literal
+  bound by `let` or `var`, or written where no function type is declared, has an unranged result, so it does
+  not fit a function type declaring a ranged result (E3005); a closure written at a parameter, returned value,
+  struct field, field write, variable write or union payload of a function type takes that type's parameter
+  and result types.
+  Fix: declare the function with the function type's parameter and result types, or change the declared type;
+  write a closure where the function type is declared, or end its body in a cast to the result alias
+  (`function(n Integer) gives (n + 1) as Byte`).
+- A `?`, `;`, `|`, `&`, `$`, `%`, `~`, `^`, backtick, control character or non-ASCII character outside a
+  string literal or a comment is E1010 (`Unexpected character`); the lexer skipped it before.
+  Fix: delete the character, or move it into a string literal or a comment.
+- `HttpError` and `HttpServerError` are unions, each with a new case `tlsFailed(error TlsError)`, so a
+  `match` over either that lists every case is no longer exhaustive, and `==` or `!=` on one is E3066.
+  Fix: add an arm for `tlsFailed`, and replace a comparison such as `e == HttpError.timedOut` with a `match`
+  on `e` that names the case.
+- `HttpClient` fetches an `https` URL over TLS, on port 443 unless the URL names one, where it threw
+  `HttpError.unsupportedScheme`; the error is now thrown only for a scheme that is neither `http` nor
+  `https`.
+  Fix: a program that relied on the refusal checks the scheme itself before the call; one that now reaches
+  a server over TLS handles `HttpError.tlsFailed`, and passes `tls:` to `HttpClient.send` to trust its own
+  roots.
+- Two `extension` bodies in a program that declare the same nested `typealias` for one type are E3061 at
+  the later declaration, in one file or two, over one instance or two, and for every conformer of an
+  interface extension; the compiler kept whichever declaration it reached last and gave the other
+  extension's own signatures that instance without a word.
+  Fix: rename one of the two members, or declare it in one extension and name it from the other.
+- A `type` or `interface` body that declares the same nested `typealias` twice is E3061 at the second
+  declaration, for the generic-instance, ranged, function and tuple forms; the compiler kept the last
+  declaration and gave the first one's own signatures that meaning without a word.
+  Fix: rename one of the two members, or delete the declaration that is not meant.
+- An `extension` of a type that declares a nested `typealias` the type's own body declares is E3061 at the
+  extension's declaration, in any file and for a standard-library type's members too, as an extension
+  method of the type's own method's name is E3006. An interface extension's nested `typealias` yields to a
+  conforming type's own declaration of the same name, and the extension's methods compiled for that
+  type read the type's; they read the extension's alias while callers saw the type's.
+  Fix: rename the extension's member, or delete it and use the type's own.
+- A nested `typealias` that a program's `extension` declares under the name of one a library `extension` of
+  the same type declares (`ElementArray`, `SortComparator` or `NodePower` on `Array`, `ElementTransform` on
+  `Iterable`) is the program's own member: the program's extension bodies and the callers of its methods are
+  checked against the program's declaration, where they were checked against the library's, so a body or call
+  written for the library's alias is E3005.
+  Fix: write the extension bodies and their callers for the alias the program declares, or rename the
+  program's alias.
+- `HttpServer.serve` moves each connection to a green thread of its own, so a client that stalls and a handler
+  that computes delay only their own connection, and it returns once every connection it took has finished.
+  The handler is one value every connection reads at once, so it is read-only: a handler whose methods write
+  its fields is E3210 where it conforms to `HttpHandler`, and a handler that holds an OS handle, a function
+  value or a promise cannot be frozen, so `serve` refuses it at compile time. What the handler wrote in place
+  is no longer shared between requests or visible to the caller. `serve` takes `handler immutable HttpHandler`.
+  Fix: keep what connections share, or what the caller reads after `serve`, in a service the handler holds a
+  handle to (`CountingHandler.create(visits.clone())`), declare the handler's fields `let`, and build the
+  handler where `serve` is called. Write `server.serve(freeze MyHandler.create(…))` where the handler holds a
+  record or an array built at run time; a handler of plain `let` values needs no change (`freeze` of it is
+  E3200). A function that receives a handler for `serve` declares its parameter `immutable`.
+- A cast whose operand is itself a cast, `x as A as B` or `(x as A) as B`, is E2079.
+  Fix: cast directly to the final type (`x as B`), or, when both steps do work (a range check, then a
+  reinterpretation as `bits(n)`), bind the first: `let a = x as A`, then `a as B`.
+- A file-scope `let` or `static` initializer is typed as the same expression is in a function body. An
+  operator that combines two different typealiases with no common ancestor (`let t = a + b` over a `Small` and
+  a `Tally`, a comparison, `and`, `or`, `xor` or `mod`) is E3005, and a constant derived from aliased operands
+  carries their typealias: with `let a = 5 as Small`, `let s = a + a` is a `Small`, so passing `s` where a
+  `Tally` is required is E3005 and casting it to `Small` again is E3010.
+  Fix: cast one side with `as` (`a + (b as Small)`), cast with `as` where the other typealias is required
+  (`f(s as Tally)`), and drop a cast to the typealias the constant already carries.
+- A bare call to an instance method of the enclosing type from a `static` method or a file-scope
+  initializer is E3193, with or without arguments: a first argument there is never the
+  receiver (`bump(m)` with `m` a `Maker` no longer fills `self`).
+  Fix: call it on a value (`m.bump()`) or pass the receiver explicitly (`Maker.bump(m)`).
+- A `union` value is refused as an operand of an arithmetic, bitwise or shift operator, of unary `-` or
+  `not`, and as a condition, as a struct is: `n + Shape.empty` is E2004
+  (`Cannot operate on int and Shape`).
+  Fix: read the union with `match`, or its tag with `.ordinal` or `.rawValue`; declare an `enum` where the
+  values are meant to be numbers.
+- A message parameter, a message reply or a `spawn` factory argument whose type can hold a promise is
+  E3217: a record with a promise in a field, a union with a case carrying one, or an array or list of
+  promises, empty or not; so is a bare promise handed to a factory. A coroutine belongs to the strand that
+  started it, so a promise that crossed was dropped, awaited or cancelled by a strand that does not own it,
+  and these programs compiled and aborted with `fatal error: promise dropped by a machine that does not
+  hold its strand`. A service's own state may still hold the promises its handlers start.
+  Fix: `await` the promise and send, return or pass the result it yields.
+- `spawn Type.factory(args)` runs the factory on the new service's own green thread instead of on the
+  spawner's, and its arguments move there the way a message's do, so a coroutine the factory starts belongs to
+  the service's strand. A record or container factory parameter is written `isolated` (E3217 until it is, as
+  for a message parameter), and a binding passed to it is then moved whether or not the factory keeps it, so
+  reading it after the `spawn` is E3102, and an argument read out of a field or a container is not `isolated`
+  (E3200) even where the factory does not keep it. A factory argument held at an opaque type parameter (a `T`
+  value inside a generic function) is E2015.
+  Fix: pass `binding.clone()` to keep reading the binding, and `.clone()` a borrowed argument; keep the value in
+  a field of the service and reach it through a message; spawn from a function of a concrete type.
+- A generic body the program instantiates with a promise, or a type holding one, is held to a promise's
+  rules: a `T` parameter handed to a record literal (`Self{a: x}`) and handed to another in a later statement
+  or inside a loop (`s = Self{a: x}`) is E3102.
+  Fix: hand the parameter to one record literal, outside any loop.
+- Arguments and right-hand sides run before the target or receiver path is resolved, and an assignment
+  counts the new value, stores it, then releases the old one. In `x.inner.name = x.dropInner()` and in
+  `x.inner.add(x.dropInner())`, where the call rebinds `x.inner`, the write or the call lands in the
+  `x.inner` that exists after the call runs.
+  Fix: a program that depended on the path being resolved first puts the call on its own line before the
+  statement, which makes the order explicit.
+- A parameter is a `let` binding, so reassigning one (by assignment, by storing a fresh record in it, or by a
+  method that writes its value in place such as `s.append("!")` over a `String` parameter) is E2013. Nothing
+  is inferred: a parameter is by reference only where it is marked `mutable` before its type. A `mutable`
+  parameter takes a `var`, a field or an element that is writable: a literal or an expression handed to it is
+  E2013, and so is a `let`, a module-level `let`, a name a closure captured, and a field of a `let` that is
+  another name for a record held elsewhere. A function with a `mutable` parameter fits only a function type
+  that spells `mutable` at that position (E3005).
+  Fix: write `mutable` on a value-type parameter (a number, `bool`, an enum or `String`) the function must
+  reassign, as in `function bump(n mutable Count)`, and pass it a `var` (a captured name or a module `let` goes
+  through a local `var` or a `.clone()`); or copy the parameter into a local `var` and reassign the local. A
+  record-type parameter is never rebound; copy it into a local `var`. Write the marker in the function type,
+  as in `typealias Step = function(mutable Count)`.
+- Maxon has no overloading. A function name is declared once per directory, a method name once per type and
+  an interface requirement name once per interface, so a second function of one name, a `static` and an
+  instance method of one name, a method of a type and one its `extension` adds, and a field and a method of
+  one type sharing a name are each E3006. E3007 and E3176 no longer exist.
+  Fix: give the second declaration its own name, or fold an optional argument into one declaration with a
+  default parameter.
+- Standard-library operations that were overloads have one name per form. `Array.contains(sequence)` is
+  `containsSequence`, `Array.sort(cmp)` is `sortBy`, `Array.sortUnstable(cmp)` is `sortUnstableBy`,
+  `FilePath.join(FilePath)` is `joinPath`, `Hasher.combine(bytes)` is `combineBytes`,
+  `String.contains(Character)` is `containsCharacter`, `String.slice(start, length:)` is `sliceLength` and
+  `Iterable.contains(predicate)` is `containsWhere`. `Subprocess.run`, `TcpClient.connect`, `String.trim`,
+  `String.trimStart` and `String.trimEnd` are one declaration each with default parameters.
+  Fix: write the new name at each call; the arguments are unchanged.
+- `URL.scheme` and `URL.path` are fields, read without parentheses, and calling one is E4006 (`Type 'URL' has
+  no method named 'scheme'`).
+  Fix: drop the `()`, as in `url.scheme` and `url.path`.
+- A top-level name is declared once per directory, whatever its kind and visibility: a `type`, `enum`,
+  `union`, `interface`, `typealias`, top-level `let`, and `function` share one namespace, private or
+  exported and generic or not. A second declaration in a directory is E3006 (`duplicate definition of
+  'Point' — already declared as `type Point``), including two files of one directory that each declare an
+  unmarked `helper` and a `type Point` beside a `function Point`. Directories are separate scopes, and
+  locals and parameters may shadow a top-level name.
+  Fix: rename one declaration, or declare the name once and use it from both files.
+- A bare name resolves the same way for every kind of declaration: the reading file's own directory's
+  declaration, else the project root's, else the one declaration the file may name, else it is ambiguous
+  (E3063 for a type name, E3095 for a function or a binding). A bare name that the project root declares and
+  the reader's own directory also declares now means the reader's own, a reader's own declaration no longer
+  competes with another directory's, and a program's own names shadow the standard library's and the runtime
+  tier's.
+  Fix: write `export.name` for the project root's declaration and `dir.name` for another directory's.
+- A bare read of a name that the reader's directory declares as a function means that function, where it
+  read another directory's exported `let` of the name.
+  Fix: write `dir.name` to read the `let`; another directory's top-level `let` is read as
+  `alpha.LIMIT`.
+- A `String` or `Character` interpolated with `q` (`"{name:q}"`) prints between quotes with a literal's
+  escapes, where the specifier left it plain: `{`/`}` are `\{`/`\}` in a `String`, control characters are
+  `\uXXXX`, and a width pads the quoted text (`{name:8q}`).
+  Fix: drop `:q` where the plain text is wanted.
+- Storing a value of one named integer type into an array whose element type is another, or a value of one
+  float alias into an array of another, is E3005. `items.push(n)`, `items.set(i, value: n)` and
+  `WideArray from [n]`, with `n` a `Narrow` and the array an `Array with Wide`, name the cast, as a variable,
+  field or argument does; a float alias has no cast hint. A program that declares its own `typealias Byte`
+  and stores it into a stdlib `ByteArray`, or the reverse, crosses two types.
+  Fix: write `n as Wide`, or use the stdlib `Byte`. A plain `int`, a value of the element's own alias and an
+  `as Wide` cast are accepted.
+- A call that fills array slots with zero is E3106 for an element that is a payload-free enum or union whose
+  raw values (tags) include no 0, as it is for a ranged alias that excludes 0: `Array.create(n)` and
+  `create(n, zeroed: true)`, `resize` and `FixedArray.create`. Zero named no case, so a `match`
+  over such an element was not exhaustive. In a generic body, where the element is a type parameter, the
+  instantiations decide: `create(n)` over the parameter and a `FixedArray with N <type parameter>`'s
+  `create()` are refused when any instantiation of the type is at a managed type, at such an enum or at a
+  ranged alias that excludes 0, and so is `resize` in a body you wrote (a standard library body may still
+  `resize` a column it fills before reading, as `Map` and `Set` do).
+  Fix: build the array with `create(n, zeroed: false)` and `push` each element, or with `growFilled(n, value:)`
+  naming a case, or give the enum a case whose raw value is 0. In a generic body, hold the elements with `push`
+  or `growFilled(n, value:)`, or instantiate the type only at elements that admit 0.
+- A promise held in a local is must-use. A promise that reaches the end of its scope, is overwritten, is
+  discarded with `_ =` (`_ = async work()`), or is left behind by an early `return`, a `throw` or a propagating
+  `try` before it is awaited is E3213, and so is a service reply bound to a local and never consumed. A
+  service reply discarded with `_ = try h.say("a")` is still accepted.
+  Fix: `await` the promise, call `.cancel()` on it, store it or return it on every path; `.cancel()` is how a
+  coroutine is abandoned.
+- An `async` call given the caller's mutable data (a record, an array, a variable at a `mutable` parameter)
+  makes a tied promise. It is held in a local and awaited or cancelled on every exit of the function, and
+  returning it, storing it in a field or a container (`walks.push(async walkTree(root))`) or passing it to a
+  function is E3212, as is an exit that leaves it neither awaited nor cancelled.
+  Fix: `await` it or call `.cancel()` on it before every `return`, `throw` and propagating `try`; pass a
+  `.clone()` of the argument to untie the call (`async walkTree(root.clone())`).
+- A variable handed to an `async` callee at a parameter it writes (a `mutable` parameter) is lent to the
+  coroutine, which writes the caller's own variable, where the coroutine wrote storage of its own and nothing
+  reached the caller. Until the promise is awaited or cancelled, reading, writing or passing the variable is
+  E3102, and naming it in the statement that starts the coroutine is E3186. Non-local storage at a
+  by-reference position of an `async` call is E2015.
+  Fix: `await` or `.cancel()` the promise before the variable is used again, and pass a local `var` or a field
+  of one.
+- A variable of a subtype alias (`typealias Narrow = int(0 to 10) implements Wide`) passed to a parameter of the
+  ancestor alias that the callee writes (a `mutable Wide` parameter) is E3005 at the call, in direct calls and
+  calls through an interface.
+  Fix: declare the variable or field at the parameter's type, or pass a local of that type.
+- E3186 follows evaluation order and the callee's writes. A local read by an operand evaluated before a call
+  writes it through a `mutable` parameter is refused anywhere in the statement, judged per root binding: the
+  other argument or the receiver (`bump(h.n, h: h.copy())`, `self.item.bump(self.level)`), sibling fields of one
+  root, a field of `self` beside its own cell, `f(s, s)` through a function value or an interface, a ternary
+  condition wrapped around the call, a closure that captures the local, and a receiver call whose by-reference
+  write reaches a root an argument reads. A read that runs after the write, and a `mutable` parameter the callee
+  never writes, are accepted. The message names the other operand and the cure.
+  Fix: copy the local into a `let` in an earlier statement and use the copy for the other operand; for a
+  by-reference operand, copy into a `var`, pass the copy and store it back after the call.
+- A function type and an interface requirement are read-only and neither wait nor yield. A function value,
+  closure or conformer that writes a parameter, its receiver or a capture the boundary does not declare, or
+  that may wait or yield, is E3210, and a `mutates captures` value called through frozen or read-only data is
+  E3211. A closure that builds a record from its captures counts as writing them. The library's own
+  boundaries are declared the same way: `Iterator.advance`, `BidirectionalIterator.retreat` and
+  `LogHandler.handle` are `mutable self`, `HttpHandler.handle` takes `exchange mutable HttpExchange`, so a
+  conformer that declares `handle(exchange HttpExchange)` is E3016, and `Array.SortComparator` and the other
+  library function types do not declare `mutates captures`.
+  Fix: declare what the callee does on the boundary: `mutable` on the parameter (`function(mutable Row)`),
+  `mutable self` on the requirement (`function grow(mutable self, by Tally)`), `mutates captures` after the
+  result of a function type whose closures write what they capture or build a record from it; declare
+  `mutable self` on the interface requirement whose conformer's result holds data from its receiver (E3210).
+  Spell `mutable` on an `HttpHandler` conformer's `exchange` parameter. A callee that waits on a reply or
+  awaits a coroutine cannot stand behind a function type or requirement: start the wait in the caller.
+- `sendable` and `isolated` after `is` in a generic type's `where` clause are region bounds, so an interface
+  of either name is not a constraint there, and the same words in a function's or an extension's `where`
+  clause are E3215.
+  Fix: rename an interface called `sendable` or `isolated`; bound a generic function's parameter by an
+  interface.
+- `maxon test` fails a test that passes but leaves a process running when it ends, naming the process, on
+  Windows, Linux and macOS; when no single test of a process leaves it alone, every test of that process
+  fails, naming them. `spec-test` fails a case the same way.
+  Fix: wait for every process a test starts before it ends: `Subprocess.run`, `wait()` on a
+  `StreamingSubprocess`, or a poll of `Process.isAlive` until a detached child has ended.
+- `Directory.list` throws `DirectoryListError.accessDenied` for a directory the process may not list and
+  `listFailed` for any other failure, where it threw `notFound` for both.
+  Fix: handle `accessDenied` and `listFailed` beside `notFound` where a `notFound` arm stood for every
+  failure to list.
+- A module-level or `static` `var` is removed: `var` at file scope, in an `export` declaration, or
+  after `static` is a syntax error, where it declared one word shared by every function. `let` stays, at file
+  scope and after `static`.
+  Fix: keep a counter or flag a function updates in a local `var` and pass it to the function as a `mutable`
+  parameter; keep state a closure writes in a record the closure captures; share state between a service, a
+  coroutine and `main` through a `SharedValue`, or keep it in a field of the service and reach it with a
+  message; write a value that is never reassigned as a `let`.
+- A service type whose state holds a promise — a field of type `Promise`, an array of promises, a record that
+  holds one — is E3216, reported at the `spawn`. Each message may run on a different green thread, and a
+  coroutine belongs to the strand that started it.
+  Fix: `await` the promise, or `.cancel()` it, before the message or factory returns, and keep its result in
+  the field.
+- A service message parameter, message reply or factory parameter whose type is a record, a union with a
+  payload, an array or other container, or an interface value is written `isolated T` or `immutable T`; with
+  neither, the `spawn` is E3217. Only the factory the `spawn` names is judged, and a reply is judged at its
+  declaration. Numbers, `bool`, `String`, `Character`, enums, unions whose cases carry nothing, service and
+  interface handles, `SharedValue` cells, tuples that own no heap, and types that hold an OS handle need no
+  word.
+  Fix: write `isolated T` and send a fresh value or an `isolated` local, which the sender cannot read
+  afterwards, or write `immutable T` and send `freeze x.clone()`.
+- Every message send is a throwing call: a send that awaits no reply (`h.note(3)`) is E3057 without `try`
+  outside a `test` body, since a send fails `mailboxFull` when the service's mailbox is full and
+  `serviceStopped` when it has stopped.
+  Fix: write `try h.note(3) otherwise …`, propagate the error from a throwing function, or make the send inside
+  a block-form `try`.
+- `LogHandler.handle` takes `record immutable LogRecord`, so a handler conforming to
+  `LogHandler` declares `handle(record immutable LogRecord)`.
+  `LogRecord.create` takes `attrs isolated LogFieldArray`.
+  Fix: spell `immutable` on a `LogHandler` conformer's `record` parameter; pass `attrs` as a fresh
+  `LogFieldArray.create(0)` call or an `isolated` local, and `freeze` a `LogRecord` before sending it to a
+  handler.
+- A promise has no zero value, so `resize` on an `Array` of promises is E3106, as it is for a `String`.
+  Fix: grow the array with `push`.
+- An `extension` whose name is not a declared `type`, `enum`, `union`, `interface` or primitive is refused:
+  an unknown name is E3011, and a typealias (`extension WideBox` over `typealias WideBox = Box with Wide`) is
+  E2015. Both compiled to an extension that added nothing.
+  Fix: extend the declaration the name stands for, or delete the extension.
+- An `extension` of an `enum` or a `union` adds its methods, where it added nothing and its body was never
+  checked. The body is now compiled, so a method that repeats one the enum declares is E3006, an error in a
+  body is reported, a `static function` is E2015 as in the enum's own body, and a nested `typealias` is E2010,
+  since an enum body declares none.
+  Fix: correct what the extension now reports, declare a `static function` as a free function and a
+  `typealias` at the top level, and delete an extension that was meant to add nothing.
+- The standard library functions `utf8IsAscii(b Byte)` and `utf8IsValidCodepoint(cp Codepoint)` are removed;
+  a call to either is E3004.
+  Fix: write `b < 128` for `utf8IsAscii(b)` and `cp < 0xD800 or cp > 0xDFFF` for `utf8IsValidCodepoint(cp)`;
+  to test whether a whole `String` is ASCII, call `isAscii()`.
+- A character or string literal whose bytes are not well-formed UTF-8 is E1004: `'\uD800'`, `"a\uDFFFb"`, and
+  a surrogate or a malformed byte sequence typed into the source. UTF-8 has no spelling for a surrogate
+  (U+D800 to U+DFFF), and such a literal used to build a `Character` or `String` holding one.
+  Fix: write `\uFFFD` where a placeholder is meant; bytes that are not text are a `b"…"` literal.
+- `Directory.delete` throws `deleteFailed`, not `notFound`, for a path that holds a file or a link, a dangling
+  link included. `notFound` means nothing is at the path.
+  Fix: where a handler treats `notFound` as "already gone" for a path that may hold a file or a link, handle
+  `deleteFailed` the same way, or remove a file with `File.delete`.
+- `RunProcessError`, the error `__Builtins.runProcess` throws, has a second case, `statusLost`: the child ended
+  while another process took its exit status, so there is no exit code to report. It used to answer the
+  status the runtime last held, 0. A `match` over `RunProcessError` that lists every case, with no `default`, no
+  longer compiles (E2026).
+  Fix: add a `statusLost` arm beside `spawnFailed`, or give the `match` a `default throws`.
+- A bare generic base means what the reading file means by that name. A file where a `typealias Pair` wins the
+  bare name `Pair` (its own, a sibling file's in the same directory, or the project root's) and that writes `Pair with …` named the
+  generic type another directory exports as `Pair`; it is now E2055 (`Type 'Pair' has no associated types`), because
+  an alias is not a generic type and the alias that wins is the declaration the bare name means.
+  Fix: write the directory-qualified base for the generic type (`a.Pair with …`), or rename the alias.
+- The read-only value rules that made `let` deep are gone, and with them E3078, E3159, E3135, E3137, E3138,
+  E3163 and E3164: binding read-only data to a `var`, to a mutable place or to a keeping parameter compiles,
+  and the write is what is refused. A write through frozen, constant or read-only data is E3197 (E3207 where
+  the data is handed to a parameter the callee writes), a store into a plain field, element or payload is
+  E3196, a `mutable` by-reference argument that is a literal, an expression, a captured name or a module `let`
+  is E2013, and a message or factory value that cannot cross is E3217. A send no longer checks sole ownership
+  at run time: a value that crosses is `isolated` (E3200, E3102) or `immutable` (E3207), so a program whose
+  message arguments were aliased by something else is refused at compile time, and exit code 96 no longer
+  reports a send.
+  Fix: expect the replacement code wherever a script or test matches the old one; write `.clone()` where a
+  mutable copy of read-only data is wanted, and send `isolated` values or `freeze x.clone()`.
+- The initializer of a module-level `let` or a `static let` calls nothing: a call in it is E3220 (`let shared =
+  Cache.create()`, `let name = "ada".toByteArray()`, `static let set = CharacterSet.from(chars)`), and a call in
+  the initializer of a number, `bool` or enum binding is E2045 as before. A module `let` is image data, laid down
+  before the program starts and read as one `immutable` copy by every function and thread; a call that built a
+  value once before `main` no longer runs there.
+  Fix: write a literal; or build the value with a function where it is used, and call `.clone()` on a constant
+  where a mutable copy is wanted.
+- An OS handle (a `TcpClient`, `TcpListener`, `HttpServer`, `StreamingSubprocess` or `SharedSegment`) that a
+  parameter or field holds and an `async` call is handed is lent to the coroutine until its promise is awaited
+  or cancelled: `async serve(server)` followed by a read, `close()` or pass of `server` before the await is
+  E3102, and a `HttpServer` is stopped with `.cancel()` on its serving promise, not by a concurrent `close()`.
+  `serve` on a server already closed returns `closed`.
+  Fix: read the value before the `async`, or after the await or cancel; stop a server with `.cancel()` on its
+  promise, then call `close()`.
+- `StreamingSubprocess.waitWithTimeout` is removed: `wait` takes the deadline, `wait(deadline:
+  WaitDeadline.within(ms))`, and with none waits until the child exits. A `WaitDeadlineMs` is at least one.
+  Fix: replace `waitWithTimeout(ms)` with `wait(deadline: WaitDeadline.within(ms))`, and `waitWithTimeout(0)`
+  with `wait()`.
+- `Subprocess.run` takes `deadline WaitDeadline = WaitDeadline.none` where it took `timeoutMs`, and
+  `Configuration.timeoutMs` is `Configuration.deadline`, a `WaitDeadline`.
+  Fix: write `deadline: WaitDeadline.within(ms)` for `timeoutMs: ms` and `config.deadline =
+  WaitDeadline.within(ms)` for `config.timeoutMs = ms`; drop a `timeoutMs` of `0`, which is the default
+  `WaitDeadline.none`.
+- `ExitPoll` and `TerminationPoll` have the case `reapedElsewhere`: another process took the child's exit
+  status, so this process cannot tell whether it still runs. A `match` over either that lists every case no
+  longer covers it.
+  Fix: add a `reapedElsewhere` arm, or ask `pollExit().childIsKnownGone()` where the question is only whether
+  the child has exited.
+- `Console.stdin()` returns a `StdinReader`, a `StreamReader` over standard input: `readLine()` answers a
+  `LineOrEnd` and throws `StreamError`, and `readBytes(n)` throws `StreamError`. `Stdin`, `Stdin.create()` and
+  `ConsoleError` are removed.
+  Fix: match `try stdin.readLine()` for `line(text)` and stop at `ended` where `ConsoleError.endOfFile` was
+  caught; write `StdinReader` for `Stdin`.
+- `TcpClient.recv(bufferSize)` is `readSome(most)`: it answers an `isolated ByteArray`, an empty one once the
+  peer has closed, and throws `StreamError` (`timedOut` past the read deadline, `failed(reason)` for an OS
+  error). `RecvCapacity` is `ReadCapacity`, declared in `stdlib/Stream.maxon`, and `NetworkError.recvFailed` is
+  removed.
+  Fix: write `String.from(try conn.readSome(n))` for `try conn.recv(n)`, treat an empty answer as the peer's
+  close where `connectionClosed` was caught, and handle `StreamError`; read lines with
+  `StreamReader.over(conn)`. Delete `recvFailed` arms.
+- A generic type whose methods reach an instance of itself through another generic, at type arguments that
+  nest its own parameters deeper, is E2015 at the call that reaches it: inside `type Gen uses T`,
+  `Next.create(…)` over `typealias Next = Wrap with (Array with T)`, where `Wrap`'s `asSink` returns a
+  `Gen with T` as a `Sink`. In a program with a share door (`SharedValue.create`, `publish`), a conformer that
+  binds an associated type an interface holds to an instance nesting its own type parameters deeper
+  (`typealias Deeper = Nest with (Nest with T)` inside `type Nest uses T implements A with Deeper`) is E2015,
+  since the conformers the door must judge grow without end.
+  Fix: give the type argument a concrete type, or pass the value it wraps as a type parameter of its own.
+- A share door whose graph holds a value at an interface type is E3171 when a conformer the program converts to
+  that interface reaches a function value, an OS handle or a promise. The doors are `SharedValue.create` and
+  `publish`, a value key's `register` and a value key's `default`. The message names the interface, the
+  conformer and the field, and a note points at the conversion. These programs compiled and stopped with exit
+  code 96 at the share walk; exit code 96 reports only a compiler bug. A door is judged for every cause in a program
+  that spawns a service, and for a promise in every program. A promise is judged by conversion as well, so a
+  conformer holding one that the program never converts to the interface leaves the door legal.
+  Fix: hold the part that cannot be shared in a service and keep its handle in the shared value, or give that
+  conformer a separate interface the shared value does not hold; expect E3171 and its wording where a script or
+  test matched exit code 96 at a share door.
+- A tuple `as` cast between tuple types whose element types differ yields a new tuple: a write through the
+  source after the cast reaches only the source, and a write through the result reaches only the result,
+  where the two shared one record. Each element is checked against its target's range, so an element
+  computed at run time outside it panics (`Range check failed: value outside typealias 'MyWord'`).
+  Fix: write a value through the name that is read afterwards, or read the tuple the write went to; guard or
+  narrow an element that may be out of range before the cast.
+- A tuple cast whose constant element is outside its target element's range is E3005 (`(1, 2, big) as
+  MyTriple` with `let big = 200000` and `MyWord = int(0 to 100000)`).
+  Fix: correct the constant, or cast to a tuple type whose element admits it.
+- A tuple cast is refused wherever the cast of one of its elements is: a float element to an integer, a
+  `String` element to an integer, an enum element to an integer and an integer element to an enum are
+  E3009 (`(Color, Wide) as (Wide, Wide)`, as `Color.green as Wide` is), and a container element whose
+  element type differs is E3131.
+  Fix: convert the element first (`trunc`, `int.fromString`, `.rawValue`, `Enum.fromRawValue(raw)`, or a
+  container built with the element type needed) and build the tuple from the result.
+- A tuple cast between tuples of different numbers of elements is E3009 (`a tuple converts only to a tuple
+  with the same number of elements`).
+  Fix: build a tuple of the target type from the elements (`(t.0, t.1, extra) as Triple`).
+- An integer cast to a ranged float alias is checked against the alias's range: a constant outside it is
+  E3005 (`5000 as SmallReal` for `float(0.0 to 1000.0)`), and a value computed at run time outside it
+  panics.
+  Fix: cast to a float alias whose range admits the value, or guard the value before the cast.
+
+- An entry function that declares a parameter, a parameter with a default value included, is E3225
+  (`Function 'main' must take no parameters`). In a `.maxproj` or `.maxtasks` every exported or `public`
+  function is a target or task, and every build or run of that file checks all of them: one that takes
+  parameters (E3225), does not return `ExitCode` (E3002) or throws (E3054) refuses `maxon build <target>`
+  or `maxon run <task>` whichever target or task is asked for, so an exported helper beside the targets
+  refuses them all.
+  Fix: remove `export` (or `public`) from a helper, or give it the entry shape: no parameters, returning
+  `ExitCode`, no `throws`. A program's `main` reads its command-line arguments with `CommandLine.args()`.
+
+- A layer above a type's own may not declare a member the compiler supplies to that type. The layers are the
+  standard library, the scriptlib packages and the program, lowest first. An `extension` of a library type in a
+  package or a program that declares `hash` or `equals` for a payload-free enum, `clone` for a struct or a
+  union with payloads (including through `extension T implements Cloneable`), `toString` or `clone` for a
+  primitive, or a static such as `int.fromString` is E3006 at the member's name, whatever its signature. It
+  was accepted, and the program's own calls read it while the library's did not. An `extension` of an
+  interface is not refused; see the next entry.
+  Fix: rename the method, or wrap the type in a type of your own that declares it.
+
+- An `extension` of an interface declares defaults, and a default yields to a member the compiler supplies to
+  a conformer, as it already yielded to a member the conformer declares. The `clone` a `type` has without
+  declaring one is such a member, so an interface extension's `clone` no longer replaces it: the direct call
+  and a call through a generic body both reach the compiler's copy, for a library type and for a
+  type of your own alike. A program whose interface extension declared `clone` and relied on it for its own
+  types ran the extension's body; it now runs the compiler's.
+  Fix: declare `clone` on the type itself, in its body or in an `extension` of the type.
+
+- `String.hash()`, `Character.hash()`, `Array.hash()` and every `Hasher` hash are seeded: each process draws a
+  random seed at startup, so a hash differs between runs, and so does the iteration order of a `Map` or `Set`
+  keyed by those types. The values also differ between hash tiers and hosts. A program that printed, stored or
+  compared a hash across processes, or relied on an iteration order, reads different values.
+  Fix: compare hashes only within one process; for a digest that is the same everywhere use `sha256`; for a
+  reproducible run set `MAXON_HASH_SEED` to 16 hexadecimal digits and `MAXON_HASH_TIER` to the run's tier; sort
+  a `Map`'s or `Set`'s contents before printing them.
+- `Hasher` is the process's seeded hash, in the shape of Go's `hash/maphash` in place of FNV-1a: `Hasher.create()`
+  takes no seed, the hasher has `combine`, `combineBytes` and `finalize`, and `finalize()` returns a 32-bit
+  `HashValue`. `Hasher.empty`, `Hasher.combined`, `Hasher.combinedBytes` and `Hasher.resume` are removed: a 64-bit,
+  resumable or expression-position fold is a `KeyedHasher`, which takes an explicit `HashSeed`. Each step's state
+  seeds the next, so `combineBytes("ab")` then `combineBytes("c")` no longer reaches the hash of
+  `combineBytes("abc")`, and no FNV-1a value is reproduced.
+  Fix: a type's `hash()` folds its fields with `Hasher`; a digest the program keeps uses `KeyedHasher` with a
+  `HashSeed` of its own (`HashSeed.random()`, kept with `toBytes` and read back with `fromBytes`); a digest that
+  must be the same everywhere uses `sha256`. Fold one `combineBytes` over the joined bytes where the hash of the
+  concatenation is wanted.
+- `FileRenameError` has one more case, `alreadyExists`, thrown by `File.renameNew` and by a `File.rename` the
+  operating system refuses because the destination exists, which threw `failed`. A `match` over
+  `FileRenameError` that lists every case is no longer exhaustive (E2026).
+  Fix: add an arm for `alreadyExists`.
+
+- Inside a `type`, a nested typealias shadows a file-scope typealias of the same name in a static call
+  (`Items.create(…)`) and a construction (`Items from […]`) as well as in a type position. A program that
+  reached the file-scope alias there reads the nested one: it is refused (E3004 `call to undefined function`,
+  E2004 `Undefined variable`) or builds the nested alias's type.
+  Fix: rename one of the two aliases.
+
+- On `wasm32-wasi`, `.clone()` and `.shutdown()` on a service's handle (`Echo.handle`), and `.shutdown()` on an
+  interface handle, are E3104 at the call.
+  Fix: guard the code that clones or shuts down such a handle with `#if not os(Wasi)`.
+- In a generic body, a `var` of type-parameter type owns its value, as a `var` of `String` or of a record does.
+  Binding or assigning it to another name (`var b = a`, `let b = a`, `b = a`) moves it, and reading the old name
+  is E3102 at every instantiation. Binding such a value to another name and reading it through that name
+  gave wrong bytes, a compiler panic or an `__mm_retain` crash with 0.5.0; it compiles and runs correctly.
+  Fix: read the new name, bind from the original value again, or call `.clone()` where both names must stay live.
+
+- A conditional expression's condition runs before its branches, so a local the condition moves (a closure in
+  it captures the local, or the condition passes it to `async` or `spawn`) is moved when the true branch reads
+  it: E3102. 0.5.0 compiled such a read.
+  Fix: hoist the condition into a `let` before the conditional, or read the value before the condition moves it.
+
+- An instance written inside a `typealias`'s arguments is judged against its own base's `where` clause, at its
+  own base name: `typealias Tallies = Array with (Map with (Unhashable, Tally))` is E3017 at `Map`. 0.5.0
+  judged only the outer instance and compiled it.
+  Fix: correct the argument of the nested instance, or give the argument type the interfaces the base requires.
+
+- A `Map` or `Set` rebuilds its table when its entries plus the removals since its last rebuild reach 3/4 of
+  the slots, where 0.5.0 counted the tombstones standing, so an insert that took a tombstone back lowered the
+  count. After a run of inserts and removes, a table can hold a different capacity (`getCapacity()`) and walk
+  its entries in a different order than with 0.5.0.
+  Fix: a program that prints or compares a table's capacity or walk order after removals takes the new
+  values; collect the keys and sort them where the order matters.
+
+### Added
+
+- **Process management.** `Process.list()`, `Process.entry(pid)` and `Process.open(pid)` list and open any process the user may open, and
+  a `ProcessHandle` reads its `details()`, `hasEnded()`, parks a green thread in `waitExit(deadline)`, arms a service message with
+  `notifyExit(message)`, and `kill()`, `signal(Signal)` or `killTree()`s it. A figure the host may not give is a `Reading with T`, a
+  union that keeps why it is absent. See [Process Management](/docs/stdlib/process-management/).
+- **Interrupts.** `InterruptWatch` takes SIGINT, SIGTERM, SIGHUP and the other signals (Ctrl-C and the close of the console on
+  Windows) as Go's `os/signal` does, with `next`, `take`, `rearm` and `cancel`, and `InterruptAlarm` is the service that delivers
+  one into a program that does other work. See [Interrupts](/docs/stdlib/interrupts/).
+- **`parallel` loops**, `Table with (K, T)` and its keys, `ArrayView`, lazy parameters, `requires` preconditions and loop invariants
+  that the range analysis proves, and one-line `if`.
+- **File locks, `File.sync`, `File.setTimes`, open-file `size()` and `position()`**, `Process.setPriority` and `Process.priority`,
+  `Process.hostname()`, SHA-1, in-place AEAD (`sealInPlace`), and hardware SHA-1 and SHA-512 where the processor has them.
+- **A faster build and a faster compiler.** The compiler compiles itself in a few seconds on a desktop, and a rebuild after a change in one
+  module recompiles that module and what depends on it from the build cache.
+
+### Not in this release
+
+These return in a later release, and a command or option that is not here is refused. See
+[Returns in a Later Release](/docs/cli/later-releases/).
+
+- The language server (`maxon lsp-server`), the debug adapter (`maxon dap-server`) and the VS Code features that need them.
+- The MCP server (`maxon mcp-server`) and the agent instructions it served.
+- The debugger on Linux and macOS (`maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere).
+- WebAssembly output, the sanitizer, and coverage (`maxon coverage`, `build --coverage`).
+- `maxon lint` and `maxon check-scriptlib`, and scriptlib.
+- `maxon profile`. The library's `Sampler` is here, and the compiler repository profiles itself with `sample/`.
+- `scale-test`, the report of breaking changes at the first build of a project, the up-to-date build with its locks, and the
+  diagnostic and measurement options of `build` that are not listed in the CLI reference.
+- A float pattern in a `match`, `if let _ = try f()`, an enum whose cases are written as string or character literals, and the
+  other spec-test skips that DIFFERENCES.md lists under "After the cutover".
+
+### Host differences of process management and interrupts
+
+- A `ProcessHandle`'s exit code is a value on Windows only. On Linux and macOS `waitExit` says `unsupported` for the code of every
+  process, a child of this program included.
+- `killTree` on Linux and macOS ends every process it finds, not every descendant: a grandchild whose parent has exited is found only if
+  it is in a process group that the root leads, and a tree whose root has ended is `notFound`. The orphans of an ended root are found on
+  Windows only.
+- A Linux listing's resident figure is approximate, and can read low or 0 for a small process; the `details()` of an opened process is exact.
+- `terminate` on Windows is the close of the console, and a logoff or a shutdown only where the system delivers one to the program,
+  which it does to a service and not to an interactive console program.
+- Windows signals only `kill` through a `ProcessHandle`, and watches only `interrupt` and `terminate`.
+- On macOS a wildcard listen may share its port with another program's 127.0.0.1 listener. This is Go's behaviour, kept.
+
 ## 0.5.0 — 2026-10-08
 
 ### Breaking changes

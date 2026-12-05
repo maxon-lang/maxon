@@ -10,15 +10,10 @@ holds it in `docs/`, beside `stdlib/`, with the documents it links.
 For the full specification see [LANGUAGE_REFERENCE.md](/docs/language/overview/) and [BNF_SYNTAX.md](/docs/spec/bnf-syntax/);
 for the standard library's API see [STDLIB_REFERENCE.md](/docs/stdlib/).
 
-When a build or test run reports breaking changes since the project was last built, call the MCP
-`breaking_changes` tool and apply each change's fix. See
-[Breaking changes since the last build](/docs/cli/#breaking-changes-since-the-last-build).
-
-`maxon build` leaves the [lint rules](/docs/cli/#maxon-lint) to `maxon lint`: a discarded result
-(**E3064**, **E3065**), an unused `export` (**E3092**) and an unused unexported declaration (**E3219**).
-Before handing code back, run `maxon lint` on the program, and `maxon lint --tests` on a project's tests,
-or call the MCP `check` tool, which enforces them too. `maxon lint --fix` rewrites the files with the repair
-of every finding that has exactly one, and reports the rest.
+Before handing code back, run `maxon check <file or directory>` (and `maxon check --tests` for a project's tests) and
+`maxon fmt --check <path>`: every rule below is a diagnostic of the compiler, and the layout is part of the syntax
+(see [Layout](#layout)). `maxon lint`, the language server and the MCP server return in a later release; see
+[Not yet in this compiler](/docs/cli/#commands).
 
 ## Syntax that DOES NOT EXIST in Maxon
 
@@ -29,8 +24,8 @@ WRONG                          CORRECT
 ─────────────────────────────  ─────────────────────────────
 let x: int = 5                 let x = 5
 let y: String = "hi"           let y = "hi"
-x += 1                         x = x + 1
-x++                            x = x + 1
+x += 1                         x = try x + 1   (see Checked arithmetic)
+x++                            x = try x + 1
 x % 5                          x mod 5
 !condition                     not condition
 a && b                         a and b
@@ -40,47 +35,60 @@ a | b                          a or b
 a ^ b                          a xor b
 a << 4                         a shl 4
 a >> 4                         a shr 4
-if (x > 0) { ... }            if x > 0 'label' ... end 'label'
+if (x > 0) { ... }             if x > 0 'label' ... end 'label'
 } else {                       end 'label' else 'label2'
 "hello " + name                "hello {name}"
-null / nil / None              (does not exist — use try...otherwise)
-a / b   (b may be zero)        try (a / b) otherwise ...   (`/` `mod` throw DivisionByZero)
-;                              (no semicolons — newline-delimited; a line break inside ( [ { ends nothing)
+null / nil / None              (does not exist: use try...otherwise, or declare a union)
+a / b   (b may be zero)        try a / b otherwise ...   (`/` and `mod` throw ArithmeticError.divisionByZero)
+xs[i]                          xs.get(i)   (there is no subscript: `a[i]` is a syntax error)
+;                              (no semicolons: newline-delimited; a line never breaks inside parentheses)
 func(a, b, c)                  func(a, b: b, c: c)
 param int                      param SomeTypealias
 returns int                    returns SomeTypealias
 cond ? a : b                   a if cond else b
 (x) gives x + 1                function(x) gives x + 1
 param (T) returns U            typealias F = function(T) returns U; param F
-import / include               (does not exist — a project compiles every .maxon under its directory)
-defer / lazy                   (do not exist)
-global var / static var        (do not exist — a local `var` passed to a `mutable` parameter, a field, a `SharedValue`, or a service's fields)
+mutable param                  mutates param  (`mutates`, `consumes` and `sets` come before the name)
+import / include               (does not exist: a module is a directory, and another module's names are written qualified: geometry.area())
+defer                          (does not exist)
+global var / static var        (do not exist: a local `var` passed to a `mutates` parameter, a field, or a service's fields)
+/* block comment */            // line comment   (a block comment is E2001)
 ```
 
 ## Mandatory Rules
 
 ### 1. Every block MUST have a label and matching `end`
 
-```maxon
-// WRONG — no labels
-if x > 0
-	print("yes")
-end
-
-// CORRECT
-if x > 0 'positive'
-	print("yes")
-end 'positive'
+```maxon error
+// WRONG: no labels (E2010)
+function main() returns ExitCode
+	let x = 1
+	if x > 0
+		print("yes")
+	end
+	return 0
+end 'main'
 ```
 
-This applies to: `if`, `else`, `while`, `for`, `match`, `try` and `try...otherwise` blocks, `function`, `type`, `enum`, `union`, `interface`, `extension`, `test`.
+```maxon
+function main() returns ExitCode
+	let x = 1
+	if x > 0 'positive'
+		print("yes\n")
+	end 'positive'
+	return 0
+end 'main'
+```
+
+This applies to: `if`, `else`, `while`, `for`, `parallel`, `match`, `try` and `try...otherwise` blocks, `function`, `type`, `service`, `enum`, `union`, `interface`, `extension`, `test`. The one exception is the single-line `if` (see [Control Flow](#control-flow)).
 
 A label differs from the label of every block that encloses it and from the name of the enclosing function,
-method or type (E2081); blocks that do not enclose one another may share a label.
+method or type (E2081); blocks that do not enclose one another may share a label. A label is letters, digits, `_`
+and `-`, and starts with no digit. A wrong `end` label is E2008.
 
 ### 2. `else` MUST appear on the same line as its `end`
 
-```maxon
+```maxon fragment
 // WRONG
 end 'check'
 else 'other'
@@ -100,64 +108,94 @@ end 'other'
 
 ### 3. NEVER use bare `int` or `float` as types
 
-All numeric types in type positions (parameters, return types, fields) MUST use a typealias with range
-constraints (E3005). A byte is an `int` alias whose range fits in 8 bits.
+All numeric types in type positions (parameters, return types, fields, type arguments) MUST use a typealias with range
+constraints (E3005, E2061, E2062). A byte is an `int` alias whose range fits in 8 bits.
 
-```maxon
-// WRONG
+```maxon error
+// WRONG (E3005)
 function add(a int, b int) returns int
-
-// CORRECT
-typealias Integer = int(i64.min to i64.max)
-function add(a Integer, b Integer) returns Integer
+	return a
+end 'add'
 ```
 
-Use stdlib aliases when appropriate: `ExitCode`, `HashValue`, `Codepoint`, `Byte`, `ByteArray`, `Count`,
-`FileSize`, `Timestamp`, `NetworkPort`, `FullRangeFloat` — that is the whole list, so an example that uses
-`Integer` declares it in the same file. `Count` is what a collection's `count()` returns. For per-domain quantities (tallies, indices, byte offsets, math values), declare a typealias local to your file with a name that describes the *purpose* (`Tally`, `BytePos`, `Coord`).
+```maxon
+typealias Small = int(0 to 1000)
 
-An alias of your own that shares a stdlib alias's name is a second type, and every value crossing between the two needs a cast: use the stdlib alias where it fits, and otherwise give yours a different name. Every typealias declaration is its own type, so two files declaring one name over one range declare two types too.
+function add(a Small, b Small) returns Small throws ArithmeticError
+	return try a + b
+end 'add'
+```
 
-Wide ranges like `int(0 to u64.max)` are fine when no concrete upper bound exists (line numbers, array indices, etc.). Use tight ranges only for concrete domain limits (`Port = int(0 to 65535)`).
+The aliases the compiler and the library declare: `ExitCode`, `Count`, `ElementIndex`, `HashValue`, `Codepoint`, `Byte`,
+`ByteArray`, `ByteCount`, `FileSize`, `Timestamp` (a record of seconds and nanoseconds, not a number), `NetworkPort`,
+`FullRangeInt` and `FullRangeFloat`. `Count` is what a collection's `count()` returns and `ElementIndex` is what its `get`
+takes (a `Count` goes where an `ElementIndex` is taken). For per-domain quantities (tallies, byte offsets, math values), declare a typealias local to your file
+with a name that describes the *purpose* (`Score`, `BytePos`, `Coord`).
 
-### 4. `bool` is the exception — use it directly
+An alias of your own that shares a stdlib alias's name is a second type, and every value crossing between the two needs a cast: use the stdlib alias where it fits, and otherwise give yours a different name. Every typealias declaration is its own type, so two files declaring one name over one range declare two types too. Two different aliases never meet in one operator (`E3005`: cast one side with `as`).
+
+Wide ranges like `int(0 to u64.max)` are fine when no concrete upper bound exists. Use tight ranges only for concrete domain limits (`Port = int(0 to 65535)`).
+
+### 4. `bool` is the exception: use it directly
 
 `bool` does NOT require a typealias. Use it directly in parameters, return types, and fields.
 
 ### 5. Variable declarations NEVER have type annotations
 
-```maxon
-// WRONG — colon syntax does not exist (E2010)
+```maxon error
+// WRONG: colon syntax does not exist (E2010)
 let x: int = 5
 let name: String = "hi"
-
-// CORRECT — type is always inferred
-let x = 5
-let name = "hi"
 ```
+
+```maxon
+function main() returns ExitCode
+	let x = 5
+	let name = "hi"
+	print("{name} {x}\n")
+	return 0
+end 'main'
+```
+
+The type is inferred. A `var` cannot start from a bare number (E2004): `var total = 0 as Count`. A `var` declared before
+it has a value is `var x as Count`, which must be assigned on every path before it is read (E3902).
 
 ### 6. First argument is positional, all others MUST be named
 
-The first argument carries a label only when its parameter has a default — labeling a required first parameter is rejected as **E2052 "the first argument cannot be named because its parameter has no default"**. Every argument after the first MUST use `name: value`.
+The first argument carries a label only when its parameter has a default; labeling a required first parameter is rejected as **E2052**. Every argument after the first MUST use `name: value` (E2053).
 
 ```maxon
-// WRONG — second arg missing label
-connect("localhost", 8080, 5000)
+function connect(host String, port Count = 8080) returns Count
+	return port
+end 'connect'
 
-// WRONG — first arg cannot be named (E2052)
-connect(host: "localhost", port: 8080, timeout: 5000)
+function listen(port Count = 8080, backlog Count = 5) returns Count
+	return backlog
+end 'listen'
 
-// CORRECT
-connect("localhost", port: 8080, timeout: 5000)
+function main() returns ExitCode
+	let a = connect("localhost", port: 80)
+	let b = listen(backlog: 10)
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+
+```maxon error
+function main() returns ExitCode
+	let a = connect("localhost", 80) // E2053: the second argument is not named
+	let b = connect(host: "localhost", port: 80) // E2052: a required first parameter is not named
+	return 0
+end 'main'
 ```
 
 Against `function open(path String = "config.toml", mode Mode = Mode.read)`, `open(mode: Mode.write)`
-names the first argument and is legal, because `path` has a default.
+names the first argument and is legal, because `path` has a default. A default is an expression of the declaring module,
+evaluated at each call that leaves the argument out, and a parameter that is `mutates` or `sets` takes none.
 
-A [builtin](#builtin-functions) such as `min` or `max` is the exception: it has no declaration to name a
-parameter, so all of its arguments are positional and naming one is **E2067**.
+A built-in such as `min` or `max` is the exception: all of its arguments are positional and naming one is **E2067**.
 
-### 7. `main` MUST return `ExitCode` and MUST NOT throw
+### 7. `main` MUST return `ExitCode`, take no parameters, and MUST NOT throw
 
 ```maxon
 function main() returns ExitCode
@@ -165,371 +203,500 @@ function main() returns ExitCode
 end 'main'
 ```
 
-### 8. Collection access ALWAYS requires `try...otherwise`
+A `main` that returns another type is E3002, one with parameters E3225, one that `throws` E3054, and a program with no
+`main` E3001. The process exits when `main` returns, whatever else is still running.
 
-`.get()` throws. NEVER call it without `try`.
+### 8. Collection access needs `try...otherwise` unless the index is proven
+
+`get`, `set`, `pop`, `remove`, `first` and `last` of an `Array` throw `ArrayError`. Where the compiler proves the index
+inside the collection (`i < xs.count()` from an `if` or a loop bound, `0` after a `push`, a `for` over the array), the call cannot fail, needs no `try`, and a `try` there is
+**E3944**. Where it cannot prove it, the call needs a `try` (E3057), which names the guard that would prove it.
 
 ```maxon
-// WRONG
-let val = arr.get(0)
+typealias Score = int(0 to 100)
 
-// CORRECT
-let val = try arr.get(0) otherwise 0
+typealias ScoreArray = Array with Score
+
+function at(xs ScoreArray, index ElementIndex) returns Score
+	return try xs.get(index) otherwise 0
+end 'at'
+
+function firstOrZero(xs ScoreArray) returns Score
+	if xs.isEmpty() then return 0
+	return xs.first()
+end 'firstOrZero'
 ```
 
-### 9. Throwing functions MUST be called with `try`
+### 9. Calls that can fail MUST be covered by `try`
+
+A function that `throws`, an interface method that throws, and an integer operation that can fail (`+`, `-`, `*`, `shl`,
+unary `-`, `/`, `mod`, and an `as` whose value may leave the target's range) need `try` (E3057). A `try` that covers
+nothing that can fail is **E3944**: the code says a failure is possible where it is not.
 
 ```maxon
-// WRONG (E3057)
-let content = readFile(path)
+function readNumber(text String) returns Count throws ParseError
+	if text.isEmpty() then throw ParseError.empty
+	return 1
+end 'readNumber'
 
-// CORRECT
-let content = try readFile(path) otherwise ""
+enum ParseError implements Error
+	empty
+end 'ParseError'
+
+function main() returns ExitCode
+	let n = try readNumber("1") otherwise 0
+	print("{n}\n")
+	return 0
+end 'main'
 ```
 
 The exceptions are a block-form `try 'label' … end 'label'`, whose body sends every throwing call to its
 handler, and a `test` body, where a throwing call needs no `try` and an error fails the test (see
-[Tests](#tests)).
+[Tests](#tests)). What a `try` without `otherwise` passes on must be the error the enclosing function throws (E3059).
+A function declares one error, `throws` an enum or a union and nothing else (E3113). An error is an `enum` (or a `union`
+with payloads) that `implements Error`.
 
 ### 10. Match arms MUST use bare case names
 
-```maxon
-// WRONG (E3075)
-match color 'c'
-	Color.red then doRed()
-end 'c'
+```maxon error
+enum Color
+	red
+	green
+end 'Color'
 
-// CORRECT
-match color 'c'
-	red then doRed()
-end 'c'
+function describe(color Color) returns String
+	match color 'c' // E3075: the arm names Color.red, the subject already says Color
+		Color.red then return "red"
+		green then return "green"
+	end 'c'
+	return ""
+end 'describe'
+```
+
+```maxon
+enum Color
+	red
+	green
+end 'Color'
+
+function describe(color Color) returns String
+	match color 'c'
+		red then return "red"
+		green then return "green"
+	end 'c'
+	return ""
+end 'describe'
 ```
 
 ### 11. Enum and union match MUST be exhaustive
 
-Cover all cases. If using `default` on enum or union match, it MUST be `default throws` or `default panic`:
+Cover all cases (E2026). If using `default` on an enum or union match, it MUST be `default throws` or `default panic`
+(E2046):
 
 ```maxon
-// WRONG (E2046)
-match status 'handle'
-	ok then doOk()
-	default then doDefault()
-end 'handle'
+enum Status
+	ok
+	notFound
+	serverError
+end 'Status'
 
-// CORRECT
-match status 'handle'
-	ok then doOk()
-	notFound then doNotFound()
-	serverError then doError()
-end 'handle'
+enum StatusError implements Error
+	unhandled
+end 'StatusError'
 
-// ALSO CORRECT (partial match with throw)
-match status 'handle'
-	ok then doOk()
-	default throws StatusError.unhandled
-end 'handle'
+function code(status Status) returns Count
+	match status 'handle'
+		ok then return 200
+		notFound then return 404
+		serverError then return 500
+	end 'handle'
+	return 0
+end 'code'
 
-// ALSO CORRECT (panic for unreachable cases)
-match status 'handle'
-	ok then doOk()
-	default panic("unexpected status")
-end 'handle'
+function strict(status Status) returns Count throws StatusError
+	match status 'handle'
+		ok then return 200
+		default throws StatusError.unhandled
+	end 'handle'
+	return 0
+end 'strict'
+
+function unreachable(status Status) returns Count
+	match status 'handle'
+		ok then return 200
+		default panic("unexpected status")
+	end 'handle'
+	return 0
+end 'unreachable'
 ```
+
+A `default` is the last arm (E2029). Each arm's action is ONE statement, never a block statement (E2049).
 
 ### 12. Union values CANNOT be compared with `==`
 
 ```maxon
-// WRONG (E3066) — unions do not support ==
-if result1 == result2 'cmp' ... end 'cmp'
+union Answer
+	success(value Count)
+	failure(code Count, message String)
+	pending
+end 'Answer'
 
-// CORRECT — use match
-match result 'check'
-	success(v) then handleSuccess(v)
-	failure(c, msg) then handleFailure(c, msg: msg)
-end 'check'
+function report(answer Answer) returns Count
+	match answer 'check'
+		success(v) then return v
+		failure(c, msg) then return c
+		pending then return 0
+	end 'check'
+	return 0
+end 'report'
 ```
 
-### 13. Indentation uses tabs
+`==` and `!=` on a union are E3066: use `match`.
 
-NEVER use spaces for indentation.
+### 13. Layout is part of the syntax
+
+Indent with tabs, one level per block. Tokens on a line are separated by one space or by none; there is no aligned
+spacing, no trailing whitespace and no blank line inside a function body. One blank line separates top-level
+declarations. Anything else is a syntax error (E2001, E2010). `maxon fmt <path>` writes the layout; see [Layout](#layout).
 
 ### 14. Strings use `{expr}` interpolation
 
 ```maxon
-// WRONG — no string concatenation operator
-let msg = "hello " + name
-
-// CORRECT
-let msg = "Hello, {name}!"
-
-// Format specifiers after colon
-print("{n:04x}")    // zero-padded hex
-print("{f:.2}")     // 2 decimal places
+function main() returns ExitCode
+	let name = "world"
+	let n = 255
+	let f = 3.14159
+	var msg = "Hello, {name}!"
+	msg = "{msg} Again."
+	print("{msg}\n")
+	print("{n:04x}\n")
+	print("{f:.2}\n")
+	print("\{literal braces\}\n")
+	return 0
+end 'main'
 ```
 
-Escape literal braces: `\{` and `\}`.
-
-To build a string incrementally, use `append`:
-```maxon
-var s = ""
-s.append("hello")
-s.append(" {name}!")    // interpolation written directly into buffer
-```
+There is no concatenation operator (`"a" + b` is E3005). A format specifier follows a colon (`{n:04x}` zero-padded hex,
+`{f:.2}` two decimal places). Escape literal braces: `\{` and `\}`. A String is built by interpolation: `s = "{s}{x}"` appends
+in place, and there is no `String.append` and no builder.
 
 ### 15. Comments use `//`
 
 ```maxon
 // This is a comment
+function main() returns ExitCode
+	return 0 // a trailing comment is one space after the code
+end 'main'
 ```
 
-⛔ **Write no comments while you write the code.** Code changes shape while a change is being written,
-so a comment written before the code settles is written and rewritten several times and most of that
-prose never survives to the commit. Only the final shape of the code is worth commenting, and it does
-not exist until the change is finished. **Every comment is added at the end, in one pass, by
-a dedicated documentation step.**
-
-⚠ **Writing them last is not a licence to write more.** Comments are **concise and minimal**: the
-default is no comment, and one earns its place only where the code cannot carry the point by itself.
-Comment the **why** — the constraint, the invariant, the reason a bound or an order is the correct one
-— never the **how**, which is the code. **Describe the code as it is now:** no "used to", no "changed
-from", no reference to a previous name or shape; git holds the history. **A comment you edit gets
-rewritten to conform**, not patched. See the Comments entry of the Code Quality checklist in
-the compiler repository's own style guide.
+A comment is on a line of its own, indented like the line after it, or after code, one space away. A `/* */` comment
+is an error (E2001). Comments say why, never how, describe the code as it is now (no "used to", no history), and are
+rare: the default is no comment. See the compiler repository's style guide.
 
 ### 16. Blocks MUST NOT be empty (E3082)
 
-Every `if`, `else`, `while`, `for`, and `try...otherwise` block must contain at least one statement. Comment-only blocks are also empty since comments are not statements.
+Every `if`, `else`, `while`, `for`, and `try...otherwise` block must contain at least one statement. Comments are not statements: a block holding only a comment is still empty, and a comment indented deeper than the `end` that follows it is E2001. A function body may have no statement.
 
-```maxon
-// WRONG — empty block
-if x > 0 'check'
-end 'check'
-
-// WRONG — comment-only block is still empty
-if x > 0 'check'
-	// do something later
-end 'check'
-
-// CORRECT
-if x > 0 'check'
-	print("positive\n")
-end 'check'
+```maxon error
+function main() returns ExitCode
+	let x = 1
+	if x > 0 'check'
+	end 'check'
+	return 0
+end 'main'
 ```
 
 ### 17. Every struct field MUST be initialized (E3086)
 
 A struct literal must supply a value for every field, unless the field:
-1. has a default on its declaration, re-evaluated at every literal that omits the field. The default
+1. has a default on its declaration, evaluated at every literal that omits the field. The default
    gives the field its type, so it takes one of three shapes:
    - a `bool` or string literal: `var enabled = true`, `var name = "anon"`;
-   - `Type.member` or `Type.member(...)`, typed `Type`: `var items = IntArray.create(0)`, `var level = Priority.low`;
-   - an expression cast with `as`, typed by the cast: `var count = 0 as Tally`.
+   - `Type.member` or `Type.member(...)`, typed `Type`: `var items = ScoreArray.create(0)`, `var level = Priority.low`;
+   - an expression cast with `as`, typed by the cast: `var count = 0 as Count`.
 
-   A bare number default (`var count = 0`) is E2004 — cast it. `var count as Tally = 0` is E2010.
+   A bare number default (`var count = 0`) is E2004: cast it.
 2. is assigned via `self.field = expr` on every control-flow path of a
    `static` factory whose return type is the enclosing type, and the literal
    is the direct `return` expression.
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias IntArray = Array with Integer
+typealias Score = int(0 to 100)
 
-// WRONG — missing field
-type P
-	export var x as Integer
-	export var y as Integer
+typealias ScoreArray = Array with Score
 
-	static function create(x Integer) returns Self
-		return Self{x: x}       // E3086: 'y' not initialized
-	end 'create'
-end 'P'
-
-// CORRECT — declaration default (a cast gives the type)
 type Counter
-	export var value = 0 as Integer
+	export var value = 0 as Count
 
 	export static function create() returns Self
-		return Self{}           // OK — value defaults to 0
+		return Self{}
 	end 'create'
 end 'Counter'
 
-// CORRECT — declaration default (a factory call gives the type)
 type Bag
-	export var items = IntArray.create(0)
+	export var items = ScoreArray.create(0)
 
 	export static function create() returns Self
-		return Self{}           // OK — items gets a fresh empty array per construction
+		return Self{}
 	end 'create'
 end 'Bag'
 
-// CORRECT — self-assignment in static factory
 type Thing
-	export var value as Integer
+	export var value as Count
 
-	static function make(v Integer) returns Self
-		self.value = v          // proof of initialization
-		return Self{}           // OK: value deferred to self-assign
+	static function make(v Count) returns Self
+		self.value = v
+		return Self{}
 	end 'make'
 end 'Thing'
 ```
 
+```maxon error
+type P
+	export var x as Count
+	export var y as Count
+
+	static function create(x Count) returns Self
+		return Self{x: x} // E3086: 'y' is not initialized
+	end 'create'
+end 'P'
+```
+
 Single-branch or loop-only `self.field` writes are NOT definite assignment and also trigger E3086.
+
+A struct literal is legal only inside the type's own methods (E3076); external callers go through a static factory.
 
 ### 18. Struct fields take `as`; parameters and returns do not
 
-```maxon
-// WRONG (E2010)
-export var x Coord
-
-// CORRECT
-export var x as Coord
-function f(x Coord) returns Coord
+```maxon error
+type Point
+	export var x Coord // E2010: a field is written `var x as Coord`
+end 'Point'
 ```
 
-### 19. Nothing may be declared and left unused
+```maxon
+typealias Coord = float(f64.min to f64.max)
 
-- A variable **or parameter** that is never read is **E3012**. Bind a value you do not need to `_`.
-- An unmarked typealias never named in a type position anywhere in its directory subtree is **E3062**. A bare
-  `[...]` literal inferring the type is not a use.
-- An unmarked top-level `function`, `let`, `type`, `enum`, `union` or `interface` that nothing live in its
-  directory subtree names is **E3219**: delete it. Declarations that only name each other, or a function that only calls
-  itself, are dead together. E3219 is a lint rule: `maxon lint` reports it, and `maxon build` compiles past it.
-- A `var` that is never reassigned is **E3077** — use `let`, whatever the `var` was bound from and even when it
-  is written through (`push`, a field write, a callee that writes the parameter). What keeps a `var` is
-  reassigning the name: an assignment, passing it to a `mutable` parameter, or a `mutable self` method of a value
-  type (`s.append("!")` over a `String`). A `var` bound to a literal array or map that is written through is
-  `let items = [..].clone()`.
-- Assigning a value to itself (`x = x`, `p.x = p.x`) is **E3067**.
-- A pure function's result must be used, and an impure one's used or discarded with `_ =` — see
-  [Purity and discarded results](#purity-and-discarded-results).
+type Point
+	export var x as Coord
+end 'Point'
+
+function shift(p Point) returns Coord
+	return p.x
+end 'shift'
+```
+
+### 19. Mistakes the compiler refuses that code often contains
+
+- Assigning a value to itself (`x = x`) or discarding a value that already exists (`_ = x`) is **E3067**.
+- A statement after a `return`, `throw`, `break`, `continue` or `panic` in its block is **E3071**.
+- A function that returns a value and can reach its end without one is **E3013**.
+- A `let` or a `let` parameter is never changed through: assigning it, a store into its field, a `mutates` method on it
+  or passing it to a `mutates` parameter is **E2013**. Declare it `var`.
+- A name is declared once per module (E3006): a `type`, `enum`, `union`, `interface`, `typealias`, top-level `let` and `function` share one namespace, and a method name is declared once per type. Maxon has no overloading.
+- A cast of a cast (`x as A as B`) is **E2079**: cast directly to `B`.
+- A float never becomes an integer by `as` (E3009): use `trunc`, `round`, `floor` or `ceil`.
+- The initializer of a module-level `let` or `static let` calls no function (E3220).
+
+## Ownership: owners, lends and moves
+
+A value of a record, union, `String` or type-parameter type has one owner. Every other access is a borrow that cannot
+outlive the call that made it. There are no shared pointers and no reference counts that a program sees.
+
+- **A parameter's convention comes before its name**: no word lends the argument read-only (a `let`), `mutates` lends it
+  to be changed (the caller passes no marker), `consumes` makes the callee its owner, and `sets` has the callee give a
+  variable its first value. A method's receiver is `self`, `mutates self`, `consumes self` or `destructs self`, written in
+  the parameter list (`function push(mutates self, value Count)`).
+- **A move ends the old name.** Binding a place (`let b = a`), assigning it, passing it to a `consumes` parameter,
+  returning it and storing it in a field move it, and reading `a` afterwards is **E3102**. A number, `bool`, enum or
+  other scalar is copied and never moves. `x.clone()` is the independent deep copy.
+- **A borrow cannot be moved on.** A `let`, `mutates` or `sets` parameter, a match binding and anything reached through
+  one cannot be bound, stored, returned or passed `consumes`: **E3900** (borrowed) or **E3901** (part of a value that stays in use).
+  The fix is `.clone()`.
+- **Reading an element lends it.** `xs.get(i)`, `first()` and `last()` lend the element the collection still owns; copy it
+  with `.clone()` where an owner is needed. A `String` slice (`sliceBytes`, `slice`, `trim`) is a view of the same bytes.
+- **No two names reach one place in a call.** A place passed `mutates`, `consumes` or `sets` overlaps no other argument
+  of the call, receiver included, and a place that a call holds while the rest of it is evaluated is not changed
+  meanwhile: **E3186**. `xs.append(xs)` becomes `xs.append(xs.clone())`.
+- **A temporary is not changed**: a `mutates` method or argument needs a variable (E2013).
+- A type that declares a destructor (`function commit(destructs self)`) or is `noncopyable` cannot be dropped or copied
+  implicitly: end it by calling a destructor (E3919), and it has no `clone()` (E3918).
+
+```maxon
+function show(text String)
+	print("{text}\n")
+end 'show'
+
+function grow(mutates total Count)
+	total = try total + 1 otherwise 0
+end 'grow'
+
+function keep(consumes text String) returns String
+	return text
+end 'keep'
+
+function main() returns ExitCode
+	var total = 0 as Count
+	grow(total)
+	var s = "hi"
+	show(s)
+	let t = keep(s)
+	show(t)
+	return 0
+end 'main'
+```
+
+```maxon error
+function show(text String)
+	print("{text}\n")
+end 'show'
+
+function keep(consumes text String) returns String
+	return text
+end 'keep'
+
+function main() returns ExitCode
+	let s = "hi"
+	let t = keep(s)
+	show(s) // E3102: s moved into keep
+	return 0
+end 'main'
+```
+
+A function can return a place it borrows, `returns borrowed T`; every `return` of it names a place in what the caller lent
+(E3926 otherwise). A value that holds a borrow (a cursor, a view) cannot escape what it borrows (E3927).
 
 ## Declaration Reference
 
 ### Functions
 
 ```maxon
-function name(param1 Type1, param2 Type2) returns ReturnType
-	// body
-end 'name'
+enum LoadError implements Error
+	missing
+end 'LoadError'
 
-// Throwing:
-function load(path FilePath) returns Config throws FileError
-	// ... throws FileError on some path
+function load(path String) returns Count throws LoadError
+	if path.isEmpty() then throw LoadError.missing
+	return 1
 end 'load'
 
-// Void (no returns clause):
 function printStatus()
 	print("OK\n")
 end 'printStatus'
 
-// Default parameters:
-function connect(host String, port Port = 8080) returns Connection
-	// ...
+function connect(host String, port Count = 8080) returns Count
+	return port
 end 'connect'
 
-// Static method — a struct literal is legal only inside its own type:
 type MyType
-	export var field as FieldValue
+	export var field as Count
 
 	export static function create() returns Self
 		return Self{field: 0}
 	end 'create'
+
+	export function get() returns Count
+		return self.field
+	end 'get'
+
+	export function set(mutates self, value Count)
+		self.field = value
+	end 'set'
 end 'MyType'
 ```
 
+A function with no `returns` clause returns nothing. A `throws` clause names one error enum or union. A function with a lazy
+parameter (`function debug(lazy message String)`) evaluates the argument only where the callee reads it. Operators and the
+default parameter values follow [LANGUAGE_REFERENCE.md](/docs/language/overview/).
+
 ### Variables
 
-**`let` means the name is never reassigned; `var` means it may be.** Writing through a `let` is legal: a field
-store, `push` and a callee that writes its parameter reach the record a `let` names. A number, `bool`, enum or
-`String` has nothing behind its name, so changing one is reassigning it, and it needs a `var`.
+**`let` is a read-only place; `var` is a place that can change.** A `let` is never reassigned and nothing is written
+through it: a store into its field, a `mutates` method or a `mutates` argument is E2013, and so is passing it to a `mutates`
+parameter. A collection or record you call a mutating method on (`push`, `set`, `remove`, `clear`, `append`, ...) is a `var`.
 
 ```maxon
-let x = 42          // never reassigned (E2013: 'x' is a let and cannot be reassigned)
-var y = 10 as Count // may be reassigned: a var names its alias (E2004 without the cast)
-_ = sideEffect()     // discard (RHS MUST be a function call)
+typealias Score = int(0 to 100)
+
+typealias ScoreArray = Array with Score
+
+function main() returns ExitCode
+	let fixed = 42
+	var total = 10 as Count
+	total = 11
+	var items = ScoreArray.create(0)
+	items.push(1)
+	_ = items.count()
+	print("{fixed} {total}\n")
+	return 0
+end 'main'
 ```
 
-A `let` of a bare number, literal arithmetic or a literal container is a constant that fits any alias its
-value fits, checked at each use. Cast the literal of a `let` (`let limit = 10 as Count`) only where some use
-needs the alias: when every use would take the plain constant the same way, the cast is **E3010**. A `var`
-— a local — starts from a value of an alias: cast the number (`var total = 0 as Count`, `var size = (16 * 1024) as ByteCount`) or give an array literal a
-typed head (`TallyArray from [1, 2]`). A `for` counter takes the alias of its non-literal bound
-(`for i in 0 upto xs.count()` counts in `Count`) and is a `let` in the body.
+A `let` of a bare number, literal arithmetic or a literal container is a constant that fits any alias its value fits,
+checked at each use. A `var` starts from a value of an alias: cast the number (`var total = 0 as Count`) or give an array
+literal a typed head (`ScoreArray from [1, 2]`). A literal array or map bound to a `let` or `var` is a fresh value like any
+other; a `var` that holds one and is written through is `var items = [1, 2].clone()`. A `for` counter takes the alias of its non-literal bound and is a `let` in the body.
 
-A record or container you call mutating methods on (`push`, `set`, `remove`, `clear`, …) is a `let`, because the
-call writes the data and not the name (a `var` there is **E3077**); use `var` only for a name that is reassigned,
-a `String` you `append` to included:
-```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias IntArray = Array with Integer
-let items = IntArray.create(0)   // a let: push writes the array, not the name
-items.push(1)
-```
-`Array with Integer{}` at a use site is E2004 — a generic container needs a typealias before use.
+A container is made with its `create` or `from` (`ScoreArray.create(0)`, `ScoreArray from [1, 2]`), never with a struct literal
+(`ScoreArray{}` is E3076), and a generic container needs a typealias before use.
 
 ### Struct types
 
 ```maxon
-typealias Coord = float(f64.min to f64.max)
-typealias VisitCount = int(0 to u64.max)
+export typealias Coord = float(f64.min to f64.max)
+
+export typealias VisitCount = int(0 to u64.max)
 
 type Point
-	export var x as Coord           // readable and writable outside the type
+	export var x as Coord
 	export var y as Coord
-	var visits = 0 as VisitCount    // visible to this directory subtree, declaration default
+	var visits = 0 as VisitCount
 
-	static function create(x Coord, y Coord) returns Point
+	export static function create(x Coord, y Coord) returns Point
 		return Point{x: x, y: y}
 	end 'create'
 
-	function magnitude() returns Coord
+	export static function origin() returns Point
+		return Point{x: 0.0, y: 0.0}
+	end 'origin'
+
+	export function magnitude() returns Coord
 		return sqrt(self.x * self.x + self.y * self.y)
 	end 'magnitude'
 
-	function magnitudeSquared() returns Coord
-		return magnitude() * magnitude()   // sibling call — no explicit receiver needed
-	end 'magnitudeSquared'
-
-	function visit() returns VisitCount
-		self.visits = self.visits + 1
+	export function visit(mutates self) returns VisitCount throws ArithmeticError
+		self.visits = try self.visits + 1
 		return self.visits
 	end 'visit'
-
-	static function origin() returns Point
-		return Point{x: 0.0, y: 0.0}
-	end 'origin'
 end 'Point'
 
-let p = Point.create(1.5, y: 2.5)
-p.x = 3.0
-let o = Point.origin()
+function main() returns ExitCode
+	var p = Point.create(1.5, y: 2.5)
+	p.x = 3.0
+	let o = Point.origin()
+	print("{p.magnitude()} {o.x}\n")
+	return 0
+end 'main'
 ```
 
-Instance methods can call sibling instance methods by bare name — the compiler implicitly prepends `self` as the receiver.
+An instance method calls sibling methods by bare name (`self` is implied). A method that changes `self` says `mutates self`
+(or `consumes self`) in its parameter list; without it the receiver is read-only.
 
-**Members follow the directory rule.** An unmarked field, method or static member is visible to every file in
-its type's declaring directory and that directory's subdirectories, like a top-level declaration: `p.visits`
-from another directory is **E3014**, and `Point.create` from another directory is **E3008**. Mark a member
-`export` (or `public`) when another directory uses it; an `export` nothing outside its directory uses is
-**E3092**, and an exported signature or field may not name a less visible type (**E3167**) — see
-[Visibility](#visibility).
-
-**A struct literal is legal only inside the type's own methods (E3076).** `Point{x: 1.5, y: 2.5}` written
-anywhere else is an error, however public the fields are — external callers go through a static factory, so
-invariants have a single construction point. The same restriction covers ranged typealiases: `Port{8080}` at
-a call site is E3076; write the bare literal at a `Port`-typed destination (a cast there is **E3010**), and
-`8080 as Port` where nothing declares the type, such as an unannotated `var` or a `let` some use of which
-needs the alias.
+**A struct literal is legal only inside the type's own methods (E3076).** `Point{x: 1.5, y: 2.5}` written anywhere else
+is an error, however public the fields are: external callers go through a static factory, so invariants have a single
+construction point. A ranged typealias is made by a cast of a literal or a computed value, `8080 as Port`, never `Port{8080}`.
+A parameter that the factory keeps is `consumes`.
 
 ### Enums
 
-Enums define named constants with optional raw values. They auto-implement `Equatable` and `Hashable`. Enums do NOT support associated values -- use `union` for that.
+Enums define named constants with optional raw values (integer, float, string, record or function). They implement `Equatable` and `Hashable`. Enums do NOT support
+associated values: use `union` for that.
 
 ```maxon
 enum Color
-	red       // 0
-	green     // 1
-	blue      // 2
+	red
+	green
+	blue
 end 'Color'
 
 enum HttpStatus
@@ -537,38 +704,58 @@ enum HttpStatus
 	notFound = 404
 	serverError = 500
 end 'HttpStatus'
+
+function main() returns ExitCode
+	let status = HttpStatus.notFound
+	print("{status.rawValue} {status.name} {status.ordinal}\n")
+	for color in Color.allCases 'each'
+		print("{color.name}\n")
+	end 'each'
+	let parsed = try HttpStatus.fromRawValue(200) otherwise HttpStatus.ok
+	print("{parsed == HttpStatus.ok}\n")
+	return 0
+end 'main'
 ```
 
-Properties: `.rawValue`, `.name`, `.ordinal`, `.allCases`, `.allCaseNames`.
-Methods: `fromRawValue()`, `fromName()` (throw -- use with `try`).
-`==` and `!=` work on enums.
+Properties: `.rawValue`, `.name`, `.ordinal`; statics `Color.allCases`, `Color.allCaseNames`. Methods: `fromRawValue(raw)` and
+`fromName(name)` throw for a value no case has (a constant argument that no case writes is E3034). `==` and `!=` work on enums.
 
 ### Unions
 
-Unions define named cases with optional associated values. They do NOT implement `Equatable` or `Hashable`, do not support `==`/`!=`, and do not have raw values. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static `.allCaseNames` (an `Array with String` of case names). Unions do not support `.allCases`.
+Unions define named cases with optional associated values. They do NOT implement `Equatable` or `Hashable`, do not support
+`==`/`!=`, and have no `.allCases`. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static
+`.allCaseNames`.
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-
-union Result
-	success(value Integer)
-	failure(code Integer, message String)
+union Answer
+	success(value Count)
+	failure(code Count, message String)
 	pending
-end 'Result'
+end 'Answer'
 
-let r = Result.success(42)
-let f = Result.failure(404, message: "Not found")
+function main() returns ExitCode
+	let ok = Answer.success(42)
+	let failed = Answer.failure(404, message: "Not found")
+	match failed 'check'
+		success(v) then print("{v}\n")
+		failure(c, msg) then print("{c} {msg}\n")
+		pending then print("waiting\n")
+	end 'check'
+	match ok 'again'
+		success(v) then print("{v}\n")
+		default panic("unexpected")
+	end 'again'
+	return 0
+end 'main'
 ```
-
-`==` does NOT work on unions. Use `match`.
 
 ### Error Enums
 
 ```maxon
-enum FileError implements Error
+enum FileProblem implements Error
 	notFound
 	permissionDenied
-end 'FileError'
+end 'FileProblem'
 ```
 
 ### Interfaces
@@ -579,39 +766,52 @@ interface Describable
 end 'Describable'
 
 interface Container uses Element
-	function get(index ContainerIndex) returns Element throws ArrayError
+	function size() returns Count
 end 'Container'
-```
 
-Interface types can be used directly as function parameter types. The compiler monomorphizes the function for each concrete type:
+type Dog implements Describable
+	export var name as String
 
-```maxon
+	export static function create(consumes name String) returns Dog
+		return Dog{name: name}
+	end 'create'
+
+	export function describe() returns String
+		return "dog {self.name}"
+	end 'describe'
+end 'Dog'
+
 function render(item Describable) returns String
 	return item.describe()
 end 'render'
 ```
 
-A requirement is read-only: a conformer whose method writes the receiver needs the requirement written
-`function grow(mutable self, by Tally)` (**E3210** otherwise); the conformer's own method needs no marker on
-its receiver. The standard library's `Iterator.advance`, `BidirectionalIterator.retreat` and
-`LogHandler.handle` are written that way. `HttpHandler.handle` takes `exchange mutable HttpExchange`, and a
-conformer spells the same marker on its parameter.
+An interface may be written as a parameter's or a field's type; a call through it runs the conformer's method. A
+requirement is read-only unless it says `mutates self`; a conformer's method meets it with the same convention. An
+interface lists its functions one signature per line with no blank lines between them. A requirement that lends writes
+`returns borrowed T` (E3016 when a conformer cannot). An interface may say `requires service`, so that only a service
+implements it.
 
 ### Extensions
 
 ```maxon
-extension Array where Element is Equatable
-	export function contains(element Element) returns bool
-		// ...
-	end 'contains'
+extension Array where Element implements Equatable
+	export function indexOfFirst(element Element) returns Count
+		return 0
+	end 'indexOfFirst'
 end 'Array'
 ```
+
+An extension adds methods, static functions, static lets and conformances (`extension Dog implements Describable`) to a
+type from outside its body. Bounds are written `where T implements I`.
 
 ### Type aliases
 
 ```maxon
 export typealias Score = int(0 to 100)
+
 export typealias ScoreArray = Array with Score
+
 export typealias ScoreMap = Map with (String, Score)
 ```
 
@@ -619,89 +819,170 @@ export typealias ScoreMap = Map with (String, Score)
 
 ```maxon
 typealias Port = int(0 to 65535)
-let p = 8080 as Port        // a Port; E3010 when every use of p would take the bare 8080
-let bad = 70000 as Port     // E3005: the literal is outside the range
-connect(host, port: 443)    // a bare literal takes the parameter's declared type
-// connect(host, port: 443 as Port)   // E3010: the parameter already declares 'Port'
+
+function connect(host String, port Port) returns Port
+	return port
+end 'connect'
+
+function main() returns ExitCode
+	let p = 8080 as Port
+	let q = connect("localhost", port: 443)
+	print("{p} {q}\n")
+	return 0
+end 'main'
 ```
+
+```maxon error
+typealias Port = int(0 to 65535)
+
+function main() returns ExitCode
+	let bad = 70000 as Port // E3005: the literal is outside the range
+	return 0
+end 'main'
+```
+
+A bare literal takes the parameter's declared type. A computed value that may leave the range is cast with `try`
+(`try n as Port otherwise 0`): the cast fails with `overflow`.
 
 ## Control Flow
 
 ### if / else if / else
 
 ```maxon
-if x > 0 'positive'
-	print("positive\n")
-end 'positive' else if x == 0 'zero'
-	print("zero\n")
-end 'zero' else 'negative'
-	print("negative\n")
-end 'negative'
+function sign(x Count) returns String
+	if x > 0 'positive'
+		return "positive"
+	end 'positive' else if x == 0 'zero'
+		return "zero"
+	end 'zero' else 'negative'
+		return "negative"
+	end 'negative'
+	return ""
+end 'sign'
 ```
+
+An `if` whose body is one simple statement (a call, an assignment, `return`, `break`, `continue`, `throw`) is written on one line with `then`,
+with no label, no `end` and no `else`: `if count == 0 then return 1`. That is the form to write for such an `if`
+(`maxon rewrite --single-line-if <path>` writes it).
 
 ### while
 
 ```maxon
-while count < 10 'loop'
-	count = count + 1
-end 'loop'
+function main() returns ExitCode
+	var count = 0 as Count
+	while count < 10 'loop'
+		count = count + 1
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 ### for
 
 ```maxon
-for i in 1 to 5 'loop' ... end 'loop'           // inclusive: 1,2,3,4,5
-for i in 0 upto n 'loop' ... end 'loop'          // exclusive: 0..n-1
-for item in array 'each' ... end 'each'           // collection
-for (iter, item) in array.withIterator() 'e' ... end 'e'  // iter.index() gives position
-for color in Color.allCases 'c' ... end 'c'       // enum cases
-for c in "hello" 'ch' ... end 'ch'                // string chars
-for _ in 0 upto 10 'r' ... end 'r'                // discard variable
+function main() returns ExitCode
+	let words = ["a", "b"]
+	for i in 1 to 5 'inclusive'
+		print("{i}\n")
+	end 'inclusive'
+	for i in 0 upto words.count() 'exclusive'
+		print("{i}\n")
+	end 'exclusive'
+	for word in words 'each'
+		print("{word}\n")
+	end 'each'
+	for (i, word) in words.enumerated() 'indexed'
+		print("{i} {word}\n")
+	end 'indexed'
+	for c in "hello" 'chars'
+		print("{c}\n")
+	end 'chars'
+	for _ in 0 upto 3 'times'
+		print("x\n")
+	end 'times'
+	return 0
+end 'main'
 ```
+
+`for x in xs` lends each element read-only. A loop that changes its elements says so, `for mutates x in xs`, over an
+array that is a `var` or a `mutates` parameter; the body may not change the array itself (E3186).
+
+```maxon
+typealias Score = int(0 to 100)
+
+typealias ScoreArray = Array with Score
+
+function reset(mutates xs ScoreArray)
+	for mutates x in xs 'each'
+		x = 0
+	end 'each'
+end 'reset'
+```
+
+### parallel
+
+`parallel i in a upto b 'l'`, `parallel x in xs 'l'` and `parallel (i, x) in xs.enumerated() 'l'` run the iterations at once on
+the processors. A body writes only its own element (`parallel x in xs` lends each iteration its element to change); it
+changes or moves nothing else it did not declare (E3962), and has no `break`, `continue` or `return` (E3961). A loop walks a range of
+integers, an `Array` or an array's `enumerated()` (E3960). `@workers n` on the line above caps the processors.
 
 ### break / continue
 
 ```maxon
-break              // exit innermost loop
-break 'outerLoop'  // exit labeled loop
-continue           // skip to next iteration
-continue 'outer'   // labeled continue
+function main() returns ExitCode
+	var n = 0 as Count
+	while true 'outer'
+		n = try n + 1 otherwise 100
+		while true 'inner'
+			if n > 5 then break 'outer'
+			if n > 2 then break
+			continue 'outer'
+		end 'inner'
+	end 'outer'
+	return 0
+end 'main'
 ```
 
-Labeling `break` / `continue` with the label of the construct it already
-leaves — the innermost enclosing loop, or for `break` the `match` it sits
-in — is redundant and rejected as E2048. Use unlabeled `break` /
-`continue` for that case; a label reaches an outer loop (for `break`,
-across an intervening `match`).
+`break` exits the innermost loop, `break 'label'` a labeled one, `continue` and `continue 'label'` go to the next iteration.
 
 ### match statement
 
 ```maxon
-match value 'label'
-	1 then doOne()
-	2 or 3 then doTwoOrThree()
-	4 to 10 then doRange()
-	default then doDefault()
-end 'label'
+function classify(value Count) returns Count
+	match value 'label'
+		1 then return 10
+		2 or
+		3 then return 20
+		4 to 10 then return 30
+		default then return 0
+	end 'label'
+	return 0
+end 'classify'
 ```
 
-Each arm is ONE statement. `default` MUST be last. Fallthrough: `then action() and fallthrough`.
+Each arm is ONE statement. Alternatives are written `2 or` with the next pattern on the next line. `default` MUST be last. Fallthrough: `then action() and fallthrough`.
 Use `default panic("message")` when unhandled cases are programming errors.
 
-Block-opening statements (`if`, `while`, `for`, nested `match`, multi-line `try ... end` /
-`try ... otherwise 'label' ... end`) are rejected in match arms (E2049). Single-statement
-`try` is fine: `try call()`, `try call() otherwise panic("...")`, `try call() otherwise ignore`,
-`try call() otherwise return/break/continue/throw ...`, and `try call() otherwise <expr>` when the call
-returns a value.
+Block-opening statements (`if`, `while`, `for`, nested `match`, multi-line `try ... end`) are rejected in match arms (E2049).
+Single-statement `try` is fine: `try call()`, `try call() otherwise panic("...")`, `try call() otherwise ignore`,
+`try call() otherwise return/break/continue/throw ...`.
+
+An arm that moves a payload out (into a destructor or a `consumes` parameter) needs `match consumes x`.
 
 ### match expression
 
 ```maxon
-let label = match status 'map'
-	ok gives "Success"
-	notFound gives "Not Found"
-	serverError gives "Error"
-end 'map'
+enum Status
+	ok
+	notFound
+end 'Status'
+
+function label(status Status) returns String
+	return match status 'map'
+		ok gives "Success"
+		notFound gives "Not Found"
+	end 'map'
+end 'label'
 ```
 
 Use `gives` (not `then`) for expressions.
@@ -709,288 +990,339 @@ Use `gives` (not `then`) for expressions.
 ### Conditional expression
 
 ```maxon
-let label = "yes" if enabled else "no"
-let abs = x if x > 0 else -x
-
-// Binds looser than all binary operators
-let result = a + b if flag else c * d    // (a + b) if flag else (c * d)
-
-// Chaining (right-associative)
-let tier = "gold" if s > 90 else "silver" if s > 70 else "bronze"
-
-// Inside string interpolation
-print("Mode: {"fast" if turbo else "normal"}")
+function main() returns ExitCode
+	let enabled = true
+	let turbo = false
+	let label = "yes" if enabled else "no"
+	let a = 3
+	let b = 4
+	let result = a + b if enabled else a * b
+	let tier = "gold" if a > 90 else "silver" if a > 70 else "bronze"
+	print("Mode: {"fast" if turbo else "normal"} {label} {result} {tier}\n")
+	return 0
+end 'main'
 ```
 
-Condition must be `bool`. Both arms must produce the same type.
+The conditional binds looser than all binary operators and chains to the right. The condition must be `bool` and both arms the same type.
 
 ### Union destructuring
 
 ```maxon
-match result 'handle'
-	success(value) then print("{value}")
-	failure(code, msg) then print("{code}: {msg}")
-	pending then print("waiting")
-end 'handle'
+union Answer
+	success(value Count)
+	failure(code Count, message String)
+	pending
+end 'Answer'
+
+function show(answer Answer)
+	match answer 'handle'
+		success(value) then print("{value}\n")
+		failure(code, msg) then print("{code}: {msg}\n")
+		pending then print("waiting\n")
+	end 'handle'
+end 'show'
 ```
 
 ## Error Handling
 
 ```maxon
-// Define error type
 enum FileError implements Error
 	notFound
 	permissionDenied
 end 'FileError'
 
-// Throwing function with no result. A `throws` clause the body can never throw through is E3168.
-function remove(path FilePath) throws FileError
-	if not path.fileExists() 'missing'
-		throw FileError.notFound
-	end 'missing'
-	// ...
-end 'remove'
+enum AppError implements Error
+	badInput
+end 'AppError'
 
-// Throwing function
-function readFile(path FilePath) returns String throws FileError
-	if not path.fileExists() 'missing'
-		throw FileError.notFound
-	end 'missing'
-	return content
+function readFile(path String) returns String throws FileError
+	if path.isEmpty() then throw FileError.notFound
+	return "content"
 end 'readFile'
 
-// Default value
-let content = try readFile(path) otherwise ""
+function remove(path String) throws FileError
+	if path.isEmpty() then throw FileError.permissionDenied
+end 'remove'
 
-// Handler block
-try readFile(path) otherwise 'err'
-	print("Failed\n")
-	return 1
-end 'err'
+function forms(path String) throws AppError
+	let a = try readFile(path) otherwise ""
+	let b = try readFile(path) otherwise return
+	let c = try readFile(path) otherwise throw AppError.badInput
+	let d = try readFile(path) otherwise panic("unreachable: path validated")
+	try remove(path) otherwise ignore
+	let e = try readFile(path) otherwise (failure) 'refused'
+		print("failed: {failure == FileError.notFound}\n")
+		return
+	end 'refused'
+	try 'both'
+		let raw = readFile(path)
+		print("{raw}\n")
+	end 'both' otherwise (err) 'failed'
+		match err 'kind'
+			notFound then print("missing\n")
+			permissionDenied then print("denied\n")
+		end 'kind'
+	end 'failed'
+	if let value = try readFile(path) 'ok'
+		print("{value}\n")
+	end 'ok' else (reason) 'failed2'
+		print("error\n")
+	end 'failed2'
+	print("{a} {b} {c} {d} {e}\n")
+end 'forms'
 
-// Error binding
-try readFile(path) otherwise (e) 'err'
-	match e 'handle'
-		notFound then print("Not found\n")
-		permissionDenied then print("Denied\n")
-	end 'handle'
-end 'err'
-
-// Ignore
-try cleanup() otherwise ignore
-
-// A call that returns nothing has no value to fall back to: `try remove(path) otherwise print("…")`
-// is E3059. Use `otherwise ignore`, a handler block, or `otherwise return/throw/break/continue`.
-
-// Panic on failure (for unreachable error paths)
-let slot = try slots.get(idx) otherwise panic("unreachable: index validated")
-
-// Propagate (only in throwing functions)
-let content = try readFile(path)
-
-// if-try
-if let value = try mayFail() 'ok'
-	print("{value}")
-end 'ok' else (e) 'err'
-	print("Error\n")
-end 'err'
-
-// try block — multi-call form. Inside, bare throwing calls don't need `try`; all
-// errors route to the shared `otherwise` handler. The handler body MUST match on
-// the binding. `e` is either the single thrown enum type or a synthesized
-// error-union when multiple enums are thrown.
-try 'work'
-	let raw = readFile("config.json")
-	let parsed = parseJson(raw)
-end 'work'
-otherwise (e) 'h'
-	match e 'k'
-		FileError.notFound then print("missing\n")
-		ParseError.syntax then print("bad json\n")
-	end 'k'
-end 'h'
-
-// Panic (unrecoverable)
-panic("invariant violated: {details}")
+function relay(path String) returns String throws FileError
+	return try readFile(path)
+end 'relay'
 ```
+
+- `try x otherwise value` gives the value on failure. `otherwise return`, `break`, `continue` and `throw E` leave. `otherwise ignore` drops
+  the error (and the value: it makes the `try` a statement). `otherwise panic("...")` states a failure the program does not
+  expect. `otherwise (e) 'label' ... end 'label'` is a block handler, which leaves (`return`, `throw`, `break`, `continue`
+  or `panic`) when its `try` gives a value.
+- A call that returns nothing has no value to fall back to: `try remove(path) otherwise print("…")` is E3059; use
+  `otherwise ignore`, a handler block, or `otherwise return/throw/break/continue`.
+- `try expr` with no `otherwise` passes the failure to the caller: only in a function that throws that error (E3059).
+- A `try 'label'` block takes bare throwing calls and operations inside it; every error goes to its `otherwise`. A handler that
+  names the error (`(e)`) must `match` on it (E3084) unless it ends in `panic` or `throw`.
+- `if let x = try call() 'ok' ... end 'ok' else (e) 'err' ... end 'err'` runs the first block only when the call succeeds.
+- An error can be a union with payloads; the handler owns it, and `throw` moves its value.
+- A function that never returns (every path ends in `panic` or `Process.exit`) is a value of any type, so it can be an
+  `otherwise`'s value.
+- A function type cannot throw, so a throwing function is no function value (E3101).
+- `panic("invariant violated: {details}")` ends the program; it is for unrecoverable states.
+
+## Checked arithmetic
+
+An integer operation that can fail is covered by `try` (E3057): `+`, `-`, `*`, unary `-`, `shl` and `not` whose result may leave
+the range of its type, `/` and `mod` by a value that may be 0, `shl` and `shr` by a negative count, and an `as` whose value may
+be outside the target's range. The failures are the cases of `ArithmeticError`: `overflow`, `divisionByZero` and
+`negativeShift`. A division by a constant 0 is E3103. Float `/` never fails (IEEE-754).
+
+```maxon
+function sums(a Count, b Count, c Count) returns Count throws ArithmeticError
+	let q = try a / b otherwise 0
+	let s = try a / b otherwise panic("b is 0")
+	var total = 0 as Count
+	try 'calc'
+		let p = a * b
+		total = total + p / c
+	end 'calc' otherwise (e) 'failed'
+		match e 'why'
+			overflow then print("overflow\n")
+			divisionByZero then print("division by zero\n")
+			negativeShift then print("negative shift\n")
+		end 'why'
+	end 'failed'
+	return try total + q + s
+end 'sums'
+```
+
+The range analysis removes the failure it can prove impossible (`if b != 0`, a loop bound, a constant operand): there the
+operation needs no `try`, and a `try` is E3944. A tighter alias proves more: a sum of two `int(0 to 1000)` fits `int(0 to 2000)`.
 
 ## Collections
 
-A container type needs a typealias before use (`Array with Integer{}` at a use site is **E2004**). Every
-method that can fail THROWS — `get`, `set`, `pop`, `remove` on an Array, `Map.insert`, `List.insert`,
-`List.first` — so it needs `try` (E3057). `push`, `Array.insert`, `upsert`, `clear`, `reserve`, `resize`,
-`prepend` and `append` do not, and neither does a `FixedArray` `get`/`set` whose index is proven inside the
-size — a `try` there is E3055 (see
-[Fixed Arrays and Proven Indices](/docs/language/expressions/#fixed-arrays-and-proven-indices)).
+A container type needs a typealias before use. Every method that can fail THROWS, so it needs `try` (E3057) unless the
+compiler proves it cannot fail (a proven access needs none, and a `try` there is E3944): `get`, `set`, `pop`, `remove`,
+`first`, `last` on an `Array`; `Map.insert` and `Map.get`; `List.first`, `List.get`, `List.removeFirst`. `push`, `Array.insert`, `upsert`,
+`clear`, `reserve`, `resize`, `prepend` and `append` do not. There are no subscripts: `a[i]` is a syntax error. A collection
+that you change is a `var`.
 
 ### Arrays
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias IntArray = Array with Integer
+typealias Score = int(0 to 100)
 
-let arr = IntArray from [1, 2, 3]
-let empty = IntArray.create(0)
+typealias ScoreArray = Array with Score
 
-arr.push(42)                              // append
-let n = arr.count()                       // length
-let val = try arr.get(0) otherwise 0      // access (ALWAYS use try)
-try arr.set(0, value: 100) otherwise ignore  // modify (throws)
-let sized = IntArray.create(50)           // 50 zero elements, one allocation up to 256 bytes
-let roomy = IntArray.create(100, zeroed: false)  // empty, room for 100, one allocation up to 256 bytes
-arr.reserve(100)                          // pre-allocate an existing array
-arr.resize(50)                            // set length
-let last = try arr.pop() otherwise 0      // remove last (throws)
-arr.insert(0, value: 99)                  // insert at index
-let gone = try arr.remove(0) otherwise 0  // remove at index (throws)
-arr.clear()                               // remove all
-arr.sort()                                // in-place stable sort (Element is Comparable)
-arr.sortUnstable()                        // in-place unstable sort (Element is Comparable)
-arr.sortBy(cmp)                           // sort with comparator: function(Element, Element) returns Ordering
-arr.sortUnstableBy(cmp)                   // unstable sort with comparator
+function main() returns ExitCode
+	var xs = ScoreArray from [1, 2, 3]
+	let empty = ScoreArray.create(0)
+	xs.push(42)
+	let n = xs.count()
+	let head = xs.get(0)
+	xs.set(0, value: 7)
+	let sized = ScoreArray.create(50)
+	let roomy = ScoreArray.create(100, zeroed: false)
+	xs.reserve(100)
+	xs.insert(0, value: 99)
+	let last = xs.pop()
+	xs.sort()
+	xs.sortUnstable()
+	xs.clear()
+	print("{n} {head} {last} {empty.count()} {sized.count()} {roomy.count()}\n")
+	return 0
+end 'main'
 ```
+
+`create(n)` makes `n` zero elements, `create(n, zeroed: false)` an empty array with room for `n`. `resize(n)`, `remove(at)`,
+`swapRemove(at)`, `contains`, `slice(start, endIndex: e)` (a view), `sortBy(cmp)` and `sortUnstableBy(cmp)` (a comparator
+`function(Element, Element) returns Ordering`) also exist. An `Array` is a value with one owner: `ys = xs` moves it and
+`xs.clone()` copies it.
 
 ### Maps
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias StringIntMap = Map with (String, Integer)
+typealias Score = int(0 to 100)
 
-let m = ["hello": 42 as Integer].clone()
-let empty = StringIntMap.create()
+typealias ScoreMap = Map with (String, Score)
 
-let val = try m.get("hello") otherwise 0  // access (ALWAYS use try)
-m.upsert("world", value: 99)              // insert or replace
-try m.insert("fresh", value: 7) otherwise ignore   // insert; throws if the key exists
-let has = m.contains("hello")             // membership
-let dropped = m.remove("hello")           // returns bool; does not throw
-let n = m.count()
+function main() returns ExitCode
+	var m = ScoreMap.create()
+	m.upsert("world", value: 99)
+	try m.insert("fresh", value: 7) otherwise ignore
+	let found = try m.get("world") otherwise 0
+	let has = m.contains("world")
+	let dropped = m.remove("world")
+	let n = m.count()
+	print("{found} {has} {dropped} {n}\n")
+	return 0
+end 'main'
 ```
+
+`upsert` inserts or replaces; `insert` throws `MapError` if the key exists; `get` throws if it is missing; `remove` returns
+a `bool`. Keys and values are moved in (`consumes`): a key kept by the caller is `.clone()`d. `for (k, v) in m` walks the entries.
 
 ### Lists
 
-```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias IntList = List with Integer
+A `List` is a ring buffer with O(1) operations at both ends.
 
-let list = IntList.create()
-list.prepend(1)                                  // O(1) at either end
-list.append(2)
-let head = try list.first() otherwise 0          // throws
-let popped = try list.removeFirst() otherwise 0  // throws
+```maxon
+typealias Score = int(0 to 100)
+
+typealias ScoreList = List with Score
+
+function main() returns ExitCode
+	var list = ScoreList.create()
+	list.prepend(1)
+	list.append(2)
+	let head = try list.first() otherwise 0
+	let popped = try list.removeFirst() otherwise 0
+	print("{head} {popped} {list.count()}\n")
+	return 0
+end 'main'
 ```
+
+`Set with T` has `create()`, `insert`, `contains`, `remove` and `count()`. A `SlotMap` hands out a key for each value it
+stores; a `Cell with T` holds one value that is filled and taken (it replaces maxon's `Slot`). There is no `Option`: a
+program that wants one declares a generic union (`union Option uses T`).
 
 ### Prefer iterators over indexed access
 
-Walk a collection with `for`-`in`, not an index loop over `.get()`. Indexed access needs a `try` on every
-step and is slower.
+Walk a collection with `for`-`in`, not an index loop over `get`. A `for x in xs` reads each element by its proven form and
+needs no `try`.
 
 ```maxon
-// AVOID — indexed loop with a per-step try
-var i = 0 as ElementIndex
-while i < arr.count() 'loop'
-	let v = try arr.get(i) otherwise 0
-	process(v)
-	i = i + 1
-end 'loop'
+typealias Counts = Array with Count
 
-// PREFER — for-in
-for v in arr 'loop'
-	process(v)
-end 'loop'
+function total(xs Counts) returns Count
+	var sum = 0 as Count
+	for v in xs 'loop'
+		sum = try sum + v otherwise 0
+	end 'loop'
+	return sum
+end 'total'
 
-// PREFER — .withIterator() when you need the position
-for (iter, v) in arr.withIterator() 'loop'
-	print("{iter.index()}: {v}\n")
-end 'loop'
-
-// An explicit iterator, when you steer it yourself
-let it = try arr.createIterator() otherwise return 0   // throws on an empty collection
-while true 'walk'
-	process(it.current())
-	try it.advance() otherwise break                   // throws past the last element
-end 'walk'
+function show(xs Counts)
+	for (i, v) in xs.enumerated() 'loop'
+		print("{i}: {v}\n")
+	end 'loop'
+end 'show'
 ```
 
-An iterator always points at an element: `createIterator()` throws `IterationError.exhausted` on an empty
-collection, `current()` always answers, and `advance()` throws on the last element. `.withIterator()`
-works on every iterable (Array, String, Map, Set, List) without allocating, and its iterator also offers
-`index()`, `advanceBy(n)`, `retreat()` and `retreatBy(n)`. Reach for `.get(i)` only when access is genuinely
-random — a binary search, a lookup table.
+`.enumerated()` binds each element's index. Reach for `get(i)` only where access is genuinely random: a binary
+search, a lookup table.
 
 ### Strings
 
 ```maxon
-s.count()                    // grapheme count
-s.byteLength()               // byte count
-s.isEmpty()
-s.startsWith("prefix")
-s.endsWith("suffix")
-s.contains("text")
-try s.find("needle") otherwise -1
-s.toLower()
-s.toUpper()
-s.replace("old", "new")
-s.split(",")
-s.trim()
+function main() returns ExitCode
+	let s = " Hello, world "
+	let n = s.count()
+	let bytes = s.byteLength()
+	let empty = s.isEmpty()
+	let starts = s.startsWith("Hel")
+	let ends = s.endsWith("ld ")
+	let has = s.contains("world")
+	let at = try s.findFirst("world") otherwise s.startIndex()
+	let lower = s.toLower()
+	let upper = s.toUpper()
+	let replaced = s.replace("world", with: "there")
+	let parts = s.split(",")
+	let trimmed = s.trim()
+	print("{n} {bytes} {empty} {starts} {ends} {has} {at.bytePos()} {lower} {upper} {replaced} {parts.count()} {trimmed}\n")
+	return 0
+end 'main'
 ```
 
-NO string concatenation. Use interpolation: `"Hello, {name}!"`.
+`count()` is the grapheme count and `byteLength()` the byte count. NO string concatenation and no `append`: use interpolation,
+`"Hello, {name}!"`, and `s = "{s}{x}"` to append in place. `sliceBytes`, `slice`, `trim` and `trimStart`/`trimEnd` give views of
+the same bytes: keeping one in a field or returning it takes `.clone()`.
 
 Iteration:
+
 ```maxon
-for c in s 'chars' ... end 'chars'          // grapheme clusters
-for b in s.bytes() 'bytes' ... end 'bytes'  // bytes
-for cp in s.codepoints() 'cp' ... end 'cp'  // codepoints
+function main() returns ExitCode
+	let s = "abc"
+	for c in s 'chars'
+		print("{c}\n")
+	end 'chars'
+	for b in s.bytes() 'bytes'
+		print("{b}\n")
+	end 'bytes'
+	for cp in s.codepoints() 'cp'
+		print("{cp}\n")
+	end 'cp'
+	return 0
+end 'main'
 ```
 
 ## Builtin Functions
 
 ### Compiler Intrinsics
 
-These are lowered directly to hardware instructions. They accept `float` (or `int`, which is auto-promoted to `float`). All return `float` except `trunc` which returns `int`.
+`abs`, `sqrt`, `floor`, `ceil` and `round` (ties to even) take a float and return a float; `trunc` returns an integer;
+`min(a, b)` and `max(a, b)` of two integers are an integer. They take their arguments by place, so naming one is E2067.
+`sizeof(T)` and `countof(T)` are compile-time constants.
 
 ```maxon
-// Single-argument
-abs(x)       // absolute value
-sqrt(x)      // square root
-floor(x)     // round toward negative infinity
-ceil(x)      // round toward positive infinity
-round(x)     // round to nearest (banker's rounding)
-trunc(x)     // truncate toward zero, returns int
-
-// Two-argument (both positional: naming a builtin's argument is E2067)
-min(a, b)      // minimum of two values
-max(a, b)      // maximum of two values
-
-// Compile-time
-sizeof(TypeName)   // size of a type in bytes (compile-time constant)
+function main() returns ExitCode
+	let x = 2.5
+	let r = sqrt(x) + abs(x) + floor(x) + ceil(x) + round(x)
+	let t = trunc(x)
+	let lo = min(3, 4)
+	let hi = max(3, 4)
+	print("{r} {t} {lo} {hi}\n")
+	return 0
+end 'main'
 ```
 
 ### Standard Library Functions
 
 ```maxon
-print("hello\n")             // print to stdout
-printError("fail\n")         // print to stderr
-panic("invariant violated")  // terminate with stack trace (unrecoverable)
-sleep(100)                   // sleep current green thread (milliseconds)
+function main() returns ExitCode
+	print("hello\n")
+	printError("fail\n")
+	sleep(100)
+	panic("invariant violated")
+end 'main'
 ```
+
+`print` writes to stdout, `printError` to stderr, `panic` terminates with a stack trace (unrecoverable), and `sleep(ms)`
+sleeps the current green thread.
 
 ### Math Library (`Math.*`)
 
-All accept and return `FullRangeFloat` (full-range float). Implemented in the standard library.
+All accept and return `FullRangeFloat`:
 
 ```maxon
-Math.sin(x)                  // sine (radians)
-Math.cos(x)                  // cosine (radians)
-Math.tan(x)                  // tangent (radians)
-Math.atan(z)                 // arc tangent
-Math.atan2(y, x: x)         // two-argument arc tangent
-Math.exp(x)                  // e^x
-Math.log(x)                  // natural logarithm (ln)
-Math.log2(x)                 // base-2 logarithm
-Math.log10(x)                // base-10 logarithm
-Math.pow(base, exponent: e)  // base raised to exponent
+function main() returns ExitCode
+	let x = 0.5
+	let values = [Math.sin(x), Math.cos(x), Math.tan(x), Math.atan(x), Math.atan2(x, x: 1.0), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x), Math.pow(x, exponent: 2.0)]
+	print("{values.count()}\n")
+	return 0
+end 'main'
 ```
 
 ## Operators (precedence high to low)
@@ -999,51 +1331,44 @@ Math.pow(base, exponent: e)  // base raised to exponent
 |------------|-----------|-------|
 | Highest | `.` `()` | Member access, function call |
 | | `-` `not` | Unary negation, NOT |
-| | `as` | Type cast — `-x as Small` is `(-x) as Small` |
+| | `as` | Type cast; `-x as Small` is `(-x) as Small` |
 | | `*` `/` `mod` | Multiplication, division, modulo |
 | | `+` `-` | Addition, subtraction |
 | | `shl` `shr` | Bit shift (int only) |
-| | `==` `!=` `<` `>` `<=` `>=` `is` `is not` | Comparison |
+| | `==` `!=` `<` `>` `<=` `>=` | Comparison |
 | | `and` | Logical/bitwise AND |
 | | `xor` | Logical/bitwise XOR |
 | | `or` | Logical/bitwise OR |
 | | `to` `upto` | Range |
-| Lowest | `if`...`else` | Conditional (ternary) expression |
+| | `if`...`else` | Conditional (ternary) expression |
+| Lowest | `try` | Covers the whole expression after it |
 
-`and` and `or` short-circuit on `bool` operands (the right-hand side is skipped when the left already determines the result). On `int` operands they are bitwise and always evaluate both sides.
+`and` and `or` short-circuit on `bool` operands (the right-hand side is skipped when the left already determines the result). On `int` operands they are bitwise and always evaluate both sides. `+`, `-`, `*`, `/`, `mod`, `shl` and unary `-` on integers are checked (see [Checked arithmetic](#checked-arithmetic)).
 
 Type casting:
+
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Tally = int(0 to u64.max)
+
 typealias Octet = int(0 to u8.max)
 
-5 as Real            // integer to a ranged float typealias
-42 as Octet          // a literal is range-checked at compile time (256 as Octet is E3005)
-o as Tally           // widening: no run-time check
-t as Octet           // narrowing: checked at run time, panics when out of range
-// Float to int — use: trunc(), round(), floor(), ceil() (a cast is E3009)
+function main() returns ExitCode
+	let a = 5 as Real
+	let b = 42 as Octet
+	let t = 300 as Tally
+	let wide = b as Tally
+	let narrow = try t as Octet otherwise 0
+	print("{a} {wide} {narrow}\n")
+	return 0
+end 'main'
 ```
 
-A bare `int` or `float` cast target is rejected (**E3005**) — every primitive cast travels through a named
-ranged typealias. `bool` is unranged and stays bare.
-
-A cast to the type the value already has (`x as Integer` when `x` is already an `Integer`, `flag as bool`,
-a struct, enum, union or `String` to itself) is **E3010 "unneeded cast"**: it converts nothing. So is a literal cast to the alias its destination already declares —
-a call argument, a `return`, a struct-literal field or a field store (`open(8080 as Port)` for a `Port`
-parameter, `return 0 as ExitCode` from `main`): write the bare literal there. So is a literal cast in an
-unannotated `let` every use of which takes the plain constant the same way (`let limit = 10 as Count`, read
-only where a `Count` is declared): write `let limit = 10`. A top-level `let` keeps its
-cast, and so does one a closure captures.
-
-A cast whose operand is a cast (`x as A as B`, `(x as A) as B`) is **E2079**: cast directly to `B`. When
-both steps do work — a range check, then a reinterpretation as `bits(n)` — bind the first:
-`let a = x as A`, then `a as B`.
-
-A tuple cast (`pair as WidePair`) converts element by element, each element as its own cast would, with
-the same refusals and range checks, and yields a new tuple; it shares the record only when every element
-denotes the same type. A cast between tuples of different sizes is **E3009**, and one that changes an
-element's capability is **E3226**.
+A literal is range-checked at compile time (`256 as Octet` is E3005). Widening needs no check; narrowing fails with
+`overflow` where the value may be outside the range, so it needs `try`. A float to an integer is E3009: use `trunc`, `round`,
+`floor` or `ceil`. A bare `int` or `float` cast target is E3005, and a cast whose operand is a cast is E2079. A cast to a
+type that is not a number is the value itself, moved or borrowed as the operand is.
 
 ## Other Features
 
@@ -1052,319 +1377,250 @@ element's capability is **E3226**.
 Closure literals start with the `function` keyword:
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Transform = function(Count) returns Count
 
-let double = function(n Integer) gives n * 2
-items.sortBy(function(a, b) gives a.priority.compare(b.priority))
-let always42 = function(_ Integer) gives 42
+function apply(f Transform, x Count) returns Count
+	return f(x)
+end 'apply'
+
+function main() returns ExitCode
+	let offset = 10 as Count
+	let double = function(n Count) gives try n * 2 otherwise 0
+	let shifted = apply(function(n) gives try n + offset otherwise 0, x: 3)
+	print("{double(4)} {shifted}\n")
+	return 0
+end 'main'
 ```
 
-A closure owns what it captures: a scalar is copied, a local holding a record or a `String` is moved into
-the closure (reading it afterwards is E3102), and a parameter, `self` or a field is shared. A closure passed where the parameter is declared with a function type (like
-`sort`'s comparator) may omit its parameter types; everywhere else they are written.
+A closure's body is one expression. A closure never copies what it captures on its own: it borrows what it reads, and
+owns what it moves in. A closure written where a function type is expected may omit its parameter types and result.
 
 ### Function Types
 
-Function types are written `function(ParamType, ...) returns ReturnType` (the
-`returns` clause is omitted for a void-returning function type). The literal
-`function(...)` form is legal only as the right-hand side of a `typealias` —
-everywhere else (parameter types, return types, struct fields, generic
-arguments) you reference the alias by name:
+Function types are written `function(ParamType, ...) returns ReturnType` (the `returns` clause is omitted for a function
+that returns nothing) and are always named by a typealias; the literal `function(...)` form is legal only as the right-hand
+side of a `typealias`, with a convention before a parameter's type where it has one (`function(mutates Tally)`).
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-typealias UnaryOp = function(Integer) returns Integer
+typealias Score = int(0 to 100)
 
-function apply(f UnaryOp, x Integer) returns Integer
+typealias UnaryOp = function(Score) returns Score
+
+typealias Counter = function() returns Score mutates captures
+
+function apply(f UnaryOp, x Score) returns Score
 	return f(x)
 end 'apply'
 ```
 
-A function value is a bare free-function name or a closure literal. A method in value position, static
-or instance, `apply(Ops.twice, x: 3)`, is **E2078**; pass a closure that calls it —
-`apply(function(n) gives Ops.twice(n), x: 3)` — or a free function that does.
-
-A function type and an interface requirement are read-only and never wait or yield. Mark what the callee
-does: `function(mutable Counter)` for a parameter it writes, `mutable self` on a requirement whose conformers
-write the receiver, and a trailing `mutates captures` for a closure that writes what it captured
-(`typealias Tallier = function(Tally) returns Tally mutates captures`). A function value or conformer that
-does more is **E3210**.
+A function value is a bare free-function name or a closure literal. A method in value position, `apply(Ops.twice, x: 3)`,
+is **E2078**: pass a closure that calls it. A function that throws is no function value (E3101). A function type that
+may change what its closures captured says `mutates captures` at its end; a closure that does more than its type allows is
+**E3210**. A closure does not capture a promise (E3141). Two typealiases of one function shape are different types (brands):
+`h as Callback` re-brands a value.
 
 ### Tuples
 
 Tuples are fixed-size, ordered collections of values with potentially different types.
 
 ```maxon
-// Creating tuples
-var t = (10, 20)
-let mixed = (42, "hello")
-let triple = (1, 2, 39)
-
-// Element access with positional dot syntax
-t.0   // 10
-t.1   // 20
-
-// Field assignment (tuples are mutable)
-t.0 = 30
-t.1 = 40
-```
-
-#### Tuples as function parameters and return types
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function sum(t (Integer, Integer)) returns Integer
-	return t.0 + t.1
-end 'sum'
-
-function makePair(a Integer, b Integer) returns (Integer, Integer)
+function makePair(a Count, b Count) returns (Count, Count)
 	return (a, b)
 end 'makePair'
+
+function sum(t (Count, Count)) returns Count
+	return try t.0 + t.1 otherwise 0
+end 'sum'
+
+function main() returns ExitCode
+	var t = (10 as Count, 20 as Count)
+	t.0 = 30
+	let (x, y) = makePair(10, b: 32)
+	let (result, _) = makePair(1, b: 2)
+	var a = 0 as Count
+	var b = 0 as Count
+	(a, b) = makePair(3, b: 4)
+	(a, let w) = makePair(5, b: 6)
+	for (key, value) in [(1, 2)].clone() 'loop'
+		print("{key}: {value}\n")
+	end 'loop'
+	print("{t.0} {x} {y} {result} {a} {b} {w} {sum(t)}\n")
+	return 0
+end 'main'
 ```
 
-#### Destructuring declarations
-
-```maxon
-let (x, y) = makePair(10, b: 32)   // creates new bindings
-let (a, b) = (10, 20)              // another pair of bindings
-
-// Discard elements with _
-let (result, _) = compute()
-```
-
-#### Tuple assignment (to existing variables)
-
-```maxon
-var x = 0 as Integer
-var y = 0 as Integer
-(x, y) = makePair(10, b: 32)       // assigns to existing variables
-
-// Mixed: existing + new declarations
-(x, var z) = makePair(1, b: 2)     // x existing, z newly declared
-(x, let w) = makePair(3, b: 4)     // x existing, w immutable
-
-// Discard elements
-(x, _) = makePair(42, b: 99)
-```
-
-#### Destructuring in for loops
-
-```maxon
-let m = ["a": 1, "b": 2]
-for (key, value) in m 'loop'
-	print("{key}: {value}\n")
-end 'loop'
-```
+A tuple element is read by position (`t.0`); `let (a, b) = t` destructures, `_` discards an element, and `(a, let b) = t`
+mixes existing and new bindings.
 
 ### Async/Await
 
 ```maxon
-let promise = async someFunction(arg1, arg2)
-let result = await promise
-let r = try await p otherwise 0    // throwing async
-p.cancel()                         // cancellation
+function compute(a Count) returns Count
+	return a
+end 'compute'
+
+function main() returns ExitCode
+	let promise = async compute(21)
+	let result = await promise
+	print("{result}\n")
+	return 0
+end 'main'
 ```
 
-Every promise held in a local is awaited, cancelled, stored or returned on every path out of its scope; a
-dropped, overwritten or `_ =`-discarded one is **E3213**. An `async` call given your mutable data (a record, an
-array, a variable at a `mutable` parameter) makes a tied promise: await it or `.cancel()` it before every
-`return`, `throw` and propagating `try`, and never return, store or pass it on (**E3212**); pass a `.clone()`
-to untie the call. A variable handed to a `mutable` parameter of an `async` callee, and a `unique` value
-handed to any `async` callee, is lent to the coroutine until the promise is awaited or cancelled, and reading
-it, calling `close()` on it or passing it before then is **E3102**.
+`async f(args)` starts a coroutine and gives a `Promise with T`; `await p` waits (`try await p otherwise 0` for a throwing
+function) and `p.cancel()` cancels. Every promise held in a local is awaited, cancelled, stored or returned on every path
+out of its scope; a dropped, overwritten or `_ =`-discarded one is **E3213**. An `async` call that is lent your data makes
+a tied promise: await it or `.cancel()` it before every exit, and never return, store or pass it on (**E3212**); its
+arguments are not changed or moved until the await (**E3943**, **E3102**). A promise is used once (E3142).
+
+### Services
+
+A `service` is a `type` declared with `service`, whose state only its own messages touch: its exported instance methods are messages, and nothing
+else shares state between threads. `spawn T.create()` starts it with a static factory and gives its owner, which sends
+as a handle does. A message is sent with a call, and a reply is awaited.
+
+```maxon
+typealias Num = int(0 to 1000000)
+
+service Tally
+	var sum as Num
+
+	static function create() returns Self
+		return Self{sum: 0}
+	end 'create'
+
+	export function add(mutates self, value Num)
+		self.sum = try self.sum + value otherwise 0
+	end 'add'
+
+	export function total() returns Num
+		return self.sum
+	end 'total'
+end 'Tally'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	parallel i in 1 to 100 'sends'
+		try tally.add(i as Num) otherwise panic("a running service takes the send")
+	end 'sends'
+	let total = try await tally.total() otherwise 0
+	print("total {total}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'
+```
+
+- The owner is linear: end it on every path with `shutdown()` or `stopNow()` and `wait()` (E3919 otherwise); `o.handle` is a
+  copyable handle that owns nothing, and `spawn W.create()` as a statement `_ =` is the one-shot. A factory is called by a `spawn` alone (E3972).
+- A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
+  frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
+  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `wait`,
+  `shutdown` or `stopNow` (E3973).
+- A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.
+- A value that several threads read is `frozen with T`: `freeze(x)` consumes `x`, `share(f)` is another owner and `thaw(f)`
+  a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. There is no `SharedValue`, no
+  `acquire`/cown and no `@heap`: shared state is a service.
 
 ### Visibility
 
-An unmarked declaration is visible to its directory. Three tiers exist:
+A module is a directory: the project root is the root module, and every directory under it that holds source is a module
+of its own. An unmarked declaration is visible to its own module only. Three tiers exist:
 
-- **default** — visible to every file in the declaring directory and any subdirectory of it: top-level
-  declarations, methods, static members, nested typealiases and fields alike.
-- **`export`** — visible everywhere in the compilation. An `export` nothing outside its declaring directory
-  names is **E3092**, the root directory included: there the default already reaches every reader. E3092 is
-  a lint rule: `maxon lint` reports it, and `maxon build` compiles past it.
-- **`public`** — visible everywhere, and declared API surface, so it is exempt from the unused-export check.
+- **default**: visible to every file of the declaring module (directory), and to no other module.
+- **`export`**: visible to the module's parent module and everything below the parent (its siblings and their
+  subdirectories).
+- **`public`**: visible everywhere in the compilation.
 
-No surface a declaration exposes may name a type less visible than the declaration: a function's signature
-and `where` clause, a top-level or `static` `let`'s type, a marked field's type, a union case's
-payloads, a typealias's target, an `implements`, `where` or `extends` clause, and an enum's backing record.
-For that rule the tiers are ordered default < `export` < `public`, and naming a narrower type is
-E3167.
+A name of another module is always written qualified by the module's path from the root: `geometry.area()`,
+`7 as geometry.Length`, `net.http.parse()`; the root module's own declarations are `export.X`. A name the reader cannot
+see is E3008 (a declaration) or E3014 (a field), and a bare name that only another module declares is unknown (E3004,
+E3011, E2004).
 
-A top-level name is declared once per directory, whatever its visibility and kind: a `type`, `enum`,
-`union`, `interface`, `typealias`, top-level `let`, and `function` share one namespace, and a second
-declaration in the directory is **E3006**. Two directories may each declare the name; a bare name means the
-reader's own directory's declaration, else the root's, else the one visible declaration, and
-**E3063**/**E3095** ask for `dir.name` where several are equally near. A function name is declared once per
-directory and a method name once per type: Maxon has no overloading.
+No surface a declaration exposes may name a type less visible than the declaration: a function's signature, a `let`'s type, a
+field's type, a union case's payloads, a typealias's target, an `implements` or `where` clause. The tiers are ordered default <
+`export` < `public`, and naming a narrower type is E3167. At most one modifier may be written.
 
-At most one modifier may be written.
-
-```maxon
-export function publicFunc() returns Tally ...
-function packageFunc() returns Tally ...          // visible to this directory subtree
-export type PublicType ...
-export typealias PublicAlias = int(0 to 100)
-export enum PublicEnum ...
-export union PublicUnion ...
+```maxon fragment
+public function publicFunc() returns Count ...
+export function visibleToSiblings() returns Count ...
+function ownModule() returns Count ...
+export type SiblingType ...
+public typealias PublicAlias = int(0 to 100)
 export let sharedLimit = 0
-let featureLimit = 0                              // visible to this directory subtree
 ```
 
 ### Conditional Compilation
 
 ```maxon
 #if os(Windows)
-	let sep = "\\"
+	let separator = "\\"
 #else
-	let sep = "/"
+	let separator = "/"
 #endif
+
+function main() returns ExitCode
+	print("{separator}\n")
+	return 0
+end 'main'
 ```
 
-Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)`, `arch(wasm32)`,
-and `debugstream(true|false)`, which follows the `--debugstream` flag. `testing(...)`, `rcSanitize(...)`
-and `leakReport(...)` name flags that are always off, so `testing(false)` holds in every build, `maxon test`
-included. An unknown condition is **E2064**.
-Operators: `and`, `or`, `not`, plus parentheses for grouping.
+Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `arch(x64)`, `arch(arm64)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)` and
+`debugstream(true|false)`; `testing`, `rcSanitize` and `leakReport` are off in every build, and `os(Wasi)` and `arch(wasm32)` are false. An unknown condition is **E2064**.
+Operators: `and`, `or`, `not`, plus parentheses for grouping. There is no `wasm32` target: it returns in a later release.
 
 ### Memory Model
 
-- Primitives: copied by value
-- Structs: shared by reference when stored or passed. Use `.clone()` for independent copy
-- Reference counting: automatic scope cleanup. A read that could outlive its owner is counted, across the rest
-  of its statement too (`x.a.b = x.dropA()`, `x.items.push(x.reset())`), and a `for` loop holds its source, so
-  mutating a collection while an element read from it is in use is safe
-- `@heap let p = Point.create(0.0, y: 0.0)` forces heap allocation
-- **`let` means the name is never reassigned; `var` means it may be.** A `let` binding, `let` field and `let`
-  payload can be written through (a field store, `push`, a callee that writes its parameter), and a `var`
-  that is never reassigned is **E3077**, however it is written through. Reassigning a `let` is **E2013** (`'x' is a let and cannot be reassigned`, field form
-  `'f' is a let field and cannot be reassigned`), and so is passing a `let` to a `mutable` parameter (`bind it
-  to a var`).
-- Data nothing may write is separate from `let`: a constant (a `let` bound to a literal, a `b"…"` literal, a
-    constant record or array literal), a `freeze` result, every module-level `let` (its initializer calls nothing,
-  **E3220**), a `SharedValue` or registry read, a stored `Map` key or `Set` element, and an element of an
-  `immutable` slot (`Array with immutable T`). A write through constant or frozen data is **E3207** at a
-  parameter the callee writes and **E3197** at a field store or a writing method; storing it into a plain
-  field, element or payload is **E3196**. `.clone()` is the mutable copy.
-- Constant data is `immutable`: a holder says so. A field, array element or union payload that holds a
-  `b"…"` literal or a constant `let` is declared `immutable ByteArray` (**E3196** names it otherwise); a result
-  that returns one is declared `immutable` (**E3209**); a `Map` key or `Set` element is an `immutable` slot, so a
-  key built at run time is `freeze`d where it is inserted. A mutable byte array comes from `ByteArray.create`
-  and `push`, or `"text".toByteArray()`; a `var` bound to a literal and then written is E3207.
-- `let b = a` from a `var` `a` **moves** it: reading `a` afterwards is **E3102**. From a `let` `a`,
-  `b` names the same record and `a` stays usable; `a.clone()` is the independent copy.
-- The OS handle types (`TcpClient`, `TcpListener`, `TlsStream`, `TlsListener`, `HttpServer`,
-  `StreamingSubprocess`, `SharedSegment`) and every type holding one are `unique`: binding with `let`, pushing
-  into a container or handing to a `spawn` moves one (**E3102** on a later read), and `clone()` is **E3214**.
-  Read what you need from a handle before it moves; one owner holds it and lends it to calls.
-- A parameter is a `let`: reassigning it is **E2013**. A value-type parameter the function reassigns is marked
-  `mutable` and is passed by reference; passing a `let` to it is **E2013** (bind the value to a `var`), and
-  passing a literal, an expression, a module-level `let` or a captured name is **E2013** too. The variable's declared type must be
-  the parameter's type, alias included (**E3005**).
-  Reading a local in a statement that also hands it to a `mutable` parameter the callee writes, with the read
-  running before the write, is **E3186**: copy it into a `let` in an earlier statement. `mutable` before a
-  message or factory parameter's type is a parse error (**E2010**).
-- There is no module-level mutable state: a file-scope or `static` `var` is a syntax error. State that more
-  than one thread uses is a service's fields (reached by message) or a `SharedValue`. A service's state holds no
-  promise (**E3216**): a message or factory awaits or cancels the coroutines it starts before it returns.
-
-### Regions and capabilities
-
-Ordinary records need no marker: they belong to the current region and alias freely inside it. Write a
-capability word only where a value must change owners or be shared without a writer:
-
-- **Build, then freeze.** Fill a structure inside `modify`, then `freeze` it, and read the frozen result
-  from anywhere. `let b = Index.create() as isolated Index`, `modify b 'fill' … end 'fill'`,
-  `return freeze b` with `returns immutable Index` (or a typealias of it).
-- **A field that owns a region** is `var index as isolated WordIndex`. Fill it in `modify self.index 'fill'`;
-  take it out whole with `swap self.index with WordIndex.create()`; `Self{index: WordIndex.create()}` builds it.
-- **Frozen data** is declared `immutable T`. A parameter needs no marker to accept it: an unmarked parameter
-  that only reads takes a mutable or a frozen argument, and one that writes takes a mutable argument.
-  Constant data (a `b"…"` literal, a `let` bound to a constant) is already `immutable`, and `Map` keys and `Set`
-  elements are `immutable` slots: a key built at run time is `freeze`d where it is inserted.
-- `merge x` turns an `isolated` value back into ordinary mutable data (`return merge box`).
-- `type T is unique` for a value that must never be copied or aliased; `let b = a` moves it.
-- `where T is sendable` or `where T is isolated` on a generic **type** bounds its argument; a parameter of an enclosing generic type meets the bound only when that type declares the same bound on it.
-- On an interface requirement or function type, write `mutable self`, `mutable T` or `mutates captures`
-  where the callee writes; unmarked ones are read-only and never wait or yield. This holds in every program,
-  whether or not it spells a region word. A function value that hands back its read-only parameter returns
-  `x.clone()`. A closure that writes what it captures, or builds a record from it, is a `mutates captures`
-  closure without being marked, so the function type it is stored under declares `mutates captures`; a conformer
-  whose result holds data from its receiver needs `mutable self` on the requirement.
-- A function whose return paths mix frozen and writable data returns a read-only result: declare it
-  `returns immutable` when every path is frozen, or return a `.clone()`. A record that is an immutable
-  aggregate (every field a `let` of a value type) is a value: it needs no `freeze`, and `freeze` of it is E3200.
-- A service message parameter, message reply or factory parameter whose type is a record, a union with a
-  payload, an array or an interface value is written `isolated T` (the sender builds it for this one send) or
-  `immutable T` (the sender passes `freeze x.clone()`), or the spawn is **E3217**. Numbers, `bool`, `String`,
-  `Character`, enums, service handles, `SharedValue` cells and `unique` values need no word. A promise, a
-  function value, an opaque type parameter and a thread-bound handle cannot cross at all (**E3217**).
-
-Common refusals and their fixes:
-
-| Refusal | Fix |
-|---------|-----|
-| **E3207** `'f' writes 'x'; 'frozen' is immutable` | pass a mutable value (`frozen.clone()`), or do not freeze it |
-| **E3207** `'f' needs 'x' frozen; 'live' is mutable. Freeze it first` | `freeze` it first (`freeze live.clone()` keeps `live`) |
-| **E3206** parameter used as mutable and as immutable | make one of the two uses work on a `.clone()` |
-| **E3197** write through frozen or read-only data | write to a `.clone()`, or keep the data mutable |
-| **E3196** mutable value stored into an `immutable` slot | `freeze` it, or store a `.clone()` |
-| **E3196** ``cannot store an immutable 'ByteArray' into 'Tok.value', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray` `` | declare the field, element or payload `immutable ByteArray` (a `b"…"` literal and a constant `let` are `immutable`) |
-| **E3207** `'push' needs a writable receiver; 'name' is immutable` | build a mutable array (`ByteArray.create` and `push`, `"text".toByteArray()`, or `.clone()`) instead of writing a literal or constant |
-| **E3209** ``'Name' is immutable, the result is not `immutable`; declare the result `immutable` `` | declare the result `immutable ByteArray` |
-| **E3197** a write to an element a `for` hands out over a frozen or module-level `List`, or to a mixed-source result | iterate a `.clone()`, or write through a mutable list; return a `.clone()` of the frozen path |
-| **E3198** `'x' is not isolated; 'modify' opens an isolated value` | declare it `as isolated T` |
-| **E3198** an element of an `isolated` container bound to a `let` or `var` outside a block | open the container with `modify` |
-| **E3200** `'x' is not isolated: only a clean call, a swap or an isolated local …` | declare it `as isolated T`, or store a `.clone()` |
-| **E3201** one statement reaches two isolated values, or mutable data beside one | open one with `modify`, or split the statement |
-| **E3202** a mutable value leaves a `modify` block | let a value, `immutable` data or a fresh `isolated` value leave instead |
-| **E3205** `await` or a may-wait or may-yield call inside `modify` | await before the block and pass the result in |
-| **E3208** `try … otherwise <param>` or a call result joining a frozen and a fresh argument | pass arguments of one capability, `freeze` or `.clone()` one |
-| **E3210** a function value or conformer writes, waits or yields beyond its boundary | declare `mutable self`, `mutable T` or `mutates captures` on the boundary, or change the body |
-| **E3212** a tied promise left unconsumed on an exit, returned, stored or passed on | `await p` or `p.cancel()` before every exit; `.clone()` the arguments to untie the call |
-| **E3213** a promise dropped, overwritten or discarded | await it, cancel it, store it or return it; `_ = try h.m(x)` discards a service reply |
-| **E3214** a unique value cloned, frozen, or bound from a field or element | move it with `pop` or `remove`, or `swap` it out of an `isolated` field |
-| **E3215** a type argument breaks a `where T is sendable` or `is isolated` bound | a value, a service handle, or an `immutable Job` whose graph `freeze` can share for `sendable`; a value or unique type for `isolated` |
-| **E3216** a service's state field can hold a promise | `await` or `.cancel()` the promise before the message or factory returns, and keep its result in the field |
-| **E3217** a service message or factory parameter, or a reply, is a record, payload union, array or interface value with no `isolated` or `immutable` | write `isolated T` and send a fresh value, or `immutable T` and send `freeze x.clone()` |
-| **E3217** a message or factory parameter or reply is a promise, a function value, an opaque type parameter or a thread-bound handle | send the scalar it is derived from, or `await` the promise and send its result |
-| **E3220** a call in the initializer of a module-level `let` or a `static let` | write a literal, or build the value in a function where it is used |
-| **E3077** a `var` that is never reassigned | write `let`; `let items = [..].clone()` for a literal container that is written through |
-| **E3102** a `unique` value, or a variable at a `mutable` parameter, read, closed or passed while an `async` call holds it | read it before the `async`, or after the `await` or `.cancel()`; stop a server with `.cancel()` on its promise, then `close()` it |
-| **E3186** a local read before a by-reference call writes it | copy it into a `let` in an earlier statement and read the copy |
-| **E3005** a `Narrow` variable at a `mutable Wide` parameter | declare the variable at the parameter's type |
-
-The full rules are in [Regions and Capabilities](/docs/language/regions/).
+- Primitives and enums are copied by value. Records, unions, `String`s and collections have one owner: binding, storing,
+  returning and passing to `consumes` move them (E3102 on a later read), and `.clone()` is the copy.
+- Everything else is a borrow of the owner's place: it cannot outlive the call or match that made it, cannot be moved on
+  (E3900, E3901), and ends at its last use. There are no shared pointers, no reference counts, no region words and no `@heap`.
+- **`let` is a read-only place, `var` a changeable one** (E2013 for a change through a `let`, a `let` parameter or a match
+  binding).
+- A parameter is a `let` unless it says `mutates`, `consumes` or `sets`. A `mutates` argument is a `var`, a `mutates`
+  parameter or a field of a mutable `self` (not a literal, an expression, a temporary or a module-level `let`). A
+  `mutates` parameter may be replaced as a whole. A `sets` parameter starts without a value and must have one on every
+  path that returns (E3903); its argument is a variable with no value yet (E3904), and a function with a `sets` parameter
+  does not throw (E3924).
+- Constant data (a literal, a module-level `let`) is read-only and lasts the whole run. There is no module-level mutable
+  state: a file-scope or `static` `var` is a syntax error (a `static let` is a constant).
+- A value of a type with no `Droppable` or `Copyable` capability (`noncopyable`, a destructor) is moved, never copied or dropped
+  silently. The OS handle types (a file, a socket) are of this kind: one owner ends them.
+- State that more than one thread uses is a service's fields (reached by message), or a frozen value.
 
 ### Purity and discarded results
 
-A function's result must be used. The compiler infers whether a function is pure:
-
-| Callee | Bare call statement | `_ = call()` |
-|--------|---------------------|--------------|
-| pure function (no output, no writes to globals or parameters) | **E3064** | **E3064** |
-| impure function | **E3065** | allowed |
-| chainable method (returns its own receiver type) | allowed | allowed |
-
-E3064 and E3065 are lint rules: `maxon lint` and the MCP `check` tool report them, and `maxon build`
-compiles past them, so run one of the two before handing code back.
+A call's result that exists must be used or discarded on purpose: `_ = call()` discards one (a discard of a value that
+already exists, `_ = x`, is E3067). `maxon lint` and its rules for unused declarations and discarded results return in a later
+release; the compiler does not refuse an unused name.
 
 ### Files and paths
 
 ```maxon
-let fp = FilePath from "data.txt"
-try File.writeText(fp, content: "hello") otherwise return 1
-let content = try File.readText(fp) otherwise ""
-let there = File.exists(fp)
-let info = try File.info(fp) otherwise return 1   // info.size, info.modifiedTime, info.isDirectory, …
+function main() returns ExitCode
+	let fp = FilePath from "data.txt"
+	try File.writeText(fp, content: "hello") otherwise return 1
+	let content = try File.readText(fp) otherwise ""
+	let there = File.exists(fp)
+	let info = try File.info(fp) otherwise return 1
+	print("{content} {there} {info.size}\n")
+	return 0
+end 'main'
 ```
+
+`File.info(fp)` gives `size`, `modifiedTime`, `isDirectory`, and a `createdTime` that is `time(stamp)` or `notReported` where the
+platform has no birth time: match it. A `Timestamp` is seconds plus nanoseconds.
 
 ### Tests
 
-Tests live in `*.maxtest` files beside the code they test; a `test` anywhere else is **E2058**. `maxon test`
-compiles them with the rest of the project, so the project needs no `main`.
+Tests live in `*.maxtest` files beside the code they test; a `test` anywhere else is **E2058**. `maxon test` compiles them
+with the rest of the project, so the project needs no `main`.
 
 ```maxon
+function discounted(price Count, percent Count) returns Count throws ArithmeticError
+	return try price - price * percent / 100
+end 'discounted'
+
 test 'a quarter off'
 	Expect.equal(discounted(400, percent: 25), expected: 300)
 end 'a quarter off'
@@ -1375,12 +1631,11 @@ test 'too large a discount is caught'
 end 'too large a discount is caught'
 ```
 
-- The name is a quoted phrase, repeated exactly by `end` (E2008).
-- A test body is an implied `try`: a throwing call, a throwing interface call or an `await` needs no `try`,
-  and any error fails the test. A helper function a test calls, or a closure written in one, still needs
-  `try` (E3057).
-- `equal` and `notEqual` take any `Equatable` type and the ordering matchers any `Comparable` one, inferred
-  from the two arguments, so a value of any alias needs no cast. `close` takes `AssertedReal` floats.
+- The name is a quoted phrase, repeated exactly by `end` (E2008), and not empty (E2059).
+- A test body is an implied `try`: a throwing call, a throwing interface call or an `await` needs no `try`, and any error
+  fails the test. A helper function a test calls, or a closure written in one, still needs `try` (E3057).
+- `equal` and `notEqual` take any `Equatable` type and the ordering matchers any `Comparable` one, inferred from the two
+  arguments. `close` takes `AssertedReal` floats.
 - The matchers, with their labels: `equal(actual, expected:)`, `notEqual(actual, expected:)`,
   `greaterThan` / `lessThan` / `atLeast` / `atMost(actual, than:)`, `close(actual, expected:, within:)`,
   `isTrue(actual)`, `isFalse(actual)`, `contains` / `startsWith` / `endsWith(haystack, needle:)`,
@@ -1388,21 +1643,21 @@ end 'too large a discount is caught'
 
 The full rules are in the language reference's [Testing](/docs/language/testing/) section.
 
+### Layout
+
+The layout is part of the syntax: a program has one way to be written, and `maxon fmt` writes it.
+
+- A line is indented with tabs, one per level. A blank line holds nothing.
+- Tokens on a line are separated by exactly one space, or by none: after `(`, before `)` and `,`, before the `(` of a call,
+  around `.`. No trailing whitespace, no tab inside a line.
+- A line breaks only where the grammar has a break, never inside parentheses (E2001): a long call stays on one line.
+- Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
+  function (unless it is the first line of the body). There are no other blank lines: none between fields or cases, none inside a function.
+- A file ends with one newline and has no byte order mark.
+- A comment line is indented like the line after it; trailing comments are one space after the code.
+
 ### Style
 
-- Blank lines around control flow and between logical sections.
-- `let` by default; `var` only where the value is reassigned or mutated.
-- `panic` / `default panic` for a branch that is a programming error; `throw` / `default throws` for a
-  recoverable one.
-
-## Scripts and scriptlib
-
-Put a helper in a **scriptlib** package only when two or more single-file scripts need it. Keep out of
-scriptlib:
-
-- Code only one script uses: keep it in that script.
-- Code for a directory project: put it in the project's own files.
-- Anything meant to ship to everyone: that belongs in the standard library (`stdlib/`).
-
-Lay out, write and call a package as [The scriptlib directory](/docs/cli/#the-scriptlib-directory)
-says, and run [`maxon check-scriptlib`](/docs/cli/#maxon-check-scriptlib) after editing one.
+- `let` by default; `var` only where the value is reassigned or changed through.
+- `panic` / `default panic` for a branch that is a programming error; `throw` / `default throws` for a recoverable one.
+- One obvious spelling: a single-line `if` for one simple statement, `for x in xs` over an index loop.

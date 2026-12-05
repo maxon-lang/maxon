@@ -67,8 +67,7 @@ Every field must have a value when a record is constructed. A field is initializ
    A number has no type of its own, so `var count = 0` is **E2004**, as is any other default, such as a
    bare global (`var span = NoSpan`) or `1 + 2 as Tally` (whose outermost node is the `+`). A field declares
    its type after `as` only when it has no default: `var count as Tally = 0` is **E2010**. A cast that gives
-   the field its type is legal even on a value that already has it (`NoSpan as SpanId`); a cast on a default
-   whose shape already gives the type (`var g = Gauge.make() as Gauge`) is **E3010**.
+   the field its type is legal even on a value that already has it (`NoSpan as SpanId`).
 2. **The literal supplies it**: `Counter{value: 5}`. A supplied value always wins over the default.
 3. **A static factory assigns it** with `self.field = expr` on every path before `return Self{}` (or the
    type's own literal).
@@ -83,8 +82,8 @@ type Counter
 	export var version = 0 as Tally
 
 	static function create(initial Tally) returns Self
-		self.value = initial     // rule 3
-		return Self{}            // version comes from its default
+		self.value = initial // rule 3
+		return Self{} // version comes from its default
 	end 'create'
 end 'Counter'
 ```
@@ -108,22 +107,22 @@ type Point
 		return Point{x: x, y: y}
 	end 'create'
 
-	function add(other Point) returns Point
-		return Point.create(x + other.x, y: y + other.y)
+	function add(other Point) returns Point throws ArithmeticError
+		return try Point.create(x + other.x, y: y + other.y)
 	end 'add'
 
-	function manhattan() returns Coord
-		return magnitudeOf(x) + magnitudeOf(y)    // sibling call: self.magnitudeOf(x)
+	function manhattan() returns Coord throws ArithmeticError
+		return try magnitudeOf(x) + magnitudeOf(y) // sibling call: self.magnitudeOf(x)
 	end 'manhattan'
 
-	function magnitudeOf(v Coord) returns Coord
-		return v if v >= 0 else -v
+	function magnitudeOf(v Coord) returns Coord throws ArithmeticError
+		return v if v >= 0 else try -v
 	end 'magnitudeOf'
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(3, y: -4).add(Point.create(1, y: 1))
-	print("{p.manhattan()}\n")     // 7
+	let p = try Point.create(3, y: -4).add(Point.create(1, y: 1)) otherwise panic("overflow")
+	print("{try p.manhattan() otherwise 0}\n") // 7
 	return 0
 end 'main'
 ```
@@ -145,13 +144,13 @@ A `static function` belongs to the type rather than an instance. It has no `self
 | Receiver | `self` (implicit) | none |
 | Call | `value.name()` | `Type.name()` |
 
-An instance method called with no receiver is [E3193](/docs/cli/error-codes/#e3193--semanticinstancemethodcalledwithoutreceiver):
+An instance method called with no receiver is **E3193**:
 a bare call to it from a static method or a file-scope initializer, or
 `Type.name()` with no arguments. `Type.name(value, …)` calls it on `value`.
 
 A type declares each field and method name once. Two fields of one name, a static and an instance method of
 one name, a method in the type's body and one an `extension` of it adds, and a field and a method are each two
-declarations of one name, and the second is [E3006](/docs/cli/error-codes/#e3006--duplicatedefinition), in
+declarations of one name, and the second is **E3006**, in
 any file and for a standard-library type too (`Duplicate field 'count' in type 'Counter'`, `Duplicate method
 'add' in type 'Counter'`, `'total' names both a field and a method of type 'Counter'`). Give the second its own
 name. An [interface extension](#interface-extensions)'s
@@ -171,13 +170,13 @@ type Limits
 end 'Limits'
 
 function main() returns ExitCode
-	print("{Limits.MAX_COUNT} {Limits.SEPARATOR}\n")   // 1000 61
+	print("{Limits.MAX_COUNT} {Limits.SEPARATOR}\n") // 1000 61
 	return 0
 end 'main'
 ```
 
 A `static` member is a function or a `let`: `var` after `static` is a syntax error. State a function updates
-belongs in a local `var` passed to a `mutable` parameter, in a field of a value the caller holds, or in a
+belongs in a local `var` passed to a `mutates` parameter, in a field of a value the caller holds, or in a
 [service](/docs/language/async/#services--spawn).
 
 - A static field needs an initializer. Assigning to a `static let` is **E2013**; naming a static the type
@@ -190,13 +189,13 @@ belongs in a local `var` passed to a `mutable` parameter, in a field of a value 
 - **A `static let` is image data, laid down before `main`.** Nothing runs to build it, whether or not the field is
   ever read, and an initializer that reads another static follows it in dependency order, whatever the
   declaration order. Initializers that depend on each other in a cycle, or one that reads its own field, are **E2012**. Its
-  bytes sit in read-only memory as one copy that every function and thread reads, and it is `immutable` (see
-  [Constant Data](/docs/language/regions/#constant-data)); `.clone()` gives a mutable copy.
+  bytes sit in read-only memory as one copy that every function and thread reads, and it is constant data (see
+  [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)); `.clone()` gives a copy that can be changed.
 - A static declared in `stdlib/` is kept only when reachable code reads it; one nothing reads is not emitted,
   and neither is its initializer.
 - A static field is a top-level binding whose name carries the type as a qualifier, so what its initializer
   may reach follows the [Top-Level Bindings](/docs/language/variables/#top-level-bindings) rules: a `spawn` in a global initializer is
-  **E3220** like any call — a [`default` declaration](/docs/language/async/#program-wide-defaults--default) starts a
+  **E3220** like any call — a [`default` declaration](/docs/language/async/#shared-state-without-locks) starts a
   program-wide service before `main`.
 - A `let` without `static` in a type body is an ordinary field with a default.
 
@@ -211,7 +210,7 @@ belongs in a local `var` passed to a `mutable` parameter, in a field of a value 
 - `a is b` asks whether two names refer to the **same record**
   (see [Reference Identity](/docs/language/expressions/#reference-identity-operators)).
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
-  (see [Memory Model](/docs/language/memory-model/#explicit-cloning)).
+  (see [Memory Model](/docs/language/ownership-and-borrowing/#copies-clone)).
 
 ### Inline Packed Records
 
@@ -249,7 +248,7 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 9)
-	print("{p.lo} {p.hi} {sizeof(Pair)}\n")    // 7 9 8
+	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 8
 	return 0
 end 'main'
 ```
@@ -263,7 +262,7 @@ Because the value is a word and not a box:
   holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
   while one it cannot fold runs its factory before `main` and stores the word into that slot.
 - `clone()` is the **identity** — the copy is the same word.
-- `is` and `is not` are refused with **E3068**, the diagnostic every value gets: there is no record for
+- `is` and `is not` are refused with an error, the diagnostic every value gets: there is no record for
   two names to share (see [Reference Identity](/docs/language/expressions/#reference-identity-operators)).
 - `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
   and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
@@ -291,7 +290,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Tally
-		return side * side
+		return try side * side otherwise 0
 	end 'area'
 end 'Square'
 
@@ -300,7 +299,7 @@ function describe(item Shape) returns String
 end 'describe'
 
 function main() returns ExitCode
-	print("{describe(Square.create(3))}\n")    // area 9
+	print("{describe(Square.create(3))}\n") // area 9
 	return 0
 end 'main'
 ```
@@ -317,11 +316,8 @@ end 'main'
 - A requirement may be `static function`; the conforming type provides it as a static method.
 - `interface Derived extends Base` inherits `Base`'s requirements; a type implementing `Derived` provides
   both, and satisfies parameters typed `Base`.
-- A requirement is read-only and never waits or yields unless it declares otherwise: `mutable self` where a
-  conformer writes the receiver, `mutable` or `immutable` on a parameter, `returns isolated` or
-  `returns immutable` on its result (see
-  [Capabilities at Function Types and Requirements](/docs/language/regions/#capabilities-at-function-types-and-requirements)). A
-  conformer that does more is **E3210**.
+- A requirement reads its receiver unless it says `mutates self` (or `consumes self`), and takes its parameters
+  with the conventions it writes. A conformer must declare the same conventions (**E3016**).
 
 **Interface-typed parameters, returns and fields.** An interface can be used as a type, as `describe`
 does above: a parameter typed `Shape` accepts any conforming type, `enum` and `union` conformers
@@ -333,7 +329,7 @@ to a `Shape` parameter would; assigning a different conformer releases the one t
 does not conform is **E3005**, and a conformer whose associated-type binding contradicts the field's
 `with` clause is **E3127**. Where the compiler can see the concrete type, calls dispatch statically;
 otherwise they dispatch through a witness table at run time. A record holding such a field is cloneable
-on the terms [Explicit Cloning](/docs/language/memory-model/#explicit-cloning) states.
+on the terms [Explicit Cloning](/docs/language/ownership-and-borrowing/#copies-clone) states.
 
 **The standard interfaces** (declared in the standard library):
 
@@ -369,7 +365,7 @@ type Cell implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		let hasher = Hasher.create()
+		var hasher = Hasher.create()
 		hasher.combine(row.hash() as HashDigest)
 		hasher.combine(col.hash() as HashDigest)
 		return hasher.finalize()
@@ -383,10 +379,10 @@ end 'Cell'
 typealias CellNames = Map with (Cell, String)
 
 function main() returns ExitCode
-	let names = CellNames.create()
+	var names = CellNames.create()
 	names.upsert(Cell.create(1, col: 2), value: "b1")
 	let found = try names.get(Cell.create(1, col: 2)) otherwise "missing"
-	print("{found}\n")     // b1
+	print("{found}\n") // b1
 	return 0
 end 'main'
 ```
@@ -404,15 +400,13 @@ the same in every process is a SHA-256 digest (`sha256`).
 ```maxon
 function main() returns ExitCode
 	let seed = HashSeed.random()
-	let a = KeyedHasher.create(seed)
+	var a = KeyedHasher.create(seed)
 	a.combineBytes("ab".toByteArray())
 	a.combineBytes("c".toByteArray())
-
-	let b = KeyedHasher.create(seed)
+	var b = KeyedHasher.create(seed)
 	b.combineBytes("abc".toByteArray())
-
 	let again = KeyedHasher.combinedBytes(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "ab".toByteArray()), bytes: "c".toByteArray())
-	print("{a.finalize() == b.finalize()} {a.finalize() == again}\n")     // false true
+	print("{a.finalize() == b.finalize()} {a.finalize() == again}\n") // false true
 	return 0
 end 'main'
 ```
@@ -430,7 +424,7 @@ functions.
 function main() returns ExitCode
 	let n = try int.fromString("42") otherwise 0
 	let f = try float.fromString("2.5") otherwise 0.0
-	print("{n} {f}\n")     // 42 2.5
+	print("{n} {f}\n") // 42 2.5
 	return 0
 end 'main'
 ```
@@ -440,25 +434,20 @@ A type conforms with a static `fromString` that throws an error type:
 ```maxon
 typealias Cents = int(0 to i64.max)
 
-enum MoneyError implements Error
-	negative
-end 'MoneyError'
-
 type Money implements Parsable
 	export let cents as Cents
 
-	static function fromString(input String) returns Self throws MoneyError
-		let value = try int.fromString(input) otherwise throw MoneyError.negative
+	static function fromString(input String) returns Self throws ParseError
+		let value = try int.fromString(input)
 		if value < 0 'negative'
-			throw MoneyError.negative
+			throw ParseError.invalidFormat
 		end 'negative'
-
 		return Self{cents: value as Cents}
 	end 'fromString'
 end 'Money'
 ```
 
-A `fromString` that does not throw, or throws a type that is not an error, is **E3016**.
+A `fromString` that does not throw `ParseError` is **E3016**.
 
 ### Initializing From Literals
 
@@ -474,7 +463,7 @@ A type can be written from a string or character literal with `Type from "…"`,
 type Wrapper implements InitableFromStringLiteral
 	export let value as String
 
-	static function init(value String) returns Wrapper
+	static function init(consumes value String) returns Wrapper
 		return Wrapper{value: value}
 	end 'init'
 end 'Wrapper'
@@ -504,7 +493,9 @@ Element` takes `Type from [ ... ]`, which is `Type.init(value ElementArray)` ove
 
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias DigitArray = Array with Digit
+
 typealias Number = int(0 to i64.max)
 
 type Digits implements InitableFromArrayLiteral with Digit
@@ -512,11 +503,9 @@ type Digits implements InitableFromArrayLiteral with Digit
 
 	static function init(digits DigitArray) returns Self
 		var total = 0 as Number
-
 		for d in digits 'each'
-			total = total * 10 + d as Number
+			total = try total * 10 + d as Number otherwise panic("overflow")
 		end 'each'
-
 		return Self{value: total}
 	end 'init'
 end 'Digits'
@@ -538,11 +527,11 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
-	function get() returns T
+	function get() returns borrowed T
 		return item
 	end 'get'
 end 'Box'
@@ -551,8 +540,8 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.create(42)
-	let inferred = Box.create("hi")        // Box with String, from the argument
-	print("{b.get()} {inferred.get()}\n")  // 42 hi
+	let inferred = Box.create("hi") // Box with String, from the argument
+	print("{b.get()} {inferred.get()}\n") // 42 hi
 	return 0
 end 'main'
 ```
@@ -597,7 +586,7 @@ end 'main'
   nests it as an argument. The qualifier names that directory's type whatever the bare name means in the
   reading file, so two directories that each declare a `Pair` are told apart by it, and each alias takes the
   type parameters of the one it names. A type the directory does not export is
-  [E3008](/docs/cli/error-codes/#e3008--symbolnotexported) at the base.
+  **E3008** at the base.
 - A bare base is the declaration the bare name resolves to in the reading file (see
   [Bare Names and Ambiguity](/docs/language/namespaces/#bare-names-and-ambiguity)). Where that declaration is a `typealias` — the file's
   own, a sibling file's in its directory, or the project root's — the base is an alias, which has no type
@@ -626,10 +615,10 @@ interface Digest
 	function digest() returns Code
 end 'Digest'
 
-type Tagged uses T where T is Digest
+type Tagged uses T where T implements Digest
 	export var item as T
 
-	export static function create(item T) returns Self
+	export static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -662,16 +651,15 @@ constrains them with `where` at the end of the declaration line:
 ```maxon
 typealias Score = int(0 to 100)
 
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
-	print("{larger(30 as Score, b: 70)} {larger("pear", b: "apple")}\n")   // 70 pear
+	print("{larger(30 as Score, b: 70)} {larger("pear", b: "apple")}\n") // 70 pear
 	return 0
 end 'main'
 ```
@@ -682,7 +670,7 @@ A call infers `T` from the arguments whose parameters are declared `T`:
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
   [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements), and two with none are **E3180**.
 - A type parameter binds a number, `String`, `bool`, `Character`, a typealias, a record or an enum; any
-  other argument is **E3181**. A type parameter no parameter is declared with is **E3179**.
+  other argument is an error. A type parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.
 
 Each distinct inferred type compiles its own copy of the function in the declaring file, and the body is
@@ -705,11 +693,11 @@ A generic function and a non-generic one of the same name in one directory are t
 (**E3006**); name each its own.
 
 A generic body is checked against the bound of `T` only, so it never reassigns a parameter declared `T`,
-marked `mutable` or not (**E2013**, `'item' is a generic parameter and cannot be reassigned; return the new
+marked `mutates` or not (**E2013**, `'item' is a generic parameter and cannot be reassigned; return the new
 value`); see [Parameter Passing](/docs/language/functions/#parameter-passing).
 
 A `var` of type `T` in a generic body owns its value and moves like any owned value of a concrete type
-(see [Moves and Sharing](/docs/language/memory-model/#moves-and-sharing)): `var b = a`, `let b = a` and `b = a` out of an owned `var a` move
+(see [Moves and Sharing](/docs/language/ownership-and-borrowing/#moves)): `var b = a`, `let b = a` and `b = a` out of an owned `var a` move
 it, and reading `a` afterwards is **E3102** at every instantiation. Read the new name,
 bind from the original value again, or `clone()` where both names must stay live.
 
@@ -719,6 +707,7 @@ An interface can declare associated types with `uses`; a conforming type binds t
 
 ```maxon
 typealias Slot = int(0 to u64.max)
+
 typealias Score = int(i64.min to i64.max)
 
 interface Container uses Element
@@ -733,7 +722,7 @@ type Scores implements Container with Score
 	end 'create'
 
 	function at(index Slot) returns Score
-		return base + (index as Score)
+		return try base + (index as Score) otherwise panic("overflow")
 	end 'at'
 end 'Scores'
 ```
@@ -751,7 +740,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -766,34 +755,33 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-
 		self.pos = self.pos + 1
 	end 'advance'
 end 'Upto'
 
 typealias IntegerSeq = Seq with Integer
 
-function total(source IntegerSeq) returns Integer
+function total(mutates source IntegerSeq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("overflow")
 	end 'walk'
-
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	print("{total(Upto.create(4))}\n")     // 10
+	var seq = Upto.create(4) as IntegerSeq
+	print("{total(seq)}\n") // 10
 	return 0
 end 'main'
 ```
 
 The `with` arguments are a claim checked against every conformer that reaches the existential; a conformer
-binding the associated type differently is **E3125**.
+binding the associated type differently is an error.
 
 ### The `Self` Type
 
@@ -811,7 +799,7 @@ expected, and an element read out of it is a `Self`.
 
 `extension Name` names a declared `type`, `enum`, `union` or `interface`, or a primitive. A name that
 declares none of these is refused: an unknown name is
-[E3011](/docs/cli/error-codes/#e3011--unknowntype), and a `typealias` is **E2015**, to be replaced
+**E3011**, and a `typealias` is **E2015**, to be replaced
 by the declaration it names. An extension of an `enum` or a `union` adds methods and may declare
 `implements`; see [Enum Methods](/docs/language/enums-unions/#enum-methods).
 
@@ -829,7 +817,7 @@ end 'Shape'
 
 extension Shape
 	function doubledArea() returns Tally
-		return self.area() * 2
+		return try self.area() * 2 otherwise 0
 	end 'doubledArea'
 end 'Shape'
 ```
@@ -921,13 +909,13 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 21
-	print("{n.doubled()}\n")     // 42
+	print("{n.doubled()}\n") // 42
 	return 0
 end 'main'
 ```
 
 A `hash`, `equals`, `compare`, `toString`, `clone` or `fromString` the primitive already has is
-[E3006](/docs/cli/error-codes/#e3006--duplicatedefinition) at its name in such an extension; a member it
+**E3006** at its name in such an extension; a member it
 lacks, `hash` for `bool` say, is yours to declare. An extension body cannot declare stored `var`/`let` members
 (**E2015**).
 
@@ -940,7 +928,7 @@ parentheses, both as values and as types.
 typealias Amount = int(i64.min to i64.max)
 
 function sum(t (Amount, Amount)) returns Amount
-	return t.0 + t.1
+	return try t.0 + t.1 otherwise 0
 end 'sum'
 
 function makePair(a Amount, b Amount) returns (Amount, Amount)
@@ -951,13 +939,11 @@ function main() returns ExitCode
 	var t = makePair(0, b: 0)
 	t.0 = 20
 	t.1 = 22
-	print("{sum(t)}\n")                      // 42
-
+	print("{sum(t)}\n") // 42
 	let mixed = (42, "hello")
-	print("{mixed.0} {mixed.1}\n")           // 42 hello
-
+	print("{mixed.0} {mixed.1}\n") // 42 hello
 	let (x, y) = makePair(10, b: 32)
-	print("{x} {y}\n")                       // 10 32
+	print("{x} {y}\n") // 10 32
 	return 0
 end 'main'
 ```
@@ -979,7 +965,7 @@ end 'main'
 
 `let (a, b) = expr` and `var (a, b) = expr` bind each element to a new name. `_` discards an element:
 
-```maxon
+```maxon fragment
 let (first, _) = makePair(1, b: 2)
 ```
 
@@ -987,28 +973,30 @@ let (first, _) = makePair(1, b: 2)
 
 A tuple pattern on the left of `=` assigns to existing `var`s, and may declare new names in the same pattern:
 
-```maxon
+```maxon fragment
 var p = 0 as Amount
 var q = 0 as Amount
-(p, q) = makePair(1, b: 2)       // both existing
-(p, let r) = makePair(3, b: 4)   // p existing, r newly declared
-(q, _) = makePair(5, b: 6)       // discard the second element
+(p, q) = makePair(1, b: 2) // both existing
+(p, let r) = makePair(3, b: 4) // p existing, r newly declared
+(q, _) = makePair(5, b: 6) // discard the second element
 ```
 
 - A name without `var`/`let` must already be a `var`; a `let` target is **E2013**.
 - The number of names must match the element count (**E3005**).
-- Discarding every element of a pure function's result is **E3064**, a [lint rule](/docs/language/functions/#function-purity-and-discarded-results).
 
 ### Destructuring in For Loops
 
 A `for` loop over tuples can destructure each one — a `Map` yields `(key, value)` pairs:
 
 ```maxon
-let ages = ["ada": 36, "alan": 41]
-var total = 0 as Count
-for (_, age) in ages 'loop'
-	total = total + age
-end 'loop'
+function main() returns ExitCode
+	let ages = ["ada": 36, "alan": 41]
+	var total = 0 as Count
+	for (_, age) in ages 'loop'
+		total = try total + age otherwise panic("overflow")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 ### Tuple Casts
@@ -1016,29 +1004,30 @@ end 'loop'
 `t as T` between two tuple types converts element by element: each element whose type differs goes through
 the cast its own value would take, with that cast's refusals and range checks, and a nested tuple element
 converts the same way. So `(1, 2, big) as MyTriple` is **E3005** when the constant `big` is outside an
-element's range, a value computed at run time is checked there and panics when it is outside, and
-`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is. An unneeded cast (**E3010**) is
-judged once, for the cast as written.
+element's range, a value computed at run time can fail there (so it needs a `try`), and
+`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is.
 
 The result is a new tuple whenever any element type differs, even between aliases of one range, and the
 source stays as it was, so a write through either name reaches only that name's tuple:
 
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Big = int(0 to 100000)
+
 typealias SmallPair = (Small, Small)
+
 typealias BigPair = (Big, Big)
 
 function main() returns ExitCode
 	var wide = (1 as Big, 2 as Big)
-	let narrow = wide as SmallPair
+	let narrow = try wide as SmallPair otherwise panic("out of range")
 	wide.0 = 5000
-	print("{narrow.0}\n")        // 1
-
+	print("{narrow.0}\n") // 1
 	let small = (1 as Small, 2 as Small)
 	var widened = small as BigPair
 	widened.1 = 70000
-	print("{small.1}\n")         // 2
+	print("{small.1}\n") // 2
 	return 0
 end 'main'
 ```
@@ -1049,10 +1038,6 @@ end 'main'
   the literal when no element converts.
 - The two tuples have the same number of elements: `(a, b) as (A, B, C)` is **E3009** (`a tuple converts
   only to a tuple with the same number of elements`).
-- Each element keeps its capability: `(Box, Wide) as (immutable Box, Wide)` and the reverse are **E3226**.
-  Build the tuple from a frozen element (`freeze x.clone()`), or from a `clone()` for an unmarked element.
-  `immutable` on an element of a value type means the type itself, so `(immutable P, W)` is the type
-  `(P, W)` for a value-like record `P`.
 
 ### Memory Semantics
 

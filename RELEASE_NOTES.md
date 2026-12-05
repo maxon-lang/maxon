@@ -13,7 +13,191 @@ release's version as its heading when the release is cut.
 
 ## Unreleased
 
+This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of
+this repository (`maxon-bin/`) from this release on. It keeps Maxon's syntax, error codes and runtime behaviour except where this
+list says otherwise, and it builds a program, and itself, quickly. Every difference below is a change made on purpose; the complete
+list, with the reason for each, is [docs/DIFFERENCES.md](https://github.com/maxon-lang/maxon/blob/main/docs/DIFFERENCES.md). The
+[blog post](/blog/the-new-compiler/) says what changed and why.
+
+Upgrade with `maxon upgrade`, or with the install script (see [Installation](/docs/getting-started/installation/)). A project
+that compiled with 0.5.x may need the changes below; run `maxon check` first, and each error code names what to change. A few
+commands of the previous compiler are not in this release and return in a later one (see **Not in this release** below).
+
 ### Breaking changes
+
+#### Syntax
+
+- Attributes are written without brackets, on a line of their own above what they apply to: `@workers n`, `@policy Keep`. The operand
+  follows after one space and runs to the end of the line; `@workers(n)` is refused.
+  Fix: write the attribute as the word and its operand, with no brackets and no call.
+- A parameter's convention is a verb before its name: `consumes item T`, `mutates self`, `sets result Ast`, and `destructs self` for a
+  destructor.
+  Fix: write `mutates` where a parameter was `mutable`.
+- A loop that changes its elements says so: `for mutates x in xs`. A plain `for x in xs` lends each element read-only, and changing the
+  variable, calling a `mutates` method on it or storing into a field of it is `E2013`.
+  Fix: write `mutates` after `for`, where the array is a place the function may write.
+- `@heap` before a `let` or `var` is a syntax error; where a value lies is the compiler's choice.
+  Fix: delete the attribute.
+- `a is b` and `a is not b` are not in the grammar. A value has one owner, so whether two names stand for one object says nothing a
+  program can use.
+  Fix: compare the values with `==`.
+- A single-line `if` exists: `if count == 0 then return`. A `'...'` or `"..."` string ends at its line (`E1002`) and a newline in a string
+  is written `\n`.
+  Fix: replace a literal that spans lines with `\n`.
+- A syntax error is the grammar's own, `Expected X but got Y`, where the previous compiler chose among `E2001`, `E2004`, `E2007`,
+  `E2008`, `E2010`, `E2015`, `E2042` and `E2043`.
+  Fix: read the message; the code is not the one the previous compiler gave.
+- The reserved words are exactly the keywords the grammar uses: `parallel`, `service`, `requires`, `noncopyable`, `destructs`, `mutates`,
+  `consumes` and `sets` are reserved, and a word that Maxon reserves for a feature this compiler lacks is an ordinary name.
+  Fix: rename a declaration that uses one.
+- A directive (`#if`, `#else`, `#endif`) stands at the indent of the code around it, and every branch parses, including the ones the
+  target leaves out.
+  Fix: indent the directive and make each branch valid.
+- Source text follows Zig's rules: malformed UTF-8 in a comment, and control characters, are errors.
+  Fix: remove them or write them as escapes.
+
+#### Ownership and borrowing
+
+- A value has one owner. Binding a place (`let b = a`), storing it, returning it, and passing it to a `consumes` parameter move it, and
+  using the old name afterwards is `E3102`. Names no longer share one record by a reference count.
+  Fix: write `a.clone()` where the program needs two values.
+- A `let`, a `let` parameter, a `let` field and a match binding are read-only places: a store into a field of one, a `mutates` method
+  on it or passing it as a `mutates` argument is `E2013`. A temporary is not changed either.
+  Fix: declare it `var`, or bind a temporary to a `var` first.
+- A read of an element (`get`, `first`, `last`, a `Map`'s `get`) lends it: the collection still owns the element. A lend ends at its
+  last use, and a change to the lender before a later read is `E3186`.
+  Fix: take a copy with `.clone()` where the program keeps the element.
+- No two names reach one place in a call: a place passed `mutates`, `consumes` or `sets` overlaps no other argument (`E3186`).
+  Fix: copy one of the arguments first.
+- A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and so do `Map.insert`, `Map.upsert` and
+  `Set.insert` with the key or value they keep.
+  Fix: pass `x.clone()` where the argument is used afterwards.
+- A closure borrows what it reads. It does not capture a promise (`E3141`), and generic code may not store a function value that
+  borrows.
+  Fix: pass the value as an argument instead of capturing it.
+- A type opts out of copying with `is noncopyable` and out of dropping with a destructor (`destructs self`). A generic body copies or
+  drops a value of its type parameter only under `where T implements Copyable` or `Droppable`.
+  Fix: add the bound.
+- Frozen and fresh data are different types: a value of `frozen with T` joined with a fresh one in a match, a ternary or an
+  assignment is `E3005`.
+  Fix: freeze or copy one side.
+- An open file, a socket and a shared segment are linear values: nothing but their `close()` ends them, and a function that leaves one open
+  is `E3919`. A close throws, as Go's does, so it is written with `try`.
+  Fix: end the value on every path, and write `try file.close()`.
+- A service has one owner, which its scope ends, and its handles own nothing. `spawn` gives a `T.owner`, a linear value that is ended
+  with `shutdown()` and `wait()`, where the previous compiler counted handles and ended a service when the last was dropped.
+  Fix: end the owner before the end of the function that spawned the service.
+
+#### Arithmetic and types
+
+- Arithmetic that can fail needs a proof or a `try`. `+`, `-`, `*`, `/`, `shl` and unary `-` whose result is past the range of its type
+  fail with `overflow` at the full word too, where the previous compiler wrapped, and `7 shl 65` is a failure rather than 0.
+  Fix: write `try ... otherwise ...`, or state a condition the compiler can use to prove the range.
+- A folded constant that does not fit its type is `E3005` at compile time.
+  Fix: use a type that holds the value.
+- A type parameter that only bare literals fix is the range they span (`pick(2, b: 1)` gives `T` = `int(1 to 2)`), and a `for` over a
+  `let` set or list of bare numbers binds the range they span.
+  Fix: state the type, or cast to the type the program means.
+- A full-range integer and a `Count` have no common word: their sum is `E3005`.
+  Fix: cast one operand.
+- `min` and `max` of two integers are an integer, not a float.
+  Fix: delete the `trunc` and the cast back.
+- A range that names no alias is a type, so a `let` of a number whose range only the analysis gives is accepted without a cast.
+- `ParseError` has the case `outOfRange`, for a well-formed number the type cannot hold; `invalidFormat` is for text that is not one.
+  Fix: a `match` over `ParseError` names both.
+- An explicit `try ... otherwise` covers every throwing call of its expression, and a `throws` names an enum or a union, never the
+  `Error` interface (`E3113`).
+  Fix: name the error type.
+- An interface whose requirement names `Self` or is static is a bound only, never the type of a value (`E3905`).
+  Fix: use it as a bound, or declare an interface without such a requirement.
+- A generic type is written with its arguments, and two overlapping conditional conformances are refused (`E3941`).
+  Fix: write `Box with T`, and make the conditions disjoint.
+
+#### Services and concurrency
+
+- A service is declared with `service`, and a `type` that a `spawn` starts is refused. Its factory is called by a
+  `spawn` alone (`E3972`), and `wait`, `shutdown` and `stopNow` are not names a service may declare (`E3973`).
+  Fix: change `type` to `service` (`maxon rewrite --services <path>` does it), rename the method, and let `maxon rewrite --owners <path>`
+  write the ends of the owners a program leaves unended.
+- A mailbox has no capacity: write `spawn T.create()`, not `spawn(capacity: n)`. A send never waits for room and fails only with
+  `serviceStopped`; `mailboxFull` and `sendTimeout:` are gone. A message kind names what becomes of its work while the service is behind
+  with `@policy`.
+  Fix: delete the capacity and the timeout, and choose a policy where the default does not fit.
+- There is no `acquire`, no cown and no `default Key` registry. A service is the unit of shared state, and a program passes the
+  handles of its services explicitly.
+  Fix: send a message to the service that holds the state.
+- There is no `SharedValue`: a setting that changes lives in one service, and a reader asks for it.
+  Fix: make the setting a service.
+- `Scheduler.processorCount()` is a `WorkerCount` (at least 1), and the default count is the processors available to the process, as
+  Go's GOMAXPROCS is: the affinity mask and a control group's CPU quota.
+- An async call lends its coroutine what it passes: the caller may read it but not change, move or pass it `mutates` until the promise
+  is awaited (`E3943`). A value bound to its green thread reaches no other. A promise leaves an array only by a door that removes it.
+  Fix: await the promise first, or pass a copy.
+- `async` may start a function that never waits (`E3073` is not reported).
+- `Process.exit(code)` ends the process at once, as Go's `os.Exit` does: nothing is dropped and no service finishes.
+  Fix: end the services the program owns before calling it.
+- `parallel i in a upto b` and `parallel x in xs` are statements that run their body once for each index or element across the
+  processors. They are new, and `parallel` is a reserved word.
+
+#### Modules and projects
+
+- Modules are Go's. Another module's names are always qualified by its path (`net.http.parse()`, and `export.X` for the project root's),
+  `export` reaches the tree rooted at the declaring module's parent as Go's `internal/` does, and `public` reaches everyone. A cycle of
+  modules is `E2012`, and a second binding of a name in a scope is `E3006`.
+  Fix: qualify the names, move what two modules share to a third, and give a second value a new name.
+- A project file's build names one source root, and a `.maxproj` target with several `sources` is refused.
+  Fix: name the one directory that holds them all.
+- A define names a constant of the program's own modules only: `--define=NAME=VALUE` of a library constant is `E3149`.
+- The standard library's modules sit in group directories, and a program names the public declarations of every library module bare.
+  The names that maxon's `stdlib/helpers/` declared public are library-internal here.
+  Fix: use the public API; open a request for one that a program needs.
+- A top-level directory named `scriptlib` is refused (`E3182`).
+- The compiler reports a member a type lacks as `E2015` for the types it provides and `E4006` otherwise, and it checks only the rules the
+  generated code depends on: the style rules (`E3012` unused names, `E3062`, `E3077`, `E2048`, `E3010`, `E3081`, `E3087`, `E3097`) are not
+  checked, and nor are the lint rules (`E3064`, `E3065`, `E3092`, `E3219`).
+  Fix: none; programs that were clean stay clean.
+
+#### Standard library
+
+- `Slot` is `Cell`, and `Option with T` (`some`, `none`, `isSome()`, `unwrap()`) is in the library.
+  Fix: rename `Slot`.
+- Strings are built by interpolation: there is no `StringBuilder` and no `String.append`. `s = "{s}{x}"` appends in place. A slice of a
+  String (`slice`, `trim`, `sliceBytes`) is a view, and keeping one takes a copy.
+  Fix: use interpolation, and `.clone()` a slice that outlives its string.
+- An array's `slice` is a view (`ArrayView with T`), and `toArray()` is the copy. Library functions that only read bytes take a view.
+  Fix: call `toArray()` where the program changes or keeps the slice.
+- `List with T` is a ring buffer over an array: `get(i)` is O(1), and `insert` and `remove` in the middle are O(n). `__ManagedList`, and
+  the raw memory surface of maxon, are not provided; `Array` has the counterparts, with `swapRemove(at)` added.
+  Fix: use `Array` or `List`, and a `SlotMap` for a linked structure.
+- `Timestamp` is `Timestamp{seconds, nanos}`, as Go's `time.Time` holds a moment, and not a count of whole seconds. `FileInfo.createdTime`
+  is `time(stamp)` or `notReported`, never the inode change time.
+  Fix: use `Timestamp.fromUnixSeconds(x)` and `.unixSeconds()`.
+- `Log` has no program-wide default: a program makes a `LogRoot`, a `Logger.console()` or a `Logger.file(path)` and passes `Logger`s.
+  Fix: pass a logger.
+- `TrustStore.systemRoots()` and the system root pool are gone: a chain under the system's trust is verified through the platform, as
+  current Go does. `X509VerifyError` gains `platformRefused`, and an `X509.parse` of a certificate with a signature algorithm that cannot
+  be verified succeeds, as in Go.
+  Fix: use the platform's verification; a `match` over `X509VerifyError` names the new case.
+- The HTTP server is a new design: `HttpServer.bind(host, port:)` gives a linear server that `close()` or `serve(handler, config:)` ends,
+  and a handler is `handle(consumes exchange HttpExchange) returns HttpAnswered`. The field names and values are unions.
+  Fix: port a handler to the exchange; see the Networking page.
+- A `Character` is two words and a `String` is two words in place; `cstring` costs a copy in each row that takes one.
+- `HeapStats` and `Scheduler.counters()` give only what the runtime counts; the slab, census and raw allocation
+  figures and `timerScanSteps` have no counterpart.
+- `TraceCapture` is not brought over from maxon. `Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are new.
+
+#### Commands and build
+
+- Debug info is written only with `--debug-info`; maxon wrote it by default and turned it off with `--no-debug-info`.
+  Fix: add `--debug-info` to a build that is debugged.
+- `test` runs the processes of its files at once, and prints each file's report in the order of the files. A file of tests with a line
+  `// runs: alone` runs after the others, one process at a time.
+- `maxon build` keeps each module's code in the build cache's `modules` directory, found as before (`MAXON_RUN_CACHE_ROOT`).
+- `MAXON_HASH_SEED` and `MAXON_HASH_TIER` are read only by a program built with `--hash-env`.
+- A diagnostic with a maxon code has maxon's code and position; its text is the new compiler's own.
+- `--debugstream` writes the log family of the debug stream only: there is no per-allocation or scheduler trace.
+
+#### Rules the previous compiler gained since 0.5.0
 
 - While a `match` arm binds the payload of a union that holds an OS handle (a `TcpClient`, `TcpListener`,
   `HttpServer`, `StreamingSubprocess` or `SharedSegment`, or a type holding one), the arm borrows the union and
@@ -752,6 +936,51 @@ release's version as its heading when the release is cut.
   its entries in a different order than with 0.5.0.
   Fix: a program that prints or compares a table's capacity or walk order after removals takes the new
   values; collect the keys and sort them where the order matters.
+
+### Added
+
+- **Process management.** `Process.list()`, `Process.entry(pid)` and `Process.open(pid)` list and open any process the user may open, and
+  a `ProcessHandle` reads its `details()`, `hasEnded()`, parks a green thread in `waitExit(deadline)`, arms a service message with
+  `notifyExit(message)`, and `kill()`, `signal(Signal)` or `killTree()`s it. A figure the host may not give is a `Reading with T`, a
+  union that keeps why it is absent. See [Process Management](/docs/stdlib/process-management/).
+- **Interrupts.** `InterruptWatch` takes SIGINT, SIGTERM, SIGHUP and the other signals (Ctrl-C and the close of the console on
+  Windows) as Go's `os/signal` does, with `next`, `take`, `rearm` and `cancel`, and `InterruptAlarm` is the service that delivers
+  one into a program that does other work. See [Interrupts](/docs/stdlib/interrupts/).
+- **`parallel` loops**, `Table with (K, T)` and its keys, `ArrayView`, lazy parameters, `requires` preconditions and loop invariants
+  that the range analysis proves, and one-line `if`.
+- **File locks, `File.sync`, `File.setTimes`, open-file `size()` and `position()`**, `Process.setPriority` and `Process.priority`,
+  `Process.hostname()`, SHA-1, in-place AEAD (`sealInPlace`), and hardware SHA-1 and SHA-512 where the processor has them.
+- **A faster build and a faster compiler.** The compiler compiles itself in a few seconds on a desktop, and a rebuild after a change in one
+  module recompiles that module and what depends on it from the build cache.
+
+### Not in this release
+
+These return in a later release, and a command or option that is not here is refused. See
+[Returns in a Later Release](/docs/cli/later-releases/).
+
+- The language server (`maxon lsp-server`), the debug adapter (`maxon dap-server`) and the VS Code features that need them.
+- The MCP server (`maxon mcp-server`) and the agent instructions it served.
+- The debugger on Linux and macOS (`maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere).
+- WebAssembly output, the sanitizer, and coverage (`maxon coverage`, `build --coverage`).
+- `maxon lint` and `maxon check-scriptlib`, and scriptlib.
+- `maxon profile`. The library's `Sampler` is here, and the compiler repository profiles itself with `sample/`.
+- `scale-test`, the report of breaking changes at the first build of a project, the up-to-date build with its locks, and the
+  diagnostic and measurement options of `build` that are not listed in the CLI reference.
+- A float pattern in a `match`, `if let _ = try f()`, an enum whose cases are written as string or character literals, and the
+  other spec-test skips that DIFFERENCES.md lists under "After the cutover".
+
+### Host differences of process management and interrupts
+
+- A `ProcessHandle`'s exit code is a value on Windows only. On Linux and macOS `waitExit` says `unsupported` for the code of every
+  process, a child of this program included.
+- `killTree` on Linux and macOS ends every process it finds, not every descendant: a grandchild whose parent has exited is found only if
+  it is in a process group that the root leads, and a tree whose root has ended is `notFound`. The orphans of an ended root are found on
+  Windows only.
+- A Linux listing's resident figure is approximate, and can read low or 0 for a small process; the `details()` of an opened process is exact.
+- `terminate` on Windows is the close of the console, and a logoff or a shutdown only where the system delivers one to the program,
+  which it does to a service and not to an interactive console program.
+- Windows signals only `kill` through a `ProcessHandle`, and watches only `interrupt` and `terminate`.
+- On macOS a wildcard listen may share its port with another program's 127.0.0.1 listener. This is Go's behaviour, kept.
 
 ## 0.5.0 — 2026-10-08
 

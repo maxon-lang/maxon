@@ -8,7 +8,7 @@ sidebar:
 `Expect` is the assertion library a `test` declaration uses. Every matcher throws `TestFailure.assertion`
 when it does not hold, so a test stops at its first failed assertion. A test body calls matchers without
 `try`; in a helper function a test calls, a matcher needs `try` like any throwing call.
-`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/).
+`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/#commands).
 
 ```maxon
 test 'splits on commas'
@@ -78,7 +78,7 @@ reported as a failure naming the error and the line of the operation that threw 
 ## TestScratch
 
 `TestScratch` names the two directories `maxon test` makes for each test process, empty when the process
-starts ([Scratch directories](/docs/cli/#maxon-test)). The runner removes both when the process ends,
+starts ([Scratch directories](/docs/cli/#commands)). The runner removes both when the process ends,
 and a process that passes but leaves an entry in either fails, naming the entry. Each directory is named by
 its physical path, every symbolic link along it resolved.
 
@@ -97,15 +97,3 @@ enum TestScratchError implements Error
 	unavailable
 end 'TestScratchError'
 ```
-
-## CownTorture
-
-`CownTorture` stress-tests the runtime's multi-cown acquire, the primitive that takes several services' states
-at once. It is what `scripts/multicore-stress/cown-multi-torture.maxon` runs.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `violations(cownCount, workers:, rounds:)` | `CownTortureViolations` | `workers` green threads each run `rounds` rounds. A round draws a service or a pair of services from `cownCount` services (a draw may repeat one) and either sends the first a message or acquires the pair and holds it across a yield. One worker stops a service half way through, so later acquires of it answer stopped and later sends to it fail. Answers how many times a held service was entered again, plus one when the per-service entry counts do not add up to the messages delivered and the services acquired, plus one for every acquire of the stopped service that did not answer stopped; 0 means mutual exclusion and the stopped answer held. `cownCount` must be a power of two, and any other value aborts the process. It waits for the green threads it starts, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](/docs/cli/error-codes/#e3221--semanticholdermaywait). |
-
-`CownTortureSize` is `int(1 to u32.max)`, the type of all three arguments, and `CownTortureViolations` is
-`int(0 to u64.max)`.

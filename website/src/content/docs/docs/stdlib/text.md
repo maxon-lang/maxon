@@ -12,7 +12,7 @@ cluster**, a user-perceived character: `"é👍🏽".count()` is 2, although it 
 Positions are `StringIndex` values, which carry both a grapheme index and a byte position so stepping
 never rescans the string.
 
-`String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Iterable`
+`String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Iterable`
 (over `Character`) and `Cloneable`.
 
 ```maxon
@@ -21,16 +21,14 @@ function main() returns ExitCode
 	let parts = "a,b,,c".split(",")
 	print("{parts.count()}\n")
 	print("{"x-y-z".replace("-", with: "+")} {"x-y-z".replaceFirst("-", with: "+")}\n")
-
+	let start = s.startIndex()
 	let comma = try s.findFirst(",") otherwise s.endIndex()
-	let head = s.slice(s.startIndex(), endIndex: comma)
-	let five = s.sliceLength(s.startIndex(), length: 5)
+	let head = s.slice(start, endIndex: comma)
+	let five = s.sliceLength(start, length: 5)
 	print("{comma.charIndex()} {head} {five}\n")
-
 	for c in "héllo" 'each'
 		print("[{c}]")
 	end 'each'
-
 	print("\n{"  padded  ".trim()}|{"Hello".toUpper()}\n")
 	return 0
 end 'main'
@@ -45,7 +43,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `String.from(bytes ByteArray)` | `String` | A string over the bytes. The bytes are not validated as UTF-8. |
 | `String.init(managed)` | `String` | The compiler's literal initializer, over library-tier storage; programs write a literal. |
 | `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
-| `cstr()` | `cstring` | Library tier ([E3185](/docs/cli/error-codes/#e3185--rawsurfaceoutsidelibrarytier) elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
+| `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
 
 ### Properties
@@ -58,6 +56,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](/docs/stdlib/data/#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
 | `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
+| `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
 
@@ -79,8 +78,11 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `indexAfter(idx StringIndex)` | `StringIndex` | Next grapheme boundary. Throws `StringError` at `endIndex()`. |
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
 | `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
-| `slice(start StringIndex, endIndex StringIndex)` | `String` | The graphemes in `[start, endIndex)`. |
-| `sliceLength(start StringIndex, length GraphemeIndex)` | `String` | `length` graphemes starting at `start`. |
+| `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
+| `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
+| `sliceBytes(start StringIndex, endPos BytePos)` | `borrowed String` | A view of the bytes from `start` to `endPos`. |
+
+A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
 `StringIndex` implements `Equatable` and `Comparable`:
 
@@ -96,12 +98,10 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 function main() returns ExitCode
 	let s = "héllo"
 	var i = s.endIndex()
-
 	while i != s.startIndex() 'backwards'
 		i = try s.indexBefore(i) otherwise break
 		print("{s.charAt(i)}")
 	end 'backwards'
-
 	print("\n")
 	return 0
 end 'main'
@@ -116,17 +116,19 @@ Output: `olléh`.
 | `split(delimiter String)` | `StringArray` | The pieces between delimiters, empty pieces included. An empty delimiter, or an empty string, gives a one-element array. |
 | `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
 | `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
+| `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
+| `repeated(count Count)` | `String` | The string written `count` times. |
+| `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
 | `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
 | `toUpper()` | `String` | ASCII `a`–`z` raised; other characters are unchanged (`"Héllo".toUpper()` is `"HéLLO"`). |
-| `append(other String)` | — | Append in place. |
 
 ### Trimming
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `trim(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | Remove characters in `chars` from both ends; by default Unicode whitespace and newlines. |
-| `trimStart(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | From the start only. |
-| `trimEnd(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `String` | From the end only. |
+| `trim(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | Remove characters in `chars` from both ends; by default Unicode whitespace and newlines. |
+| `trimStart(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | From the start only. |
+| `trimEnd(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `borrowed String` | From the end only. |
 
 Trimming walks grapheme clusters, so
 `"\r\n"` is one unit: a set holding `'\r'` but not `"\r\n"` trims neither.
@@ -145,37 +147,24 @@ Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `Byte
 `StringIterator` implements `Iterator with Character`: `StringIterator.create(s)`, `current()`,
 `advance()`.
 
-### StringBuilder
+### Building a String
 
-`String.append` and `StringBuilder` both grow their buffer geometrically, so appending in a loop is amortized
-constant time per byte with either. `StringBuilder` adds `reserve` for a known final size and a `clear` that
-keeps the capacity for reuse; build with it and take the finished `String` at the end.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `StringBuilder.create()` | `StringBuilder` | An empty builder. |
-| `reserve(byteCount BytePos)` | — | Allocate room up front when the final size is known. |
-| `append(other String)` | — | Append a piece. |
-| `byteLength()` | `BytePos` | Bytes accumulated so far. |
-| `isEmpty()` | `bool` | True when nothing has been appended. |
-| `clear()` | — | Discard the contents, keeping the capacity. |
-| `build()` | `String` | Hand the bytes over as a `String`. The builder is empty afterwards. |
+There is no `StringBuilder` and no `String.append`. A `String` is built by interpolation, and an interpolation assigned back
+to the `String` it starts with, `s = "{s}{x}"`, appends in place: the growth is geometric, so appending in a loop is
+amortized constant time per byte, and an interpolation is one allocation with each part written into place.
 
 ```maxon
 function main() returns ExitCode
-	let out = StringBuilder.create()
-
+	var text = ""
 	for i in 1 to 3 'each'
-		out.append("item {i};")
+		text = "{text}item {i};"
 	end 'each'
-
-	let text = out.build()
-	print("{text} {out.isEmpty()}\n")
+	print("{text} {text.isEmpty()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `item 1;item 2;item 3; true`.
+Output: `item 1;item 2;item 3; false`.
 
 ### Errors and aliases
 
@@ -291,11 +280,10 @@ data, read as `CharacterSet.letters` with no call. `from` builds a set of exactl
 
 ```maxon
 function main() returns ExitCode
-	let members = CharSet.create()
+	var members = CharSet.create()
 	members.insert('x')
 	members.insert('y')
 	let xy = CharacterSet.from(members)
-
 	print("[{"xyhixy".trim(xy)}] [{"123abc456".trim(CharacterSet.decimalDigits)}]\n")
 	print("{CharacterSet.symbols.contains('$')} {CharacterSet.lowercaseLetters.contains('ß')}\n")
 	return 0

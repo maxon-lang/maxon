@@ -52,7 +52,7 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
 - **The divisor is provably non-zero** — a non-zero literal (`x / 4`), a value whose ranged type excludes 0,
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
   (`i` in `for i in 1 upto 10`), or a sum, difference or product of values with known ranges (constants,
-  ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3055**.
+  ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3944**.
 - **The divisor might be zero** — the divide throws, and must be written `try (a / b) otherwise …` (or
   propagated from a function that `throws`), unless a [`try` block](/docs/language/error-handling/#try-blocks) or a
   [`test` body](/docs/language/testing/#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**
@@ -62,25 +62,26 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to 1000)
 
 function ratio(a Amount, b Amount) returns Amount
-	return try (a / b) otherwise 0          // b may be zero: supply a fallback
+	return try (a / b) otherwise 0 // b may be zero: supply a fallback
 end 'ratio'
 
 function share(total NonZero, parts NonZero) returns NonZero
-	return total / parts                    // parts excludes 0: no try
+	return try total / parts otherwise panic("overflow") // parts excludes 0: no try
 end 'share'
 
 function main() returns ExitCode
-	print("{ratio(10, b: 0)} {ratio(10, b: 3)} {share(100, parts: 4)}\n")   // 0 3 25
+	print("{ratio(10, b: 0)} {ratio(10, b: 3)} {share(100, parts: 4)}\n") // 0 3 25
 	return 0
 end 'main'
 ```
 
 The error value is the case `divisionByZero`, which a handler can match:
 
-```maxon
+```maxon fragment
 try (total / count) otherwise (e) 'handle'
 	match e 'kind'
 		divisionByZero then print("nothing to divide by\n")
@@ -117,9 +118,9 @@ function it calls (**E3187**, reported at the method). Operands are only read, s
 
 `a is b` is `true` when two names refer to the **same** record; `a is not b` is its negation. They apply only
 to heap records — on numbers, on `bool`, and on an
-[inline packed record](/docs/language/composite-types/#inline-packed-records) (whose value is a word, not a record) they are **E3068**.
+[inline packed record](/docs/language/composite-types/#inline-packed-records) (whose value is a word, not a record) they are an error.
 
-```maxon
+```maxon fragment
 function sameRecord(a Point, b Point) returns bool
 	return a is b
 end 'sameRecord'
@@ -139,7 +140,7 @@ The word operators are logical on `bool` operands and bitwise on integer operand
 On `bool` operands `and` and `or` **short-circuit**: the right side runs only if the left side does not
 already decide the result, so a guard on the left can protect the right:
 
-```maxon
+```maxon fragment
 let ok = i < items.count() and (try items.get(i) otherwise 0) > 0
 ```
 
@@ -183,7 +184,7 @@ On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct
 The condition is `bool` and both branches have the same type. The conditional binds more loosely than every
 operator, and chains to the right:
 
-```maxon
+```maxon fragment
 let magnitude = x if x >= 0 else -x
 let tier = "gold" if score > 90 else "silver" if score > 70 else "bronze"
 print("Status: {"on" if enabled else "off"}\n")
@@ -225,6 +226,7 @@ Both take a **type** and produce a compile-time `Count`.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 type Pair
@@ -233,7 +235,7 @@ type Pair
 end 'Pair'
 
 function main() returns ExitCode
-	print("{countof(Vec3)} {sizeof(Pair)} {sizeof(bool)}\n")    // 3 16 1
+	print("{countof(Vec3)} {sizeof(Pair)} {sizeof(bool)}\n") // 3 16 1
 	return 0
 end 'main'
 ```
@@ -241,29 +243,31 @@ end 'main'
 ## Collection Access
 
 Maxon has no subscript operator: `items[0]` is a syntax error. Elements are read and written through
-methods, and **every access is bounds-checked** — at run time, or at compile time for a
-[`FixedArray` index proven inside its size](#fixed-arrays-and-proven-indices):
+methods, and **every access is bounds-checked** — at compile time where the range analysis proves the index inside
+the collection (a [`FixedArray` index proven inside its size](#fixed-arrays-and-proven-indices), a counted loop's
+variable over `count()`), and otherwise by a `try`:
 
-- `get(index)` returns the element, or **throws** `ArrayError.indexOutOfBounds` when the index is at or past
-  `count()`. Like any throwing call it needs `try`.
-- `set(index, value:)` replaces an element and throws the same error for an index past the end.
-- `first()`, `last()`, `pop()` and `remove(index)` throw when there is no such element.
-- An index is a non-negative integer: a negative literal is **E3005**, and a computed negative index panics
-  with a range check.
+- `get(index)` returns the element (a lend, not a copy: see [Moves and Sharing](/docs/language/ownership-and-borrowing/#moves)), or **throws**
+  `ArrayError.indexOutOfBounds` when the index may be at or past `count()`. Where the analysis proves the index
+  inside, it needs no `try`, and a `try` there is **E3944**; where it cannot, the access is **E3057** without one.
+- `set(index, value:)` replaces an element and throws the same error for an index that may be past the end.
+- `first()`, `last()`, `pop()` and `remove(index)` throw when there may be no such element.
+- An index is a non-negative integer: a negative literal is **E3005**, and a computed index that may be negative
+  is **E3057**.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let values = TallyArray.create(0)
+	var values = TallyArray.create(0)
 	values.push(10)
 	values.push(20)
-
-	let second = try values.get(1) otherwise 0           // 20
-	let missing = try values.get(5) otherwise 0          // 0: index 5 is out of range
-	try values.set(0, value: 99) otherwise panic("index out of range")
-	print("{second} {missing} {try values.first() otherwise 0}\n")   // 20 0 99
+	let second = values.get(1) // 20: proven inside, no try
+	let missing = try values.get(5) otherwise 0 // 0: index 5 is out of range
+	values.set(0, value: 99)
+	print("{second} {missing} {values.first()}\n") // 20 0 99
 	return 0
 end 'main'
 ```
@@ -285,11 +289,11 @@ range excludes 0 (`int(1 to 100)`), or of an enum or union whose raw values (tag
 typealias Names = Array with String
 
 function main() returns ExitCode
-	let names = Names.create(0)
-	names.growFilled(3, value: "")    // three empty strings
+	var names = Names.create(0)
+	names.growFilled(3, value: "") // three empty strings
 	names.push("ada")
 	names.truncate(2)
-	print("{names.count()}\n")        // 2
+	print("{names.count()}\n") // 2
 	return 0
 end 'main'
 ```
@@ -306,7 +310,7 @@ and `FixedArray with 4 Int` are different types. The compiler therefore answers 
 whether the index lies inside `0 to N-1`:
 
 - **A proven index makes the access total.** The call cannot throw, is written without `try`, and a `try`
-  on it is **E3055**. An index is proven when it is a constant inside the size, a value whose ranged type
+  on it is **E3944**. An index is proven when it is a constant inside the size, a value whose ranged type
   lies inside (`typealias Slot = int(0 to 3) implements ElementIndex` for a `FixedArray with 4`), the
   counter of a counted `for` loop whose bounds are known at compile time and lie inside (literals,
   `countof(T)`, folded constants), or a sum, difference or product of values with known ranges whose
@@ -324,21 +328,21 @@ The same known ranges prove a divisor non-zero (see [Division by Zero](#division
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
+
 typealias Slot = int(0 to 3) implements ElementIndex
 
 function read(v Vec4, at Slot) returns Int
-	return v.get(at)                              // proven by the parameter's type
+	return v.get(at) // proven by the parameter's type
 end 'read'
 
 function main() returns ExitCode
-	let v = Vec4.create()
-
+	var v = Vec4.create()
 	for i in 0 upto countof(Vec4) 'fill'
-		v.set(i, value: (i * 10) as Int)          // proven by the loop bounds
+		v.set(i, value: (i * 10) as Int) // proven by the loop bounds
 	end 'fill'
-
-	print("{read(v, at: 2)} {v.get(3)}\n")        // 20 30
+	print("{read(v, at: 2)} {v.get(3)}\n") // 20 30
 	return 0
 end 'main'
 ```
@@ -377,27 +381,25 @@ runtime-sized array, so both need `try` (a bare call is **E3057**).
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Buf = FixedArray with Int
 
 function total(values Buf) returns Int
 	var sum = 0 as Int
-
 	for i in 0 upto values.count() 'each'
-		sum = sum + (try values.get(i) otherwise 0)
+		sum = try sum + values.get(i) otherwise panic("overflow")
 	end 'each'
-
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(1, value: 7)
-
 	let literal = Buf from [10, 20, 30]
 	let zeros = Buf.create(literal.count())
-
-	print("{total(v)} {literal.get(2)} {total(zeros)}\n")    // 7 30 0
+	print("{total(v)} {literal.get(2)} {total(zeros)}\n") // 7 30 0
 	return 0
 end 'main'
 ```

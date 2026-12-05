@@ -51,7 +51,6 @@ function parseDigit(s String) returns Amount throws ParseError
 	if s.isEmpty() 'empty'
 		throw ParseError.empty
 	end 'empty'
-
 	return match s 'digit'
 		"0" gives 0
 		"1" gives 1
@@ -71,7 +70,7 @@ end 'requireName'
 
 A function that declares `throws` must be able to throw: its body needs a `throw`, a `default throws`, an
 `otherwise` that throws, or a bare `try` that passes an error on (see [Error Propagation](#error-propagation)).
-A clause with none of these is [E3168](/docs/cli/error-codes/#e3168--throwsfunctionneverthrows), since every
+A clause with none of these is an error, since every
 caller would handle an error that cannot arrive. A handled `try … otherwise`, an `if try`, and a `throw`
 caught by a [`try` block](#try-blocks) keep the error inside the function. A method implementing an interface
 requirement keeps the clause the requirement fixes (**E3016**).
@@ -88,8 +87,7 @@ function processValue(x Amount) returns Amount
 	if x < 0 'negative'
 		panic("processValue: negative input, got {x}")
 	end 'negative'
-
-	return x * 2
+	return try x * 2 otherwise panic("overflow")
 end 'processValue'
 
 function main() returns ExitCode
@@ -106,11 +104,9 @@ Stack trace:
   in mrt_start
 ```
 
-The trace lists the call chain innermost first, up to 100 frames. The runtime raises the same kind of panic
-for a failed [range check](/docs/language/ranged-typealiases/#range-checks), a negative shift count and `i64.min / -1`
-(`panic: integer overflow`). A recursion that outgrows its thread's stack stops with
-`panic: stack overflow` and the same trace on every native target; on `wasm32-wasi` it is the engine's own
-trap.
+The trace lists the call chain innermost first, up to 100 frames. A recursion that outgrows its thread's stack stops with
+`panic: stack overflow` and the same trace on every native target. A range failure, a negative shift count and
+`i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](/docs/language/ranged-typealiases/#range-checks)).
 
 Use `panic` for invariant violations and unreachable paths; use `throw` for conditions a caller should
 handle.
@@ -130,7 +126,7 @@ throwing promise — is marked with `try`, except inside a [`try` block](#try-bl
 
 ### Default Value
 
-```maxon
+```maxon fragment
 let digit = try parseDigit(text) otherwise 0
 ```
 
@@ -138,7 +134,7 @@ If the call throws, the expression takes the fallback value, which must have the
 
 ### Ignore
 
-```maxon
+```maxon fragment
 try requireName(name) otherwise ignore
 ```
 
@@ -146,7 +142,7 @@ Discards the error. Reserve it for best-effort work such as cleanup.
 
 ### Panic
 
-```maxon
+```maxon fragment
 let slot = try slots.get(index) otherwise panic("unreachable: index was validated")
 ```
 
@@ -156,8 +152,9 @@ Turns an error that cannot happen into a panic, instead of hiding it behind a ma
 
 `return`, `break`, `continue` or `throw` on the error path:
 
-```maxon
+```maxon fragment
 typealias Amount = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 enum AppError implements Error
@@ -172,15 +169,14 @@ end 'firstDigitOrMinusOne'
 function sumDigits(parts StringArray) returns Amount
 	var total = 0 as Amount
 	for part in parts 'each'
-		let d = try parseDigit(part) otherwise continue      // skip bad parts
+		let d = try parseDigit(part) otherwise continue // skip bad parts
 		total = total + d
 	end 'each'
-
 	return total
 end 'sumDigits'
 
 function strictDigit(text String) returns Amount throws AppError
-	return try parseDigit(text) otherwise throw AppError.badInput   // convert the error
+	return try parseDigit(text) otherwise throw AppError.badInput // convert the error
 end 'strictDigit'
 ```
 
@@ -190,7 +186,7 @@ initializer).
 
 ### Block Handler
 
-```maxon
+```maxon fragment
 try parseDigit(text) otherwise 'failed'
 	print("could not parse {text}\n")
 	return 1
@@ -201,7 +197,7 @@ end 'failed'
 
 `otherwise (e)` binds the error value for a `match`:
 
-```maxon
+```maxon fragment
 try parseDigit(text) otherwise (e) 'failed'
 	match e 'kind'
 		empty then print("no input\n")
@@ -210,16 +206,16 @@ try parseDigit(text) otherwise (e) 'failed'
 end 'failed'
 ```
 
-The binding must be used (**E3012**); if the kind of error does not matter, use the plain block form.
+If the kind of error does not matter, use the plain block form.
 
 ## Error Propagation
 
 A bare `try` passes the error on to the caller. It is legal only in a function that declares `throws` with
 the **same** error type:
 
-```maxon
+```maxon fragment
 function doubleDigit(text String) returns Amount throws ParseError
-	let d = try parseDigit(text)       // a ParseError propagates to our caller
+	let d = try parseDigit(text) // a ParseError propagates to our caller
 	return d * 2
 end 'doubleDigit'
 ```
@@ -242,26 +238,21 @@ typealias Amount = int(i64.min to i64.max)
 
 enum FileError implements Error
 	notFound
-end 'FileError'
-
-enum ConfigError implements Error
 	badPort
-end 'ConfigError'
+end 'FileError'
 
 function readConfig(name String) returns String throws FileError
 	if name == "missing" 'absent'
 		throw FileError.notFound
 	end 'absent'
-
 	return "port=80"
 end 'readConfig'
 
-function parsePort(text String) returns Amount throws ConfigError
+function parsePort(text String) returns Amount throws FileError
 	if text == "port=80" 'ok'
 		return 80
 	end 'ok'
-
-	throw ConfigError.badPort
+	throw FileError.badPort
 end 'parsePort'
 
 function load(name String)
@@ -269,23 +260,22 @@ function load(name String)
 		let raw = readConfig(name)
 		let port = parsePort(raw)
 		print("port {port}\n")
-	end 'reading'
-	otherwise (e) 'handler'
+	end 'reading' otherwise (e) 'handler'
 		match e 'kind'
-			FileError.notFound then print("missing\n")
-			ConfigError.badPort then print("bad config\n")
+			notFound then print("missing\n")
+			badPort then print("bad config\n")
 		end 'kind'
 	end 'handler'
 end 'load'
 
 function main() returns ExitCode
-	load("app")        // port 80
-	load("missing")    // missing
+	load("app") // port 80
+	load("missing") // missing
 	return 0
 end 'main'
 ```
 
-- The block must contain at least one operation that throws (**E3083**).
+- The block must contain at least one operation that can fail (**E3944** otherwise).
 - The `otherwise` clause is one of:
   - a **handler block** `otherwise (e) 'label' … end 'label'`, which must `match` on the binding (**E3084**);
   - **`otherwise [(e)] panic("message")`**, which panics if the block throws;
@@ -293,11 +283,11 @@ end 'main'
     can be wrapped as a payload: `otherwise (e) throws AppError.wrap(e)`.
 - When the block's calls throw one error type, `e` has that type and arms use bare case names. When they
   throw several, `e` is a combined error: arms name `ErrorType.case`, and a bare case name is accepted only
-  when it is unique across the types (**E3085** otherwise). The match is exhaustive over every pair unless
+  when it is unique across the types (an error otherwise). The match is exhaustive over every pair unless
   it has a `default` arm. An arm may join cases with `or`, including cases of different types; an arm that
   names more than one type binds no payloads (**E3129**).
 - When one of those types is a union with payloads, every path through the handler must match `e` exactly
-  once (**E3161**): not twice, not inside a loop the handler opens (its `while` condition included), and not
+  once (an error): not twice, not inside a loop the handler opens (its `while` condition included), and not
   on only some paths — a `return`, `throw`, `break`, `continue` or propagated error before the match is
   refused, as is a match on one branch of an `if`, on the right of `and`/`or`, or in an arm another arm falls
   through into, where the other path continues without one.
@@ -312,7 +302,7 @@ end 'main'
 
 `if let` runs a block only when a throwing call succeeds, binding its result:
 
-```maxon
+```maxon fragment
 if let value = try parseDigit(text) 'parsed'
 	print("got {value}\n")
 end 'parsed' else (e) 'failed'

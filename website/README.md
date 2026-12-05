@@ -4,8 +4,8 @@ The website for the [Maxon programming language](https://maxon.dev) — a market
 page plus full documentation, examples, and install instructions.
 
 Built with **Astro** + **Starlight** + **Tailwind**, output as a static site. Maxon code is
-syntax-highlighted at build time using the language's own TextMate grammar (the same one the
-VS Code extension ships), so highlighting always matches the editor.
+syntax-highlighted at build time using the language's own TextMate grammar (`src/grammars/maxon.tmLanguage.json`,
+written from the keywords of `maxon-bin/syntax/Maxon.g4`).
 
 ## Local development
 

@@ -1,115 +1,92 @@
 ---
 title: Targets
-description: The platforms maxon compiles for, cross-compiling, running wasm32-wasi programs, and what each target supports.
+description: The platforms maxon compiles for, cross-compiling, and what each target supports.
 sidebar:
   order: 5
 ---
 
-`maxon` compiles for five targets. Without `--target`, it compiles for the **host** it runs on.
+`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none, as maxon's) names what a compile is for, as maxon spells it: `x64-windows`, a PE
+executable that imports kernel32, or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
+address, 0x400000, with no interpreter, no dynamic section and no relocation, `EM_X86_64` or `EM_AARCH64`) that calls the kernel
+itself; the one it makes for a program that runs a child process needs Linux 5.3 or later, whose `pidfd_open` the run watches the child's exit with (on a kernel without it the run stops with a message that says so, and never polls instead). A name of no target is refused
+with the list of the targets and exit code 1, as maxon's is. The default is the system the compiler runs on (`hostTarget`, the
+`#if`s of `maxon-bin/driver/targets.maxon`: the architecture and the system the compiler was compiled for), and a `build` with no `--output=` names its executable with the target's extension, `.exe` or
+none. The target picks the branches of every `#if` of the compile, the runtime's among them (see "The runtime" in COMPILER.md), and is part of
+the key of every module in the build cache. Code generation is one IR for every target, and on each architecture one
+selection and one internal convention; what differs is stated in tables (the target table `maxon-bin/backend/targets.tsv`, its target model and systems,
+the ABI table `maxon-bin/backend/abi.tsv`'s imports and Linux numbers, the arm64 kernel's among them) and behind one choice per place. The target
+model is generated (`maxon-bin/ast/targets_gen.maxon`): an `ast.Target` is an architecture (`ast.TargetArch`: x64 and arm64) on a
+system (`ast.TargetSystem`: Windows, Linux and macOS), each system with its format of executable (`imageFormatOf`: PE, ELF, Mach-O), the way its programs
+reach it (`systemReach`: imports or system calls, each refused by the backend on a system that reaches it the other way),
+the suffix of an executable's name, and `knownTargets`, every architecture on each system its table runs. The backend
+matches on the architecture where its code is the processor's (the selection, the encoder, the entry stub) and on the
+system's table where it is the system's: the entry stub (`entry.maxon`, `entry_linux.maxon`, `entry_arm64.maxon`,
+`entry_macos.maxon`), the writer
+of the executable (`buildImage`, `writePointers` and `writeImage`: `pe.maxon`, `elf.maxon` or `macho.maxon`), the host and
+system call conventions (`x64HostArg(system, index:)`), and the read of a thread's context (`x64ThreadContext`, which
+`x64.rules` reads; on arm64-linux `tpidr_el0` holds the context itself). The runtime's Linux source is one for both
+architectures: the arm64 kernel's numbers and layouts that differ are `layout_gen.maxon`'s rows under `#if arch(arm64)`, and
+the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wait`) are made by the one relative to a
+directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
+compiles each test for Linux and runs its executable through WSL (`wsl.exe --exec` and the executable's path under `/mnt/`,
+in the default distribution), as maxon's `targets.tsv` names a runner for each target, and `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
+(its executables run only on an arm64 Linux host); the executables' count of workers
+reaches WSL through `WSLENV=MAXON_MAX_PROCS`, which the caller sets, and `--verify-ir` has `test` compile every program with
+it. A program that the target cannot run says so with `// unsupported-targets: x64-linux` (maxon's directive of a spec
+test), and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,
+`file-permission` and `conditional-compilation` are Windows', `os-io-on-linux`, `subprocess-on-linux` and
+`file-permission-on-linux` Linux's (which macOS runs too, its paths and programs being POSIX's), as
+`children-started-at-once-each-read-their-own-output-on-posix` is the twin of the cmd.exe one that WSL runs too, and the two
+programs that E5001 refuses for x64's register count are not arm64's, which has more registers.
+The two programs that listen on IPv6's wildcard, `::`, are `unsupported-targets: x64-windows`, since Windows Firewall asks the
+user to allow a program that listens on a non-loopback address, once for each executable path, and each test executable has a path
+of its own: no gate run raises a prompt. Every other listener of the corpus, the benchmark and the spec tests binds a loopback
+address. Each of the two says in its comment how it is run by hand on Windows.
+On macOS a listener on `::` with port 0 may be given a port that another program already listens on at 127.0.0.1, since the
+system chooses the port of a bind of IPv6 among the ports that no IPv6 socket holds, and a listener on a wildcard (`::` or
+`0.0.0.0`) at a port the caller chose binds beside such a listener, as it takes SO_REUSEADDR as Go's does. In both cases an IPv4
+connection to 127.0.0.1 goes to the more specific listener, the other program's, as it does with Go's and maxon's listen. A program
+whose clients are local listens on the loopback address; the two programs above accept with a deadline and listen again where the
+port they were given was taken so.
+The compiler cross-compiles itself: `build maxon-bin --target=x64-linux` makes a Linux compiler, which checks and builds programs
+under WSL, and builds itself there to the same bytes. On Linux a compiler finds `runtime/` as on Windows and joins paths
+with `/` (`nativeSeparator` of `maxon-bin/project`); its build cache is in maxon's cache root as Linux has it (`HOME`, then `TMPDIR`; see
+"Build cache"), and `execute` and `test` put their executables under `TMPDIR`.
 
-| Target | Output | Extension |
-|--------|--------|-----------|
-| `x64-windows` | PE executable | `.exe` |
-| `x64-linux` | Static ELF executable, no libc | none |
-| `arm64-linux` | Static ELF executable, no libc | none |
-| `arm64-macos` | Mach-O executable, ad-hoc signed | none |
-| `wasm32-wasi` | WASI Preview 2 component | `.wasm` |
+`--target=arm64-macos` builds an arm64 macOS executable. Apple's system calls are not a stable interface, so every call of
+the system is one of a libSystem function: the runtime's macOS source (`macos.maxon`, `macos_green.maxon`,
+`macos_subprocess.maxon`, all of it in `#if os(macOS)`, beside the Linux files they mirror) calls them by
+`__Raw.callImportN("name", ...)`, the C name, and the entry stub by `arm64CallImport`. The ABI table (`maxon-bin/backend/abi.tsv`) lists the functions
+a macOS executable may call (`macosImports`, each variadic one with the words it fixes: `open`'s mode goes on the stack, as
+Apple's AAPCS64 passes every variadic argument) and macOS's numbers and layouts (its macOS rows: the flags, `struct stat`,
+`struct dirent`, the errno values, `struct sigaction` of libSystem's wrapper, `stack_t`, `siginfo_t`, the `ucontext_t` whose
+`uc_mcontext` points at the registers, `struct kevent`, the sizes of the pthread objects). A call is `adrp`/`ldr` of its
+`__got` slot and `blr`; the link binds only the functions its live code calls, numbered in the order of `macosImports`
+(`LinkImports`), as a PE binds only the kernel32 functions its live code calls, in the order of their names. A libSystem function that fails returns -1 with the error in errno,
+which the runtime's `checked` turns into -errno, so the macOS source reads its calls as the Linux source reads system calls,
+and an `int` result is sign-extended from its lower half (`intResult`), which AAPCS64 leaves the upper half of undefined.
+dyld calls the entry, `LC_MAIN`, as C's main: the entry keeps the word before the arguments as where the process started
+(the kernel lays out the count, the arguments and the environment as Linux's does), makes the `pthread_key_create` key
+whose slot of a thread's TSD array (`tpidrro_el0`) holds its context, gives the main thread its context there, moves to a
+stack of the reserve, gives each thread a `sigaltstack` and the fault handler (`SIGSEGV`, `SIGBUS`, `SIGFPE`) through
+libSystem's `sigaction`, whose trampoline the handlers return through, and exits by `_exit`. A worker starts in
+`rt.threadStart`, which `pthread_create` runs on a stack of the reserve (`pthread_attr_setstacksize`); a parked thread
+waits on a mutex and a condition of its own (macOS 13, maxon's floor, has no futex); preemption is `SIGURG` through
+`pthread_kill`, as on Linux; the event queue is a kqueue whose user events (`EVFILT_USER`) break its wait and signal each user
+event's event entry, and whose read and write filters (`EV_CLEAR`) report a handle's; a run of a program is `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
 
-`maxon version` prints the host target. A spelling that names none of them is refused and the command
-exits 1:
-
-```text
-error: unknown --target 'x86-linux' (expected one of: x64-windows, x64-linux, arm64-macos, arm64-linux, wasm32-wasi)
-```
-
-## Cross-compiling
-
-`--target=` makes the compiler **cross-compile** the program: the compiler itself still runs on the
-host. Any host can build for any target, with no extra toolchain for the four native targets: the
-compiler writes the executable, including the macOS code signature, itself.
-
-Commands that take `--target=`:
-
-| Command | What the target changes |
-|---------|-------------------------|
-| [`maxon build`](/docs/cli/#maxon-build) | The executable it writes |
-| [`maxon test`](/docs/cli/#maxon-test) | The test binary, which it then runs; on a host that cannot execute that target, every test is reported as not run |
-| [`maxon spec-test`](/docs/cli/compiler-development/#maxon-spec-test) | Each spec test, which it then runs where this host has a runner for that target (see its `--target` option) |
-
-`maxon execute` always builds for the host, and so do a `.maxproj` project file and a `.maxtasks` task
-file (the builds they describe follow `--target`). An executable copied from Windows to a Linux or macOS machine may need
-`chmod +x` before it runs.
-
-## Running a `wasm32-wasi` program
-
-The output is a WASI Preview 2 component. Run it under a runtime that supports components, such as
-[wasmtime](https://wasmtime.dev/), enabling the `cli-exit-with-code` interface the component imports so
-its exit code is delivered:
-
-```bash
-maxon build app.maxon --target=wasm32-wasi     # writes app.wasm
-wasmtime run -S cli-exit-with-code=y app.wasm
-```
-
-Without `-S cli-exit-with-code=y`, wasmtime refuses to start the component.
-
-A module that contains a tail-jumped runtime routine, which is any program that uses arrays or boxes,
-needs a runtime with the WebAssembly tail-call proposal (`return_call`) enabled. The vendored wasmtime 44
-enables it by default; `wasmtime -W tail-call=n` refuses the module.
-
-Building a component needs two tools the compiler calls: `wasm-tools`, and the WASI WIT package. The
-compiler looks for them as `vendor/wasm-tools/` and `vendor/wasi-wit/` in the working directory and the
-nine directories above it. A Maxon source checkout stages them with `scripts/fetch-vendor.sh`; an
-installed compiler does not include them. A build that cannot find one is refused with error E6005, naming
-what is missing and where it looked, before anything is compiled; a `wasm-tools` step that fails is refused
-with the same code and what the step printed.
-
-## What each target supports
-
-`x64-windows`, `x64-linux`, `arm64-linux` and `arm64-macos` support the whole standard library. The
-differences a program can meet are:
-
-- **x64-windows needs Windows 8 or later**: its executables read the wall clock through
-  `GetSystemTimePreciseAsFileTime`.
-- **`maxon profile`** samples a program built for the host's own native target: through thread handles
-  on x64-windows, `ptrace` on x64-linux and arm64-linux, and Mach task ports on arm64-macos, which
-  `maxon profile` takes of a temporary copy re-signed with the `get-task-allow` entitlement.
-- **The interactive debugger** — `maxon debug`, `maxon dap-server` and the MCP `debug_*` tools — debugs a
-  program built for the host's own native target, through that host's debug interface: a debug port on
-  x64-windows, `ptrace` on x64-linux and arm64-linux, and Apple's `debugserver` on arm64-macos, where a
-  host without the Xcode command line tools is refused.
-- On the Linux targets, host-name resolution for sockets is built in and simple: `A` records only, the
-  first nameserver in `/etc/resolv.conf`, no search domains and no CNAME following.
-
-**`wasm32-wasi`** runs heap-allocated values, strings, `print`, structs, arrays, closures, interfaces and
-floating point, the monotonic and wall clocks, `sleep` (which waits the whole program), command-line
-arguments and environment variables. A program
-that reaches one of the following is **refused at compile time**, at the call:
-
-| Not available on `wasm32-wasi` | Refused with |
-|--------------------------------|--------------|
-| `async`/`await`, green threads, services (the standard library's `Log` included; a service handle's `clone()` and `shutdown()` and an interface handle's `shutdown()`), `Scheduler.yield`, `Scheduler.processorCount` | E3104 |
-| Machine uptime and thread CPU time (`Clock.osTickMs`, `Clock.threadCpuTicks`) | E3104 |
-| File and directory I/O | E3104 |
-| Sockets | E3104 |
-| Reading console stdin | E3104 |
-| Process information, priority, CPU count | E3104 |
-| Subprocesses | E3074 |
-
-```text
-error E3104: app.maxon:3:10: 'Clock.threadCpuTicks' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3074: app.maxon:5:17: Subprocess is not supported on wasm32-wasi (no process-spawn primitive); guard the call with #if not os(Wasi).
-```
-
-E3104 and E3074 are reported once the program has no other error, beside any unneeded cast (**E3010**),
-so a program with a language error shows that error alone.
-
-To keep one source for several targets, guard the unsupported part with `#if not os(Wasi)`.
-
-Build options that need a host facility are refused on `wasm32-wasi` before anything is compiled:
-`--debugstream` (needs shared memory and an uptime clock) and `--coverage` (needs file output).
-`maxon test --color=auto` cannot detect a terminal there and prints no colour.
-
-On Windows, a program's output to a console is converted from UTF-8 as it is written, so non-ASCII text
-displays correctly; output to a pipe or file is the program's UTF-8 bytes unchanged. The console's code
-page is never modified.
+The executable is written by `macho.maxon`, after maxon's `MachOWriter.maxon`: a PIE `MH_EXECUTE` for arm64 with 16 KB
+pages, `__PAGEZERO` over the low 4 GB, `__TEXT` from the start of the file at 0x100000000 (the headers, `__text` and `__const`, the read-only data),
+`__DATA` (`__data`, then `__got` on a page of its own) and `__LINKEDIT`, and 14 load commands: the four segments,
+`LC_SYMTAB` and `LC_DYSYMTAB` (with no symbol), `LC_LOAD_DYLINKER`, `LC_MAIN`, `LC_UUID` (the first 16 bytes of the code's
+SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0), `LC_SOURCE_VERSION`, `LC_DYLD_CHAINED_FIXUPS`, an empty
+`LC_DYLD_EXPORTS_TRIE` and `LC_CODE_SIGNATURE`; maxon's `LC_SOURCE_VERSION` is left out, since a program here has no
+version. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
+through chained fixups (`DYLD_CHAINED_PTR_64_OFFSET`, `DYLD_CHAINED_IMPORT`), and `writePointers` makes each word of the
+data that holds an address a chained rebase of the target's offset from the base, each page of `__DATA` a chain of its
+own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`codesign.maxon`): an ad-hoc, linker-signed
+CodeDirectory (version 0x20400, its executable segment `__TEXT`) of the SHA-256 of each 4 KB page of the file before the
+signature, hashed by the library's `sha256` (`crypto/sha2`), as the build id of the code and the parts of a sharded spec run
+are. The tests of `maxon-bin/backend` build an executable that calls `_exit(0)` and one that writes through a rebased pointer
+and exits with a byte that another one points to, and read them back: the load commands, the segments, the fixup chains
+from the page starts, and the signature's hashes.

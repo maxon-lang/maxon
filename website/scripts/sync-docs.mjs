@@ -63,7 +63,7 @@ const SOURCES = [
       { page: 'language/namespaces.md', sections: ['Namespaces'] },
       { page: 'language/async.md', sections: ['Concurrency'] },
       { page: 'language/build-system.md', sections: ['Build System'] },
-      { page: 'language/regions.md', sections: ['Regions and Capabilities'] },
+      { page: 'language/ownership-and-borrowing.md', sections: ['Ownership and Borrowing'] },
       { page: 'language/memory-model.md', sections: ['Memory Model', 'Code Generation'] },
       {
         page: 'language/patterns-and-errors.md',
@@ -79,15 +79,17 @@ const SOURCES = [
       { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet'] },
       {
         page: 'stdlib/collections.md',
-        sections: ['Array', 'List', 'Map', 'Set', 'Slot', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],
+        sections: ['Array', 'List', 'Map', 'Set', 'Cell', 'Option', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],
       },
       {
         page: 'stdlib/io.md',
-        sections: ['File', 'FilePath', 'Directory', 'Console', 'Stream', 'CommandLine', 'Log', 'TraceCapture', 'Process', 'Subprocess', 'SharedMemory', 'Debuggee', 'Sampler'],
+        sections: ['File', 'FilePath', 'Directory', 'Console', 'Stream', 'CommandLine', 'Log', 'Process', 'Subprocess', 'SharedMemory', 'Debuggee', 'Sampler'],
       },
+      { page: 'stdlib/process-management.md', sections: ['Process Management'] },
+      { page: 'stdlib/interrupts.md', sections: ['Interrupts'] },
       { page: 'stdlib/network.md', sections: ['TcpClient', 'TcpListener', 'TlsClient', 'TlsListener', 'TlsStream', 'TlsError', 'HttpClient', 'HttpServer', 'URL'] },
       { page: 'stdlib/data.md', sections: ['Json', 'Base64', 'Pem', 'Der', 'Sha2', 'Hmac', 'Hkdf', 'Rsa', 'AesGcm', 'ChaCha20Poly1305', 'X25519', 'Ed25519', 'EcdhP256', 'Ecdsa', 'EcdsaP256', 'EcdsaP384', 'X509', 'Hasher'] },
-      { page: 'stdlib/runtime.md', sections: ['Clock', 'Scheduler', 'HeapStats', 'Reply', 'SharedValue', 'Random', 'TrustStore', 'Math', 'Primitive Extensions'] },
+      { page: 'stdlib/runtime.md', sections: ['Clock', 'Scheduler', 'HeapStats', 'Reply', 'Random', 'Math', 'Primitive Extensions'] },
       { page: 'stdlib/testing.md', sections: ['Testing'] },
       { page: 'stdlib/build.md', sections: ['Build'] },
     ],
@@ -124,6 +126,16 @@ const STAGE_BANDS_SOURCE = ERROR_CODE_REGISTRY;
 // content that no sync would ever correct.
 const GENERATED_DIRS = ['cli', 'language', 'stdlib', 'spec', 'best-practices'];
 
+// The pages of a generated directory that are written by hand, because no document of the repository is their source: the commands
+// that return in a later release, and how the compiler itself is developed.
+const HAND_WRITTEN_PAGES = new Set([
+  'cli/compiler-development.md',
+  'cli/debugging.md',
+  'cli/editor.md',
+  'cli/later-releases.md',
+  'cli/mcp-server.md',
+]);
+
 // Documents with no page of their own. A link into one of them with an anchor has nowhere true to point.
 const UNPUBLISHED_DOC_ROUTES = {
   'QUICK_REFERENCE.md': '/docs/language/overview/',
@@ -134,6 +146,7 @@ const UNPUBLISHED_DOC_ROUTES = {
 const REWRITES = [
   [/`\.\/maxon-bin\/\.maxon\/maxon(\.exe)?`/g, '`maxon`'],
   [/`AGENTS\.md` and `docs\/STYLE_GUIDE\.md#comments`/g, "the compiler repository's own style guide"],
+  [/See \[STYLE_GUIDE\.md\]\(STYLE_GUIDE\.md#comments\)\./g, "See the compiler repository's style guide."],
   [/the `documenter` skill/g, 'a dedicated documentation step'],
 ];
 
@@ -727,7 +740,7 @@ async function main() {
 
   for (const dir of GENERATED_DIRS) {
     for (const entry of readdirSync(join(websiteDir, docsCollectionDir, dir))) {
-      if (!produced.has(`${dir}/${entry}`)) fail(`${dir}/${entry}: no source produces this page — map it in SOURCES or move it out of ${dir}/`);
+      if (!produced.has(`${dir}/${entry}`) && !HAND_WRITTEN_PAGES.has(`${dir}/${entry}`)) fail(`${dir}/${entry}: no source produces this page — map it in SOURCES or move it out of ${dir}/`);
     }
   }
 

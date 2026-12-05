@@ -25,11 +25,9 @@ function main() returns ExitCode
 		if i >= 3 'done'
 			break
 		end 'done'
-
 		print("{i}\n")
 		i = i + 1
 	end 'forever'
-
 	return 0
 end 'main'
 ```
@@ -39,10 +37,9 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let names = ["ada", "alan", "grace"]
-	for (iter, name) in names.withIterator() 'each'
-		print("{iter.index()}: {name}\n")
+	for (i, name) in names.enumerated() 'each'
+		print("{i}: {name}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -56,28 +53,26 @@ function factorial(n Operand) returns Operand
 	if n <= 1 'base'
 		return 1
 	end 'base'
-
-	return n * factorial(n - 1)
+	return try n * factorial(n - 1) otherwise panic("overflow")
 end 'factorial'
 
 function main() returns ExitCode
-	print("{factorial(5)}\n")     // 120
+	print("{factorial(5)}\n") // 120
 	return 0
 end 'main'
 ```
 
 ### Building a String
 
-`String` has no `+`; interpolate, or `append` in place:
+`String` has no `+` and no `append`; interpolate, and assign the result back to build in place:
 
 ```maxon
 function main() returns ExitCode
 	var csv = ""
 	for n in 1 to 3 'each'
-		csv.append("{n},")
+		csv = "{csv}{n},"
 	end 'each'
-
-	print("{csv}\n")     // 1,2,3,
+	print("{csv}\n") // 1,2,3,
 	return 0
 end 'main'
 ```
@@ -86,14 +81,15 @@ end 'main'
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Ages = Map with (String, Age)
 
 function main() returns ExitCode
-	let ages = Ages.create()
+	var ages = Ages.create()
 	ages.upsert("ada", value: 36)
 	let known = try ages.get("ada") otherwise 0
 	let unknown = try ages.get("bob") otherwise 0
-	print("{known} {unknown}\n")     // 36 0
+	print("{known} {unknown}\n") // 36 0
 	return 0
 end 'main'
 ```
@@ -119,14 +115,13 @@ type Progress
 		if value < 0 or value > 100 'range'
 			throw PercentError.outOfRange
 		end 'range'
-
 		return Self{done: value as Percent}
 	end 'parse'
 end 'Progress'
 
 function main() returns ExitCode
 	let p = try Progress.parse("42") otherwise Progress.create(0)
-	print("{p.done}%\n")     // 42%
+	print("{p.done}%\n") // 42%
 	return 0
 end 'main'
 ```
@@ -146,9 +141,7 @@ a generic type's methods are parsed with the type. An
 abandoned body is unknown: what it waits for, writes and returns fits every check made of its callers and
 its results. A type name that denotes nothing is reported where it is written, and a value of that type
 is unresolved, so each use of it is covered by that report. An error inside one method's body covers that
-method, and the rest of its type is checked. Unneeded casts (**E3010**), unused bindings (**E3012**,
-**E3077**), unused exports (**E3092**) and unused unexported declarations (**E3219**) where
-[`maxon lint`](/docs/cli/#maxon-lint) checks them, dropped promises (**E3212**, **E3213**), target
+method, and the rest of its type is checked. Dropped promises (**E3212**, **E3213**), target
 refusals and the checks made while generating code are reported once the program has no other error, so
 fixing every reported error can surface more.
 
@@ -156,192 +149,121 @@ Each example below is refused with the diagnostic shown.
 
 **Type mismatch**
 
-```maxon
-let x = 5 + "string"          // E2004: Cannot operate on int and String
+```maxon error
+let x = 5 + "string" // E2004: Cannot operate on int and String
 ```
 
 **Missing return**
 
-```maxon
+```maxon error
 function compute() returns Tally
-	print("working\n")
-end 'compute'                 // E3013: missing return statement: 'compute'
+	print("working
+")
+end 'compute' // E3013: missing return statement: 'compute'
 ```
 
-**Assigning to a `let`**
+**Assigning to a `let`, or changing what it holds**
 
-```maxon
+```maxon error
 let x = 5
-x = 10                        // E2013: 'x' is a let and cannot be reassigned
+x = 10 // E2013: 'x' is a let and cannot be reassigned
 ```
 
 **A `var` started from a bare number**
 
-```maxon
-var total = 0                 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+```maxon error
+var total = 0 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
 ```
 
-**Self-assignment**
+**A value that stands alone as a statement**
 
-```maxon
-x = x                         // E3067: self-assignment has no effect: 'x = x'
-```
-
-**A `var` that never changes**
-
-```maxon
-var x = 10 as Count
-return x                      // E3077: variable 'x' is never reassigned; use 'let' instead of 'var'
-```
-
-**An unused variable**
-
-```maxon
-let unused = 3                // E3012: unused variable: 'unused'
-```
-
-**Discarding a result**, refused by [`maxon lint`](/docs/cli/#maxon-lint) (E3064, E3065) and by
-every compile (E3067)
-
-```maxon
-double(5)                     // E3064: result of pure function 'double' must be used
-incrementAndGet()             // E3065: result of 'incrementAndGet' is not used (use '_ = expr' to discard)
-_ = 42                        // E3067: expected a function call
+```maxon error
+let z = 3
+z // E2001: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```
 
 **A missing `try`**
 
-```maxon
-parseDigit("7")               // E3057: throwing function requires try: 'parseDigit'
+```maxon error
+let d = parseDigit("7") // E3057: throwing function requires try: 'parseDigit'
 ```
 
-**Writing constant data**
+**An arithmetic operation that can fail, with no `try`**
 
-```maxon
-let name = b"abc"
-name.push(1)                  // E3207: 'push' needs a writable receiver; 'name' is immutable
+```maxon error
+function bump(s Score) returns Score
+	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+end 'bump'
 ```
 
-**Moving out of a `var`**
+**Using a moved value**
 
-```maxon
+```maxon error
 var a = Point.create(1)
-let b = a
-b.x = 2
-print("{a.x}\n")              // E3102: use of moved value 'a'
-```
-
-**Storing constant data where something may write it**
-
-```maxon
-let name = b"abc"
-let tok = Tok{value: name}    // E3196 when Tok.value is a plain ByteArray: cannot store an immutable 'ByteArray' into 'Tok.value', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray`
-```
-
-**Reading a local in the statement that hands it to a `mutable` parameter the callee writes**
-
-```maxon
-bump(h.n, h: h)   // E3186: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+var b = a
+print("{a.x}
+") // E3102: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 **Reaching raw memory from a program**
 
-```maxon
-let pid = __Builtins.currentProcessId()   // E3185: call to '__Builtins.currentProcessId' from outside the library tiers: … — use 'Process.id()'
-```
-
-**Reading a local a closure captured**
-
-```maxon
-let word = "a word padded long enough to heap allocate {1}"
-let f = function() gives word.byteLength() as Tally
-print("{word}\n")             // E3102: use of moved value 'word': its ownership moved to the closure that captures it
-```
-
-**Storing a closure into what it captures**
-
-```maxon
-export function arm()
-	self.read = function() gives self.n   // E3183: this closure captures 'self' and is stored into a record 'self' holds, …
-end 'arm'
+```maxon error
+let pid = __Builtins.currentProcessId() // E3185: call to '__Builtins.currentProcessId' from outside the library tiers: ... use 'Process.id()'
 ```
 
 **A bare primitive type**
 
-```maxon
-function half(n int) returns int     // E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints
+```maxon error
+function half(n int) returns int // E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
 ```
 
 **Mixing typealiases**
 
-```maxon
-let bad = score + meters      // E3005: operator '+' requires both operands to be the same type: 'Score' and 'Meters' are different typealiases — cast one side with 'as'
+```maxon error
+let bad = score + meters // E3005: operator '+' requires both operands to be the same type: 'Score' and 'Meters' are different typealiases — cast one side with 'as'
 ```
 
 **A mismatched block label**
 
-```maxon
+```maxon error
 match x 'check'
-	1 then print("one\n")
-	default then print("other\n")
-end 'wrong'                   // E2043: block identifier mismatch: expected 'check', got 'wrong'
+	1 then print("one
+")
+	default then print("other
+")
+end 'wrong' // E2008: Mismatched end label: expected 'check', got 'wrong'
 ```
 
 **An empty block**
 
-```maxon
+```maxon error
 if x > 0 'check'
-end 'check'                   // E3082: empty block: 'check'
+end 'check' // E3082: empty block: 'check'
 ```
 
 A block holding only a comment is empty too.
 
 **A non-exhaustive match**
 
-```maxon
+```maxon error
 match level 'filter'
-	error then print("error!\n")
-end 'filter'                  // E2026: match on enum 'Level' is not exhaustive, missing: trace, info
-```
-
-**A redundant loop or match label**
-
-```maxon
-while i < 3 'loop'
-	break 'loop'              // E2048: 'break' with label 'loop' targets its own loop
-end 'loop'
-```
-
-```maxon
-match n 'pick'
-	0 then break 'pick'       // E2048: 'break' with label 'pick' targets its own match
-	default then fallback()
-end 'pick'
+	error then print("error!
+")
+end 'filter' // E2026: match on enum 'Level' is not exhaustive, missing: trace, info
 ```
 
 ### Run-Time Behavior
 
-Nothing in Maxon is undefined behaviour. At run time:
+Nothing in Maxon is undefined behaviour. An operation that can fail is covered by a `try` or proven safe at compile time (see [Range Checks](/docs/language/ranged-typealiases/#range-checks)), so the events below are what is left at run time:
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")`, a failed range check, a negative shift count | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
-| a `for` loop or an array cursor's `current()` reading a slot that was never filled | a panic: `empty slot: element <i> of the array was never filled` |
-| an array cursor's `current()` past the last element | a panic, as an index out of range |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
-| an index past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try` |
-| division or `mod` by zero | throws `DivisionByZero`, handled with `try` |
-| integer overflow | wraps around (two's complement), with no error; `+`, `-` and `*` over a full-width unsigned alias panic as a failed range check |
-| an allocation never released | exit code **101** |
-| a green thread neither awaited nor dropped | exit code **75** |
-| a promise consumed through a second read of one container slot or struct field | exit code **118** |
-| `HeapStats.census(mode)` walking a heap it cannot describe | exit code **119** |
-| a deep copy of an interface-typed field whose conformer cannot be duplicated — reachable only if a `.clone()` the front end should have refused was compiled | exit code **120** |
-| on x64-windows, the green-thread scheduler starting up with a thread-local slot Windows placed past the 64 slots of the thread's own block | exit code **121** |
+| an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
+| division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | exit code **123** |
-| the operating system refusing a green-thread program's OS thread the event it sleeps on while it waits for a runtime lock | exit code **126** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **70** |
-| on x64-windows, a fault on a green thread with too little stack left for the operating system's exception dispatch — on a host with AMX, any fault before the thread's stack grows past the 8 KiB it starts with | the program prints `fatal error: exception dispatched below green thread stack bottom` to stderr and exits with code **70** |
 | deadlock | exit code **92** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](/docs/cli/).
@@ -358,6 +280,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 
    ```maxon
    typealias Tally = int(0 to u64.max)
+
    typealias TallyArray = Array with Tally
    ```
 
@@ -375,7 +298,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 
 7. **Access collections through methods, with `try`.** There is no `items[i]`:
 
-   ```maxon
+   ```maxon fragment
    let value = try items.get(index) otherwise 0
    ```
 

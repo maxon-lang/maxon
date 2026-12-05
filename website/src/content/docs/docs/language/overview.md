@@ -50,8 +50,7 @@ child the program starts begins with the default `SIGPIPE` action.
 - An unmarked declaration is visible to its directory and that directory's subdirectories; `export` and
   `public` make it visible to every file (see [Visibility](/docs/language/namespaces/#visibility)).
 - Declaration order does not matter: a function may call one declared later or in another file.
-- The standard library is available to every file. A program that is one file also compiles your
-  scriptlib packages ([The scriptlib directory](/docs/cli/#the-scriptlib-directory)).
+- The standard library is available to every file. (Maxon's scriptlib packages return in a later release.)
 
 ### Blocks and Labels
 
@@ -72,22 +71,21 @@ end 'countDown'
 A function's label is its name; a type's, enum's, union's, interface's or extension's label is the type's
 name; a test's label is its quoted name. Labels on `if`, `else`, `while`, `for`, `match`, `try` and `otherwise`
 blocks are chosen by you and name the block for `break` and `continue`. A label written after `end` must be
-the block's own label: anything else is **E2008** (`Mismatched end label: expected 'tick', got 'loop'`), and
-**E2043** for a `match`. Only a `test` must write it; on every other block the label after `end` may be
+the block's own label: anything else is **E2008** (`Mismatched end label: expected 'tick', got 'loop'`), for a `match` too. Only a `test` must write it; on every other block the label after `end` may be
 omitted. A block may not reuse the label of a block that encloses it, nor the name of the function, method
 or type it sits in (**E2081**), because `end '<label>'` closes the innermost block it names; two blocks
 that do not enclose one another may share a label. Statements end at the end of the line, except inside
 an open `(`, `[` or `{` (see
 [Line Breaks Inside Brackets](/docs/language/statements/#line-breaks-inside-brackets)), and a block runs from its label to its
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
-of its own; a token after one on the same line is **E2001**:
+of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
-```maxon
-if ready() 'x' return 1 end 'x'   // error E2001: Expected newline after block label, got 'return'
+```maxon error
+if ready() 'x' return 1 end 'x' // error E2010: Expected the end of the line but got 'return'
 ```
 
 A token after a statement or a match arm that is an error in its own right is reported as that error
-ahead of E2001: an `otherwise` with no `try` is **E3058**, a statement after a `return`, `throw`, `panic`,
+ahead of E2001: an `otherwise` with no `try` is an error, a statement after a `return`, `throw`, `panic`,
 `break` or `continue` is **E3071** (even when it is also a self-assignment), a self-assignment is
 **E3067**, a token that opens no statement is **E2001** `unexpected token`, and an arm after a `default`
 is **E2029**.
@@ -98,9 +96,9 @@ is **E2029**.
 
 ```maxon
 #if os(Windows)
-let separator = "\\"
+	let separator = "\\"
 #else
-let separator = "/"
+	let separator = "/"
 #endif
 
 function main() returns ExitCode
@@ -109,15 +107,14 @@ function main() returns ExitCode
 	#else
 		print("separator {separator}\n")
 	#endif
-
 	return 0
 end 'main'
 ```
 
 **Conditions:**
 
-- `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)` — the target operating system
-- `arch(x64)`, `arch(arm64)`, `arch(wasm32)` — the target architecture
+- `os(Windows)`, `os(Linux)`, `os(Macos)` — the target operating system
+- `arch(x64)`, `arch(arm64)` — the target architecture
 - `testing(...)`, `rcSanitize(...)` and `leakReport(...)` name build flags the compiler does not have, so
   each flag is off: `testing(false)` holds and `testing(true)` never does, including under `maxon test`
 - `debugstream(true)` holds in a `--debugstream` build and `debugstream(false)` otherwise
@@ -142,12 +139,11 @@ string literals and comments, every character belongs to a token. Any other char
 
 ```maxon
 // A line comment runs to the end of the line.
-
-/* A block comment
-   may span lines. */
+// A comment on its own line is written one line at a time.
 ```
 
-Block comments do not nest: the first `*/` ends the comment. An unterminated block comment is **E1007**.
+A block comment (`/* ... */`) is refused by the layout (**E2001**, `a block comment is not allowed; write // comments on
+their own lines or after code`); an unterminated one is **E1007**. A comment after code is separated from it by one space.
 
 ### Doc Comments
 
@@ -161,7 +157,7 @@ typealias Size = int(0 to 100)
 /// Doubles a size.
 /// Shown when hovering over `twice` in an editor.
 function twice(n Size) returns Size
-	return n * 2
+	return try n * 2 otherwise 100
 end 'twice'
 ```
 
@@ -220,18 +216,14 @@ else:
 | Word | Special when |
 |------|--------------|
 | `test` | at the top level, followed by a quoted name (see [Testing](/docs/language/testing/)) |
-| `spawn` | followed by a type's static factory call, optionally after `(capacity: n)` (see [Services](/docs/language/async/#services--spawn)) |
+| `spawn` | followed by a service's factory call (see [Services](/docs/language/async/#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutable` | before a parameter's type, or a function-type parameter's, and as `mutable self` (see [Parameter Passing](/docs/language/functions/#parameter-passing)) |
-| `isolated`, `immutable` | before a type, and before `self` as a receiver capability; `isolated` also after `is` in a `where` constraint (see [Regions and Capabilities](/docs/language/regions/)) |
-| `modify` | at the start of a statement, followed by a name or `self` and ending its line with a label (see [`modify` Blocks](/docs/language/regions/#modify-blocks)) |
-| `freeze`, `swap`, `merge` | before an operand: a name, `self`, `Self`, `try`, or a parenthesis set apart by a space; `swap path with value` (see [Regions and Capabilities](/docs/language/regions/)) |
-| `unique` | after `is` in a `type` header (see [Unique Types](/docs/language/regions/#unique-types)) |
-| `sendable` | after `is` in a `where` constraint of a generic type (see [Region Bounds](/docs/language/regions/#region-bounds)) |
-| `mutates`, `captures` | the clause `mutates captures` ending a function type (see [Capabilities at Function Types and Requirements](/docs/language/regions/#capabilities-at-function-types-and-requirements)) |
+| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](/docs/language/functions/#parameter-passing)) |
+| `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](/docs/language/async/)) |
+| `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](/docs/language/ownership-and-borrowing/#frozen-values)) |
+| `requires` | a precondition of a function, or a `while` invariant |
 
-`mutable`, `isolated` and `immutable` are qualifiers exactly where the grammar expects a type, and
-ordinary names or operands everywhere else (see [Regions and Capabilities](/docs/language/regions/)).
+`mutates`, `consumes` and `sets` are reserved where the grammar expects a convention.
 
 `__line__` and `__file__` are valid only as parameter defaults (see
 [Caller-Location Defaults](/docs/language/functions/#caller-location-defaults-__line__-__file__)).
@@ -240,11 +232,16 @@ ordinary names or operands everywhere else (see [Regions and Capabilities](/docs
 
 ```maxon
 let decimal = 42
+
 let negative = -17
-let hex = 0xff           // 255
-let binary = 0b1010      // 10
-let octal = 0o17         // 15
-let million = 1_000_000  // underscores separate digits
+
+let hex = 0xff // 255
+
+let binary = 0b1010 // 10
+
+let octal = 0o17 // 15
+
+let million = 1_000_000 // underscores separate digits
 ```
 
 An integer literal in any radix lies between `-9223372036854775808` (`i64.min`) and `18446744073709551615`
@@ -259,8 +256,10 @@ range admits it: write '9223372036854775808 as <alias>'`); into a signed or narr
 
 ```maxon
 let pi = 3.14159
+
 let small = -2.5
-let big = 1.5e3          // 1500.0
+
+let big = 1.5e3 // 1500.0
 ```
 
 A float literal contains a decimal point, optionally followed by an exponent (`e` or `E`, with an optional
@@ -283,7 +282,7 @@ function main() returns ExitCode
 	let emoji = '🎉'
 	let quote = '\''
 	let sigma = 'Σ'
-	print("{letter}{accented}{cjk}{emoji}{quote}{sigma}\n")     // Aé中🎉'Σ
+	print("{letter}{accented}{cjk}{emoji}{quote}{sigma}\n") // Aé中🎉'Σ
 	return 0
 end 'main'
 ```
@@ -301,10 +300,14 @@ surrogate as a number; a `Character` or `String` is built from scalar values onl
 
 ```maxon
 let greeting = "Hello, World!"
+
 let lines = "Line1\nLine2"
+
 let quoted = "Quote: \"text\""
-let hi = "\x48\x69"          // "Hi"
-let bang = "hello!"     // "hello!"
+
+let hi = "\x48\x69" // "Hi"
+
+let bang = "hello!" // "hello!"
 ```
 
 A string literal cannot contain a raw newline; use `\n`.
@@ -331,9 +334,9 @@ UTF-8.
 function main() returns ExitCode
 	let name = "World"
 	let x = 5
-	print("Hello, {name}!\n")          // Hello, World!
-	print("{x} * 2 = {x * 2}\n")       // 5 * 2 = 10
-	print("Use \{braces\}\n")          // Use {braces}
+	print("Hello, {name}!\n") // Hello, World!
+	print("{x} * 2 = {x * 2}\n") // 5 * 2 = 10
+	print("Use \{braces\}\n") // Use {braces}
 	return 0
 end 'main'
 ```
@@ -357,10 +360,9 @@ Numbers, `bool`, `Character` and `String` interpolate directly. A type interpola
 ```maxon
 function main() returns ExitCode
 	let n = 42
-	print("{n:04} {n:6} {n:x} {n:04X} {-42:06} {255:08b}\n")   // 0042     42 2a 002A -00042 11111111
-
+	print("{n:04} {n:6} {n:x} {n:04X} {-42:06} {255:08b}\n") // 0042     42 2a 002A -00042 11111111
 	let f = 3.14159
-	print("{f:.2} {f:.4} {f:8.2} {-3.14:08} {2.5:.0}\n")       // 3.14 3.1416     3.14 -0003.14 2
+	print("{f:.2} {f:.4} {f:8.2} {-3.14:08} {2.5:.0}\n") // 3.14 3.1416     3.14 -0003.14 2
 	return 0
 end 'main'
 ```
@@ -373,36 +375,40 @@ specifier text in `toString(format String)`, so `{value:verbose}` calls `value.t
 `b"..."` creates a `ByteArray` (`Array with Byte`) directly:
 
 ```maxon
-let bytes = b"hello"        // [104, 101, 108, 108, 111]
+let bytes = b"hello" // [104, 101, 108, 108, 111]
+
 let empty = b""
-let raw = b"\xFF\x00"       // [255, 0]
-let latin = b"À"            // [192]
+
+let raw = b"\xFF\x00" // [255, 0]
+
+let latin = b"À" // [192]
 ```
 
 Every character becomes exactly one byte: `\xNN` is the byte `NN`, and a character or `\uXXXX` escape from
 `U+0000` to `U+00FF` is its Latin-1 byte. A character above `U+00FF` has no single-byte encoding and is
 **E1004**. `\{` and `\}` are not valid in a byte string.
 
-Every `b"..."` literal is `immutable` image data (see [Constant Data](/docs/language/regions/#constant-data)): it allocates nothing at
-run time and nothing may write it. A mutable copy comes from `.clone()`, or from building the array with
-`ByteArray.create` and `push`; `"text".toByteArray()` makes a mutable array from text. Binding a literal with
-`var` and then writing it is refused (**E3207**).
+Every `b"..."` literal is a fresh `ByteArray` each time it is evaluated, copied from its bytes in the executable's
+data, and the program may write it.
 
 ### Array and Dictionary Literals
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias AgeArray = Array with Age
 
-let primes = [2, 3, 5, 7]              // a constant Array
-let ages = ["ada": 36, "alan": 41]     // a constant Map
-let known = ["ada": 36 as Age].clone() // a Map with (String, Age) that can grow
-let seen = AgeArray from [36, 41]      // an AgeArray that can grow
+function main() returns ExitCode
+	let primes = [2, 3, 5, 7] // a constant Array
+	let ages = ["ada": 36, "alan": 41] // a constant Map
+	var known = ["ada": 36 as Age].clone() // a Map with (String, Age) that can grow
+	var seen = AgeArray from [36, 41] // an AgeArray that can grow
+	return 0
+end 'main'
 ```
 
 The element type comes from the first element (or pair), and every later element is converted to it the
 way an argument is to its parameter: `[1.5, 1]` holds `1.0`, and `["a", 1]` is **E3005**. A `let` bound to a literal of bare numbers is a
-constant: its elements fit any element alias that admits them at each use, and it is `immutable` image data
-(see [Constant Data](/docs/language/regions/#constant-data)) — a method that writes it is refused (**E3207**). A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an
+constant: its elements fit any element alias that admits them at each use, and it is a fresh `Array` or `Map` like any other value. A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an
 `Array`, `Set`, `List` or `FixedArray` (`AgeArray from [...]`). See
 [Initializing From Literals](/docs/language/composite-types/#initializing-from-literals) for literals of other collection types.

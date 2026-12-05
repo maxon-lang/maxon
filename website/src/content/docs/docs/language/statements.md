@@ -7,36 +7,39 @@ sidebar:
 
 Maxon statements are newline-delimited: one statement per line, no semicolons. Every block — `if`,
 `else`, `while`, `for`, `match`, `try` — opens with a quoted **block label** and closes with `end` and the
-same label. A missing label is **E2042**, and a match whose `end` names a different label is **E2043**.
+same label. A missing label is **E2010** (`Expected a label`), and an `end` that names a different label is **E2008**.
 
 ## Line Breaks Inside Brackets
 
-Inside an open `(`, `[` or `{` a line break ends nothing, and neither does a `///` line: a call, a
-parameter list, a tuple, a parenthesized expression, a case payload or a literal continues to its closer.
+The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
+character that breaks the rule (`maxon fmt` writes it). A line break is only where the grammar has one, and never
+inside parentheses, brackets or braces: a call, a parameter list, a tuple, a literal and a parenthesized
+expression are written on one line (**E2001**, `a line breaks inside parentheses; keep what they hold on one line`).
+The other rules:
 
-```maxon
+- A line is indented with tabs, one per level; a blank line holds nothing.
+- Tokens on a line are separated by exactly one space, or by none (after `(`, before `)` and `,`, before the `(` of a
+  call). A comment after code is separated from it by one space.
+- One blank line separates two top-level declarations and comes before each function of a type, an enum or a union;
+  there are no other blank lines, none inside a function body.
+
+```maxon error
 let total = add(
 	1,
 	b: 2
-)
-let names = [
-	"alpha",
-	"beta"
-]
-let scaled = (total +
-	1) * 2
+) // error E2001: a line breaks inside parentheses; keep what they hold on one line
 ```
 
-A `match` or a labelled `otherwise` handler written inside a bracket keeps its own lines up to its `end`:
-one arm or statement per line, as anywhere else. The condition of a `#if` is written on one line.
+A `match` or a labelled `otherwise` handler keeps its own lines up to its `end`: one arm or statement per line.
+The condition of a `#if` is written on one line.
 
 ## Expression Statements
 
 A call on its own line is a statement, a method call on a parenthesized receiver (`(b).bump()`) included.
 Its result must be used or explicitly discarded (see
-[Function Purity and Discarded Results](/docs/language/functions/#function-purity-and-discarded-results)):
+[Discarded Results](/docs/language/functions/#discarded-results)):
 
-```maxon
+```maxon fragment
 print("hello\n")
 _ = incrementAndGet()
 ```
@@ -56,9 +59,12 @@ uses a bare `return`, or none.
 ## Variable Declaration and Assignment
 
 ```maxon
-var count = 10 as Count
-let limit = 20
-count = count + limit
+function main() returns ExitCode
+	var count = 10 as Count
+	let limit = 20
+	count = count + limit
+	return 0
+end 'main'
 ```
 
 Assigning to a `let` is **E2013**. Assigning a variable to itself (`x = x`, `p.x = p.x`) has no effect
@@ -69,17 +75,16 @@ and is **E3067**. See [Variables](/docs/language/variables/) for the full rules.
 Assign the elements of a tuple to existing `var`s, declare new names in the same pattern, or discard
 elements with `_`:
 
-```maxon
+```maxon fragment
 var x = 0 as Amount
 var y = 0 as Amount
-(x, y) = makePair(10, b: 32)      // x = 10, y = 32
-(x, let z) = makePair(3, b: 4)    // x existing, z newly declared
-(y, _) = makePair(5, b: 6)        // discard the second element
+(x, y) = makePair(10, b: 32) // x = 10, y = 32
+(x, let z) = makePair(3, b: 4) // x existing, z newly declared
+(y, _) = makePair(5, b: 6) // discard the second element
 ```
 
 - Every name without `var`/`let` must already be a `var`; a `let` target is **E2013**.
 - The number of names must match the tuple's element count (**E3005**).
-- Discarding every element of a pure function's result is **E3064**, a [lint rule](/docs/language/functions/#function-purity-and-discarded-results).
 
 ## If Statement
 
@@ -92,7 +97,7 @@ end 'label'
 `else` follows the closing `end` on the same line and opens its own labelled block. An else-if chain
 nests another `if` in that position:
 
-```maxon
+```maxon fragment
 if size == 0 'zero'
 	print("empty\n")
 end 'zero' else if size < 10 'small'
@@ -109,11 +114,14 @@ end 'large'
 ## While Loop
 
 ```maxon
-var i = 0 as Count
-while i < 10 'loop'
-	print("{i}\n")
-	i = i + 1
-end 'loop'
+function main() returns ExitCode
+	var i = 0 as Count
+	while i < 10 'loop'
+		print("{i}\n")
+		i = i + 1
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 ## For Loop
@@ -122,10 +130,13 @@ end 'loop'
 your own types.
 
 ```maxon
-let numbers = [1, 2, 3, 4, 5]
-for num in numbers 'loop'
-	print("{num}\n")
-end 'loop'
+function main() returns ExitCode
+	let numbers = [1, 2, 3, 4, 5]
+	for num in numbers 'loop'
+		print("{num}\n")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 The element of a `let` array, map, tuple or `FixedArray` literal keeps the range its literal elements span, so
@@ -135,17 +146,18 @@ it fits any alias that admits all of them.
 supported:
 
 ```maxon
-for i in 1 to 5 'inclusive'      // 1, 2, 3, 4, 5
-	print("{i}")
-end 'inclusive'
-
-for i in 1 upto 5 'exclusive'    // 1, 2, 3, 4
-	print("{i}")
-end 'exclusive'
-
-for c in 'a' to 'z' 'letters'
-	print("{c}")
-end 'letters'
+function main() returns ExitCode
+	for i in 1 to 5 'inclusive' // 1, 2, 3, 4, 5
+		print("{i}")
+	end 'inclusive'
+	for i in 1 upto 5 'exclusive' // 1, 2, 3, 4
+		print("{i}")
+	end 'exclusive'
+	for c in 'a' to 'z' 'letters'
+		print("{c}")
+	end 'letters'
+	return 0
+end 'main'
 ```
 
 A character range visits scalar values, so one whose bounds straddle U+D800 to U+DFFF skips that block.
@@ -162,44 +174,45 @@ a value: `a to b` is a `Range` and `a upto b` an `OpenRange`, both `Iterable`, s
 passed and iterated later:
 
 ```maxon
-let r = 1 upto 4
-for x in r 'loop'
-	print("{x}")                 // 1, 2, 3
-end 'loop'
+function main() returns ExitCode
+	let r = 1 upto 4
+	for x in r 'loop'
+		print("{x}") // 1, 2, 3
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 **Destructuring.** When the elements are tuples — a map yields `(key, value)` — the loop variable can be
 a tuple pattern:
 
 ```maxon
-let ages = ["ada": 36, "alan": 41]
-for (name, age) in ages 'loop'
-	print("{name}: {age}\n")
-end 'loop'
+function main() returns ExitCode
+	let ages = ["ada": 36, "alan": 41]
+	for (name, age) in ages 'loop'
+		print("{name}: {age}\n")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
-**Positions.** `.withIterator()` pairs each element with the iterator that produced it, which exposes
-`index()` and navigation methods such as `advance()`, `retreat()`, `seek(index)` and `peek(ahead)`:
+**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`:
 
-```maxon
+```maxon fragment
 let names = ["Alice", "Bob", "Charlie"]
-for (iter, name) in names.withIterator() 'loop'
-	print("{iter.index()}: {name}\n")
+for (i, name) in names.enumerated() 'loop'
+	print("{i}: {name}\n")
 end 'loop'
 ```
 
 **Notes:**
-- The loop variable is a `let`: reassigning it is **E2013** (`'item' is a let and cannot be reassigned`), and so
-  is handing it to a `mutable` parameter the callee reassigns. It follows its source for writes through it:
-  writable over a writable source, read-only over [read-only](/docs/language/memory-model/#read-only-values) data such as a stored `Map`
-  key or an `immutable` array.
-- The loop holds a counted reference to its source, so the body may write the collection. A loop over an
-  `Array` or a `String` re-reads the live count each step: a `push` in the body extends the loop, and a
-  `clear` ends it.
+- The loop variable is a `let` that lends each element read-only: reassigning it, calling a `mutates` method on it
+  or storing into a field of it is **E2013**. `for mutates x in xs` lends each element to change in place, and needs
+  a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
+- The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
 - Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
   loops over one collection are safe.
-- Loop variables must be used (**E3012**). Write `_` for one you do not need: `for _ in items 'loop'`,
-  `for (key, _) in pairs 'loop'`.
+- Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ## Break and Continue
 
@@ -210,7 +223,7 @@ continue           // next iteration of the innermost loop
 continue 'label'   // next iteration of the labelled enclosing loop
 ```
 
-```maxon
+```maxon fragment
 var total = 0 as Count
 for i in 0 upto 3 'rows'
 	for j in 0 upto 3 'cols'
@@ -224,7 +237,7 @@ end 'rows'
 ```
 
 A label that names the construct a bare `break` or `continue` already leaves is redundant and is
-**E2048**: the innermost loop, or for `break` the `match` it sits in. Use a label only to reach an outer
+an error: the innermost loop, or for `break` the `match` it sits in. Use a label only to reach an outer
 loop, including from inside a `match` arm (where a bare `break` leaves the `match`).
 
 ## Match Statement
@@ -234,6 +247,7 @@ single statement.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias Category = int(0 to 3)
 
 function classify(n Score) returns Category
@@ -260,13 +274,13 @@ end 'classify'
 | `default` | anything not matched above; must be the last arm |
 
 Range patterns work on integers, floats and any `Comparable` type such as `Character`. Each bound is a
-literal, or `min`/`max` for an open end. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is **E2027** — write the
-value. Covering a value or case twice is also **E2027**.
+literal, or `min`/`max` for an open end. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is an error — write the
+value. Covering a value or case twice is also an error.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
-last alternative carries `then` and the body. Two alternatives on one line are **E3147**.
+last alternative carries `then` and the body. Two alternatives on one line are an error.
 
-```maxon
+```maxon fragment
 match score 'grade'
 	90 to 100 or
 	85 to 89 then print("A\n")
@@ -299,13 +313,13 @@ function report(level Level)
 end 'report'
 ```
 
-There is no range over enum or union cases (`trace to warning` is **E3146**): a case declared inside the
+There is no range over enum or union cases (`trace to warning` is an error): a case declared inside the
 span later would be absorbed without anyone deciding about it.
 
 **Break and fallthrough.** `break` in an arm leaves the `match`; `break 'label'` leaves an enclosing loop.
 `<statement> and fallthrough` runs the arm and then the next arm's body without testing its pattern:
 
-```maxon
+```maxon fragment
 var result = 0 as Count
 match x 'cascade'
 	1 then result = result + 10 and fallthrough
@@ -339,15 +353,15 @@ end 'show'
 - An arm body is one statement. Block-opening statements (`if`, `while`, `for`, a nested `match`, a
   multi-line `try`) are **E2049** — call a function instead. Every single-line `try` form is allowed.
 - Arms use bare case names; `Level.trace` in an arm is **E3075**.
-- Bindings must be used (**E3012**); discard one with `_`: `pair(_, second)`. To ignore all of a case's
-  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is **E3081**.
+- Discard a binding with `_`: `pair(_, second)`. To ignore all of a case's
+  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is an error.
 - `and fallthrough` cannot follow `return`.
 
 ## Match Expression
 
 A match that produces a value uses `gives` instead of `then`:
 
-```maxon
+```maxon fragment
 let points = match letterGrade 'convert'
 	"A" gives 4
 	"B" gives 3
@@ -363,7 +377,7 @@ expression, since every arm must yield a value or leave.
 `throws ErrorType.case`. The result type comes from the `gives` arms; a diverging arm still counts toward
 exhaustiveness. `throws` requires the enclosing function to declare that error type.
 
-```maxon
+```maxon fragment
 function weight(c Color) returns Amount
 	return match c 'weigh'
 		red panic("red has no weight")
@@ -398,15 +412,15 @@ end 'ShapeError'
 
 function area(shape Shape) returns Amount throws ShapeError
 	return match shape 'calc'
-		circle(r) gives 3 * r * r
-		square(s) gives s * s
+		circle(r) gives try 3 * r * r otherwise panic("overflow")
+		square(s) gives try s * s otherwise panic("overflow")
 		default throws ShapeError.unsupported("triangle")
 	end 'calc'
 end 'area'
 
 function main() returns ExitCode
 	let a = try area(Shape.square(4)) otherwise 0
-	print("{a}\n")                                    // 16
+	print("{a}\n") // 16
 	return 0
 end 'main'
 ```

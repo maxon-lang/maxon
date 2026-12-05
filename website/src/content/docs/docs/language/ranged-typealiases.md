@@ -13,9 +13,12 @@ checks it.
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Percentage = float(0.0 to 100.0)
+
 typealias Temperature = int(-273 to 1000)
-typealias Score = int(0 upto 100)        // 0 to 99
+
+typealias Score = int(0 upto 100) // 0 to 99
 ```
 
 `to` makes the upper bound inclusive and `upto` makes it exclusive.
@@ -25,7 +28,9 @@ have `.min` and `.max`:
 
 ```maxon
 typealias FileHandle = int(0 to u32.max)
+
 typealias SmallSigned = int(i8.min to i8.max)
+
 typealias Offset = int(0 to i64.max)
 ```
 
@@ -37,8 +42,6 @@ typealias Offset = int(0 to i64.max)
   range whose lower bound is non-negative and whose upper bound is negative (`int(0 to -1)`).
 - An upper bound above `i64.max` makes the range unsigned (see [Integers](/docs/language/types/#integers)).
 - `typealias X = i64` is **E2003**; the sized names exist only as bounds.
-- An unmarked typealias nothing in its directory subtree uses is **E3062**; any other unmarked top-level
-  declaration nothing uses is **E3219** (see [Visibility](/docs/language/namespaces/#visibility)).
 
 `.min` and `.max` are also integer expressions anywhere a literal is valid: `let limit = u16.max`.
 
@@ -47,7 +50,8 @@ typealias Offset = int(0 to i64.max)
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias TallyArray = Array with Tally      // not Array with int
+
+typealias TallyArray = Array with Tally // not Array with int
 ```
 
 ## Aliases Are Distinct Types
@@ -59,6 +63,7 @@ arm, a struct field, a union payload, a generic argument, an array element (`pus
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function takesYear(y Year) returns Year
@@ -66,19 +71,18 @@ function takesYear(y Year) returns Year
 end 'takesYear'
 
 function yearOfAge(a Age) returns Year
-	// return takesYear(a)            // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
-	return takesYear(a as Year)       // the cast converts
+	// return takesYear(a) // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
+	return takesYear(a as Year) // the cast converts
 end 'yearOfAge'
 
 function main() returns ExitCode
-	print("{yearOfAge(30)}\n")        // 30
+	print("{yearOfAge(30)}\n") // 30
 	return 0
 end 'main'
 ```
 
 - `as` converts in both directions. A widening cast (the source range fits the target) emits no check;
-  a narrowing cast keeps a run-time check.
-- Casting a value to its own alias is **E3010** (`unneeded cast: 'Age' already fits in 'Age'`).
+  a narrowing cast can fail, so it is covered by a `try` (`try x as Age otherwise ...`) or proven by the range analysis.
 - A value with **no** alias fits any alias of its kind whose range admits it, checked at compile time at
   each use: a literal, a plain `let` constant, a loop counter between two literal bounds, and a value
   computed from them (see [Variables](/docs/language/variables/)). A named value also fits an unnamed slot. Two
@@ -119,9 +123,13 @@ alias the parent implements:
 
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias LoopHead = int(0 to u64.max) implements BlockId
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function takesBlock(b BlockId) returns BlockId
@@ -129,14 +137,14 @@ function takesBlock(b BlockId) returns BlockId
 end 'takesBlock'
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(4)
 	rows.push(9)
 	let head = 1 as LoopHead
-	let r = try rows.get(head) otherwise 0    // a LoopHead is an ElementIndex
+	let r = rows.get(head) // a LoopHead is an ElementIndex
 	let other = 3 as VarId
-	print("{r} {takesBlock(head)} {other}\n")  // 9 1 3
-	// takesBlock(other)  // E3005: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
+	print("{r} {takesBlock(head)} {other}\n") // 9 1 3
+	// takesBlock(other) // E3005: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
 	return 0
 end 'main'
 ```
@@ -168,24 +176,12 @@ end 'open'
 
 function main() returns ExitCode
 	print("{open(8080)}\n")
-	// open(70000)          // E3005: Value 70000 is outside the range of 'Port' (int(0 to 65535))
+	// open(70000) // E3005: Value 70000 is outside the range of 'Port' (int(0 to 65535))
 	return 0
 end 'main'
 ```
 
-A cast of that literal to the alias the destination declares converts nothing and is **E3010**
-(`unneeded cast: the literal 8080 already fits in 'Port'`). The destinations are a call argument (direct or
-through an interface), a `return` (a parameter default included), a struct-literal field and a store to a
-declared field — `open(8080 as Port)`, `return 0 as ExitCode` from `main`, `Config{port: 8080 as Port}`.
-A cast to a different alias of the same name converts and is legal: this directory's `Item = int(0 to 200)` at a
-parameter declared with another directory's `Item = int(0 to 255)`, or an alias nested in a type or extension
-body at a place declared with a file-scope one.
-
-A literal cast in an unannotated `let` (`let p = 8080 as Port`) is **E3010** when every use of the `let`
-takes the plain constant the same way (`unneeded cast: the literal 8080 already fits every use of 'p'`):
-`let p = 8080` already fits each use. A top-level `let` keeps its cast, and so does one a closure captures.
-
-A literal cast is how a type is fixed where nothing declares one, and there it is legal: an unannotated
+A literal cast is how a type is fixed where nothing declares one (a cast to the type the destination already declares is accepted, and does nothing): an unannotated
 `var` (`var p = 8080 as Port`), a `let` some use of which needs the alias, a field default whose type the
 cast gives (`var port = 8080 as Port`), an array-literal element, an argument or field of a generic type parameter, an operator operand, and a value
 joined by `if`/`else`, `gives` or `otherwise`.
@@ -208,71 +204,58 @@ Unary `-`, `not`, `or` and `xor` keep the operand's alias only where its range i
 
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias Meters = int(0 to 1000)
 
 function main() returns ExitCode
 	let a = 30 as Score
 	let b = 12 as Score
 	let m = 5 as Meters
-	let sum = a + b              // Score
-	let bumped = a + 1           // Score: the literal adopts the alias
+	let sum = a + b // Score
+	let bumped = a + 1 // Score: the literal adopts the alias
 	let mixed = a + (m as Score) // cast one side
-	// let bad = a + m           // E3005: 'Score' and 'Meters' are different typealiases
+	// let bad = a + m // E3005: 'Score' and 'Meters' are different typealiases
 	print("{sum} {bumped} {mixed} {m}\n")
 	return 0
 end 'main'
 ```
 
-The alias is a name, not a proof: `a + b` over `Score` is a `Score` that may hold 130. Range checks apply
-where the value lands (next section). All integer arithmetic is 64-bit and wraps on overflow, except `+`,
-`-` and `*` over a full-width unsigned alias, which panic when the result leaves the range.
+The alias is a name, not a proof: `a + b` over two `Score`s is not a `Score`. Where the context expects an
+integer type (an assignment, an argument, a `return`, a field), the result is that type and the operation is
+checked against its range; anywhere else (a `let`'s initializer, an operand, a comparison, an interpolation) the
+result is an anonymous range, the exact interval of the operation over its operands' ranges, so `let t = a + b`
+holds the whole sum.
 
 ## Range Checks
 
-A value is checked where it reaches a place **declared** with the alias: a call argument, a `return`, a
-`var`'s initializer and every assignment to a ranged `var` (local, top-level, `static` or field), a
-struct-literal field, a field store, a field's declared default, an array element, a union case's payload,
-or an explicit `as`. A `var` therefore always holds a value of its alias: `var t = a + b` over two `Score`s
-checks the sum where `t` is born.
-The rules below hold for every ranged alias, integer or float, including one declared inside a type or
-extension body. A field is checked against the alias its declaring file names, and a literal passed through
-an interface is checked at compile time against the interface's own parameter type.
+An operation that can leave its range is checked at compile time, by a range analysis over each function. One it
+proves cannot fail needs nothing and compiles to no check. One it cannot prove is **E3057**, which names how it
+can fail and a condition that would rule it out, and is covered by a `try` (see [Checked Arithmetic](#arithmetic)):
+there is no run-time range panic for an operation a program wrote.
 
 - A value the compiler can compute — a literal, a constant expression — that is out of range is a
   compile error, **E3005** (`Value 101 is outside the range of 'Percent' (int(0 to 100))`).
-- Any other value gets a run-time check where needed. A check is omitted when the value's own range
-  provably fits.
-- A full-unsigned quantity (`int(0 to u64.max)`) is checked at its door only for a negative from a
-  signed source. A value from an unsigned alias, `u64.max`, a literal above `i64.max`, or `and or xor shl
-  shr` and unsigned `/` `mod` over unsigned operands passes its door unchecked; `shl` drops the bits
-  shifted past bit 63 over every alias, and bit work is written over a `bits(64)` alias.
-- `+`, `-` and `*` over a full-unsigned alias are checked where they are computed, because every 64-bit
-  pattern is a value of the alias and a wrapped result looks like a real one at any later door. A sum that
-  carries past `u64.max`, a difference that borrows (the left operand is smaller than the right) and a
-  product past `u64.max` each panic at the operation, in a `let`, a loop bound or an argument alike. The
-  check is omitted where the compiler proves the result fits: an identity operand (`x + 0`, `x - 0`,
-  `x * 0`, `x * 1`), constants that do not wrap, a counted loop's interval, or a dominating comparison (a
-  difference `a - b` where `b <= a` holds on every path to it, a sum of a value and a constant where the
-  comparison bounds the value below the point of wrapping). A constant expression that
-  wraps is a compile error, **E3005** (`The result of 2 - 3 is outside the range of 'Count'
-  (int(0 to 18446744073709551615))`). Arithmetic over a narrower alias is checked where its result
-  reaches a door.
-- A full-unsigned parameter is checked at the call: a direct call, a call through a function value, an
-  interface method call, an `async` call and a service send each check the argument they pass, so a
-  negative is refused there and a value above `i64.max` passes. Its function checks it on entry as well
-  when some call that reaches it carries no such check.
-- A failed run-time check is a **panic**, not a recoverable error: the program prints
-  `panic at <file>:<line>: Range check failed: value outside typealias '<Name>'` and a stack trace, and exits
-  with code 1. No `try` is involved.
+- Arithmetic whose result goes to a place declared with an alias (a call argument, a `return`, an assignment to a
+  ranged `var`, a field) is checked there: `s = s + 200` of a `Score` can leave `0 to 100`, so it needs a `try`
+  or an `if` that rules the failure out. The operands need not fit the alias; only the result must.
+- An anonymous range goes into an alias only if the alias holds all of it; otherwise it is **E3005** and asks for
+  a cast, `try value as Score`, which can fail like any operation. A `return` converts an integer to the declared
+  type with no cast where the range analysis proves that it fits, and the value that may not fit is **E3057**.
+- `+`, `-` and `*` over a full-unsigned alias (`int(0 to u64.max)`) fail where the result carries past `u64.max`
+  or borrows below 0. The analysis omits the failure where it proves the result fits: an identity operand
+  (`x + 0`, `x * 1`), constants that do not wrap, a counted loop's interval, or a dominating comparison
+  (`if b <= a` before `a - b`).
+- `/` and `mod` by a value that may be 0 can fail with `divisionByZero`, and `shl` and `shr` by a negative count with
+  `negativeShift`.
 
-**Reassigning a ranged `var` is a checked place**, so the panic names the assignment that left the range:
+**Reassigning a ranged `var` is a checked place**, so the check names the assignment that can leave the range:
 
 ```maxon
 typealias Score = int(0 to 100)
 
-function bump(start Score) returns Score
+function bump(start Score) returns Score throws ArithmeticError
 	var s = start
-	s = s + 200       // bump(10) panics here: Range check failed: value outside typealias 'Score'
+	s = try s + 200 // can leave 0 to 100: covered by try, so a failure goes to the caller
 	return s
 end 'bump'
 ```
@@ -287,19 +270,15 @@ Integers are plain values: `var pos = start` copies, and advancing `pos` never c
 alias makes a safe loop cursor:
 
 ```maxon
-typealias Pos = int(0 to i64.max)
-
-function skipSpaces(src ByteArray, startPos Pos) returns Pos
+function skipSpaces(src ByteArray, startPos Count) returns Count
 	var pos = startPos
 	while pos < src.count() 'scan'
-		let b = try src.get(pos) otherwise panic("in range")
+		let b = src.get(pos)
 		if b != 32 'notSpace'
 			break
 		end 'notSpace'
-
 		pos = pos + 1
 	end 'scan'
-
 	return pos
 end 'skipSpaces'
 ```
@@ -368,7 +347,7 @@ no cost, and `return` re-brands implicitly.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or
-  the root, is ambiguous: **E3063**, resolved by qualifying with the directory namespace.
+  the root, is ambiguous: an error, resolved by qualifying with the directory namespace.
 - A diagnostic names each type as source would qualify it: the standard library's as `stdlib.Name`,
   another directory's as `dir.Name`, the root's bare. Where the two sides would still print alike, it adds
   a parenthesised note — the shape where two function shapes differ, otherwise `(declared in <file>)`. A
@@ -384,8 +363,10 @@ no cost, and `return` re-brands implicitly.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Handler = function(n Integer) returns Integer
-typealias Callback = function(n Integer) returns Integer
+
+typealias Handler = function(Integer) returns Integer
+
+typealias Callback = function(Integer) returns Integer
 
 function runHandler(f Handler) returns Integer
 	return f(10)
@@ -396,40 +377,24 @@ function runCallback(f Callback) returns Integer
 end 'runCallback'
 
 function main() returns ExitCode
-	let addThree = function(n Integer) gives n + 3
-	print("{runHandler(addThree)} {runCallback(addThree)}\n")   // 13 23
+	let addThree = function(n Integer) gives try n + 3 otherwise 0
+	print("{runHandler(addThree)} {runCallback(addThree)}\n") // 13 23
 	return 0
 end 'main'
 ```
 
-## Per-Instance Typealiases
+## Typealiases in Generic Types
 
-A ranged alias declared inside a generic type is a distinct type for each instantiation — even for two
-aliases of the same instance:
+A ranged alias declared inside the body of a generic type, or of an extension of one, is **E2015**: each
+instantiation would have a type of its own, which this compiler does not implement. Declare the alias outside
+the type, where every instance shares it:
 
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
+```maxon error
 type Pool uses T
-	export typealias Idx = int(0 to u64.max)
+	export typealias Idx = int(0 to u64.max) // error E2015: declare it outside the type
 	var items as T
-
-	static function create(item T) returns Self
-		return Self{items: item}
-	end 'create'
-
-	export function checked(at Idx) returns Idx
-		return at
-	end 'checked'
 end 'Pool'
-
-typealias PoolA = Pool with Integer
-typealias PoolB = Pool with Integer
 ```
-
-`PoolA.Idx` and `PoolB.Idx` are different types; passing one where the other is expected is **E3005**
-(`expected 'PoolB.Idx', got 'PoolA.Idx'`). Convert with `a as PoolB.Idx`. Literals that fit the range are
-accepted by both.
 
 A ranged alias declared in a type or extension body is a nominal type by the same rule as a file-scope
 one: a value of any other alias, over the same range or not, crosses into it with a cast.
@@ -437,14 +402,14 @@ one: a value of any other alias, over the same range or not, crosses into it wit
 A type has one member of each name. When two `extension` bodies of the program declare the same nested
 typealias for one type, in one file or two, over one instance or two, and for each conformer of an
 [interface extension](/docs/language/composite-types/#interface-extensions) that both reach, the later declaration is
-[E3061](/docs/cli/error-codes/#e3061--semanticduplicatetypealias), naming the file of the one kept: the
+**E3061**, naming the file of the one kept: the
 declaration in the file whose absolute path, with `/` separators, sorts first byte by byte, and within a file
 the one written first. A conditional extension declares the member only for the conformers its `where`
 clause admits, and only the program's own extensions are compared.
 
 A `type` or `interface` body declares each nested typealias once: a second declaration of the name in the
 same body, whatever its form (generic instance, ranged, function or tuple), is
-[E3061](/docs/cli/error-codes/#e3061--semanticduplicatetypealias) at its name.
+**E3061** at its name.
 
 Inside the `type` or `extension` body that declares it, a nested typealias is spelled by its bare name in a
 type position, a static call (`Items.create()`) and a construction (`Items from [ ... ]`) alike. Inside the
@@ -452,7 +417,7 @@ declaring type it shadows a file-scope typealias of the same name at each of the
 
 A nested typealias follows the rule a method does (see [Static Methods](/docs/language/composite-types/#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is
-[E3061](/docs/cli/error-codes/#e3061--semanticduplicatetypealias) at the extension's declaration, in any file and
+**E3061** at the extension's declaration, in any file and
 for a standard-library type too. An [interface extension](/docs/language/composite-types/#interface-extensions)'s nested typealias is a
 default: a conforming type whose body declares the same member keeps its own, and the extension's methods,
 compiled for that type, read it.
@@ -465,7 +430,7 @@ declares, and callers of a method see the member that method's layer reads; the 
 keep the library's member. Two layers' members that are different types stay different types: a value of one
 where the other is expected is **E3005**. A member without
 a visibility modifier is spelled from its declaring directory's subtree only: an extension body in another
-directory naming it is [E3008](/docs/cli/error-codes/#e3008--symbolnotexported).
+directory naming it is **E3008**.
 
 A per-instance **function** alias is unbranded: it spells the shared body's signature over the type's own
 parameters. `Array.sortBy` takes an `Array.SortComparator`, so a field declared with your own `typealias RowComparator =

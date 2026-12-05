@@ -53,12 +53,12 @@ case in a comment. The most-upvoted ideas are the ones looked at first.
 
 ### Improve the compiler or standard library
 
-The compiler (and its from-scratch native backends), the language server, and the standard
-library are all
-open. Patches that fix bugs, improve diagnostics, or extend the standard library are welcome.
-A bug fix goes straight to a pull request. A new feature or a change of design starts in
-[Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the approach can
-be agreed before you invest the work.
+The compiler (written in Maxon, with its from-scratch native backends), the runtime and the standard
+library are all open. Patches that fix bugs, improve diagnostics, or extend the standard library are
+welcome. A bug fix goes straight to a pull request. A new feature or a change of design starts in
+[Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the approach can be
+agreed before you invest the work. [Compiler Development](/docs/cli/compiler-development/) explains
+the seed, the gate and how a change lands.
 
 ### Improve the docs and examples
 
@@ -73,53 +73,84 @@ The most useful thing you can do is build something real. Writing actual program
 rough edges no test suite will, and shapes where the language goes next. Share what you build —
 report what felt awkward, what was missing, and what worked.
 
-## The development loop
+## The roadmap
 
-Maxon is written in Maxon, so building it needs a Maxon compiler as a seed: a frozen compiler, published
-as a `seed-*` pre-release and pinned by `scripts/seed-tag`. The build scripts are bash: on Windows, run
-them in Git Bash. On Windows the checkout needs `core.longpaths=true`: some paths in it pass 260 characters, a
-clone without the setting leaves them out, and `scripts/build-from-seed.sh` refuses such a checkout. Fetching the
-seed needs the [GitHub CLI](https://cli.github.com/), signed in. Then:
+An idea starts in [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), and one taken
+up becomes an issue. The [Maxon Backlog](https://github.com/orgs/maxon-lang/projects/3) holds what is
+proposed and not yet decided, and the [Maxon Roadmap](https://github.com/orgs/maxon-lang/projects/4) is the
+decided direction. A design is an issue labelled `design` on the Roadmap, and it binds every change as a
+specification does: a pull request that contradicts one starts as a comment on that issue. A release is a
+milestone, and an issue that is `Ready` with no assignee is free to take; comment on it before you start.
+
+## Building from source
+
+Maxon is written in Maxon, so building it needs a Maxon compiler as a seed: a frozen compiler,
+published as a `seed-*` pre-release and pinned by `scripts/seed-tag`. No binary is committed. You need
+Git (on Windows, Git for Windows, which includes Git Bash) and an authenticated
+[GitHub CLI](https://cli.github.com/), which downloads the seed. On Windows the checkout needs
+`core.longpaths=true`. Node.js 22.12 or later is needed only to build the website.
+
+Every command of the repository is a command of the gate, a Maxon program in `gate/`: `.\gate.ps1 <command>`
+in PowerShell on Windows and `./gate.sh <command>` on Linux and macOS.
 
 ```bash
 git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
 cd maxon
 
-scripts/fetch-seed.sh              # seed .bootstrap/ with the pinned seed's compiler
-scripts/build-from-seed.sh         # build the compiler, then rebuild it with itself
-maxon-bin/.maxon/maxon spec-test   # run the full spec-test suite
+./gate.sh build                    # the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
+./check.sh                         # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 
-The seed is the archive's **binary** alone, not the unpacked archive: the compiler finds `stdlib/` by
-walking up from its own executable, so a released standard library left beside the seed would be
-compiled in place of the checkout's own. The seed changes only when a commit moves `scripts/seed-tag`, so
-run `scripts/fetch-seed.sh` again after pulling one that does. For the same reason, build and test with the
-compiler inside the checkout, never the `maxon` on your PATH.
+```powershell
+.\build.ps1                        # maxon-bin\.maxon\maxon.exe
+.\check.ps1                        # the gate on Windows
+```
 
-After a change, rebuild and re-run the suite:
+Run a compiler that lives inside the checkout, never an installed one: the compiler finds `stdlib/` and
+`runtime/` by walking up from its own executable, so an installed `maxon` compiles this repository's
+sources against the release's library. Run a program with the freshly built compiler:
 
 ```bash
-maxon-bin/.maxon/maxon run build           # the compiler rebuilds itself
-maxon-bin/.maxon/maxon spec-test           # or --filter=<spec> for one area
+maxon-bin/.maxon/maxon execute examples/basic.maxon
 ```
+
+Files named `*_gen.*` are written by the generators of `gen/`; edit the table or the grammar they come
+from and run `.\gate.ps1 generate`. See [Compiler Development](/docs/cli/compiler-development/) for the
+seed and the gate in full.
+
+### Landing a change
+
+A change reaches `main` with `gate land` (`.\gate.ps1 land`, `./gate.sh land`), run in the worktree of
+your branch with the work committed. It runs the focused gate on the branch, rebases onto `origin/main`,
+repeats as much of the gate as what `main` gained calls for, takes the landing lock (the branch
+`land-lock` of the origin, so that agents on several machines push one at a time) and pushes
+fast-forward only. Never push to `main` around it. A pull request from a fork needs none of this: open it,
+and a maintainer lands it.
 
 ### Tests
 
-Maxon's tests are organized as **spec files**: each language feature has a single source of
-truth in the `specs/` directory that holds the feature's documentation *and* its executable
-test cases together. When you change behavior, update or add the relevant spec, and make sure
-`./maxon-bin/.maxon/maxon spec-test` passes before opening a pull request.
+Maxon's tests are of four kinds, all run by the gate:
+
+- **Tests of a part of the compiler**: `test 'name'` declarations in the `.maxtest` files beside its
+  module, run with `maxon test maxon-bin/<module>`.
+- **The corpus** under `tests/`: whole programs, diagnostics (with `// expect-error: CODE`), programs
+  that must only compile, claims about the optimized IR, and multi-module projects.
+- **Spec tests** in `specs/`: each language feature's documentation and its executable cases together.
+  `maxon spec-test` runs them, and the count that passes may only go up.
+- **Fuzz**: `maxon fuzz`.
+
+Add a test when a bug would otherwise come back, or nothing in the corpus covers a feature, and make
+sure `.\check.ps1` (`./check.sh`) passes before you open a pull request.
 
 ## Pull requests
 
 - A bug fix needs no issue first. A new feature or a change of design starts in
   [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), so the design can
   be agreed on.
-- Keep changes focused — one logical change per pull request.
-- Make sure the compiler builds cleanly and `./maxon-bin/.maxon/maxon spec-test` passes.
-- Format Maxon source with `maxon-bin/.maxon/maxon fmt`.
-- Match the style of the surrounding code; Maxon favors explicit, readable code over clever or
-  terse code, in the compiler as much as in the language.
+- Keep changes focused: one logical change per pull request.
+- Make sure the compiler builds cleanly and `.\check.ps1` (`./check.sh`) passes.
+- Format Maxon source with `maxon fmt`, and match the style of the surrounding code. Maxon favors
+  explicit, readable code over clever or terse code, in the compiler as much as in the language.
 
 By contributing, you agree that your contributions are dual-licensed under MIT and Apache-2.0,
 the same terms as the project.

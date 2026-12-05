@@ -28,6 +28,7 @@ parameter, a return type, a field, a cast target, a generic type argument — na
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Celsius = float(-273.15 to 1000.0)
 
 function connect(port Port) returns bool
@@ -43,11 +44,14 @@ is **E2061**. `bool` and `cstring` are used bare. A variable takes its type from
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-let limit = 10         // a constant: fits any alias its value fits
-let ratio = 0.5        // a float constant
-let done = false       // bool
-var count = 0 as Tally // a Tally
-// var total = 0       // E2004: A var cannot start from a bare number
+function main() returns ExitCode
+	let limit = 10 // a constant: fits any alias its value fits
+	let ratio = 0.5 // a float constant
+	let done = false // bool
+	var count = 0 as Tally // a Tally
+	// var total = 0 // E2004: A var cannot start from a bare number
+	return 0
+end 'main'
 ```
 
 See [Variables](/docs/language/variables/) for the rules.
@@ -66,7 +70,9 @@ Bounds are literals or the limits of a sized type: `u8`, `u16`, `u32`, `u64`, `i
 
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias Offset = int(i64.min to i64.max)
+
 typealias Tally = int(0 to u64.max)
 ```
 
@@ -113,9 +119,9 @@ function area(radius Real) returns Real
 end 'area'
 
 function main() returns ExitCode
-	print("{area(2)}\n")        // 12.56636
-	print("{1.0 / 3.0}\n")      // 0.3333333333333333
-	print("{100.0} {1.5e3}\n")  // 100.0 1500.0
+	print("{area(2)}\n") // 12.56636
+	print("{1.0 / 3.0}\n") // 0.3333333333333333
+	print("{100.0} {1.5e3}\n") // 100.0 1500.0
 	return 0
 end 'main'
 ```
@@ -145,15 +151,15 @@ mask, an address — can legitimately set bit 63, so it has its own spelling:
 
 ```maxon
 typealias Word = bits(64)
+
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let a = 0xF0 as Word
 	let b = 0x0F as Word
-	print("{a or b} {a and b} {a shl 4}\n")     // 255 0 3840
-
+	print("{a or b} {a and b} {a shl 4}\n") // 255 0 3840
 	let all = u64.max as Word
-	print("{all} {all as Integer}\n")           // 18446744073709551615 -1
+	print("{all} {all as Integer}\n") // 18446744073709551615 -1
 	return 0
 end 'main'
 ```
@@ -176,17 +182,15 @@ Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a 
 function main() returns ExitCode
 	let c = 'é'
 	let s = "héllo"
-	print("{c} is {c.bytes().count()} bytes\n")                              // é is 2 bytes
+	print("{c} is {c.bytes().count()} bytes\n") // é is 2 bytes
 	print("{s} has {s.count()} characters and {s.bytes().count()} bytes\n") // 5 characters, 6 bytes
-
 	for ch in s 'each'
 		print("[{ch}]")
 	end 'each'
 	print("\n")
-
 	var joined = "{c}"
-	joined.append(s)
-	print("{joined}\n")                                                      // éhéllo
+	joined = "{joined}{s}"
+	print("{joined}\n") // éhéllo
 	return 0
 end 'main'
 ```
@@ -241,14 +245,16 @@ is an `Integer`, and it reaches a place declared with another alias over the sam
 
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function main() returns ExitCode
 	let b = 200 as Byte
-	let wide = b as Integer      // widening: no run-time check
-	let r = wide as Real         // integer to float
-	let back = wide as Byte      // narrowing: checked at run time
+	let wide = b as Integer // widening: no run-time check
+	let r = wide as Real // integer to float
+	let back = wide as Byte // narrowing: checked at run time
 	print("{b} {wide} {r} {back}\n") // 200 200 200.0 200
 	return 0
 end 'main'
@@ -256,21 +262,17 @@ end 'main'
 
 | Cast | Result |
 |------|--------|
-| integer alias → integer alias | legal; widening emits no check, narrowing panics if the value is out of range |
+| integer alias → integer alias | legal; widening needs no check, narrowing can fail and needs a `try` unless the range analysis proves it fits |
 | integer alias or literal → float alias | legal; a value of an unsigned alias converts as the unsigned value, and the converted value is checked against the target's range (a constant out of range is **E3005**) |
 | float alias → float alias | legal; the value is checked against the target's range |
 | integer alias ↔ `bits(n)` | legal (see [Bit Patterns](#bit-patterns--bitsn)) |
 | literal → alias | checked at compile time: `256 as Byte` is **E3005** (`Value 256 is outside the range of 'Byte'`) |
 | float → integer | **E3009** `Cannot cast from float to int` — use a rounding function |
 | `bool` ↔ number, `String` → number, struct ↔ anything | **E3009** |
-| a value to the type it already has (`b as Byte` when `b` is a `Byte`; a struct, enum, union, `bool` or `String` to itself) | **E3010** `unneeded cast` |
-| a literal to the alias its destination declares (`open(8080 as Port)` for a `Port` parameter) | **E3010** `unneeded cast: the literal 8080 already fits in 'Port'` — see [Construction](/docs/language/ranged-typealiases/#construction) |
-| a literal in an unannotated `let` every use of which takes the plain constant (`let p = 8080 as Port`, read only as a `Port` argument) | **E3010** `unneeded cast: the literal 8080 already fits every use of 'p'` |
 | one container instance to a different one | **E3131**, unless the elements are same-named declarations of one layout, which re-brands the container |
 | a cast of a cast (`x as A as B`, `(x as A) as B`) | **E2079** `a cast cannot take another cast as its operand — cast directly to 'B'` |
 | tuple → tuple of the same number of elements | converts element by element, each element as its own cast would (see [Tuple Casts](/docs/language/composite-types/#tuple-casts)) |
 | tuple → tuple of a different number of elements | **E3009** `a tuple converts only to a tuple with the same number of elements` |
-| tuple → tuple that gives an element another capability | **E3226** |
 
 A cast takes one step. Where two steps each do work — a range check, then a reinterpretation as a
 `bits(n)` pattern — bind the first result and cast that: `let a = x as A`, then `a as B`.
@@ -306,10 +308,14 @@ Maxon converts implicitly in only these places:
 - **A character literal beside an integer** is that character's codepoint, a `Codepoint`:
 
   ```maxon
-  let cp = 45
-  if cp == '-' 'dash'           // '-' is 45
-  	print("{cp - '0'}\n")     // '0' is 48
-  end 'dash'
+  function main() returns ExitCode
+  	let cp = 45
+  	// '-' is 45 and '0' is 48
+  	if cp == '-' 'dash'
+  		print("{cp - '0'}\n")
+  	end 'dash'
+  	return 0
+  end 'main'
   ```
 
 - **A payload-free enum case where a number is expected** is its raw value — see

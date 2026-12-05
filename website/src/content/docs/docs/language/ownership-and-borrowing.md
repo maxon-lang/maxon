@@ -1,0 +1,512 @@
+---
+title: Ownership & Borrowing
+description: "Owners, moves, copies with clone(), borrowed and mutates parameters, destructors, freeze and share, constant data, and the ownership errors."
+sidebar:
+  order: 15
+---
+
+Every value of a record, a union with a payload, a `String`, a collection or a type parameter has exactly **one owner**:
+a local, a parameter that took it, a field or element of another value, or a service's state. Any other access is a
+**borrow**, which cannot outlive the call, the match or the loop that made it. The compiler checks this once per
+function, at compile time; a correct program pays nothing at run time, and ordinary values carry no reference count.
+
+Scalars (integers, floats, `bool`, payload-free enums) own nothing: they are copied wherever they go and never move.
+
+## Moves
+
+Binding a place to another name (`let b = a`), assigning it, returning it, storing it in a field, an element or a
+union payload, passing it to a `consumes` parameter and putting it in an interface value **move** it. Using the old
+name afterwards is **E3102**; assigning the variable again gives it a value again. A fresh value (a call, a literal)
+needs no move.
+
+Two names never reach one record, so a write through one is never seen through another. In the sample below, a
+read of `a.x` after `var b = a` is **E3102** (`use of moved value 'a'`).
+
+## Copies: `clone()`
+
+`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record and union inside `x` and a new
+buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
+`clone`. A value whose type is not `Copyable` has no `clone()` (**E3918**).
+
+```maxon
+typealias Coord = int(i64.min to i64.max)
+
+type Point
+	export var x as Coord
+	export var y as Coord
+
+	static function create(x Coord, y Coord) returns Point
+		return Point{x: x, y: y}
+	end 'create'
+end 'Point'
+
+function main() returns ExitCode
+	let a = Point.create(1, y: 2)
+	var b = a // a moves into b
+	b.x = 99
+	var c = b.clone() // an independent copy
+	c.x = 5
+	print("{b.x} {c.x}\n") // 99 5
+	return 0
+end 'main'
+```
+
+A call that stores its argument takes it: `Array.append(other)` moves `other`'s elements in, and `Map.insert`,
+`Map.upsert` and `Set.insert` consume the key and the value. A caller that still needs the argument passes
+`x.clone()`.
+
+## Parameter Conventions
+
+A parameter states how it takes its argument; the marker comes before the name. The caller writes no marker.
+
+| Convention | The callee | The argument |
+|------------|------------|--------------|
+| none (`let`) | borrows it read-only | any value or place; it stays the caller's |
+| `mutates` | borrows it to change it; the caller sees the change | a mutable place: a `var`, a `mutates` or `sets` parameter, or a field of `mutates self` through `var` fields |
+| `consumes` | owns it, read-only like a `let` local (move it into a `var` to change it) | moves in |
+| `sets` | must give it a value on every path that returns (**E3903**) | a variable declared with no value (**E3904** if it has one) |
+
+A method's receiver is `self` (read-only), `mutates self`, `consumes self` or `destructs self` (see
+[Destructors](#destructors)), written as the first parameter. `var x as T` declares a variable with no value; reading it
+before every path has assigned it is **E3902**.
+
+```maxon
+typealias Total = int(0 to 1000000)
+
+typealias TotalArray = Array with Total
+
+function sum(values TotalArray) returns Total
+	var total = 0 as Total
+	for v in values 'v'
+		total = try total + v otherwise total
+	end 'v'
+	return total
+end 'sum'
+
+function addOne(mutates values TotalArray)
+	values.push(1)
+end 'addOne'
+
+function keep(consumes values TotalArray) returns TotalArray
+	return values
+end 'keep'
+
+function start(sets values TotalArray)
+	values = TotalArray.create(0)
+end 'start'
+
+function main() returns ExitCode
+	var xs as TotalArray
+	start(xs)
+	addOne(xs)
+	addOne(xs)
+	print("{sum(xs)}\n") // 2
+	let kept = keep(xs) // xs moves into keep
+	print("{kept.count()}\n") // 2
+	return 0
+end 'main'
+```
+
+A parameter's convention is part of a function type: `function(mutates T)` and `function(T)` are different types.
+
+## `let` Is a Read-Only Place
+
+A `let` local, a `let` field, a `let` parameter and a match binding are never changed through: a store into a field of
+one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the local `var` to
+change it. A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
+temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be.
+
+## Borrows Are Second-Class
+
+A borrow is a parameter, a match binding, a call argument, a borrowed result and a `let` bound to one. It is never
+stored or returned as an owner: moving a borrow into a binding, a field, a `consumes` argument or the result is
+**E3900**. A part of a collection's element, of a frozen value or of a temporary is not moved out either (**E3901**).
+`clone()` is the fix for both: `let owned = first`, where `first` is a `let` bound to `try points.get(0) otherwise
+panic("empty")`, is **E3900** (`'first' is borrowed, not owned … use 'first.clone()'`). There are no projection bindings such as `mutates r = a.f`.
+
+**A read of an element lends it.** `get`, `first` and `last` of an array, a `Map`'s `get` and a cursor's `peek` lend
+the element where it is; the collection still owns it, so the read neither copies nor moves it. A value that owns
+nothing (a number, a `bool`, a payload-free enum) is read as a value. The lend has the caller's access to the
+collection: through a `var` or a `mutates` collection the element may be changed in place, through a `let` it is only
+read. An element leaves a collection only through a door that removes it: `pop`, `remove(at)`, `swapRemove(at)` or
+`drain()`.
+
+## A Lend Ends at Its Last Use
+
+A `let` or `var` bound to a borrowed result (an element read, a `trim()` view, a method that `returns borrowed`) holds
+what it was lent from until its last use on every path. The lender may change after that. A change before a later read
+is **E3186** at the change, naming the line of the read:
+
+```maxon
+typealias Counts = Array with Count
+
+function report(mutates counts Counts)
+	let first = try counts.get(0) otherwise panic("empty")
+	print("{first}\n")
+	counts.push(2) // first is no longer used, so counts may change
+	print("{counts.count()}\n")
+end 'report'
+```
+
+Moving the `push` above the `print` of `first` is **E3186** (`'counts' is lent to 'first', which is still used at
+line …`); copy what `first` is bound to with `.clone()`, or change `counts` after the last use. A `for` over a
+collection, a match binding, a closure and a value that holds a borrow hold what they borrow for their whole scope.
+A lend made from a temporary, such as `name().trim()`, cannot outlive its statement (**E3927**); a string literal is
+no temporary.
+
+## Returning a Borrowed Place
+
+`returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
+Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
+depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
+**E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
+receiver; a `mutates self` method lends a place to be changed.
+
+```maxon
+typealias Coord = int(i64.min to i64.max)
+
+type Point
+	export var x as Coord
+
+	static function create(x Coord) returns Point
+		return Point{x: x}
+	end 'create'
+end 'Point'
+
+type Line
+	export var start as Point
+	export var finish as Point
+
+	static function create(consumes start Point, consumes finish Point) returns Line
+		return Line{start: start, finish: finish}
+	end 'create'
+
+	function first(mutates self) returns borrowed Point
+		return self.start
+	end 'first'
+
+	function last() returns borrowed Point
+		return self.finish
+	end 'last'
+end 'Line'
+
+function main() returns ExitCode
+	var line = Line.create(Point.create(1), finish: Point.create(2))
+	line.first().x = 10 // assigned through the lent place
+	let e = line.last() // a borrow: no copy
+	print("{line.start.x} {e.x}\n") // 10 2
+	return 0
+end 'main'
+```
+
+A function value cannot have a borrowed result, so such a function is not passed as one: pass a closure that clones
+the place.
+
+## Changing Elements in a Loop: `for mutates`
+
+`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it is **E2013**, whose
+message names the fix. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
+a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
+array itself is **E3186**.
+
+```maxon
+typealias Total = int(0 to 1000)
+
+typealias Totals = Array with Total
+
+function main() returns ExitCode
+	var totals = Totals.create(0)
+	totals.push(1)
+	totals.push(2)
+	for mutates t in totals 't'
+		t = try t * 10 otherwise 0
+	end 't'
+	for t in totals 'u'
+		print("{t}\n") // 10, then 20
+	end 'u'
+	return 0
+end 'main'
+```
+
+## Exclusivity: No Two Names Reach One Place
+
+A place is a local or parameter followed by fields and elements; two places overlap when one is a prefix of the other
+(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). An argument passed
+`mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
+A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
+statement is evaluated (**E3186**).
+
+```maxon error
+typealias Counts = Array with Count
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	xs.append(xs) // E3186: 'xs' and 'xs' overlap, and 'xs' is passed mutates
+	return 0
+end 'main'
+```
+
+The fix is `xs.append(xs.clone())`. Operands are evaluated left to right, and an operand that only reads the place is
+a value of its own before a later operand changes it, so `sum(s.byteLength(), b: put(s))` is accepted. A scalar read for
+a `let` or `consumes` parameter is copied into the call first: `a.push(try a.get(0) otherwise 0)` is accepted for an
+array of integers.
+
+## Moving Fields Out and `match consumes`
+
+A field of an owned value (a local, a `consumes` parameter, `consumes self`) can be moved out, at any depth. The local
+is then partly moved: using it whole, or a field that overlaps the moved one, is **E3102**, while its other fields stay
+usable. Assigning the field again makes the local whole again: after `let s = line.start`, `line.finish` is still
+read, and `line.start = Point.create(3)` makes `line` whole. A part of a borrowed value is not moved out (**E3900**).
+
+A plain `match` borrows its subject, so its payload bindings are borrows. An arm that moves a payload out (into a
+`consumes` parameter or a destructor) needs `match consumes`, which takes the subject apart:
+
+```maxon
+typealias Size = int(0 to i64.max)
+
+union Slot
+	empty
+	held(name String)
+end 'Slot'
+
+function keep(consumes name String) returns Size
+	return name.byteLength()
+end 'keep'
+
+function take(consumes s Slot) returns Size
+	match consumes s 's'
+		empty then return 0
+		held(name) then return keep(name)
+	end 's'
+end 'take'
+```
+
+With a plain `match s`, `keep(name)` is **E3900** (`'name' is borrowed, not owned`). While an arm runs, its subject is not
+assigned, moved or passed `mutates` (**E3186**).
+
+## Closures and Coroutines
+
+A closure moves a local it captures that owns its value (using the local afterwards is **E3102**) and borrows a
+parameter, `self`, a match binding or a loop variable; a scalar is copied. A closure that borrows does not escape:
+storing, returning or capturing it where it could outlive what it borrows is **E3925**. See [Closures](/docs/language/functions/#closures).
+An `async` call lends its coroutine what it passes until the promise is awaited, rather than sharing it (see
+[Concurrency](/docs/language/async/)).
+
+## Destructors
+
+A type that declares a destructor, a method whose receiver is `destructs self`, cannot be dropped: each value of it is
+ended by calling one of its destructors, which moves the receiver in and ends it when the body returns, or is moved on.
+Ending a scope, overwriting it or discarding it without either is **E3919**. A type with destructors is taken apart
+(a field moved out) only inside its own destructors (**E3922**), and is not put in an interface value, which would drop
+it (**E3919**). A destructor is how a type makes sure that something is done, such as a commit or a close.
+
+```maxon
+typealias Code = int(0 to 999)
+
+type Txn
+	var code as Code
+
+	static function begin(code Code) returns Txn
+		return Txn{code: code}
+	end 'begin'
+
+	function peek() returns Code
+		return code
+	end 'peek'
+
+	function commit(destructs self)
+		print("commit {code}\n")
+	end 'commit'
+
+	function rollback(destructs self)
+		print("rollback {code}\n")
+	end 'rollback'
+end 'Txn'
+
+function finish(consumes t Txn, ok bool)
+	if ok 'ok'
+		t.commit()
+	end 'ok' else 'failed'
+		t.rollback()
+	end 'failed'
+end 'finish'
+
+function main() returns ExitCode
+	let first = Txn.begin(1)
+	print("peek {first.peek()}\n")
+	first.commit()
+	finish(Txn.begin(2), ok: false)
+	return 0
+end 'main'
+```
+
+Output: `peek 1`, `commit 1`, `rollback 2`. Leaving out `first.commit()` is **E3919** (`'first' still holds its
+value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
+exchanges are such types: a file is ended by its `close()`, which throws.
+
+## `Copyable` and `Droppable`
+
+`Copyable` and `Droppable` are built-in interfaces with no methods. They are structural: a type has them unless
+something takes them away, and no declaration implements them.
+
+- A type loses `Copyable` by `is noncopyable` after its name (`type Ticket is noncopyable`), or by a field or payload
+  that lacks it. A promise is not `Copyable`.
+- A type loses `Droppable` by declaring a destructor, or by a field or payload that lacks it.
+
+A generic body is checked once, so it copies a value of its type parameter only under `where T implements Copyable`
+(**E3918** otherwise) and lets one die only under `where T implements Droppable` (**E3919** otherwise). A method may
+add the bound for itself, so one container serves both kinds of element:
+
+```maxon
+type Holder uses T
+	var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	function copyItem() returns T where T implements Copyable
+		return item.clone()
+	end 'copyItem'
+end 'Holder'
+
+function pick(consumes a T, consumes b T, first bool) uses T returns T where T implements Droppable
+	return a if first else b
+end 'pick'
+
+function main() returns ExitCode
+	let h = Holder.create("kept")
+	let copy = h.copyItem()
+	let q = pick("one", b: "two", first: false)
+	print("{copy} {q}\n") // kept two
+	return 0
+end 'main'
+```
+
+`pick` drops the argument it does not return, so without its bound both arms are **E3919**.
+
+## Values That Hold a Borrow
+
+A cursor, an iterator, a view of an array (`ArrayView with T`, an array's `slice`) and a view of a `String` (a slice,
+`trim()`) borrow what they were made from and own nothing. So does every record, union, tuple or collection that holds
+one. Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
+returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
+closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
+index; nothing is counted.
+
+## Frozen Values
+
+A frozen value is immutable and may have any number of owners on any number of threads. Its type is `frozen with T`,
+a different type from `T`:
+
+| Written | Means |
+|---------|-------|
+| `freeze(x)` | consumes `x` and gives a `frozen with T`; `T` must be `Droppable`, and must not be a plain value (**E3910**) |
+| `share(f)` | another owner of the frozen value `f`; its count goes up by one |
+| `thaw(f)` | an owned, mutable deep copy of the contents (`T` must be `Copyable`) |
+
+The contents are lent, never given: reading a field, calling a method with a read-only receiver, reading an element,
+matching, interpolating and passing the value to a `let` parameter of type `T` all see the contents. Assigning
+through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `consumes self` method is **E3197**,
+whose message says to change a copy made by `thaw`. A `T` where a `frozen with T` is wanted, or the reverse, is
+**E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
+a new value.
+
+```maxon
+typealias Coord = int(i64.min to i64.max)
+
+type Point
+	export var x as Coord
+
+	static function create(x Coord) returns Point
+		return Point{x: x}
+	end 'create'
+end 'Point'
+
+type Shelf
+	export let origin as frozen with Point
+
+	static function create(consumes origin frozen with Point) returns Shelf
+		return Shelf{origin: origin}
+	end 'create'
+end 'Shelf'
+
+function show(p Point)
+	print("{p.x}\n")
+end 'show'
+
+function main() returns ExitCode
+	let origin = freeze(Point.create(2))
+	show(origin) // a let parameter reads the contents
+	let shelf = Shelf.create(share(origin))
+	var copy = thaw(origin)
+	copy.x = 5
+	print("{origin.x} {shelf.origin.x} {copy.x}\n") // 2 2 5
+	return 0
+end 'main'
+```
+
+A frozen value has one atomic count however many objects it holds, and nothing can be added to it after the `freeze`,
+so no cycle of frozen values can be made. What it holds must be able to cross between threads (**E3171**). It keeps the
+conformances of `T` for requirements that only read their receiver, so a `Map` takes frozen keys.
+
+## Constant Data
+
+A top-level `let` and a `static let` are constants: their initializer calls nothing but a literal factory (a static
+`create`-style function whose body is one `return Self{...}`, `create` of an `Array` or a `FixedArray`, or a union
+case), and anything else is **E3220**. A constant that is a box known before the program runs lies in the executable's
+read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`
+takes a copy. String literals with nothing interpolated are likewise bytes of the executable and borrow nothing.
+
+```maxon
+let Greeting = "hello"
+
+let Magic = b"MXN1"
+
+function main() returns ExitCode
+	let m = Magic
+	var own = Magic.clone()
+	own.push(0)
+	print("{Greeting} {m.count()} {own.count()}\n") // hello 4 5
+	return 0
+end 'main'
+```
+
+An array or map literal bound by a local `let` is a fresh value like any other, not a shared image.
+
+## Shared Mutable State Lives in a Service
+
+There is no module-level mutable state: a top-level `var` is a syntax error. State that more than one thread changes
+is the state of a [service](/docs/language/async/#services--spawn), which owns it and changes it one message at a time; states that share
+an invariant belong to one service, whose message changes them together. A message's argument moves to the service
+and its reply moves back; a frozen value is shared. A reader that needs a setting on a hot path keeps its own copy and
+takes changes by message. A `parallel` loop's iterations each change their own element (see
+[Concurrency](/docs/language/async/)).
+
+Maxon's old shared-state forms are not in this compiler and will not return: there is no `acquire` and no cown, no
+`SharedValue`, no program-wide `default` registry, and no `isolated`, `immutable`, `modify`, `swap`/`merge` or
+`unique` (a type opts out of copying with `is noncopyable` and out of dropping with a destructor).
+
+## Ownership Errors
+
+| Code | Meaning |
+|------|---------|
+| **E2013** | a change through a `let`, a read-only borrow, a temporary or a plain `for` variable |
+| **E3005** | a frozen value where its contents are wanted, or the reverse |
+| **E3102** | use of a moved value |
+| **E3171** | a frozen value holds what cannot cross between threads |
+| **E3186** | two arguments reach one place, or a place is changed while it is lent |
+| **E3197** | a change or a consuming call through a frozen value |
+| **E3900** | a borrowed value moved to where it would be owned |
+| **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |
+| **E3902** | a variable read before it has a value |
+| **E3903**, **E3904** | a `sets` parameter not given a value on every path, or an argument for one that already has a value |
+| **E3910** | `freeze` of a plain value |
+| **E3918** | a copy of a value that is not `Copyable` |
+| **E3919** | a value that is not `Droppable` dropped instead of ended or moved on |
+| **E3922** | a value with destructors taken apart outside them |
+| **E3925** | a closure that holds a borrow escapes it |
+| **E3926** | a `returns borrowed` function returns something that is not a place it was lent |
+| **E3927** | a value that holds a borrow outlives what it borrows |
+| **E3990** | `for mutates` over something it cannot lend to be changed |

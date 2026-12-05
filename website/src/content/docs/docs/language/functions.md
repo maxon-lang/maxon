@@ -17,7 +17,7 @@ end 'name'
 typealias Amount = int(i64.min to i64.max)
 
 function add(a Amount, b Amount) returns Amount
-	return a + b
+	return try a + b otherwise panic("overflow")
 end 'add'
 
 function greet(name String)
@@ -55,8 +55,8 @@ function connect(host String, port Amount, secure bool = false) returns String
 end 'connect'
 
 function main() returns ExitCode
-	print("{connect("localhost", port: 8080)}\n")                    // localhost:8080 secure=false
-	print("{connect("example.com", secure: true, port: 443)}\n")     // example.com:443 secure=true
+	print("{connect("localhost", port: 8080)}\n") // localhost:8080 secure=false
+	print("{connect("example.com", secure: true, port: 443)}\n") // example.com:443 secure=true
 	return 0
 end 'main'
 ```
@@ -84,10 +84,10 @@ function schedule(job String, retries Retries = 3, level Priority = Priority.med
 end 'schedule'
 
 function main() returns ExitCode
-	greet("Smith")                          // Hello, Mr. Smith
-	greet("Smith", title: "Dr.")            // Hello, Dr. Smith
-	schedule("backup")                      // backup/3/medium
-	schedule("sync", level: Priority.high)  // sync/3/high
+	greet("Smith") // Hello, Mr. Smith
+	greet("Smith", title: "Dr.") // Hello, Dr. Smith
+	schedule("backup") // backup/3/medium
+	schedule("sync", level: Priority.high) // sync/3/high
 	return 0
 end 'main'
 ```
@@ -97,6 +97,7 @@ default, a call may omit it and name a later argument first:
 
 ```maxon
 typealias Port = int(0 to 65535)
+
 typealias Retries = int(0 to 10)
 
 function connect(port Port = 80, retries Retries = 3)
@@ -104,10 +105,10 @@ function connect(port Port = 80, retries Retries = 3)
 end 'connect'
 
 function main() returns ExitCode
-	connect()                    // port 80, 3 retries
-	connect(8080)                // port 8080, 3 retries
-	connect(port: 8080)          // port 8080, 3 retries
-	connect(retries: 5)          // port 80, 5 retries
+	connect() // port 80, 3 retries
+	connect(8080) // port 8080, 3 retries
+	connect(port: 8080) // port 8080, 3 retries
+	connect(retries: 5) // port 80, 5 retries
 	return 0
 end 'main'
 ```
@@ -134,8 +135,8 @@ end 'check'
 
 function main() returns ExitCode
 	check(1 + 1 == 2, message: "arithmetic")
-	check(2 + 2 == 5, message: "expected 5")                          // main.maxon:9: expected 5
-	check(false, message: "forwarded", from: "other.maxon", at: 42)   // other.maxon:42: forwarded
+	check(2 + 2 == 5, message: "expected 5") // main.maxon:9: expected 5
+	check(false, message: "forwarded", from: "other.maxon", at: 42) // other.maxon:42: forwarded
 	return 0
 end 'main'
 ```
@@ -150,7 +151,7 @@ end 'main'
 
 Maxon has no overloading. A function name is declared once per directory, a method name once per type, and
 an interface requirement name once per interface. A second declaration is
-[E3006](/docs/cli/error-codes/#e3006--duplicatedefinition), reported at its name:
+**E3006**, reported at its name:
 
 ```text
 error E3006: main.maxon:5:10: duplicate definition of 'measure' — already declared as `function measure`
@@ -162,7 +163,7 @@ Give each function its own name, or make the differing argument optional with a 
 typealias Tally = int(0 to u64.max)
 
 function measureNumber(value Tally) returns Tally
-	return value * 2
+	return try value * 2 otherwise panic("overflow")
 end 'measureNumber'
 
 function measureText(value String) returns Tally
@@ -170,7 +171,7 @@ function measureText(value String) returns Tally
 end 'measureText'
 
 function main() returns ExitCode
-	print("{measureNumber(21)} {measureText("hello")}\n")    // 42 5
+	print("{measureNumber(21)} {measureText("hello")}\n") // 42 5
 	return 0
 end 'main'
 ```
@@ -184,68 +185,42 @@ end 'main'
 
 ## Parameter Passing
 
-A parameter is a `let` binding passed by value: reassigning it is **E2013** (`'n' is a parameter and cannot be
-reassigned; mark it mutable or copy it into a local var`). A parameter of a value type — a number, `bool`, an
-enum or `String` — that the function reassigns is marked `mutable` before its type. A `mutable` parameter is
-passed by reference, so the write reaches the caller's variable:
+A parameter is a `let` borrow by default: it reads the caller's value, and reassigning or changing it is **E2013**
+(`'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or
+copy it into a var`). The convention is written before the parameter's name (see
+[Ownership and Borrowing](/docs/language/ownership-and-borrowing/) for the full rules):
+
+- `mutates n T` borrows the caller's variable to change it; the caller writes no marker, and the write reaches its
+  variable:
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function increment(n mutable Tally)
-	n = n + 1
+function increment(mutates n Tally)
+	n = try n + 1 otherwise panic("overflow")
 end 'increment'
 
 function main() returns ExitCode
 	var x = 10 as Tally
 	increment(x)
-	print("{x}\n")     // 11
+	print("{x}\n") // 11
 	return 0
 end 'main'
 ```
 
-- A record-type parameter is never rebound, marked or not: reassigning one is **E2013** (`'r' is a record
-  parameter and cannot be reassigned; copy it into a local var`). Writing through it — a field store
-  (`p.x = 99`) or a mutating call on a field (`p.items.push(x)`) — is not a reassignment and reaches the
-  caller's record. A generic body is checked against the bound of its type parameter only, so a parameter
-  whose type is a type parameter is never reassigned either: the function returns the new value.
-- A message parameter and a factory parameter take no marker: a message hands its arguments to another
-  green thread and a `spawn` hands the factory's arguments to the service, which owns them, so `mutable`
-  there is a parse error (**E2010**, `Expected 'a type' but got 'mutable'`).
-- Passing a `var` lets the callee's writes propagate. Any storage you could assign to at that point may be
-  passed and is written in place: a local `var`, a field of a binding (`p.x`), a field
-  of the receiver (`count` or `self.count`), and a chain of them (`p.a.b`). The rule is exactly the
-  assignment rule — an argument the callee writes is accepted here if and only if writing the same thing at
-  the call site would be accepted.
-- Passing a `let` to a `mutable` parameter is **E2013** (``'y' is a let and cannot be passed to the `mutable`
-  parameter 'n'; bind it to a `var` ``): the callee reassigns the caller's variable, and a `let` has none to
-  give. A `let` field is refused for the same reason the equivalent assignment is, and so are a module-level
-  `let`, a stored `Map` key and a name a closure captured. A literal or
-  another expression is no storage for the write to reach, so it is **E2013** too (``cannot pass a literal to
-  a function that writes parameter 'n'; pass a `var` ``). A callee that writes a field of its record parameter
-  or receiver reaches through a `let` argument: `let acc = Accumulator.create()` followed by `acc.add(10)`,
-  where `add` writes a field of `acc`, is legal.
-- A function type spells the marker: `typealias Step = function(mutable Tally)`. A function, closure or
-  interface conformer fits a function type or requirement only when every parameter's marker is the same as
-  the type's, so a function that reassigns its parameter does not convert to `function(Tally)` (**E3005**),
-  and one that declares `mutable` but only reads does not either (**E3005**). A function that writes a
-  record parameter its function type leaves unmarked is **E3210** (see
-  [Capabilities at Function Types and Requirements](/docs/language/regions/#capabilities-at-function-types-and-requirements)). A
-  call through a function value or an
-  interface passes the argument's storage at each `mutable` position, and a `let` handed to such
-  a position is **E2013**, as at a direct call; so is a literal or another expression. Through
-  a function value or an interface requirement the message names the position (`to a function that writes
-  argument 1`).
-- A variable passed by reference is a flow in both directions: the callee reads the variable and may write
-  any value of the parameter's type back. The variable's declared type must therefore be the parameter's
-  type, alias identity included. A `Narrow` variable at a `mutable Wide` parameter is **E3005**
-  (``expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a
-  'Narrow' variable cannot hold``), and so is a `Wide` variable at a `mutable Narrow` parameter. Declare the
-  variable at the parameter's type. The rule holds for direct calls, method calls, calls through function
-  values and interfaces, generic functions and coroutines alike (`specs/regions-byref-types.md`).
-- Passing storage to a `mutable` parameter the callee writes, while another operand of the same statement
-  reads that storage before the call writes it, is **E3186** (see
-  [Aliasing Between Arguments](/docs/language/memory-model/#aliasing-between-arguments)).
+- `consumes n T` takes ownership: the caller's value moves in, and the callee may move it on (store it, return it).
+- `sets n T` is initialised by the callee.
+- A message parameter and a factory parameter take no marker: a message hands its arguments to another green thread
+  and a `spawn` hands the factory's arguments to the service, which owns them.
+- Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
+  local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
+  A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first.
+- A function type spells the convention: `typealias Step = function(mutates Tally)`. A function fits a function type
+  only when every parameter's convention is the same as the type's (**E3005**).
+- The variable passed to a `mutates` parameter must have the parameter's type, alias identity included: a `Narrow`
+  variable at a `mutates Wide` parameter is **E3005**, because the callee may write any `Wide` there.
+- Two arguments of one call never reach one place, and a place a call changes is not read by another operand of the
+  same statement (**E3186**).
 
 ## Function Types and Function Values
 
@@ -255,10 +230,11 @@ alias is what appears in parameters, returns, fields and generic arguments.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Score) returns Score
 
 function double(x Score) returns Score
-	return x * 2
+	return try x * 2 otherwise panic("overflow")
 end 'double'
 
 function apply(f UnaryOp, x Score) returns Score
@@ -271,14 +247,14 @@ end 'pickDouble'
 
 function main() returns ExitCode
 	let f = pickDouble()
-	print("{f(21)} {apply(double, x: 4)}\n")    // 42 8
+	print("{f(21)} {apply(double, x: 4)}\n") // 42 8
 	return 0
 end 'main'
 ```
 
 A function value fits a function type only by variance. A read-only parameter
-may be wider than the type's (the function accepts every value the type's callers pass), a `mutable`
-parameter must be the same type and carry the same marker, and the result may be narrower (everything the function
+may be wider than the type's (the function accepts every value the type's callers pass), a `mutates`
+parameter must be the same type and carry the same convention, and the result may be narrower (everything the function
 returns is something the type promises). A bare `int` in the type's declaration is an unranged integer, so
 a function over a narrower alias does not fit it. That is checked wherever the value meets the type: a
 variable, a global, a field, a tuple or container element, a union payload, an argument and a `return`
@@ -290,9 +266,9 @@ throwing function cannot be used as a value (**E3101**) — wrap it in a functio
 `Type.method` written without its call — a static method, an instance method read through its type, or a
 static the compiler provides such as `int.fromString` — is **E2078**, and assigning to one (`Ops.twice = f`)
 is **E2013**; pass a closure that calls it, `apply(function(n) gives Ops.twice(n), x: 4)`. A call through a
-function value hands a promise argument over to the callee. A function type is read-only and neither waits
-nor yields unless it declares otherwise (`function(mutable Row)`, `… mutates captures`): see
-[Capabilities at Function Types and Requirements](/docs/language/regions/#capabilities-at-function-types-and-requirements).
+function value hands a promise argument over to the callee. A function type spells
+the conventions of its parameters (`function(mutates Row)`) and ends in `mutates captures` when its values may change
+what they captured.
 Function-type aliases are [brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
 
 ## Closures
@@ -301,6 +277,7 @@ A closure is an anonymous function written `function(parameters) gives expressio
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Score) returns Score
 
 function apply(f UnaryOp, x Score) returns Score
@@ -309,9 +286,9 @@ end 'apply'
 
 function main() returns ExitCode
 	var offset = 10 as Score
-	let addOffset = function(n Score) gives n + offset
+	let addOffset = function(n Score) gives try n + offset otherwise panic("overflow")
 	offset = 20
-	print("{apply(addOffset, x: 5)} {offset}\n")     // 15 20: the closure keeps the offset it captured
+	print("{apply(addOffset, x: 5)} {offset}\n") // 15 20: the closure keeps the offset it captured
 	return 0
 end 'main'
 ```
@@ -331,16 +308,9 @@ before the call it is an argument of runs, so that call may not also consume the
 reference or write it as its receiver (**E3102**); a call that only reads it may. Inside a closure, a captured name is the closure's own
 copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone()`.
 
-A closure that stays local — it is only called, where it is made or by a parameter that only calls it — writes
-what it writes of a parameter it captures, so handing that function frozen data is **E3207**. A closure that
-returns constant or module-level `let` data returns `immutable` data: writing through its result is **E3207**,
-and it converts only to a function type that declares `returns immutable` (**E3210**); take a `.clone()` or
-declare the result.
-
-A call through a closure held in a local `let` is judged against that one closure: `reader(box)` takes a
-frozen `box` when `reader` only reads its parameter, though a closure of the same shape beside it writes
-its own. A local that was reassigned, or that a branch or a loop merged, may name any closure of its shape,
-so a call through it is judged against all of them.
+A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
+`mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
+[Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
 
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
@@ -350,7 +320,7 @@ A module-level `let` may hold a function value: a function name or a closure tha
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
 record, and neither would ever be released, so storing a closure — directly, or inside a value holding it —
-into a record it captures or a record that record reaches is **E3183**. The store is followed through fields,
+into a record it captures or a record that record reaches is an error. The store is followed through fields,
 elements, payloads, tuples, literals, clones, returned values and the functions a
 closure is handed to, in the order the stores run, and each cycle is reported once, at the store that closes
 it. Two names for one record that only exist at run time are beyond what the compiler can follow.
@@ -360,54 +330,15 @@ it. Two names for one record that only exist at run time are beyond what the com
   `scores.sortBy(function(a, b) gives b.compare(a))`. A parameter past that function type's arity is **E2003**,
   and an omitted type anywhere else is **E2015**. A member called on an undefined
   function's result accepts an untyped closure argument, and the call's
-  [E3004](/docs/cli/error-codes/#e3004--callunknownfunction) is the error reported.
-- Closure parameters must be used (**E3012**); write `_` for an unused one.
+  **E3004** is the error reported.
+- Write `_` for a closure parameter you do not use.
 - Inside an instance method a closure may use `self`; elsewhere `self` is **E2001**.
 - Assigning to a captured `let` is an error, as it is outside the closure.
 - A captured value answers the same fields, methods and enum or union accessors it answers outside the
   closure.
 
-## Function Purity and Discarded Results
+## Discarded Results
 
-A function's result must be used. The compiler infers whether a function is **pure** (no output, no writes
-to globals or parameters, only pure callees) or **impure**, and the rules for ignoring a result differ.
-They are [lint rules](/docs/cli/#maxon-lint): `maxon lint`, `maxon spec-test`, the MCP `check` tool
-and the language server report E3064 and E3065, and `maxon build`, `maxon execute`, `maxon run` and
-`maxon test` compile and run a program that drops a result.
-
-| Callee | Bare call statement | `_ = call()` |
-|--------|---------------------|--------------|
-| pure function | **E3064** — the call does nothing | **E3064** |
-| impure function | **E3065** — result not used | allowed |
-| chainable method (returns its own receiver type) | allowed | allowed |
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-function incrementAndGet(counter mutable Tally) returns Tally
-	counter = counter + 1
-	return counter
-end 'incrementAndGet'
-
-function main() returns ExitCode
-	var counter = 0 as Tally
-	_ = incrementAndGet(counter)       // explicitly discarded
-	let now = incrementAndGet(counter) // used
-	// incrementAndGet(counter)        // E3065: result of 'incrementAndGet' is not used
-	print("{now}\n")                   // 2
-	return 0
-end 'main'
-```
-
-Writes to a value the function created itself — an array it fills, a string it lowers, a record it builds and
-returns — leave it pure; only writes to parameters, globals and records it was handed make it impure. A call through a
-closure is judged by the closure's own body when the closure is known where the call is made: a closure
-literal, or a named function, handed to a helper that only calls it. A closure the call cannot identify (one
-read out of a field, say) makes the caller impure. Releasing a value that can own a green thread, a mailbox or an
-operating-system handle (a promise, a file, a socket, a type parameter's value) is an effect of the function that
-releases it.
-
-A function that returns nothing has no result to discard. Destructuring a pure function's tuple result must
-keep at least one element (`(_, _) = pure()` is **E3064**). A throwing call is judged the same way: a pure
-one discarded as a bare statement inside a [`try` block](/docs/language/error-handling/#try-blocks) or a
-[`test` body](/docs/language/testing/#uncaught-errors-in-tests), where it needs no `try`, is **E3064**.
+A call on its own line is a statement and its result is dropped. `_ = expr` discards a value that something made
+(a call's result); a bare name or other expression that is not a call cannot stand alone as a statement (**E2001**).
+The purity and unused-result rules of maxon's `lint` return in a later release.

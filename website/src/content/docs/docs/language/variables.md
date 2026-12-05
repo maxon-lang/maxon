@@ -5,19 +5,23 @@ sidebar:
   order: 6
 ---
 
-A `let` is a name that is never reassigned; a `var` is a name that may be. The keyword says nothing about the
-data behind the name: a field store, a `push` and a callee that writes its parameter reach through a `let`
-to the record it names. A number, `bool`, enum or `String` has no record behind its name, so changing one is
-reassigning it, and it needs a `var`.
+A `let` is a read-only place: its name is never reassigned and nothing reached through it is changed (a store into a
+field of it, a `mutates` method, a `mutates` argument are **E2013**). A `var` is a place that may be assigned and
+changed. A number, `bool`, enum or `String` has no record behind its name, so changing one is reassigning it, and it
+needs a `var`. A record, union or `String` has one owner: binding it to another name moves it (see
+[Moves and Sharing](/docs/language/ownership-and-borrowing/#moves)).
 
 ## Mutable Variables (`var`)
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-var x = 42 as Tally     // a Tally: the cast names the type
-x = x + 5               // reassignment allowed, range-checked against Tally
-// var y = 42           // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+function main() returns ExitCode
+	var x = 42 as Tally // a Tally: the cast names the type
+	x = x + 5 // reassignment is range-checked against Tally
+	// var y = 42 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
+	return x as ExitCode
+end 'main'
 ```
 
 A `var` holding a number names its alias where it is born, locally, at file scope and as a `static`. A bare
@@ -29,8 +33,10 @@ A `var` initialized from a value of some alias is that alias.
 
 ```maxon
 let pi = 3.14159
+
 let name = "Maxon"
-// pi = 3.14            // E2013: 'pi' is a let and cannot be reassigned
+
+// pi = 3.14 // E2013: 'pi' is a let and cannot be reassigned
 ```
 
 A `let` bound to a bare number, to arithmetic over bare numbers or to a literal container of them is a
@@ -39,8 +45,7 @@ at each use. A `let` computed from such constants or from a loop counter between
 the range its value can have, and each use is checked against it the same way, for integers and floats
 alike. A `let` of a number whose range the compiler cannot know (`let w = 1 shl k`) is **E2004**; write
 `let w = (1 shl k) as Width`. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
-alias; when every use of it would take the plain constant the same way, the cast is **E3010** (see
-[Construction](/docs/language/ranged-typealiases/#construction)).
+alias (see [Construction](/docs/language/ranged-typealiases/#construction)).
 
 ```maxon
 typealias Port = int(0 to 65535)
@@ -51,19 +56,19 @@ end 'open'
 
 function main() returns ExitCode
 	let base = 8000
-	let port = base + 80        // a constant: 8080
-	print("{open(port)}\n")     // 8080
-	// open(base * 10)          // E3005: Value 80000 is outside the range of 'Port' (int(0 to 65535))
+	let port = base + 80 // a constant: 8080
+	print("{open(port)}\n") // 8080
+	// open(base * 10) // E3005: Value 80000 is outside the range of 'Port' (int(0 to 65535))
 	return 0
 end 'main'
 ```
 
-A `let` fixes which record the name holds, not what is in the record. A field store, a method that writes its
-receiver (`push`, `append`, `set`, `remove`, `clear`, …) and a callee that writes its parameter all reach
-through a `let`:
+A `let` is a read-only place. A field store, a method that writes its receiver (`push`, `set`, `remove`, `clear`,
+...) and a callee that writes its parameter need a `var` (or a `mutates` parameter, or a `mutates self` receiver):
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Box
@@ -75,28 +80,29 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let p = Box.create(1)
-	p.n = 2                          // a field store through a let
-	let xs = Counts.create(0)
-	xs.push(p.n)                     // so is a method that writes its receiver
-	// p = Box.create(3)             // E2013: 'p' is a let and cannot be reassigned
-	print("{p.n} {xs.count()}\n")    // 2 1
+	var p = Box.create(1)
+	p.n = 2 // a field store through a var
+	var xs = Counts.create(0)
+	xs.push(p.n) // so is a method that writes its receiver
+	// let q = Box.create(3)
+	// q.n = 4 // E2013: 'q' is a let and cannot be reassigned
+	print("{p.n} {xs.count()}\n") // 2 1
 	return 0
 end 'main'
 ```
 
-What a `let` refuses is reassignment:
+What a `let` refuses is any change:
 
 - Assigning to it is **E2013** (`'p' is a let and cannot be reassigned`). The same wording covers a `for`
   variable, a `match` or `if let` binding and a tuple element bound by `let`. A `let` field is `'version' is a
-  let field and cannot be reassigned`.
-- Passing it to a `mutable` parameter is **E2013** too, because that parameter reassigns the caller's variable:
-  ``'n' is a let and cannot be passed to the `mutable` parameter 'x'; bind it to a `var` ``.
+  let field and cannot be reassigned`. A store into a field of a `let`, or a call of a `mutates self` method on it, is
+  **E2013** too.
+- Passing it to a `mutates` parameter is **E2013** too, because that parameter changes the caller's variable:
+  bind it to a `var`.
 - A number, `bool`, enum or `String` held by a `let` cannot change at all, since changing one is reassigning
   it. Declare it `var` when it must.
 
-A name bound from a `let` names the same record, so a write through either name is seen through the other. A
-`let` bound from state that something else writes sees the writes:
+A name bound from a record moves it, so only one name reaches a record at a time:
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -109,29 +115,20 @@ type Box
 	end 'create'
 end 'Box'
 
-type Holder
-	export var box as Box
-
-	static function create() returns Self
-		return Self{box: Box.create(1)}
-	end 'create'
-end 'Holder'
-
 function main() returns ExitCode
-	let r = Box.create(5)
-	let c = r
-	c.n = 7                   // r names the same record
-	let h = Holder.create()
-	let b = h.box
-	h.box.n = 8               // b sees it
-	print("{r.n} {b.n}\n")    // 7 8
+	var r = Box.create(5)
+	var c = r // r moves into c; reading r now is E3102
+	c.n = 7
+	var d = c.clone() // an independent copy
+	d.n = 8
+	print("{c.n} {d.n}\n") // 7 8
 	return 0
 end 'main'
 ```
 
-Data that nothing may write is a separate notion from the keyword: constant data, frozen data, a stored `Map`
-key and a `SharedValue` read stay read-only wherever they are bound (see [Read-Only Values](/docs/language/memory-model/#read-only-values)
-and [Constant Data](/docs/language/regions/#constant-data)).
+Data that nothing may write is a separate notion from the keyword: constant data, frozen data and a stored `Map`
+key stay read-only wherever they are bound (see [Fixed Variables](#fixed-variables-let)
+and [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)).
 
 ## Rules
 
@@ -145,26 +142,19 @@ and [Constant Data](/docs/language/regions/#constant-data)).
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
   holds 'Xs'`). The first store in source order decides. See [Generic-Instance and Function-Type Aliases Are Brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped.
-- **A `var` that is never reassigned is E3077** (`variable 'x' is never reassigned; use 'let' instead of
-  'var'`), whatever else is done with it. Reassigning the name is what keeps a `var`: an assignment, passing
-  it to a `mutable` parameter, or calling a method declared `mutable self` on a value of a value type
-  (`text.append("!")` over a `String`). A field store, a `push`, a call whose callee writes the parameter and
-  moving it into another binding leave the name unreassigned, so each is written with `let`. A `var` bound to
-  an array, map or tuple literal that is written through is written `let items = [..].clone()`: a plain `let`
-  of a literal is constant data, and writing through it is **E3207**.
-- **Every variable must be used (E3012).** This covers `let`/`var`, parameters, loop variables, pattern
-  bindings and closure parameters. Every unused variable of a function is reported, in source order.
+- Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope, or one that
+  shadows a binding of an enclosing block, is refused.
+- **A `var` is for a name that is reassigned or changed**: an assignment, a field store, a `mutates` argument, or a
+  method that takes `mutates self` each need one. A `let` is a read-only place, so each of those through a `let` is
+  **E2013**. The compiler does not report a `var` that is never changed, or a variable that is never used.
   The name `_` discards: it creates no binding and may appear several times in one pattern (`for (_, _) in pairs`). A parameter named `_` takes its argument unnamed, so
   reading `_` in the body is **E2004**, and one signature may declare several. In a destructuring, `_`
   discards its element: `let (a, _) = t` declares `a` alone, and `(let _, let b) = t` declares `b`
-  alone. Names such as `_x` are ordinary variables. A method that
-  implements an interface requirement is exempt for its parameters, since the interface dictates them.
-- **Records are shared, not copied.** `let b = a` for a record-typed `a` hands `b` the same record; use
-  `a.clone()` for an independent copy (see
-  [Reference-by-Default Assignment](/docs/language/memory-model/#reference-by-default-assignment)).
-  Numbers, `bool` and other scalar values are always independent copies.
-- **`let b = a` moves `a` when `a` is a `var`.** When `a` is a `let`, `b` names the same record
-  and `a` stays usable. `a.clone()` is the independent copy (see [Moves and Sharing](/docs/language/memory-model/#moves-and-sharing)):
+  alone. Names such as `_x` are ordinary variables.
+- **A record, union or `String` has one owner.** `let b = a` and `var b = a` move `a` into `b`, and reading `a`
+  afterwards is **E3102** until it is assigned again. `a.clone()` is the independent copy (see
+  [Moves and Sharing](/docs/language/ownership-and-borrowing/#moves)). Numbers, `bool` and other scalar values are always independent copies
+  and never move:
 
   ```maxon
   typealias Coord = int(i64.min to i64.max)
@@ -179,17 +169,13 @@ and [Constant Data](/docs/language/regions/#constant-data)).
 
   function main() returns ExitCode
   	var a = Point.create(1)
-  	let b = a                 // a MOVES into b; reading a afterwards is E3102
+  	var b = a // a MOVES into b; reading a afterwards is E3102
   	b.x = 10
-  	a = Point.create(2)       // assigning a makes it usable again
-
-  	let c = Point.create(3)
-  	let d = c                 // d names c's record
-  	let e = c                 // so does e, and c stays usable
-  	e.x = 30
-  	let f = c.clone()         // an independent record
+  	a = Point.create(2) // assigning a makes it usable again
+  	var c = Point.create(3)
+  	var f = c.clone() // an independent record
   	f.x = 40
-  	print("{a.x} {b.x} {c.x} {d.x} {f.x}\n")   // 2 10 30 30 40
+  	print("{a.x} {b.x} {c.x} {f.x}\n") // 2 10 3 40
   	return 0
   end 'main'
   ```
@@ -202,19 +188,22 @@ A `let` can be declared at file scope, outside any function:
 typealias Tally = int(0 to u64.max)
 
 let START = 10 as Tally
+
 let MAX_SIZE = 1024
+
 let names = ["ada", "alan"]
+
 let dataFile = FilePath from "data.txt"
 
 function main() returns ExitCode
-	print("{START} {MAX_SIZE} {names.count()} {dataFile.filename()}\n")   // 10 1024 2 data.txt
+	print("{START} {MAX_SIZE} {names.count()} {dataFile.filename()}\n") // 10 1024 2 data.txt
 	return 0
 end 'main'
 ```
 
 - `let` declares a constant any function in its directory's subtree can read. A file-scope `var`, with or
-  without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutable`
-  parameter, a field of a record, a [`SharedValue`](/docs/language/async/#sharedvalue--a-live-value-made-at-run-time), or the
+  without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutates`
+  parameter, a field of a record, or the
   fields of a [service](/docs/language/async/#services--spawn).
 - A binding shares its directory's one namespace with every other top-level name (see
   [Bare Names and Ambiguity](/docs/language/namespaces/#bare-names-and-ambiguity)), and another directory's binding is read through
@@ -236,12 +225,12 @@ end 'main'
   body: with `let a = 5 as Small`, `let s = a + a` is a `Small`.
 - A name in an initializer resolves as it does in a function body: a name nothing declares is
   **E3004**, one the file cannot see is **E3008**, and one several directories
-  declare is **E3095**. That one diagnostic covers every read and assignment of the binding. A tuple
+  declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
   cycle are **E2012**, and their order in the source does not matter. A `let`'s value is image data, laid down
-  in read-only memory as one copy that every function and thread reads, and it is `immutable` (see
-  [Constant Data](/docs/language/regions/#constant-data)); `.clone()` gives a mutable copy where one is needed. A static field
+  in read-only memory as one copy that every function and thread reads, and it is constant data (see
+  [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)); `.clone()` gives a copy that can be changed. A static field
   follows the same rules (see [Static Fields](/docs/language/composite-types/#static-fields)).
 - A struct literal at file scope is **E3076**; declare a `static let` holding the literal inside the type
   (`static let origin = Self{x: 0, y: 0}`), or build the record where it is used.
@@ -255,11 +244,10 @@ end 'main'
   (`static let origin = Holder{step: (7, 9)}`), a factory parameter, a union payload, or an element of another
   tuple — gives each element that slot's type. A tuple literal inside extra parentheses is the same tuple, and a
   `var` born from a tuple of bare numbers is refused as it is in a body.
-- A module-level `let` is `immutable` image data (see [Constant Data](/docs/language/regions/#constant-data)): a write through it is
-  **E3207**, and storing it where something may write it is **E3196**.
+- A module-level `let` is constant data (see [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)): a write through it is **E2013**, and
+  `.clone()` gives a copy that can be changed.
 - A `spawn` in a global initializer is **E3220**, like any call; start services in `main`, or declare a
-  program-wide one with [`default`](/docs/language/async/#program-wide-defaults--default). A `Key.current()` or `Key.register()`
-  in a global initializer is [E3173](/docs/cli/error-codes/#e3173--registryreachedfromglobalinitializer): the
+  a service owned by one function. The
   defaults are built after every global initializer has run.
 - An unmarked top-level declaration is visible to its directory's subtree; `export` and `public` widen it
   to every file (see [Visibility](/docs/language/namespaces/#visibility)).

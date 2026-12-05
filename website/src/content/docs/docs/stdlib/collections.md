@@ -18,22 +18,20 @@ folds each element's `hash()` in turn.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let a = ScoreArray.create(0)
+	var a = ScoreArray.create(0)
 	a.push(5)
 	a.push(1)
 	a.push(4)
-
-	let last = try a.pop() otherwise 0
+	let last = a.pop()
 	a.insert(0, value: 9)
 	a.sort()
-
 	for x in a 'each'
 		print("{x} ")
 	end 'each'
-
 	a.sortBy(function(x Score, y Score) gives y.compare(x))
 	let first = try a.first() otherwise 0
 	let missing = try a.get(50) otherwise -1
@@ -48,14 +46,14 @@ Output: `1 5 9` and `4 9 -1 true`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time ([E3195](/docs/cli/error-codes/#e3195--arraycreatewithoutcapacity)): every array states its capacity. |
+| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time (E3195): every array states its capacity. |
 | `Array.create(n)` | `Array` | `n` zero-valued elements, in one allocation when they take at most 256 bytes. `n` is an `ElementIndex`. Refused at compile time (E3106) for an element type with no zero value — a struct, a `String`, a nested container, a `Promise`, a ranged alias that excludes 0, or an enum or union whose raw values include no 0; create those with `create(n, zeroed: false)`. `create(n, zeroed: true)` follows the same rule. |
 | `Array.create(n, zeroed: false)` | `Array` | An empty array with room for `n` elements, in one allocation when they take at most 256 bytes; append with `push`. `n` is an `ElementIndex` and `zeroed:` is a literal `true` or `false`. Available for every element type. |
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
 | `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
 | `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
-| `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is [E3185](/docs/cli/error-codes/#e3185--rawsurfaceoutsidelibrarytier). |
+| `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
 ### Reading
 
@@ -64,24 +62,28 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `count()` | `Count` | Number of elements. |
 | `isEmpty()` | `bool` | True when `count()` is 0. |
 | `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `slice` or `clone` copied from co-allocated storage owns its storage and reports the larger of its length and 4, or 0 when empty. |
-| `get(index)` | `Element` | Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
-| `first()` | `Element` | Throws like `get(0)`. |
-| `last()` | `Element` | Throws `indexOutOfBounds` when empty. |
-| `slice(start, endIndex)` | `Array` | Elements `[start, endIndex)`. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. |
-| `contains(element Element)` | `bool` | Element test. Requires `Element is Equatable`. |
-| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element is Equatable`. |
+| `get(index)` | `borrowed Element` | Lends the element, so the array still owns it; a copy is `.clone()`. Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
+| `first()` | `borrowed Element` | Lends the element. Throws like `get(0)`. |
+| `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
+| `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
+| `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
+| `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
+| `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
+| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
 
 ### Writing
 
 | Member | Description |
 |--------|-------------|
-| `set(index, value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
-| `push(value Element)` | Append one element. |
+| `set(index, consumes value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
+| `push(consumes value Element)` | Move one element in at the end. |
 | `append(other Array)` | Append every element of another array. |
 | `appendMemory(source)` | Append every element of raw storage (another array's `managed`) without wrapping it in an `Array`. Its argument is library-tier storage, so library code calls it; a program appends another array with `append`. |
 | `pop()` | Remove and return the last element. Throws `indexOutOfBounds` when empty. |
-| `insert(at, value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
+| `insert(at, consumes value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
 | `remove(at)` | Remove and return the element at `at`. Throws `indexOutOfBounds`. |
+| `swapRemove(at)` | Remove and return the element at `at` in constant time by moving the last element into the gap, so the order of the rest changes. Throws as `remove` does. |
+| `dropEmpty(consumes self)` | End an empty array whose elements cannot be dropped. |
 | `clear()` | Remove every element, keeping the capacity. |
 
 ### Capacity and length
@@ -100,8 +102,8 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 
 | Member | Description |
 |--------|-------------|
-| `sort()` | Stable sort by `Comparable.compare`. Requires `Element is Comparable`. |
-| `sortUnstable()` | Unstable sort (pattern-defeating quicksort). Requires `Element is Comparable`. |
+| `sort()` | Stable sort by `Comparable.compare`. Requires `Element implements Comparable`. |
+| `sortUnstable()` | Unstable sort (pattern-defeating quicksort). Requires `Element implements Comparable`. |
 | `sortBy(cmp function(Element, Element) returns Ordering)` | Stable sort by a comparator; any element type. |
 | `sortUnstableBy(cmp function(Element, Element) returns Ordering)` | Unstable sort by a comparator. |
 
@@ -112,7 +114,7 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 | `createIterator()` | `ArrayIterator` | Positioned at the first element. Throws `IterationError.exhausted` when empty. |
 | `cursor()` | `ArrayIterator` | The same as `createIterator()`. |
 
-`map`, `filter`, `containsWhere(predicate)` and `withIterator` come from [Iterable](#interfaces).
+`map`, `filter`, and `containsWhere(predicate)` come from [Iterable](#interfaces).
 
 ### ArrayError
 
@@ -128,47 +130,47 @@ there was never filled.
 
 ## List
 
-`List` is a doubly linked list: O(1) insertion and removal at both ends, O(n) access by index. It implements
-`Iterable`, `Cloneable` and array construction: `List from [1, 2, 3]`, or `List from values` over any `Array`.
+`List` is a ring buffer over an array: O(1) insertion and removal at both ends and O(1) access by index, and O(n) insertion
+and removal in the middle, which move the elements on the nearer side of the index. It implements
+`Iterable` and array construction: `List from [1, 2, 3]`, or `List from values` over any `Array`.
 
 | Member | Returns | Complexity | Description |
 |--------|---------|-----------|-------------|
 | `List.create()` | `List` | O(1) | An empty list. |
 | `count()` | `Count` | O(1) | Number of elements. |
 | `isEmpty()` | `bool` | O(1) | True when empty. |
-| `first()` | `Element` | O(1) | Throws `ArrayError` when empty. |
-| `last()` | `Element` | O(1) | Throws `ArrayError` when empty. |
-| `get(index)` | `Element` | O(n) | Throws `ArrayError.indexOutOfBounds`. |
-| `prepend(value Element)` | — | O(1) | Add to the front. |
-| `append(value Element)` | — | O(1) | Add to the back. |
-| `insert(at, value Element)` | — | O(n) | `at` may be `0` through `count()`. Past `count()` throws `ArrayError.indexOutOfBounds`. |
+| `first()` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError` when empty. A copy is `.clone()`. |
+| `last()` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError` when empty. |
+| `get(index)` | `borrowed Element` | O(1) | Lends the element; throws `ArrayError.indexOutOfBounds`. |
+| `prepend(consumes value Element)` | — | O(1) | Move `value` to the front. |
+| `append(consumes value Element)` | — | O(1) | Move `value` to the back. |
+| `insert(at, consumes value Element)` | — | O(n) | `at` may be `0` through `count()`. Past `count()` throws `ArrayError.indexOutOfBounds`. Needs an `Element` that can be dropped. |
 | `removeFirst()` | `Element` | O(1) | Throws `ArrayError` when empty. |
 | `removeLast()` | `Element` | O(1) | Throws `ArrayError` when empty. |
 | `remove(at)` | `Element` | O(n) | Throws `ArrayError.indexOutOfBounds`. |
-| `clear()` | — | O(n) | Remove every element. |
-| `clone()` | `List` | O(n) | A deep copy. A copy of an element that is or holds a promise is E3141. |
+| `clear()` | — | O(n) | Remove every element. Needs an `Element` that can be dropped. |
+| `dropEmpty(consumes self)` | — | O(1) | End an empty list of values that have destructors. |
+| `clone()` | `List` | O(n) | The built-in deep copy, as of every `Copyable` type. A copy of an element that is or holds a promise is E3141. |
 | `createIterator()` | `ListIterator` | O(1) | Throws `IterationError.exhausted` when empty. |
 
-`ListIterator` implements `Iterator with Element`: `current()` and `advance()`.
+`ListIterator` implements `Iterator with Element`: `current()`, which lends the element, and `advance()`.
 
 The list's throwing methods throw `ArrayError`.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreList = List with Score
 
 function main() returns ExitCode
-	let list = ScoreList.create()
+	var list = ScoreList.create()
 	list.append(2)
 	list.prepend(1)
 	try list.insert(2, value: 3) otherwise panic("index is within [0, count]")
-
 	let front = try list.removeFirst() otherwise 0
-
 	for value in list 'each'
 		print("{value} ")
 	end 'each'
-
 	print("\n{front} {list.count()}\n")
 	return 0
 end 'main'
@@ -188,25 +190,23 @@ resizes when it is three-quarters full.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Map.create()` | `Map` | An empty map. |
-| `insert(key immutable Key, value Value)` | — | Add a new entry. Throws `MapError.keyAlreadyExists` when the key is present. |
-| `upsert(key immutable Key, value Value)` | — | Add the entry, or replace the value of an existing key. |
-| `get(key Key)` | `Value` | Throws `MapError.keyNotFound`. |
+| `insert(consumes key Key, consumes value Value)` | — | Add a new entry. Throws `MapError.keyAlreadyExists` when the key is present. |
+| `upsert(consumes key Key, consumes value Value)` | — | Add the entry, or replace the value of an existing key. |
+| `get(key Key)` | `borrowed Value` | Lends the value; throws `MapError.keyNotFound`. A copy is `.clone()`. |
 | `contains(key Key)` | `bool` | Key test. |
 | `remove(key Key)` | `bool` | Remove the entry; true when the key was present. |
 | `count()` | `EntryCount` | Number of entries. |
 | `getCapacity()` | table capacity | Total slots in the table: `0` for a map from `create()` until its first insert, `16` after that for a small map. A table is rebuilt, at its capacity or twice it, once its entries plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
-| `clone()` | `Map` | An independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
+| `clone()` | `Map` | The built-in independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
 | `createIterator()` | `MapIterator` | Throws `IterationError.exhausted` when empty. |
 
 `MapIterator` implements `Iterator with (Key, Value)`: `current()` and `advance()`.
 
-A key is stored in an `immutable` slot. A number, `String` or other value type needs nothing, a constant such
-as a `b"..."` literal is inserted as it is, and a record or array built at run time is `freeze`d where it
-is inserted (`counts.upsert(freeze ByteArray.create(3), value: 7)`); an unfrozen one is
-[E3207](/docs/cli/error-codes/#e3207--semanticargumentcapabilityrefused). A stored key is read-only: a key read back from
-the map, by iteration or otherwise, is `immutable` and takes no writes
-([E3197](/docs/cli/error-codes/#e3197--semanticwritethroughreadonly)), so a key's hash stays the one it was filed under,
-and it goes straight into an `immutable` holder with no copy. `clone()` gives a key to change.
+`insert` and `upsert` take the key and the value `consumes`: a value built for the call moves in with no copy, and a caller
+that goes on using its key writes `key.clone()`. A key that is an element of a collection is E3901, and one used after the
+call is E3102. A frozen value given for a key or value of the type it holds is E3197; `thaw(...)` gives an owned copy. The
+table owns its keys, which it never writes, so a key's hash stays the one it was filed under. `insert`, `upsert` and `remove`
+need a `Key` and a `Value` that can be dropped.
 
 ```maxon
 enum MapError implements Error
@@ -217,25 +217,22 @@ end 'MapError'
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Ages = Map with String, Age
 
 function main() returns ExitCode
-	let ages = Ages.create()
+	var ages = Ages.create()
 	try ages.insert("ann", value: 30) otherwise panic("new key")
-
 	try ages.insert("ann", value: 31) otherwise 'duplicate'
 		print("ann is already present\n")
 	end 'duplicate'
-
 	ages.upsert("bob", value: 25)
 	ages.upsert("ann", value: 32)
 	let ann = try ages.get("ann") otherwise 0
 	print("{ann} {ages.contains("bob")} {ages.remove("bob")} {ages.count()}\n")
-
 	for (name, age) in ages 'each'
 		print("{name}: {age}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -253,27 +250,24 @@ with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash with
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Set.create()` | `Set` | An empty set. |
-| `insert(element immutable Element)` | — | Add an element; inserting a present element does nothing. |
+| `insert(consumes element Element)` | — | Move an element in; inserting a present element does nothing. Needs an `Element` that can be dropped. |
 | `contains(element Element)` | `bool` | Membership test. |
 | `remove(element Element)` | `bool` | Remove; true when the element was present. |
 | `count()` | `MemberCount` | Number of elements. |
 | `getCapacity()` | table capacity | Total slots in the table. A table is rebuilt, at its capacity or twice it, once its members plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
-| `clone()` | `Set` | An independent copy of every element; changing either set leaves the other unchanged. |
+| `clone()` | `Set` | The built-in independent copy of every element; changing either set leaves the other unchanged. |
 | `createIterator()` | `SetIterator` | Throws `IterationError.exhausted` when empty. |
 
 `SetIterator` implements `Iterator with Element`: `current()` and `advance()`.
 
-An element is stored in an `immutable` slot, as a `Map` key is: a value type needs nothing, and a record or
-array built at run time is `freeze`d where it is inserted. An element read back from the set is `immutable` and
-takes no writes ([E3197](/docs/cli/error-codes/#e3197--semanticwritethroughreadonly)); `clone()` gives one to change.
-`Set from values` over an `Array` of value types takes any array; over elements that are not value types, the
-array holds `immutable` elements (`Array with immutable Name`).
+`insert` takes the element `consumes`, as `Map.insert` takes a key: an element built for the call moves in with no copy, and a
+caller that goes on using it writes `element.clone()`. The set owns its elements, which it never writes.
 
 ```maxon
 typealias Tags = Set with String
 
 function main() returns ExitCode
-	let tags = Tags.create()
+	var tags = Tags.create()
 	tags.insert("red")
 	tags.insert("red")
 	tags.insert("blue")
@@ -284,10 +278,11 @@ end 'main'
 
 Output: `2 true true 1`.
 
-## Slot
+## Cell
 
-`Slot with T` is a named place that holds one `T` or none. `T` is any type, a `unique` one included. A slot
-is an ordinary record, so it lives in a field and inside an `isolated` region.
+`Cell with T` is a named place that holds one `T` or none (maxon's `Slot`). `T` is any type, a noncopyable one included. A cell
+is an ordinary record, so it lives in a field and inside an `isolated` region. It keeps its value in an array of none or one,
+so a value that is 0 is a value, and a value moves in with `fill` and out with `take`; `held` lends it in place.
 
 ```maxon
 type Job
@@ -298,14 +293,14 @@ type Job
 	end 'create'
 end 'Job'
 
-typealias JobSlot = Slot with Job
+typealias JobCell = Cell with Job
 
 function main() returns ExitCode
-	let slot = JobSlot.create("jobs")
-	slot.fill(Job.create(3))
-	print("{slot.isFull()} {slot.held().n}\n")
-	let job = slot.take()
-	print("{job.n} {slot.isEmpty()}\n")
+	var cell = JobCell.create("jobs")
+	cell.fill(Job.create(3))
+	print("{cell.isFull()} {cell.held().n}\n")
+	let job = cell.take()
+	print("{job.n} {cell.isEmpty()}\n")
 	return 0
 end 'main'
 ```
@@ -314,13 +309,43 @@ Output: `true 3` and `3 true`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Slot.create(name String)` | `Slot` | An empty slot. `name` appears in the panic of a misuse. |
-| `isEmpty()` / `isFull()` | `bool` | Whether the slot holds a value. |
-| `fill(item T)` | — | Puts `item` in the slot. Panics naming the slot when it is full. |
-| `replace(item T)` | — | Puts `item` in the slot whether or not it was full. |
-| `held()` | `T` | Reads the value and leaves it in the slot. Panics naming the slot when it is empty. |
-| `take()` | `T` | Moves the value out. Panics naming the slot when it is empty. |
-| `clear()` | — | Empties the slot; an empty slot stays empty. |
+| `Cell.create(name String)` | `Cell` | An empty cell. `name` appears in the panic of a misuse. |
+| `isEmpty()` / `isFull()` | `bool` | Whether the cell holds a value. |
+| `fill(mutates self, consumes item T)` | — | Moves `item` into the cell. Panics naming the cell when it is full. |
+| `replace(mutates self, consumes item T)` | — | Moves `item` in whether or not the cell was full, dropping what it held; `T` is `Droppable`. |
+| `held()` | `borrowed T` | Lends the value and leaves it in the cell. Panics naming the cell when it is empty. |
+| `take(mutates self)` | `T` | Moves the value out. Panics naming the cell when it is empty. |
+| `clear(mutates self)` | — | Empties the cell, dropping what it held; an empty cell stays empty. `T` is `Droppable`. |
+
+## Option
+
+`Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
+program's own `Option` hides it. Use it through an alias that names the element type.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `isSome()` | `bool` | Whether the option holds a value. |
+| `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
+
+```maxon
+typealias MaybeCount = Option with Count
+
+function firstEven(numbers Array with Count) returns MaybeCount
+	for n in numbers 'each'
+		if n mod 2 == 0 then return MaybeCount.some(n)
+	end 'each'
+	return MaybeCount.none
+end 'firstEven'
+
+function main() returns ExitCode
+	let found = firstEven([3, 5, 8, 9])
+	let missing = firstEven([1, 3])
+	print("{found.isSome()} {missing.isSome()} {found.unwrap()}\n")
+	return 0
+end 'main'
+```
+
+Output: `true false 8`.
 
 ## FixedArray
 
@@ -331,7 +356,7 @@ implements `Iterable`. The growable array is [`Array`](#array).
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A pure call: discarding the result with `_ =` is E3064. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
+| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
 | `FixedArray.create(n)` | `FixedArray` | Through a runtime-sized alias (`typealias Buf = FixedArray with Coord`): `n` zero elements in one allocation, `n` an `ElementIndex`. A constant `n` gives the sized type `FixedArray with n Coord`. The length is fixed at creation, so `push` and `reserve` are refused; an argument other than `n` and `value:`, or no `n`, is **E3194**. |
 | `FixedArray.create(value: v)` | `FixedArray` | Through an alias that states a count (`Vec3.create(value: v)`): every element starts as `v`. The element may be a managed value, a ranged alias that excludes 0 or an enum whose raw values include no 0, which `Vec3.create()` refuses (E3106); each slot of a managed element holds its own reference to `v`. A length argument is **E3194**. |
 | `FixedArray.create(n, value: v)` | `FixedArray` | Through a runtime-sized alias: `n` elements, each starting as `v`, in one allocation. Legal for an element with no zero value, as `create(value: v)` is. A constant `n` gives the sized type `FixedArray with n Coord`. |
@@ -347,8 +372,8 @@ A fixed array's length is set when it is built, by the count its type states or 
 its whole life; the members above are all it has.
 
 An index the compiler proves inside `0 to N-1` makes `get` and `set` total: the call cannot throw, is
-written without `try`, and a `try` on it is **E3055**. A proven index is a constant, a value whose ranged
-type lies inside (`typealias Slot = int(0 to 2) implements ElementIndex` for a `FixedArray with 3`), the
+written without `try`, and a `try` on it is **E3944**. A proven index is a constant, a value whose ranged
+type lies inside (`typealias Lane = int(0 to 2) implements ElementIndex` for a `FixedArray with 3`), the
 counter of a counted `for` loop between compile-time bounds inside the size, or a `let` computed from
 those. A constant index at or past the size is **E3005**. Any other index is checked at run time and needs
 `try` (**E3057** without it), as every index into a runtime-sized fixed array is. See
@@ -356,6 +381,7 @@ those. A constant index at or past the size is **E3005**. Any other index is che
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Coord
 
 function readOr(v Vec3, index ElementIndex, fallback Coord) returns Coord
@@ -363,20 +389,16 @@ function readOr(v Vec3, index ElementIndex, fallback Coord) returns Coord
 end 'readOr'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(1, value: 7)
-
 	for i in 0 upto countof(Vec3) 'fill'
-		v.set(i, value: v.get(i) + 1)
+		v.set(i, value: try v.get(i) + 1 otherwise 0)
 	end 'fill'
-
 	let literal = FixedArray from [1, 2, 3]
 	var sum = 0 as Count
-
 	for x in literal 'each'
-		sum = sum + x
+		sum = try sum + x otherwise 0
 	end 'each'
-
 	print("{v.count()} {countof(Vec3)} {v.get(1)} {readOr(v, index: 3, fallback: -1)} {sum}\n")
 	return 0
 end 'main'
@@ -416,15 +438,12 @@ Both implement `Iterable with (RangeBound, RangeIterator)`; `RangeBound` is `int
 function main() returns ExitCode
 	let inclusive = 1 to 4
 	var total = 0 as RangeBound
-
 	for x in inclusive 'sum'
-		total = total + x
+		total = try total + x otherwise 0
 	end 'sum'
-
-	for (iter, x) in (10 upto 13).withIterator() 'each'
-		print("{iter.index()}:{x} ")
+	for (i, x) in (10 upto 13).enumerated() 'each'
+		print("{i}:{x} ")
 	end 'each'
-
 	print("total={total}\n")
 	return 0
 end 'main'
@@ -473,20 +492,18 @@ at the argument door rather than read as a move the other way.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let values = ScoreArray.create(0)
-
+	var values = ScoreArray.create(0)
 	for i in 1 to 5 'fill'
 		values.push(i * 10)
 	end 'fill'
-
-	let c = try values.cursor() otherwise panic("not empty")
+	var c = try values.cursor() otherwise panic("not empty")
 	try c.advance() otherwise panic("has a second element")
 	let ahead = try c.peek(2) otherwise 0
 	print("{c.index()} {c.current()} {ahead}\n")
-
 	try c.advanceBy(3) otherwise panic("in range")
 	let beyond = try c.peek(1) otherwise -1
 	print("{c.current()} {beyond}\n")
@@ -525,11 +542,11 @@ The protocols the library and the language are built on.
 | `Equatable` | `function equals(other Self) returns bool` | `==`, `!=`, `contains` |
 | `Comparable` | `function compare(other Self) returns Ordering` | `sort()` |
 | `Hashable` | `function hash() returns HashValue` | `Map` keys, `Set` elements |
-| `Cloneable` | `function clone() returns Self` | `clone()` |
+| `Cloneable` | extends `Copyable`: the built-in `clone()` meets it, and a type that declares its own `clone` is refused (E3006) | a bound that may call `clone()` |
 | `Stringable` | `function toString() returns String` | `"{value}"` |
 | `FormattedStringable` | `function toString(format String) returns String` | `"{value:format}"` — the text after the colon is passed as `format` |
-| `Iterator with Element` | `current() returns Element`, `advance(mutable self) throws IterationError` | iterators |
-| `BidirectionalIterator` | extends `Iterator`; `retreat(mutable self) throws IterationError` | reversible iterators |
+| `Iterator with Element` | `current() returns Element`, `advance(mutates self) throws IterationError` | iterators |
+| `BidirectionalIterator` | extends `Iterator`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
 | `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
 
@@ -564,12 +581,13 @@ end 'Ordering'
 | `Iterable` | `map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
 | `Iterable` | `filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
 | `Iterable` | `containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
-| `Iterable` | `withIterator()` | iterator pairs | Iterate as `for (iter, element) in collection.withIterator()`, with the iterator in hand. |
+
+`filter` needs `Element` to be `Copyable`, since it keeps a clone of each element. `for (i, x) in xs.enumerated()` is a form of the `for`, not a method: it binds each element's `ElementIndex` to `i`.
 
 ```maxon
 typealias Cents = int(0 to u32.max)
 
-type Money implements FormattedStringable, Equatable, Comparable, Hashable, Cloneable
+type Money implements FormattedStringable, Equatable, Comparable, Hashable
 	let cents as Cents
 
 	static function create(cents Cents) returns Money
@@ -591,18 +609,14 @@ type Money implements FormattedStringable, Equatable, Comparable, Hashable, Clon
 	function hash() returns HashValue
 		return cents.hash()
 	end 'hash'
-
-	function clone() returns Money
-		return Money{cents: cents}
-	end 'clone'
 end 'Money'
 
 typealias Prices = Set with Money
 
 function main() returns ExitCode
 	let price = Money.create(250)
-	let prices = Prices.create()
-	prices.insert(price)
+	var prices = Prices.create()
+	prices.insert(price.clone())
 	prices.insert(price.clone())
 	print("{price:EUR} | {price:USD} | {price == Money.create(250)} {price.compare(Money.create(1))} {prices.count()}\n")
 	return 0

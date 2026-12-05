@@ -97,9 +97,10 @@ re-run the sync. `node website/scripts/sync-docs.mjs` builds every page under `c
 - `docs/CLI_REFERENCE.md`, `docs/LANGUAGE_REFERENCE.md` and `docs/STDLIB_REFERENCE.md` are **split at
   their `## ` headings** by the section map (`SOURCES`) at the top of the script, several pages each.
 - `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md` and `docs/BEST_PRACTICES.md` are one page each.
-- `cli/error-codes.md` is built from the `//` doc comment above each case in
-  `maxon-bin/Compiler/ErrorCodeRegistry.maxon`, grouped under the stage names `lookup_error_code` reports
-  (`stageForCode` in `maxon-bin/Compiler/Mcp/McpErrorCodes.maxon`).
+- `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
+  `codes.tsv` names.
+- Five pages of `cli/` are written by hand, because no document is their source (`HAND_WRITTEN_PAGES` in the script): `compiler-development`,
+  and the pages of what returns in a later release (`debugging`, `editor`, `mcp-server`, `later-releases`). The sync writes no compiler source.
 
 A page's front matter (`title`, `description`, `sidebar.order`) is the one part written by hand, and the
 sync never touches it. **Quote any `description` containing a colon** — an unquoted `key: value` colon is
@@ -131,7 +132,7 @@ of the page that holds its target:
 | --- | --- |
 | A heading in the same file | `[text](#anchor)` |
 | A heading in another synced file | `[text](CLI_REFERENCE.md#anchor)` |
-| An error code on the Error Codes page | `[E3014](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3014)` (the code in lower case; no anchor links the page) |
+| An error code on the Error Codes page | `[E3014](../maxon-bin/diag/codes.tsv#e3014)` (the code in lower case; no anchor links the page) |
 | A page written for the site alone (`/docs/getting-started/…`, `/docs/contributing/`, `/docs/about/`, `/docs/release-notes/`, `/examples/`, `/blog/`) | its route, e.g. `[Contributing](/docs/contributing/)` |
 
 ⛔ A route to a generated page (`/docs/cli/…`, `/docs/language/…`, `/docs/stdlib/…`, `/docs/spec/…`,
@@ -145,35 +146,25 @@ This is the one map of where the site's documentation comes from.
 | What changed | Edit |
 | --- | --- |
 | A CLI command, option or `maxon help` text | `docs/CLI_REFERENCE.md` (Commands) |
-| A diagnostic | its doc comment in `maxon-bin/Compiler/ErrorCodeRegistry.maxon` — the Error Codes page regenerates |
+| A diagnostic | `maxon-bin/diag/codes.tsv` and `messages.tsv` — the Error Codes page regenerates |
 | Syntax or semantics | `docs/LANGUAGE_REFERENCE.md`, and `docs/BNF_SYNTAX.md` for the grammar |
 | A `public` standard-library API | `docs/STDLIB_REFERENCE.md` |
 | A runtime environment variable | `docs/CLI_REFERENCE.md`, Commands › Environment Variables |
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
-| Language server or VS Code behaviour | `docs/CLI_REFERENCE.md`, Editor Support, and `vscode-extension/README.md` |
-| An MCP tool or its arguments | `docs/CLI_REFERENCE.md`, MCP Server |
-| How an agent should use Maxon (MCP `instructions`) | `docs/WRITING_MAXON_CODE.md` (the preamble and Scripts and scriptlib) — the sync also writes `maxon-bin/Compiler/Mcp/McpInstructionsGenerated.maxon`, which `maxon mcp-server` serves |
-| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it — the sync writes `maxon-bin/Compiler/BreakingChangesGenerated.maxon`, which the driver reports from, and fails on an entry with no fix or a heading it cannot read. `scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
+| Language server, VS Code or MCP behaviour | `website/src/content/docs/docs/cli/editor.md` and `mcp-server.md`, which say "returns in a later release" until the feature does |
+| A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
 | The install scripts | `public/install.sh` / `public/install.ps1`, and the pages listed under [Install and build instructions](#install-and-build-instructions-follow-the-scripts-and-the-repository) |
-| The syntax grammar | `vscode-extension/syntaxes/maxon.tmLanguage.json`, then copy it to `src/grammars/maxon.tmLanguage.json` **by hand** |
-| How a part of the compiler works inside | its page in `docs/internals/`, which the site reads directly — see [Shared pages](#shared-pages-docsinternals) |
+| The syntax grammar | `src/grammars/maxon.tmLanguage.json`, by hand, from the keywords of `maxon-bin/syntax/Maxon.g4` |
+| How the compiler is built, gated and landed | `website/src/content/docs/docs/cli/compiler-development.md`, from `docs/COMPILER.md`, `docs/RELEASING.md` and `CONTRIBUTING.md` |
 | An example program | `examples/*.maxon`, which the Examples page and the tour import directly — re-range the tour's `TourStep`s when `examples/wc.maxon`'s lines move |
 
 The grammar is a manual copy: nothing checks it against its source. The `getting-started/`, `contributing` and `about` pages are written for this site
 and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `scripts/announce.sh` when a release is cut.
 
-**The doc-coverage gates catch what a source is missing**, and run with `maxon test`, not with the site:
-
-- `tests/cli/reference-documents-every-command.maxtest` — every command and option `maxon help` lists
-  is in `docs/CLI_REFERENCE.md`;
-- `tests/cli/reference-documents-only-real-options.maxtest` — every option that document shows is one
-  the driver has;
-- `tests/mcp/reference-documents-every-tool.maxtest` — its MCP Server section names every tool the
-  server advertises and every argument each declares;
-- `tests/mcp/reference-documents-the-agent-instructions.maxtest` — the MCP `initialize` result's
-  `instructions` are `docs/WRITING_MAXON_CODE.md`'s preamble and its Scripts and scriptlib section;
-- `tests/docs/stdlib-reference-documents-every-public-api.maxtest` — `docs/STDLIB_REFERENCE.md` names
-  every `public` declaration in `stdlib/`, a `public` member within the section of its owning type.
+**The samples of the documents are compiled by the gate** (the step `samples`, `gate/suites/samples.maxon`): every ` ```maxon ` block of
+`docs/*.md` is a program checked with `maxon check`, so a page of the site never teaches what the compiler refuses. A block that is not a
+whole program is marked ` ```maxon fragment `, and one that shows an error ` ```maxon error `. The Maxon blocks are also held to
+`maxon fmt --check`.
 
 When writing a source:
 
@@ -181,9 +172,9 @@ When writing a source:
 - Keep the agent-facing "how to write Maxon" framing — it's intentional and on-brand. Sections that
   describe this repository rather than the language belong in `notPublished`.
 
-## Shared pages: `docs/internals/`
+## Shared pages
 
-The Compiler Internals section is not synced: **each file in `docs/internals/` is the page itself**, read in
+No directory is shared at the moment: `docs/internals/` describes the previous compiler and is not on the site. The mechanism stays for the day one is. A shared directory is not synced: **each file in `docs/internals/` is the page itself**, read in
 place by the site. There is no copy to regenerate and nothing to drift. `src/shared-docs.ts` does the
 sharing, and `SHARED_DOCS` there lists each shared directory and the route it is served under:
 

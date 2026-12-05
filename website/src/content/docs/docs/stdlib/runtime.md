@@ -95,18 +95,15 @@ Output: `2024-10-04 11017`, then `2023-11-14T22:13:20.123Z`.
 | Method | Description |
 |--------|-------------|
 | `Scheduler.yield()` | Let the next runnable green thread run. The caller resumes behind everything that was already runnable. When nothing else is runnable it returns promptly, so a loop that yields is a busy wait that lets others progress. It uses no timer, unlike `sleep(0)`, and is safe in a program that never starts a green thread. |
-| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `SchedulerProcessorCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast): the machine's logical processor count, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the machine's count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
+| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `WorkerCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast, and `@workers Scheduler.processorCount()` needs no conversion): the processors available to the process, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the available count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
 | `Scheduler.machineCpuCount()` | The machine's logical processor count, at least 1, whatever `MAXON_MAX_PROCS` sets: every active processor in every processor group on Windows, the processors this process may run on under Linux. A `SchedulerProcessorCount`. |
 | `Scheduler.counters()` | The scheduler's event counters since the program started, as a `SchedulerCounters`, each read once. |
-| `Scheduler.currentStackBytes()` | The calling green thread's current stack size in bytes, a `StackByteCount` (`int(0 to u64.max)`). A stack grows on demand and halves once the thread has been idle with most of it unused. |
-| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](/docs/cli/error-codes/#e3221--semanticholdermaywait). |
-| `Scheduler.parallelBoundary()` | A compile-time marker with no run-time effect. A CPU-bound function calls it to mark a spawn of itself as deliberate, which satisfies [E3073](/docs/cli/error-codes/#e3073--asyncnonyielding) for a function that only computes. |
+| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is E3221. |
 | `Scheduler.pinToMachine()` | Bind the calling green thread to the machine (OS thread) running it, and answer whether it did. A pinned thread that parks resumes on the same machine. Pins nest: each one taken is released once. |
 | `Scheduler.unpinFromMachine()` | Release one pin the calling green thread took; the last release frees it from its machine. Called by a green thread that holds no pin, it is a fatal runtime error. |
 | `Scheduler.currentMachine()` | The machine running the calling green thread, as a `MachineIndex` (`int(0 to u64.max)`); `0` is no machine. |
 
-On `wasm32-wasi` `parallelBoundary()` compiles and every other member is refused (E3104). Green threads,
-`async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](/docs/language/overview/).
+Green threads, `async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](/docs/language/overview/).
 
 ```maxon
 function worker() returns ExitCode
@@ -129,14 +126,15 @@ Output: `worker` then `main`.
 ### MachinePin
 
 `MachinePin` is a pin of the calling green thread to its machine, held as a value: it takes one pin the way
-`Scheduler.pinToMachine()` does, and releases it when it is released or dropped, whichever comes first.
+`Scheduler.pinToMachine()` does. It has two destructors, `release` and `surrender`, so it cannot be copied or dropped: every
+path that takes one releases it, surrenders it or moves it on (E3919; a `clone` is E3918), and a second release is a use of a
+moved value (E3102). A pin never crosses to another green thread (E3217 at a service).
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `MachinePin.acquire()` | `MachinePin` | Pin the calling green thread to the machine running it. |
 | `held()` | `bool` | True while the pin is held; false when there was no machine to pin to, and after `release()`. |
-| `release()` | — | Release the pin. A later `release()` or drop finds it released and returns. |
-| `clone()` | — | Panics: a pin is released once, so it is held in one place. |
+| `release(destructs self)` | — | Release the pin. |
 
 Releasing a held pin is a fatal runtime error in three cases, each with its own message: from code that is
 not running on a green-thread machine, from a green thread other than the one that took it, and when that
@@ -161,14 +159,13 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 | `netpollBlocks` | Times a green thread suspended on the network poller waiting for a socket. |
 | `idleProcessors` | Processors idle with no machine right now. |
 | `threadRecordsCarved` | Green-thread records and reply cells ever carved from the scheduler's arena. |
-| `timerScanSteps` | Timer-heap entries inspected while cancelling deadlines. |
+| `timerScanSteps` | Always 0: a cancel of a deadline leaves its entry dead where the entry's own index says, so it inspects no entry it does not name. |
 | `globalPushes` | Green threads ever pushed onto the global run queue. |
 
 ## HeapStats
 
-`HeapStats` reads the allocator's own counters and levels. It is a namespace with no fields. `thread()`,
-`process()`, `slab()` and `census()` answer heap records, and a record still live at a later `slab()` or
-`census()` is a slot that reading counts. The scalar readings (`threadAllocations()` and its five siblings)
+`HeapStats` reads the allocator's own counters. It is a namespace with no fields. `thread()` and
+`process()` answer heap records. The scalar readings (`threadAllocations()` and its five siblings)
 allocate nothing, so two of them bracket a stretch of code without counting the reads themselves.
 
 | Method | Returns | Description |
@@ -176,9 +173,6 @@ allocate nothing, so two of them bracket a stretch of code without counting the 
 | `HeapStats.allocationsMade()` | `HeapCount` | Tracked (managed-box) allocations since the process started. |
 | `HeapStats.allocationsLive()` | `HeapCount` | Tracked allocations live now. |
 | `HeapStats.bytesAllocated()` | `HeapBytes` | Bytes those tracked allocations handed out, cumulative. |
-| `HeapStats.rawAllocationsMade()` | `HeapCount` | Raw (header-free) allocations since the process started: element buffers, string bytes, closure environments. |
-| `HeapStats.rawAllocationsLive()` | `HeapCount` | Raw allocations live now. |
-| `HeapStats.rawBytesAllocated()` | `HeapBytes` | Bytes those raw allocations handed out, cumulative. |
 | `HeapStats.allocationsTagged(tag HeapBucketIndex)` | `HeapCount` | Tracked allocations whose allocation tag is `tag`, cumulative. Bucket 0 holds the untagged ones and 2047 every tag from 2047 up; the buckets sum to `allocationsMade()`. Tags exist in a `--debugstream` build; every other build answers 0. |
 | `HeapStats.bytesTagged(tag HeapBucketIndex)` | `HeapBytes` | Bytes those tagged allocations asked for, cumulative. |
 | `HeapStats.threadAllocations()`, `HeapStats.threadFrees()` | `HeapCount` | The calling green thread's allocations and frees, both layers together. |
@@ -187,40 +181,15 @@ allocate nothing, so two of them bracket a stretch of code without counting the 
 | `HeapStats.processBytes()` | `HeapBytes` | The bytes every thread's allocations asked for, both layers together, a box's header included. |
 | `HeapStats.thread()` | `HeapActivity` | The calling green thread's allocations, frees and bytes, both layers together. |
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, both layers together, a box's header included. Each figure only rises, so two readings bracket a phase while other threads allocate. |
-| `HeapStats.slab()` | `SlabUsage` | The slab's levels now. |
-| `HeapStats.census(mode HeapCensusMode)` | `SlabCensus` | Walk every live slot once and tally it into 2048 buckets. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
 `HeapActivity` has three fields: `allocations` and `frees` (`HeapCount`) and `bytes` (`HeapBytes`). A
 program with no green threads answers `thread()` from the process-wide totals.
 
-`SlabUsage` holds bytes of slot, a size class's rounding included:
-
-| Field | Type | Holds |
-|-------|------|-------|
-| `live` | `HeapBytes` | Slots handed out. |
-| `free` | `HeapBytes` | Slots on some span's free list, a slot queued by a free on another processor included. `live + free` is every slot of every live span. |
-| `cachedFree` | `HeapBytes` | The part of `free` a processor's cache can still reach; `free - cachedFree` is free memory stranded in spans a live slot keeps alive. |
-| `parked` | `HeapBytes` | Whole spans holding no live slot: the backlog `scavenge()` reclaims. |
-| `committed` | `HeapBytes` | Arena memory backed by physical pages, plus live direct OS mappings. |
-| `remoteFrees` | `HeapCount` | Frees performed on a processor other than the one caching the slot's span, cumulative. |
-
-`HeapCensusMode` chooses what a bucket of `census` holds: `byTag` (0), the slots whose allocation tag is the
-bucket index (in a `--debugstream` build), or `bySizeClass` (1), the slots of that size class. In `byTag`
-mode bucket 2046 holds slots with no plausible tag and 2047 tags past the table.
-
-| `SlabCensus` member | Returns | Description |
-|---------------------|---------|-------------|
-| `mode` | `HeapCensusMode` | The mode it was taken in. |
-| `tallyBytes` | `HeapBytes` | The live bytes the walk visited. |
-| `liveBytes` | `HeapBytes` | The slab's `live` level read right after the walk, before the snapshot's own arrays exist; it equals `tallyBytes` when nothing else allocated in between. |
-| `bucketCount(index HeapBucketIndex)` | `HeapCount` | Live slots in bucket `index`. |
-| `bucketBytes(index HeapBucketIndex)` | `HeapBytes` | Their bytes. |
-
 `scavenge()` destroys every span with no live slot, so its chunks serve any size class again, and hands the
 operating system the physical pages of every 64 KiB granule that stayed wholly free across two calls. The
 first call after a population is dropped answers 0 and the second answers the bytes; a granule reused in
-between stays committed. On `wasm32-wasi` the chunks return to the arena and linear memory keeps its size.
+between stays committed.
 
 `HeapCount` and `HeapBytes` are `int(0 to u64.max)`; `HeapBucketIndex` is `int(0 to 2047)`.
 
@@ -229,15 +198,15 @@ typealias Payload = Array with Byte
 
 function main() returns ExitCode
 	let before = HeapStats.processAllocations()
-	let kept = Payload.create(0)
+	var kept = Payload.create(0)
 	kept.push(1)
 	let after = HeapStats.processAllocations()
-	print("{after > before} {HeapStats.slab().live > 0} {kept.count()}\n")
+	print("{after > before} {kept.count()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `true true 1`.
+Output: `true 1`.
 
 ## Reply
 
@@ -249,10 +218,12 @@ answers through the `Reply`. The rules for `reply.later()` and for where a `Repl
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyReply = Reply with Tally
+
 typealias TallyReplyArray = Array with TallyReply
 
-type Ledger
+service Ledger
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -260,17 +231,17 @@ type Ledger
 		return Self{total: 0, waiting: TallyReplyArray.create(0)}
 	end 'create'
 
-	export function ask() returns Tally throws ReplyStopped
+	export function ask(mutates self) returns Tally throws ReplyStopped
 		let pending = reply.later()
 		self.waiting.push(pending)
 		return
 	end 'ask'
 
-	export function deposit(amount Tally)
-		self.total = self.total + amount
+	export function deposit(mutates self, amount Tally)
+		self.total = try self.total + amount otherwise 0
 	end 'deposit'
 
-	export function settle()
+	export function settle(mutates self)
 		let pending = try self.waiting.pop() otherwise return
 		pending.answer(self.total)
 	end 'settle'
@@ -284,6 +255,7 @@ function main() returns ExitCode
 	try ledger.settle() otherwise panic("a running service with room takes the send")
 	let total = try await asked otherwise panic("the continuation answered")
 	print("{total}\n")
+	ledger.shutdown()
 	return 0
 end 'main'
 ```
@@ -294,67 +266,13 @@ Output: `42`.
 |--------|---------|-------------|
 | `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
 
-A `Reply` is [unique](/docs/language/regions/#unique-types): it lives in a service's state, in a container or in a message
+A `Reply` is [noncopyable](/docs/language/ownership-and-borrowing/#destructors): it lives in a service's state, in a container or in a message
 argument, and is answered at most once. `ReplyStopped` is the error the caller's `await` receives when a `Reply` is
 dropped unanswered, a holder freed with it still inside included:
 
 | `ReplyStopped` case | Meaning |
 |---------------------|---------|
 | `serviceStopped` | The `Reply` was dropped without an answer. |
-
-## SharedValue
-
-`SharedValue with T` is a live cell every thread can read: a reader takes an immutable snapshot lock-free,
-and a writer publishes a whole new value. Use it through an alias:
-`typealias ConfigCell = SharedValue with Config`. `T` is any type whose value graph reaches no OS handle,
-function value or promise, also through a conformer the program converts to an interface the graph holds
-([E3171](/docs/cli/error-codes/#e3171--registryvaluenotshareable)): records with `var`
-fields, `Array` and `Map` publish as well as scalars, strings and service handles. `T` is a concrete type: a
-type parameter of the enclosing type or interface is E3171. It is the run-time form of
-a registry key's `default` ([`SharedValue`](/docs/language/async/#sharedvalue--a-live-value-made-at-run-time)).
-
-A value `current()` returns, like a registry `default`'s, is read-only all the way down: a write through it is
-[E3197](/docs/cli/error-codes/#e3197--semanticwritethroughreadonly), and handing it to a parameter the callee writes is
-[E3207](/docs/cli/error-codes/#e3207--semanticargumentcapabilityrefused); `clone()` gives a mutable copy. `publish` takes a
-value with no other owner ([E3174](/docs/cli/error-codes/#e3174--registrypublishedvaluenotsolelyowned)); publish a fresh value
-or a `clone()`. A tuple of heap-free elements is published as a copy
-([Moves and Sharing](/docs/language/memory-model/#moves-and-sharing)).
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `SharedValue.create(value T)` | `SharedValue with T` | A cell holding `value`. A `clone()` of the cell is the same cell, so hand one to a service and it sees every publish. |
-| `current()` | `T` | The value published last. A snapshot stays valid after later publishes. |
-| `publish(value T)` | — | Make `value` current for every later `current()` on every thread. |
-| `publish(value T, replacing T)` | `bool` | Publish only while `replacing` — a value `current()` returned — is still current. On `true` it is published; on `false` the current value stays and `value` is dropped. |
-
-A read-modify-write re-reads `current()` and retries `publish(…, replacing:)` until it answers `true`, so
-concurrent writers each land.
-
-```maxon
-type Config
-	export let n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Config'
-
-typealias Integer = int(i64.min to i64.max)
-typealias ConfigCell = SharedValue with Config
-
-function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create(1))
-	let seen = cell.current()
-	cell.publish(Config.create(3))
-	let stale = cell.publish(Config.create(2), replacing: seen)
-	let latest = cell.current()
-	let fresh = cell.publish(Config.create(5), replacing: latest)
-	print("{seen.n} {stale} {fresh} {cell.current().n}\n")
-	return 0
-end 'main'
-```
-
-Output: `1 false true 5`.
 
 ## Random
 
@@ -378,56 +296,12 @@ target — `wasm32-wasi` included, through `wasi:random`.
 ```maxon
 function main() returns ExitCode
 	let roll = try Random.below(6) otherwise panic("no random source")
-	print("{roll + 1}\n")
+	print("{roll}\n")
 	return 0
 end 'main'
 ```
 
-It prints a number from 1 to 6.
-
-## TrustStore
-
-`TrustStore` reads the root certificates the operating system trusts, as DER bytes ready for
-[`DerReader`](/docs/stdlib/data/#der). Parsing them is X.509's job. Each call reads the store; TLS connections that trust the system
-roots share one read per process ([`TlsClientOptions`](/docs/stdlib/network/#tlsclientoptions)).
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `TrustStore.systemRoots()` | `RootCertificates` | `TrustStoreError` | The DER bytes of every root certificate in the operating system's store, one `ByteArray` each. |
-
-| Name | Definition |
-|------|------------|
-| `RootCertificates` | `Array with ByteArray` |
-
-Each target reads its own store:
-
-| Target | Source |
-|--------|--------|
-| `x64-windows` | The `ROOT` system store, through `crypt32.dll`. Only a program that uses `TrustStore` imports it. |
-| `arm64-macos` | The certificates of the system, admin and user trust-settings domains (`SecTrustSettingsCopyCertificates`), through the Security and CoreFoundation frameworks, filtered by their SSL trust settings. Only a program that uses `TrustStore` links them. |
-| `x64-linux`, `arm64-linux` | The first existing file of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and `/etc/ssl/cert.pem`, read as the `CERTIFICATE` blocks of a PEM file. |
-| `wasm32-wasi` | A call is refused at compile time (E3104). |
-
-The macOS answer is the set of roots the machine trusts for TLS. A certificate in the system domain is a root when it
-is self-issued. A certificate in the admin or user domain is a root when its trust settings for the SSL policy (the
-user domain first, the admin domain when the user has none) say `TrustRoot` and it is self-issued, or `TrustAsRoot`
-and it is not. Only trust settings that apply to the SSL policy without a host name count, and a certificate those
-settings deny is left out even when the system domain lists it.
-
-| `TrustStoreError` case | When |
-|------------------------|------|
-| `unavailable` | The store cannot be opened or enumerated to its end (Windows, macOS), or none of the bundle files exists (Linux). |
-| `malformed` | The store holds no certificates or a certificate with no bytes (Windows, macOS), or a Linux bundle is invalid PEM or holds zero `CERTIFICATE` blocks. |
-
-```maxon
-function main() returns ExitCode
-	let roots = try TrustStore.systemRoots() otherwise return 1
-	print("{roots.count()} roots\n")
-	return 0
-end 'main'
-```
-
-It prints the number of roots the store holds.
+It prints a number from 0 to 5.
 
 ## Math
 
@@ -487,7 +361,7 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | The same text as interpolation. |
 | `clone()` | `Self` | The value itself. |
-| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for anything else and for a value outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
 
 ```maxon
 function main() returns ExitCode

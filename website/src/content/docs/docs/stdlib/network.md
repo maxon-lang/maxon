@@ -7,10 +7,11 @@ sidebar:
 
 ## TcpClient
 
-`TcpClient` is a TCP connection over IPv4 or IPv6. It closes its socket when the last reference to it goes
-away, so `close()` is optional. A connection its holder owns alone moves into a [service](/docs/language/async/#services--spawn),
-a message or a reply, and the receiving green thread reads and writes it; the network poller wakes that thread
-wherever it runs. The same holds for a `TcpListener` and a `TlsStream`.
+`TcpClient` is a TCP connection over IPv4 or IPv6. It is noncopyable and has a destructor, `close()`, so it cannot be
+dropped: a program ends every `TcpClient` by calling `close()` on it, or by moving it to something that does (E3919
+otherwise). A connection moves into a [service](/docs/language/async/#services--spawn), a message or a reply, and the
+receiving green thread reads and writes it; the network poller wakes that thread wherever it runs. The same holds for a
+`TcpListener` and a `TlsStream`.
 
 A host holding a colon is a bare IPv6 literal (`::1`, `2001:db8::7`, `::ffff:192.0.2.1`; no brackets and no
 zone id) and connects over an IPv6 socket; one outside the address grammar throws `resolveFailed`. Every
@@ -29,11 +30,11 @@ lines, asks that one nameserver only, and waits on it for as long as it takes to
 | `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and connect. `resolveFailed` or `connectFailed`, or `timedOut` when the connection is not made within `deadlineMs`; `0` waits with no deadline. |
 | `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
-| `readSome(most ReadCapacity)` | `isolated ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](/docs/stdlib/io/#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](/docs/stdlib/io/#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a read that waits longer than this throw `StreamError.timedOut`. Measured from this call; `0` clears it. |
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
-| `close()` | — | — | Close the connection. Idempotent. |
+| `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
 
 A deadline setter and `shutdownWrite` throw `connectionClosed` when the socket is already closed.
 
@@ -75,7 +76,7 @@ unaffected.
 
 `TcpListener` is a listening socket. It has no `send` or `readSome`; `accept()` returns a `TcpClient` for each
 connection. `accept()` parks its green thread until a connection arrives, so a waiting server blocks no OS
-thread. It closes when the last reference goes away. Same targets as `TcpClient`.
+thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClient`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -83,42 +84,29 @@ thread. It closes when the last reference goes away. Same targets as `TcpClient`
 | `port()` | `NetworkPort` | — | The bound port, as the OS reports it. |
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
-| `close()` | — | — | Stop listening and release the port. Idempotent. |
+| `close(destructs self)` | — | `NetworkError` | Stop listening, release the port and end the value. |
 
 `SO_REUSEADDR` is not set, so binding a port a live listener holds throws `bindFailed`.
 
 ```maxon
-function echoOnce(listener TcpListener) returns ExitCode throws NetworkError
-	let conn = try listener.accept()
-	let data = try conn.readSome(1024) otherwise return 1
-	_ = try conn.send(String.from(data))
-	return 0
+function echoOnce(mutates listener TcpListener)
+	var conn = try listener.accept() otherwise panic("accept failed")
+	let data = try conn.readSome(1024) otherwise panic("read failed")
+	_ = try conn.send(String.from(data)) otherwise panic("send failed")
+	try conn.close() otherwise panic("close failed")
 end 'echoOnce'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
 	let port = listener.port()
 	let server = async echoOnce(listener)
-
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused'
-		server.cancel()
-		return 2
-	end 'refused'
-	try client.setReadDeadline(5000) otherwise 'noDeadline'
-		server.cancel()
-		return 3
-	end 'noDeadline'
-	_ = try client.send("ping") otherwise 'unsent'
-		server.cancel()
-		return 4
-	end 'unsent'
-	let reply = try client.readSome(1024) otherwise 'unanswered'
-		server.cancel()
-		return 5
-	end 'unanswered'
-	client.close()
-
-	_ = try await server otherwise 9
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("connect failed")
+	try client.setReadDeadline(5000) otherwise panic("deadline failed")
+	_ = try client.send("ping") otherwise panic("send failed")
+	let reply = try client.readSome(1024) otherwise panic("read failed")
+	try client.close() otherwise panic("close failed")
+	await server
+	try listener.close() otherwise panic("close failed")
 	print("{String.from(reply)}\n")
 	return 0
 end 'main'
@@ -132,7 +120,7 @@ Output: `ping`.
 [`TlsStream`](#tlsstream) that reads and writes the decrypted bytes. TLS 1.3 and TLS 1.2 are enabled; the suites
 are ChaCha20-Poly1305, AES-128-GCM and AES-256-GCM (TLS 1.2 with ECDHE and an ECDSA or RSA certificate), over
 X25519 and secp256r1. The server's chain is verified for the name the client connects to, against the operating
-system's root certificates unless `TlsClientOptions` names others. Available on `x64-windows`, `arm64-macos`,
+system's trust unless `TlsClientOptions` names others. Available on `x64-windows`, `arm64-macos`,
 `arm64-linux` and `x64-linux`; refused at compile time (E3104) on `wasm32-wasi`.
 
 | Member | Returns | Throws | Description |
@@ -145,7 +133,7 @@ sent for it. A client that gets the server's alert, or sends one, throws the mat
 
 ### TlsClientOptions
 
-`TlsClientOptions.create()` holds the defaults: the system roots, TLS 1.3 and TLS 1.2, no ALPN protocol, no
+`TlsClientOptions.create()` holds the defaults: the system's trust, TLS 1.3 and TLS 1.2, no ALPN protocol, no
 client certificate, the server name of the host, a 30 s handshake deadline, the current time. A setter returns
 nothing and replaces what the option held. A configuration that no handshake could use is refused where it is set.
 
@@ -160,28 +148,21 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long the handshake may take, from when `connect` starts it, before `connect` throws `handshakeTimedOut`; `0` waits with no deadline. |
 | `setVerificationTime(seconds UnixSeconds)` | — | The Unix time certificates are checked at, in place of the clock. |
 
-A connection that trusts the system roots reads them from the operating system the first time one is needed, on its
-own thread, and the result is kept for the rest of the process: later connections use it. No connection waits for
-another's read, so connections that start together while nothing is kept each read the source, and one result is
-kept. When the roots cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made, and the
-failed read is kept: every later connection that trusts the system roots throws the same without reading again. A
-message body may therefore make a TLS connection or an `HttpClient` request.
+System trust is verified through the platform, as current Go does: there is no pool of system roots to read. On macOS and
+Windows a chain under the system's trust is judged by the platform's verifier (`SecTrustEvaluateWithError`, crypt32's chain
+engine and SSL policy), and on Linux by the library's own verifier over the roots on disk, read once for the process. When
+the system's trust cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made. A message body
+may therefore make a TLS connection or an `HttpClient` request.
 
 ```maxon
 function main() returns ExitCode
-	let options = TlsClientOptions.create()
-
+	var options = TlsClientOptions.create()
 	try options.setApplicationProtocols(["h2", "http/1.1"]) otherwise return 1
-
-	let stream = try TlsClient.connect("example.com", port: 443, options: options) otherwise return 2
-
-	_ = try stream.send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n") otherwise return 3
-
-	let head = try stream.readSome(4096) otherwise return 4
-
+	var stream = try TlsClient.connect("example.com", port: 443, options: options) otherwise return 2
+	_ = try stream.send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n") otherwise panic("send failed")
+	let head = try stream.readSome(4096) otherwise panic("read failed")
 	stream.close()
 	print(String.from(head))
-
 	return 0
 end 'main'
 ```
@@ -199,7 +180,7 @@ ALPN the first of its protocols the client lists. Same targets as `TlsClient`.
 | `port()` | `NetworkPort` | — | The bound port. |
 | `accept()` | `TlsStream` | `TlsError` | The next connection, before its handshake. The handshake's errors surface from the stream's first `send`, `readSome` or `handshake()`, and the listener goes on accepting; `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | Make an `accept()` still waiting for a connection `milliseconds` after this call throw `timedOut`; `0` clears it. |
-| `close()` | — | — | Stop listening. Idempotent. |
+| `close(destructs self)` | — | — | Stop listening and end the listener. |
 
 The handshake runs on the stream's first `send`, `readSome`, `shutdownWrite` or `handshake()`, under the options'
 handshake deadline (30 s by default), so a client that connects and then stalls holds only its own stream. A server
@@ -221,23 +202,21 @@ clients meanwhile.
 With client certificates asked for, the CertificateRequest names the subjects of `roots`.
 
 ```maxon
-function serve(listener TlsListener) returns ExitCode
-	let stream = try listener.accept() otherwise return 1
-	let request = try stream.readSome(4096) otherwise return 2
-
-	_ = try stream.send("echo:{String.from(request)}") otherwise return 3
+function serve(mutates listener TlsListener)
+	var stream = try listener.accept() otherwise panic("accept failed")
+	let request = try stream.readSome(4096) otherwise panic("read failed")
+	_ = try stream.send("echo:{String.from(request)}") otherwise panic("send failed")
 	stream.close()
-
-	return 0
 end 'serve'
 
 function main() returns ExitCode
 	let chain = "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
 	let key = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 	let identity = try TlsIdentity.fromPem(chain, key: key) otherwise return 1
-	let listener = try TlsListener.bind("127.0.0.1", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 2
-
-	return serve(listener)
+	var listener = try TlsListener.bind("127.0.0.1", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 2
+	serve(listener)
+	listener.close()
+	return 0
 end 'main'
 ```
 
@@ -263,7 +242,7 @@ bytes are the application data, and a write is split into records of at most 16 
 |--------|---------|--------|-------------|
 | `send(data String)`, `sendBytes(data ByteArray)` | `BytePos` | `TlsError` | Send every byte; returns the count. `closed` after `close` or `shutdownWrite`. A send that fails part-way, at its write deadline or on a transport error, fails the write side for good: this call throws the failure and every later `send` and `shutdownWrite` throws the same one, because the peer may hold part of a record. |
 | `handshake()` | — | `TlsError` | Run the handshake if it has not run; a stream whose handshake has completed returns at once. `send`, `readSome` and `shutdownWrite` run it first. A failure is thrown here, closes the connection, and every later call throws `closed`. |
-| `readSome(most ReadCapacity)` | `isolated ByteArray` | `StreamError` | Between one and `most` bytes of application data; the stream is a [`ByteSource`](/docs/stdlib/io/#stream). After the peer's close_notify and the data before it, an empty array; a TCP connection that ends without one throws `secure(truncated)`. `timedOut` past the read deadline, `closed` once the stream is closed, and `secure(error)` for every other `TlsError`, a failed handshake included. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes of application data; the stream is a [`ByteSource`](/docs/stdlib/io/#stream). After the peer's close_notify and the data before it, an empty array; a TCP connection that ends without one throws `secure(truncated)`. `timedOut` past the read deadline, `closed` once the stream is closed, and `secure(error)` for every other `TlsError`, a failed handshake included. |
 | `protocol()` | `TlsProtocol` | `TlsError` | `tls13` or `tls12`, whichever was negotiated. `handshakePending` until the handshake has completed. |
 | `cipherSuite()` | `TlsCipherSuite` | `TlsError` | `tls13(suite)` with a `Tls13CipherSuite`, or `tls12(suite)` with a `Tls12CipherSuite`. `handshakePending` until the handshake has completed. |
 | `applicationProtocol()` | `TlsApplicationProtocol` | `TlsError` | `negotiated(name)` or `unnegotiated`. `handshakePending` until the handshake has completed. |
@@ -271,30 +250,28 @@ bytes are the application data, and a write is split into records of at most 16 
 | `setReadDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | A read that waits longer than this throws `timedOut`; the stream stays usable. Measured from this call; `0` clears it. Set before the handshake has completed, it applies from the moment the handshake completes. `closed` once the stream is closed. |
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `TlsError` | A write that cannot finish within this many milliseconds of this call throws `timedOut` and fails the write side (see `send`). Measured from this call; `0` clears it. Set before the handshake has completed, it applies from the moment the handshake completes. `closed` once the stream is closed. |
 | `shutdownWrite()` | — | `TlsError` | Send close_notify and stop sending: the peer reads the end of the stream while this side can still read. The close_notify is written under a write deadline of 5 seconds, which replaces the one set; a peer that has stopped reading ends it with `timedOut`. |
-| `close()` | — | — | Send close_notify, under a write deadline of 5 seconds, and close the connection; a stream whose write side has failed sends none. Idempotent. |
+| `close(destructs self)` | — | — | Send close_notify, under a write deadline of 5 seconds, close the connection and end the stream; a stream whose write side has failed sends none. It never throws, since the peer may already be gone. |
 
 `TlsApplicationProtocol` is a union: `unnegotiated`, or `negotiated(name String)`. `TlsProtocol` is `tls13` or `tls12`.
 `TlsCipherSuite` is a union of the two suite enums: `Tls13CipherSuite` is `aes128GcmSha256` (0x1301),
 `aes256GcmSha384` (0x1302) or `chaCha20Poly1305Sha256` (0x1303), and `Tls12CipherSuite` is
 `ecdheEcdsaAes128GcmSha256` (0xC02B), `ecdheRsaAes128GcmSha256` (0xC02F), `ecdheEcdsaAes256GcmSha384` (0xC02C),
 `ecdheRsaAes256GcmSha384` (0xC030), `ecdheEcdsaChaCha20Poly1305Sha256` (0xCCA9) or
-`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A stream that goes out of scope closes its socket as a `TcpClient` does, without a close_notify, which
-the peer reads as `truncated`; `close()` is how a peer is told the data is complete. A fatal alert, from the peer
+`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
+data is complete (a connection that ends without one the peer reads as `truncated`). A fatal alert, from the peer
 or found by this side, ends the stream: the error is thrown once and every later call, the deadline setters included, throws `closed`.
 
 ```maxon
 function main() returns ExitCode
-	let stream = try TlsClient.connect("example.com", port: 443) otherwise return 1
-	let negotiated = try stream.cipherSuite() otherwise return 2
-	let protocol = try stream.protocol() otherwise return 3
+	var stream = try TlsClient.connect("example.com", port: 443) otherwise return 1
+	let negotiated = try stream.cipherSuite() otherwise panic("handshake")
+	let protocol = try stream.protocol() otherwise panic("handshake")
 	let suite = match negotiated 'suite'
 		tls13(chosen) gives chosen.name
 		tls12(chosen) gives chosen.name
 	end 'suite'
-
 	print("{protocol.name} {suite}\n")
 	stream.close()
-
 	return 0
 end 'main'
 ```
@@ -341,7 +318,7 @@ end 'TlsError'
 | `truncated` | The TCP connection ended without a close_notify, so the data may be incomplete. |
 | `closed` | The stream was closed, or ended in an error that was already thrown. |
 | `handshakePending` | `protocol()`, `cipherSuite()`, `applicationProtocol()` or `peerCertificates()` was called on a stream whose handshake has not completed. |
-| `trustStoreUnavailable` | The system roots cannot be read. |
+| `trustStoreUnavailable` | The system's trust cannot be read. |
 | `entropyUnavailable` | The operating system refused the random bytes the handshake needs, before anything was sent: no alert goes out. |
 | `invalidConfiguration` | An option no handshake could use. |
 | `invalidCertificate`, `invalidPrivateKey`, `invalidPem` | A `TlsIdentity` input could not be used. |
@@ -411,7 +388,7 @@ An `https` URL is fetched over TLS: the client dials the URL's port (443 by defa
 the request inside the session. The URL's host is the server name sent in the ClientHello (SNI) and the name the
 server's certificate must match; an IP address literal is matched against the certificate's IP addresses and
 sends no server name. The client offers the ALPN protocol `http/1.1`, whatever `tls` lists. The chain is verified
-against the operating system's root certificates, at the current time, unless `tls` says otherwise.
+against the system's trust, at the current time, unless `tls` says otherwise.
 
 `tls` is a [`TlsClientOptions`](#tlsclientoptions), so every option of `TlsClient` applies:
 
@@ -449,12 +426,10 @@ end 'describe'
 
 function main() returns ExitCode
 	let request = try HttpRequest.create(HttpMethod.get, url: "https://example.com/") otherwise return 1
-
 	let response = try HttpClient.send(request) otherwise (error) 'failed'
 		print("request failed: {describe(error)}\n")
 		return 1
 	end 'failed'
-
 	print("{response.statusCode().number()} {response.body().byteLength()} bytes\n")
 	return 0
 end 'main'
@@ -464,14 +439,11 @@ With a root of your own and a client certificate:
 
 ```maxon
 function fetch(url String, root ByteArray, identity TlsIdentity) returns String
-	let tls = TlsClientOptions.create()
-
-	try tls.setTrustedRoots(RootCertificates from [root]) otherwise return "no usable root"
+	var tls = TlsClientOptions.create()
+	try tls.setTrustedRoots(RootCertificates from [root.clone()]) otherwise return "no usable root"
 	tls.setIdentity(identity)
-
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad url"
 	let response = try HttpClient.send(request, tls: tls) otherwise return "request failed"
-
 	return response.body()
 end 'fetch'
 ```
@@ -528,26 +500,25 @@ field.
 | `StatusCode` | A union; `number()` gives the code as an `HttpStatusNumber` (`int(100 to 999)`). Any status without a named case is `other(code HttpStatusNumber)`. Named cases: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505 |
 
 ```maxon
-function serveOnce(listener TcpListener) returns ExitCode throws NetworkError
-	let conn = try listener.accept()
-	_ = try conn.readSome(4096) otherwise return 1
-	_ = try conn.send("HTTP/1.1 200 OK\r\nX-Demo: yes\r\nContent-Length: 2\r\n\r\nhi")
-	conn.close()
-	return 0
+function serveOnce(mutates listener TcpListener)
+	var conn = try listener.accept() otherwise panic("accept failed")
+	_ = try conn.readSome(4096) otherwise panic("read failed")
+	_ = try conn.send("HTTP/1.1 200 OK\r\nX-Demo: yes\r\nContent-Length: 2\r\n\r\nhi") otherwise panic("send failed")
+	try conn.close() otherwise panic("close failed")
 end 'serveOnce'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
 	let port = listener.port()
 	let server = async serveOnce(listener)
-
 	let response = try HttpClient.get("http://127.0.0.1:{port}/hello") otherwise (e) 'failed'
 		print("request failed: {e}\n")
 		server.cancel()
+		try listener.close() otherwise panic("close failed")
 		return 1
 	end 'failed'
-
-	_ = try await server otherwise 9
+	await server
+	try listener.close() otherwise panic("close failed")
 	let demo = try response.header("x-demo") otherwise "absent"
 	print("{response.statusCode().number()} {response.reason()} {response.body()} {demo}\n")
 	return 0
@@ -583,403 +554,154 @@ when the caller set none.
 
 ## HttpServer
 
-An HTTP/1.1 server over `TcpListener`, on the same green-thread scheduler `TcpClient` and `HttpClient`
-run on, serving HTTPS when it is bound with `bindTls`. It implements a documented subset: bodies framed by
-`Content-Length`, one request per connection, and every response sent with `Connection: close`, after which the
-connection closes. Keep-alive, chunked transfer and `Expect: 100-continue` are outside it.
+An HTTP/1.1 server over a listening socket, on the same green-thread scheduler `TcpClient` and `HttpClient` run on,
+serving HTTPS when it is bound with `bindTls`. Its connections are services that read their sockets by readiness, so an
+idle connection holds no green thread. A connection is kept alive after an answer, and a request's body, framed by
+`Content-Length` or chunked, is read whole before the handler is called, up to the configured cap. Framing is strict: a
+request that breaks it is refused with the status the RFC names (400, 408, 413, 417, 431, 501 or 505) before the handler
+runs. Every answer carries a `Date` field.
 
-### HttpServer
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `HttpServer.bind(host String, port NetworkPort)` | `HttpServer` | `NetworkError` | Bind and listen. `port: 0` takes whichever free port the kernel gives. |
-| `HttpServer.bindTls(host String, port NetworkPort, options TlsServerOptions)` | `HttpServer` | `TlsError` | Bind and serve HTTPS: each accepted connection runs the TLS handshake under `options` before its request is read. See [HTTPS](#https-server). |
-| `port()` | `NetworkPort` | — | The port this server is bound to. |
-| `setLimits(caps HttpServerLimits)` | — | — | Replace the caps later requests are parsed under. |
-| `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `HttpServerError` | Make an `accept()` still waiting `milliseconds` after this call throw `acceptTimedOut`; `0` clears it. Throws `listenerClosed` once the server is closed. |
-| `accept()` | `HttpExchange` | `HttpServerError` | Take the next connection and the one request on it. An `OPTIONS *` is answered here, and the next connection taken. |
-| `serve(handler immutable HttpHandler)` | `HttpServeEnd` | — | Accept and answer until a listener failure, the accept deadline, or `.cancel()` on the promise of the `async` call that runs it, serving each connection in a service of its own. On a server already closed it returns `closed` at once. `serve` waits for its connections, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is [E3221](/docs/cli/error-codes/#e3221--semanticholdermaywait). |
-| `close()` | — | — | Stop listening and release the port: a later `accept()` throws `listenerClosed`, and a later `serve` returns `closed`. A server running in an `async` call is lent to that coroutine, so it is cancelled first and closed after (see [Starting a Coroutine](/docs/language/async/#starting-a-coroutine)). |
-
-`serve` moves each accepted connection, a `TcpClient` or a `TlsStream`, to a service of its own, which reads its
-request and runs its handler. A client that stalls delays only its own connection, and a handler that computes
-without waiting delays only its own: connections run on as many processors as the program has. Connections in
-flight are bounded by the operating system's socket limits, each in time by [`HttpServerLimits`](#httpserverlimits)
-and, for TLS, by the options' handshake deadline. `serve` returns once the listener has ended and every
-connection it took has finished or has deferred its answer to an [`HttpResponder`](#httpresponder): the
-connection's service keeps the connection open until the answer arrives or the last handle to that service
-is dropped, and `serve` has no deadline for it.
-
-The handler is one read-only value every connection reads at once: `serve` takes it `immutable`. A handler whose
-fields are all `let` values (numbers, `String`, `bool`, enums, service handles) is already such a value and is
-passed as it is, and `freeze` of it is [E3200](/docs/cli/error-codes/#e3200--semanticisolatedrecoverneedscleaninputs); a handler
-holding a record or array built at run time is frozen first with `freeze`, or is an `immutable` handler the
-caller received. `HttpHandler.handle` is read-only and never waits: a conformer whose method writes its own
-field or awaits a reply fails to conform to `HttpHandler`
-([E3210](/docs/cli/error-codes/#e3210--semanticcapabilityconversionrefused)). State the connections share, or the caller reads
-when `serve` returns, lives in a [service](/docs/language/async/#services--spawn) the handler holds a handle to,
-as in the example below: `handle` sends the service a message and discards the reply with `_ =`, and the caller
-reads the state afterwards with `await`. Give the handler a `handle.clone()` for each handle it keeps. A handler
-that holds an OS handle, a function value or a promise cannot be passed to `serve`.
+A handler answers through a linear exchange and returns the token the answer gives, so answering twice, or not at all, is
+refused at compile time:
 
 ```maxon
-type Visits
-	var seen as Count
+type Hello implements HttpHandler
+	let greeting as String
 
-	static function create() returns Visits
-		return Visits{seen: 0}
+	static function create(greeting String) returns Hello
+		return Hello{greeting: greeting.clone()}
 	end 'create'
 
-	export function record() returns Count
-		self.seen = self.seen + 1
-
-		return self.seen
-	end 'record'
-
-	export function total() returns Count
-		return self.seen
-	end 'total'
-end 'Visits'
-
-type CountingHandler implements HttpHandler
-	let visits as Visits.handle
-
-	static function create(visits Visits.handle) returns CountingHandler
-		return CountingHandler{visits: visits}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		_ = try visits.record() otherwise throw HttpServerError.sendFailed
-
-		try exchange.respondWith(StatusCode.ok, body: "counted", contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let target = exchange.request.target()
+		return exchange.respondWith(StatusCode.ok, body: "{greeting} {target}", contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'CountingHandler'
+end 'Hello'
 
 function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	let visits = spawn Visits.create()
-	try server.setAcceptDeadline(30000) otherwise return 2
-
-	_ = server.serve(CountingHandler.create(visits.clone()))
-
-	let total = try await visits.total() otherwise return 3
-
-	print("{total} visits\n")
-
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("bind failed")
+	let port = server.port()
+	let serving = server.serve(freeze(Hello.create("hello")))
+	let response = try HttpClient.get("http://127.0.0.1:{port}/world") otherwise panic("request failed")
+	print("{response.statusCode().number()} {response.body()}\n")
+	serving.stop(1000)
 	return 0
 end 'main'
 ```
 
-The program answers `counted` to every request until no connection has arrived for 30 seconds, then prints
-`<n> visits`.
+Output: `200 hello /world`.
 
-`serve` hands each exchange to `handler.handle`. A handler that throws, or returns without answering, has
-its exchange answered `500` with an empty body, and `handler.faulted` is told; a handler that returns after
-`respondLater` leaves the answer to its [`HttpResponder`](#httpresponder). A request `accept()` refuses
-has already been answered with its status (see [Protocol errors](#protocol-errors)), and `serve` goes on
-to the next connection. When the OS refuses one connection (`acceptInterrupted`), `serve` tells
-`handler.faulted`, waits 5 ms and accepts again; each consecutive interruption doubles the wait, up to
-1 s, and the next connection taken resets it. `HttpAcceptRetryMs` is `int(0 to 1000)`, that wait.
+### HttpServer
 
-`serve` returns an `HttpServeEnd` naming why it stopped:
+An `HttpServer` is a bound listener that is not yet serving. It holds the listening socket, so it is ended by `serve` or
+`close`.
 
-| Case | Meaning |
-|------|---------|
-| `closed` | `serve` was called on a server already closed with `close()` |
-| `listenerFailed` | The listener failed (`acceptFailed`) |
-| `acceptDeadlinePassed` | The accept deadline passed (`acceptTimedOut`) |
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpServer.bind(host String, port NetworkPort)` | `HttpServer` | `NetworkError` | Bind and listen. `port: 0` takes whichever free port the kernel gives. |
+| `HttpServer.bindTls(host String, port NetworkPort, options TlsServerOptions)` | `HttpServer` | `TlsError` | Bind and serve HTTPS: each accepted connection runs the TLS handshake under `options` before its request is read, offering the ALPN protocol `http/1.1`. See [HTTPS](#https-server). |
+| `port()` | `NetworkPort` | — | The port this server is bound to. |
+| `serve(destructs self, consumes handler frozen with HttpHandler, config ServerConfig = ServerConfig.create())` | `HttpServing` | — | Serve the connections that come, each a service of its own under `config`, until `stop` on what this gives. Every connection calls `handler`, which they share frozen, for each request it reads. |
+| `close(destructs self)` | — | — | Stop listening and release the port, serving nothing. |
+
+The handler is one read-only value every connection reads at once, so `serve` takes it `frozen with HttpHandler`: build it
+with `freeze(...)`. State the connections share lives in a [service](/docs/language/async/#services--spawn) the handler
+holds a handle to.
+
+### HttpServing
+
+An `HttpServing` holds the owner of the server's accept loop, so it cannot be dropped: a program ends it with `wait()` or
+`stop(deadlineMs)` before `main` returns.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `stop(destructs self, deadlineMs SocketDeadlineMs)` | — | Close the listener at once and an idle connection at once; a connection busy with a request finishes its answer and closes. One still open `deadlineMs` after the stop is closed then. Returns once every connection has ended. |
+| `wait(destructs self)` | — | Wait until the server has stopped. Nothing but a stop ends a server, so a `wait()` serves for as long as the process runs. |
+
+### ServerConfig
+
+`ServerConfig.create()` gives the defaults, sized for clients that misbehave by bug, not for attackers; its fields are
+public and `var`.
+
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `headDeadlineMs` | `SocketDeadlineMs` | 10000 | A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait: 408 and a close otherwise. |
+| `maxHeadBytes` | `HttpByteCap` | 32768 | The most bytes of a request's head: 431 past it. |
+| `maxRequestLineBytes` | `HttpByteCap` | 8192 | The most bytes of a request line: 431 past it. |
+| `maxHeaderCount` | `Count` | 100 | The most header lines: 431 past it. |
+| `bodyDeadlineMs` | `SocketDeadlineMs` | 60000 | A request's body must have arrived this long after its head: 408 and a close otherwise. |
+| `maxBodyBytes` | `HttpByteCap` | 1048576 | The most bytes of a request's body: 413 and a close past it. |
+| `writeDeadlineMs` | `SocketDeadlineMs` | 60000 | A send that makes no progress for this long fails, and the connection closes. |
+| `idleTimeoutMs` | `SocketDeadlineMs` | 75000 | A kept-alive connection with no request coming is closed after this long. |
+| `lingerMs`, `lingerBytes` | `SocketDeadlineMs`, `HttpByteCap` | 500, 262144 | A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so the close does not reset the answer. |
+| `maxConnections` | `ConnectionCap` | `unlimited` | `unlimited` or `atMost(connections)`: at the cap the server accepts no more until one ends, and the kernel's backlog holds the rest. |
 
 ### HTTPS server
 
 `HttpServer.bindTls(host, port:, options:)` takes the [`TlsServerOptions`](#tlsserveroptions) of a
 [`TlsListener`](#tlslistener): the identity it presents, the TLS versions, and whether clients are asked for a
-certificate (`requestClientCertificates`) or must present one (`requireClientCertificates`). The server offers
-the ALPN protocol `http/1.1` whatever `options` lists, so a client that offers only other protocols (`h2`) is
-refused by the handshake, and a client that offers none is served. The handshake of each connection runs when its
-request is first read, before any of the request, bounded by the options' `setHandshakeDeadline` (30 s by default);
-a client that stalls holds only its own connection, which ends as `tlsFailed(handshakeTimedOut)`. `accept` takes one
-connection at a time, so a stalled client delays it for that long, and `serve` serves connections concurrently. The accept deadline of `setAcceptDeadline` is a different outcome: no connection arrived, `acceptTimedOut`, which ends `serve`.
-
-A connection whose handshake fails is `HttpServerError.tlsFailed(error)` from `accept`, carrying the
-[`TlsError`](#tlserror) (`certificateRejected` for a client chain the server refused, `protocolError` for the
-alert it sent, `peerAlert` for the client's), and `serve` goes on to the next connection. A plain HTTP client that
-reaches the TLS port is refused the same way. A TLS session that fails while the request is read is also
-`tlsFailed`.
-
-```maxon
-type HelloHandler implements HttpHandler
-	static function create() returns HelloHandler
-		return HelloHandler{}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		let greeting = match exchange.security() 'security'
-			plaintext gives "hello over plain HTTP\n"
-			tls(protocol, _, _, _) gives "hello over {protocol.name}\n"
-		end 'security'
-
-		try exchange.respondWith(StatusCode.ok, body: greeting, contentType: "text/plain")
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'HelloHandler'
-
-function main() returns ExitCode
-	let certificates = try File.readText(FilePath from "server.pem") otherwise return 1
-	let key = try File.readText(FilePath from "server.key") otherwise return 2
-	let identity = try TlsIdentity.fromPem(certificates, key: key) otherwise return 3
-	let server = try HttpServer.bindTls("0.0.0.0", port: 8443, options: TlsServerOptions.create(identity)) otherwise return 4
-
-	_ = server.serve(HelloHandler.create())
-
-	return 0
-end 'main'
-```
-
-`HttpExchange.security()` tells a handler how the request arrived.
-
-| `HttpConnectionSecurity` case | Meaning |
-|-------------------------------|---------|
-| `plaintext` | The server was bound with `bind`. |
-| `tls(protocol, cipherSuite, applicationProtocol, peerCertificates)` | The TLS version (`TlsProtocol`) and cipher suite (`TlsCipherSuite`) negotiated, the ALPN protocol (`TlsApplicationProtocol`, `unnegotiated` when the client offered none), and the DER chain the client presented, leaf first, empty when it presented none. |
-
-With `requireClientCertificates` the chain has been verified under the roots given there by the time the handler
-reads it. With `requestClientCertificates` it is empty for a client that presented none.
+certificate (`requestClientCertificates`) or must present one (`requireClientCertificates`). The server offers the ALPN
+protocol `http/1.1` whatever `options` lists, so a client that offers only other protocols (`h2`) is refused by the
+handshake, and a client that offers none is served. The handshake runs under the head deadline, a failure sends its alert
+and closes, and a peer's close_notify is the end of the connection.
 
 ### Requests
 
-A request line is `METHOD target HTTP/x.y`, its three parts separated by single spaces. The method is one
-of `HttpMethod`'s, in upper case. The target takes one of three forms:
+A request line is `METHOD target HTTP/x.y`. An unknown method is 501, a version other than 1 is 505, and an expectation other
+than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` before the body is read. The target is handed to
+the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
+Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
-- origin-form, `/path?query`;
-- absolute-form, `http://host:port/path?query` (`https://` on a server bound with `bindTls`, and only that), the
-  scheme in any case. The URL's host and port come from the target, and an HTTP/1.1 request carries a `Host`
-  header beside it as well;
-- `*`, with `OPTIONS` alone. `accept()` answers `OPTIONS *` itself with `200`, an `Allow` header listing
-  every `HttpMethod` and an empty body, and goes on to the next connection.
-
-A path and query hold RFC 3986 characters and percent escapes, and a host is checked as `URL.parse` checks
-one. An HTTP/1.1 request carries a `Host` header; an HTTP/1.0 request may leave it out. Up to four empty
-lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
+| `RequestHead` member | Returns | Description |
+|----------------------|---------|-------------|
+| `method` | `HttpMethod` | The method. |
+| `minorVersion` | `Count` | 0 or 1; a minor version above 1 is read as 1. |
+| `framing` | `BodyFraming` | `none`, `length(bytes)` or `chunked`. |
+| `closes` | `bool` | Whether the connection closes after the answer. |
+| `expectsContinue` | `bool` | Whether the request asked to be told to send its body. |
+| `target()` | `String` | The request target, as it was sent. |
+| `fieldCount()`, `fieldName(at)`, `fieldValue(at)` | `Count`, `HttpFieldName`, `HttpFieldValue` | The field lines in the order they came, walked with `for i in 0 upto head.fieldCount()`; nothing is allocated until a name or value is asked for. |
+| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
+| `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
 ### HttpExchange
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `security()` | `HttpConnectionSecurity` | — | Whether the request arrived over TLS, and what the handshake settled. See [HTTPS server](#https-server). |
-| `request()` | `HttpRequest` | — | The request that arrived, with its body. For an origin-form target `url()` is built as `http://<Host><target>` (`https://` on a TLS server), so `path` and `query()` read the target; an HTTP/1.0 request that sent no `Host` has a hostless `url()`, whose `host()` throws `fieldNotPresent`. For an absolute-form target `url()` is read from the target. |
-| `respond(response HttpResponse)` | — | `HttpServerError` | Write the response and close the connection. Throws `alreadyResponded` on a second answer, `invalidResponse` for a response the rules below refuse, and `sendFailed` when the write fails or outlasts `writeDeadlineMs`. |
-| `respondWith(code StatusCode, body String, contentType String)` | — | `HttpServerError` | Answer a status, a body and its content type, as `respond` does. |
-| `respondLater()` | `HttpResponder` | `HttpServerError` | End the handler's duty to answer and hand the answer to whoever holds the returned [`HttpResponder`](#httpresponder). Throws `alreadyResponded` on an exchange already answered or deferred, and `deferralUnavailable` on an exchange `accept()` returned, which no connection service owns. |
+An `HttpExchange` owns the request and the connection's socket for the handler's call. Each way to answer consumes it and
+gives the one `HttpAnswered` the handler returns. A send that fails is the connection's, which closes, so answering
+throws nothing.
 
-`respond` and `respondWith` record that the exchange is answered, whether it came from `accept()` or is the
-`exchange` parameter `serve` hands a handler. A handler that must consult a service before it can answer calls
-`respondLater` and returns.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `request` | `RequestHead` | The request's head. |
+| `requestBody` | `ByteArray` | The request's body, whole, read up to `ServerConfig.maxBodyBytes`. |
+| `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
+| `respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue)` | `HttpAnswered` | Answer with `code`, its reason phrase and `body` of the type `contentType`. |
+| `fail(consumes self, code StatusCode)` | `HttpAnswered` | Answer with `code` and no body: `return exchange.fail(StatusCode.internalServerError)`. |
+| `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. The file is closed within the call. |
+| `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
+| `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
 
-Every response carries `Connection: close`, and a `Content-Length` computed from its body whenever its
-status allows a body: every status but 204 and 304, which end at their headers. The server writes both
-headers itself, in place of any `Connection` or `Content-Length` the handler set. `respond` throws
-`invalidResponse` for a 204 or 304 given a body, a header name that is an invalid HTTP token, or a reason
-phrase or header value holding a control character other than tab. The answer to a `HEAD` request is the
-head alone, its `Content-Length` the length of the body it would have carried.
-
-When the peer sent bytes past the request, beyond its `Content-Length`, the server answers, shuts its
-write side, and reads and discards what the peer still sends — for up to 500 ms or 256 KiB — before it
-closes. Closing with those bytes unread would reset the connection, which can destroy the answer before
-the peer reads it. A refused request's answer closes the same way, unless the peer has already gone.
+An `HttpAnswer` is `HttpAnswer.create(status StatusCode, fields HttpFields, body String)`. `HttpFields.create()` makes the
+fields and `add(name HttpFieldName, value HttpFieldValue)` throws `HttpFieldError`. A field name is an `HttpFieldName`, a
+common name written by its case or `custom` with its text, and a value is an `HttpFieldValue`, `HttpFieldValue.plainText`
+and the other common ones or `text` with its text; `HttpFieldName.of(name)` and `HttpFieldValue.of(value)` make them from
+text and throw `HttpFieldError` for text that is not a field name or value.
 
 ### HttpResponder
 
-`exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. The
-handler returns, and whoever holds the responder answers: a handler that must consult a service before it can
-answer sends the responder to that service in a message of its own, so no message waits for another.
-
-```maxon
-typealias Count = int(0 to 1000000)
-
-type Auth
-	var checked as Count
-
-	static function create() returns Self
-		return Self{checked: 0}
-	end 'create'
-
-	export function check(token String, responder HttpResponder)
-		self.checked = self.checked + 1
-
-		let code = StatusCode.ok if token == "/secret" else StatusCode.unauthorized
-
-		try responder.respondWith(code, body: token, contentType: "text/plain") otherwise (e) 'unsent'
-			match e 'why'
-				notSent(back) then back.abandon()
-				invalidResponse(back) then back.abandon()
-			end 'why'
-		end 'unsent'
-	end 'check'
-end 'Auth'
-
-function refuse(responder HttpResponder)
-	try responder.respondWith(StatusCode.serviceUnavailable, body: "busy", contentType: "text/plain") otherwise (e) 'unsent'
-		match e 'why'
-			notSent(back) then back.abandon()
-			invalidResponse(back) then back.abandon()
-		end 'why'
-	end 'unsent'
-end 'refuse'
-
-type AuthHandler implements HttpHandler
-	let auth as Auth.handle
-
-	static function create(auth Auth.handle) returns AuthHandler
-		return AuthHandler{auth: auth}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		let responder = try exchange.respondLater()
-		let token = exchange.request().url().path
-
-		try self.auth.check(token, responder: responder) otherwise (e) 'busy'
-			match e 'why'
-				mailboxFull(_, back) then refuse(back)
-				serviceStopped(_, back) then refuse(back)
-			end 'why'
-		end 'busy'
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'AuthHandler'
-
-function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	let auth = spawn Auth.create()
-	try server.setAcceptDeadline(1000) otherwise return 2
-
-	_ = server.serve(AuthHandler.create(auth.clone()))
-
-	return 0
-end 'main'
-```
-
-The program answers `200` to `/secret` and `401` to any other path, each from the `Auth` service.
-
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `respond(response isolated HttpResponse)` | — | `HttpResponderError` | Answer the request and consume the responder. The answer is a send to the connection's service that never waits. |
-| `respondWith(code StatusCode, body String, contentType String)` | — | `HttpResponderError` | Answer a status, a body and its content type, as `respond` does. |
-| `abandon()` | — | — | Close the connection with no answer: the one way to end a responder that cannot answer. |
-
-An `HttpResponder` is a [linear value](/docs/language/regions/#linear-types-and-finalizers): `respond`,
-`respondWith` and `abandon` are its finalizers, and every path consumes it exactly once. It lives in a local, a
-parameter or a message argument, so a service that consults another service carries it in each continuation
-message. A failed answer throws `HttpResponderError`, a union whose cases carry the responder back, to answer
-again or to `abandon`:
-
-| `HttpResponderError` case | Meaning |
-|---------------------------|---------|
-| `notSent(responder)` | The connection's service could not take the answer; the handler of the failure answers `503` through the returned responder or abandons it. |
-| `invalidResponse(responder)` | The response breaks the [rules for a response](#httpexchange): a `204` or `304` with a body, an invalid header name, or a control character in a reason phrase or header value. |
-
-A send to another service that fails hands the responder back in `mailboxFull` or `serviceStopped`, and the
-handler of the failure consumes it, as `refuse` does above. An exchange `accept()` returned has no connection
-service, and `respondLater` on it throws `deferralUnavailable`. There is no deadline for an answer: a deferred
-exchange keeps its connection until the answer arrives or the last handle to the connection's service is
-dropped.
+`exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. It is linear:
+each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
+it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
+and any message may send it. An answer to a connection that has ended goes nowhere.
 
 ### HttpHandler
 
-The interface `serve` calls for each exchange.
+| Requirement | Description |
+|-------------|-------------|
+| `handle(consumes exchange HttpExchange)` returns `HttpAnswered` | Answer one exchange. It throws nothing: a handler answers its own failures. |
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `handle(exchange mutable HttpExchange)` | — | `HttpServerError` | Answer one exchange. A conformer spells `mutable` on the parameter too. |
-| `faulted(fault HttpHandlerFault)` | — | — | Told of each exchange `serve` answered in the handler's place, and of each interrupted accept. |
-
-`HttpHandlerFault` says what happened. Every case but the last carries the `request`, and the `threw`
-cases the `fault` the handler threw.
-
-| Case | Meaning |
-|------|---------|
-| `threw(request, fault)` | The handler threw before answering; the exchange was answered `500` |
-| `threwAfterResponding(request, fault)` | The handler threw after its answer was sent |
-| `threwAfterAFailedResponse(request, fault)` | The handler threw after its own answer failed to send |
-| `threwAfterDeferring(request, fault)` | The handler threw after `respondLater`; its responder still owes the answer |
-| `threwWithoutAnyAnswer(request, fault)` | The handler threw before answering, and the `500` failed to send too |
-| `returnedWithoutResponding(request)` | The handler returned without answering; the exchange was answered `500` |
-| `returnedWithoutAnyAnswer(request)` | The handler returned without answering, and the `500` failed to send too |
-| `acceptInterrupted(retryMs)` | The OS refused one connection; `serve` accepts again in `retryMs` milliseconds |
-
-`describe()` renders a fault as one line, such as `POST /items failed with invalidResponse and was
-answered 500`.
-
-### HttpServerLimits
-
-`HttpServerLimits.create()` gives `maxHeaderBytes` 16384, `maxBodyBytes` 1048576, and `readDeadlineMs`
-and `writeDeadlineMs` 10000 each. All four are public fields.
-
-| Member | Type | Description |
-|--------|------|-------------|
-| `HttpServerLimits.create()` | `HttpServerLimits` | The defaults above. |
-| `maxHeaderBytes` | `HttpByteCap` | How much of a header block is read before `headersTooLarge`. |
-| `maxBodyBytes` | `HttpByteCap` | The largest `Content-Length` accepted. |
-| `readDeadlineMs` | `SocketDeadlineMs` | How long a request may take to arrive whole, from the moment its connection is taken (a TLS connection: from the moment its handshake completes), before `readTimedOut`. |
-| `writeDeadlineMs` | `SocketDeadlineMs` | How long each answer may take to send before the send fails. |
-
-`HttpByteCap` is `int(0 to 1099511627776)`, 1 TiB.
-
-### Protocol errors
-
-A request `accept()` refuses is answered on its connection with the status below and an empty body before
-its error is thrown, so the peer hears why.
-
-| Condition | Status | `HttpServerError` |
-|-----------|--------|-------------------|
-| A request line of other than three parts, a method or target that breaks its grammar, a version spelled other than `HTTP/<digit>.<digit>`, a malformed header line, an HTTP/1.1 request without `Host`, a repeated `Host`, a `Content-Length` other than a run of digits, or one that repeats with a different value, or `*` with a method other than `OPTIONS` | 400 | `malformedRequest` |
-| The connection closed or failed before the request was whole | 400, when it can still be sent | `connectionClosed` |
-| A header block longer than `maxHeaderBytes` | 431 | `headersTooLarge` |
-| `Content-Length` above `maxBodyBytes`, checked before the body is read | 413 | `bodyTooLarge` |
-| `Transfer-Encoding` present | 501 | `unsupportedTransferEncoding` |
-| A method outside `HttpMethod` | 501 | `unsupportedMethod` |
-| An HTTP major version other than 1 | 505 | `unsupportedVersion` |
-| The request incomplete when `readDeadlineMs` has passed | 408 | `readTimedOut` |
-| The TLS handshake failed, or the TLS session failed while the request was read | none; the connection is closed | `tlsFailed(error)` |
-
-`accept()` also throws `listenerClosed`, `acceptFailed`, `acceptTimedOut` and `acceptInterrupted`, which
-concern the listener alone. `respond` throws `alreadyResponded`, `invalidResponse` and
-`sendFailed`, and `respondLater` throws `alreadyResponded` and `deferralUnavailable`. `HttpServerError` is a union, matched rather than compared with `==`; `tlsFailed(error)` is its one
-case that carries a value, the [`TlsError`](#tlserror).
-
-```maxon
-type HelloHandler implements HttpHandler
-	let greeting as String
-
-	static function create(greeting String) returns HelloHandler
-		return HelloHandler{greeting: greeting}
-	end 'create'
-
-	function handle(exchange mutable HttpExchange) throws HttpServerError
-		try exchange.respondWith(StatusCode.ok, body: greeting, contentType: "text/plain")
-	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		printError("{fault.describe()}\n")
-	end 'faulted'
-end 'HelloHandler'
-
-function main() returns ExitCode
-	let server = try HttpServer.bind("127.0.0.1", port: 8080) otherwise return 1
-	_ = server.serve(HelloHandler.create("hello\n"))
-
-	return 0
-end 'main'
-```
+`HttpHandler` requires `service`, so a connection may call it: `handle` waits on no other service. A handler is shared,
+frozen, by every connection of its server, and is read only.
 
 ## URL
 
@@ -1019,7 +741,6 @@ function main() returns ExitCode
 	let port = try url.port() otherwise 0
 	let query = try url.query() otherwise ""
 	print("{url.scheme} {host} {port} {url.path} {query} {url}\n")
-
 	let base = try URL.parse("http://a/b/c/d?q") otherwise return 1
 	let resolved = try URL.resolve(base, reference: "../g") otherwise return 1
 	let mail = try URL.parse("mailto:someone@example.com") otherwise return 1

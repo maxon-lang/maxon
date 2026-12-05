@@ -50,6 +50,7 @@ unnoticed.
 
 ```maxon
 export typealias Celsius = int(-273 to 10000)
+
 export typealias Fahrenheit = int(-460 to 18032)
 
 /// Converts a Celsius reading to Fahrenheit, rounding toward zero.
@@ -61,14 +62,13 @@ export function describe(c Celsius) returns String
 	if c <= 0 'freezing'
 		return "freezing"
 	end 'freezing'
-
 	return "above freezing"
 end 'describe'
 ```
 
 `temperature.maxtest`:
 
-```maxon
+```maxon fragment
 test 'boiling point converts'
 	Expect.equal(toFahrenheit(100), expected: 212)
 end 'boiling point converts'
@@ -129,9 +129,9 @@ a throwing promise need no `try`: the test handles every error its body raises, 
 only `TestFailure`. Any other error fails that test and reports the error and the line of the operation that
 threw it:
 
-```maxon
+```maxon fragment
 test 'a missing user throws'
-	let name = lookup(0)          // lookup throws LookupError
+	let name = lookup(0) // lookup throws LookupError
 	Expect.equal(name, expected: "user")
 end 'a missing user throws'
 ```
@@ -170,4 +170,4 @@ its `.maxproj` target lists, as `maxon build` compiles them — runs them and ex
 `1` when any fails (or there are none), and `2` when the tests do not compile. `--list` prints the tests
 without running them. A test binary's heap is checked for leaks like any program's, and a leaking test is
 reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the library tiers
-alone. See the [CLI reference](/docs/cli/#maxon-test) for its flags.
+alone. See the [CLI reference](/docs/cli/#commands) for its flags.

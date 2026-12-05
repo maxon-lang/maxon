@@ -23,13 +23,15 @@ sidebar:
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was; the check and the move are one step, so of several processes renaming onto one path exactly one succeeds. |
 | `File.info(path FilePath)` | `FileInfo` | `FileInfoError` | Size, timestamps and attributes, from one OS call. |
+| `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileInfoError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
 
 | Type | Definition |
 |------|------------|
 | `FileSize` | `int(0 to u64.max)` — bytes |
-| `Timestamp` | `int(0 to u64.max)` — whole seconds since the Unix epoch |
+| `Timestamp` | a record of `seconds` (`UnixSeconds`, negative before 1970) and `nanos` (`NanosOfSecond`): a moment on the file system's clock |
+| `FileCreatedTime` | a union: `time(stamp Timestamp)`, or `notReported` where the system records no birth time |
 | `ByteArray` | `Array with Byte` |
 
 `FileInfo` has read-only fields and a factory, `FileInfo.create(size, modifiedTime:, createdTime:,
@@ -39,10 +41,16 @@ accessedTime:, isDirectory:, isReadOnly:)`:
 |-------|------|-------------|
 | `size` | `FileSize` | Size in bytes |
 | `modifiedTime` | `Timestamp` | Last modification |
-| `createdTime` | `Timestamp` | Creation |
+| `createdTime` | `FileCreatedTime` | Creation, where the system records it |
 | `accessedTime` | `Timestamp` | Last access |
 | `isDirectory` | `bool` | The path is a directory |
 | `isReadOnly` | `bool` | The file is read-only |
+
+A `Timestamp` holds the nanoseconds the file system gives (multiples of 100 ns on Windows). It is `Equatable` and
+`Comparable` by its seconds and then its nanoseconds, and interpolates as the lossless decimal `1600000000.000000500`.
+`Timestamp.create(seconds, nanos:)`, `Timestamp.fromUnixSeconds(seconds)` and `Timestamp.fromUnixNanos(nanos)` make one;
+`unixSeconds()` reads its whole seconds and `unixNanos()` its nanoseconds since 1970, which throws `ArithmeticError` more than
+about 292 years from 1970.
 
 `FilePermission` is `normal` (0666) or `executable` (0755 on Unix).
 
@@ -75,18 +83,14 @@ or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the ca
 function main() returns ExitCode
 	let dir = FilePath from "scratch"
 	_ = Directory.create(dir)
-
 	let notes = dir.join("notes.txt")
 	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes}")
-
 	let text = try File.readText(notes) otherwise ""
 	let info = try File.info(notes) otherwise panic("just written")
 	print("{text} {info.size} {info.isDirectory}\n")
-
 	let moved = dir.join("moved.txt")
 	try File.rename(notes, to: moved) otherwise panic("rename failed")
 	print("{File.exists(notes)} {File.exists(moved)}\n")
-
 	try File.delete(moved) otherwise panic("delete failed")
 	let gone = try File.readText(moved) otherwise "no such file"
 	print("{gone}\n")
@@ -174,11 +178,9 @@ end 'PathResolveError'
 function main() returns ExitCode
 	let base = FilePath from "project"
 	let source = base.join("src").join("main.maxon")
-
 	let relative = try source.relativeTo(base) otherwise FilePath.empty()
 	let parent = try source.parent() otherwise FilePath.empty()
 	let web = try FilePath.from("https://example.com/x") otherwise FilePath.empty()
-
 	print("{source.filename()} {source.stem()} {source.fileExtension()} {parent.filename()}\n")
 	print("{source.isInside(base)} {source.isRelative()} {relative.join("x").isEmpty()} {web.isEmpty()}\n")
 	print("{source.changeExtension(".txt").filename()}\n")
@@ -197,9 +199,10 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.list(path FilePath)` | `FilePathArray` | `DirectoryListError` | The entries of a directory, each joined onto `path`. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
+| `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
 | `Directory.create(path FilePath)` | `bool` | — | Create the directory and any missing parents. True when the directory exists afterwards. |
 | `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. A file or a link at `path`, a dangling link included, throws `deleteFailed`; `notFound` means nothing is at `path`. |
-| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` ([WaitDeadline](#waitdeadline)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
+| `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy files as `removeTree` does. |
 | `Directory.currentPath()` | `FilePath` | — | The working directory. |
 
@@ -233,11 +236,9 @@ function main() returns ExitCode
 	let dir = FilePath from "listing-demo"
 	print("{Directory.create(dir.join("nested"))} {Directory.exists(dir)}\n")
 	try File.writeText(dir.join("a.txt"), content: "a") otherwise panic("write")
-
 	for entry in try Directory.list(dir) otherwise panic("list") 'each'
 		print("{entry.filename()} {Directory.isDirectory(entry)}\n")
 	end 'each'
-
 	print("{Directory.currentPath().isAbsolute()}\n")
 	return 0
 end 'main'
@@ -261,25 +262,21 @@ terminator included, and `ended` once input has ended; `readBytes(n)` answers up
 the same buffer.
 
 ```maxon
-function echoLine(stdin StdinReader) returns bool
+function echoLine(mutates stdin StdinReader) returns bool
 	let read = try stdin.readLine() otherwise return false
-
 	match read 'read'
 		line(text) then print("[{text}]\n")
 		ended then return false
 	end 'read'
-
 	return true
 end 'echoLine'
 
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	var lines = 0 as Count
-
 	while echoLine(stdin) 'read'
-		lines = lines + 1
+		lines = try lines + 1 otherwise 0
 	end 'read'
-
 	print("{lines} lines\n")
 	return 0
 end 'main'
@@ -294,12 +291,12 @@ Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 li
 source's own operations (`send` on a `TcpClient`, `close()` on a `FileSource`), and the bytes read from it but
 not yet handed out.
 
-```maxon
+```maxon fragment
 interface ByteSource
-	function readSome(mutable self, most ReadCapacity) returns isolated ByteArray throws StreamError
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
 end 'ByteSource'
 
-type StreamReader uses Source where Source is ByteSource
+type StreamReader uses Source where Source implements ByteSource
 ```
 
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
@@ -311,8 +308,8 @@ arrives, and an empty array only at the end of the stream.
 | `readLine()` | `LineOrEnd` | `StreamError` | `line(text)` without its LF or a CR before it, however long, a last line with no LF included; `ended` at the end of the stream. |
 | `readLineWithin(cap LineCap)` | `LineRead` | `StreamError` | `line(text)` and `ended` as `readLine`; `pastTheCap` when no LF arrives within `cap` bytes. |
 | `readUntil(delimiter String, cap LineCap)` | `LineRead` | `StreamError` | The text up to `delimiter`, nothing stripped; the delimiter is consumed. `ended` when the stream ends before a delimiter, and `pastTheCap` as `readLineWithin`. |
-| `readBytes(count BytePos)` | `isolated ByteArray` | `StreamError` | Exactly `count` bytes, fewer only at the end of the stream. |
-| `readToEnd()` | `isolated ByteArray` | `StreamError` | Every byte left. |
+| `readBytes(count BytePos)` | `ByteArray` | `StreamError` | Exactly `count` bytes, fewer only at the end of the stream. |
+| `readToEnd()` | `ByteArray` | `StreamError` | Every byte left. |
 | `unreadBytes()` | `BytePos` | — | The bytes read from the source and not yet handed out. |
 
 `pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them. `StreamMessageCap`, 64 MiB,
@@ -356,26 +353,23 @@ end 'StreamError'
 | `StdinSource` | `StdinReader` | `Console.stdin()` ([Console](#console)) |
 
 Each source's `readSome(most ReadCapacity)` is public. `FileSource.close()` closes its file. A `TcpClient` and
-a `TlsStream` are unique, so `StreamReader.over` moves one into the reader, and the program sends through
+a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader, and the program sends through
 `reader.source`.
 
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "notes.txt"
 	try File.writeText(path, content: "one\r\ntwo\n") otherwise return 1
-
-	let reader = try File.openRead(path) otherwise return 2
-	let first = try reader.readLine() otherwise return 3
-	let rest = try reader.readToEnd() otherwise return 4
-	reader.source.close()
-
+	var reader = try File.openRead(path) otherwise return 2
+	let first = try reader.readLine() otherwise panic("read failed")
+	let rest = try reader.readToEnd() otherwise panic("read failed")
+	try reader.source.close() otherwise return 3
 	let line = match first 'first'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'first'
-
 	print("{line} {String.from(rest)}")
-	try File.delete(path) otherwise return 5
+	try File.delete(path) otherwise return 4
 	return 0
 end 'main'
 ```
@@ -415,63 +409,61 @@ Run as `program 50` it prints `50 rounds`, run bare it prints `1000 rounds`, and
 
 ## Log
 
-`Log` is a structured logger modelled on Go's `log/slog`: a record is a level, a message and typed attributes,
-and a handler service formats and writes it. A program logs with its first call:
+The log library makes no program-wide default: a program makes a `Logger` (or a `LogRoot` that makes them) and passes it to
+the functions that log. A record is a level, a message and typed attributes, and it is written, whole, before the call
+returns. The arguments of a call are lazy (see Lazy parameters in [LANGUAGE_REFERENCE.md](/docs/language/overview/)), so a call
+the logger refuses is one compare and a branch, and evaluates neither the message nor the attributes.
 
 ```maxon
+function load(log Logger, rows Count)
+	log.debug("parsed {rows} rows")
+	log.info("loaded", attrs: [LogAttr.count("rows", value: rows)])
+end 'load'
+
 function main() returns ExitCode
-	Log.info("started", attrs: [LogAttr.string("mode", value: "fast"), LogAttr.int("workers", value: 4)])
+	let log = Logger.console(level: LogLevel.info, format: LogLineFormat.json, options: LogOptions.create(addTime: false))
+	log.info("started", attrs: [LogAttr.string("mode", value: "fast"), LogAttr.count("workers", value: 4)])
+	load(log, rows: 12)
+	let requests = log.withAttrs([LogAttr.string("service", value: "api")]).withGroup("req")
+	requests.error("failed", attrs: [LogAttr.bool("retry", value: false)])
 	return 0
 end 'main'
 ```
 
-writes one line to stderr:
+Output:
 
 ```
-time=2026-09-27T12:34:56.789Z level=INFO msg=started mode=fast workers=4
+{"level":"INFO","msg":"started","mode":"fast","workers":4}
+{"level":"INFO","msg":"loaded","rows":12}
+{"level":"ERROR","msg":"failed","service":"api","req":{"retry":false}}
 ```
 
-The standard library's default sink is a `TextLogHandler` on stderr with the time on (RFC 3339, UTC,
-milliseconds) and a minimum level of INFO.
-
-Only an enabled call builds a record: the level is checked at the call, before anything reaches the handler.
-A call sends its record to the handler and returns, and the handler writes it; the default handler's mailbox
-holds as many records as `InstrumentationMailboxCapacity`, so a call does not wait, and a `Log` call may be made
-from a message or a `spawn` factory. A record logged after the handler has stopped is discarded. When the program
-exits normally, or ends in a `panic`, a fatal stack overflow or a hardware fault, every record still queued is
-written first, ahead of the panic line. A fatal path hands its processor to the handler and waits until nothing
-else runs or half a second has passed; the wait is skipped when the faulting thread holds a runtime lock, runs on a scheduler's own stack, or is part-way through parking.
-
-Logging runs on services, so it is refused on `wasm32-wasi`
-([E3104](/docs/cli/error-codes/#e3104--targetunsupportedconstruct)), at the call.
+The text format writes `time=… level=… source=file:line msg=…` and then ` key=value` for each attribute; a value that is
+empty or holds a space, a control byte, a quote, `=` or the delete byte is quoted with `Json.quote`'s escapes. The JSON format
+writes one object per line, and a float that JSON cannot hold as a string.
 
 ### Writing records
 
-Each writer takes `message String`, then `attrs LogAttrArray` (default empty), then `file String` and
-`line SourceLineNumber`, which default to the caller's location and feed the handler's `addSource` output.
+Each writer takes `lazy message String`, then `lazy attrs LogAttrs` (default empty), then `file String` and
+`line SourceLineNumber`, which default to the caller's location and feed the `source` output.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Log.trace`, `Log.debug`, `Log.info`, `Log.warn`, `Log.error` | — | Log `message` at that level through the default sink. |
-| `Log.log(level LogLevel, message String, …)` | — | Log at any level, a custom one included. |
-| `Log.enabled(level LogLevel)` | `bool` | True when the default sink's minimum admits `level` — a guard for attributes that are costly to compute. |
-| `Log.default()` | `Logger` | A logger over the current default sink. |
-| `Log.setDefault(sink LogSink)` | — | Make `sink` the default for every thread. |
+| `Logger.console(level, stream, format, options)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
+| `Logger.file(path FilePath, level, format, options)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
+| `trace`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
+| `log(level LogLevel, message, attrs, file, line)` | — | Log at any level, a custom one included. |
+| `enabled(level LogLevel)` | `bool` | True when this logger writes `level`: a guard for work that only a record needs. |
+| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped. |
 
-A helper of your own forwards its caller's location by declaring the same two defaulted parameters and
-passing them on:
-
-```maxon
-extension Log
-	public static function audit(message String, attrs LogAttrArray = LogAttrArray.create(0), file String = __file__, line SourceLineNumber = __line__)
-		Log.log(LogLevel.named("AUDIT", rank: 2), message: message, attrs: attrs, file: file, line: line)
-	end 'audit'
-end 'Log'
-```
+A lazy argument holds no `try`, `await` or closure (E3984) and moves nothing of the caller's (E3983), so a `String` put in an
+attribute is copied: `LogAttr.string("path", value: path.clone())`. Bind a value that needs a `try` before the call, or
+guard the work with `if log.enabled(LogLevel.debug)`. A function with a lazy parameter meets no requirement (E3988), so a
+program passes the `Logger` itself and does not put it behind an interface of its own.
 
 ### Levels
 
-A `LogLevel` is a rank; a record is written when its rank is at or above the minimum.
+A `LogLevel` is a rank; a record is written when its rank is at or above the logger's floor.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -481,112 +473,53 @@ A `LogLevel` is a rank; a record is written when its rank is at or above the min
 | `rank` | `LogRank` | The rank. |
 | `name()` | `String` | The printed name. |
 
+`LogLevels` is the immutable value of a sink's floor with its overrides by level group: `LogLevels.minimum(level)`, then
+`level()`, `groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
+`withoutGroupLevel(group)`. The most specific group wins: an override for `db.pool`, else `db`, else the minimum.
+
 ### Attributes
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `LogAttr.string(key String, value String)` | `LogAttr` | A text attribute. |
+| `LogAttr.count(key String, value Count)` | `LogAttr` | A count attribute. |
 | `LogAttr.int(key String, value LogInteger)` | `LogAttr` | An integer attribute. |
 | `LogAttr.float(key String, value LogReal)` | `LogAttr` | A float attribute, printed in its shortest round-trip form. |
 | `LogAttr.bool(key String, value bool)` | `LogAttr` | A boolean attribute. |
-| `LogAttr.group(name String, attrs LogAttrArray)` | `LogAttr` | `attrs` qualified by `name`. |
-| `fields` | `LogFieldArray` | The attribute flattened to fields. |
+| `LogAttr.group(name String, attrs LogAttrs)` | `LogAttr` | `attrs` nested under `name`: `req.method` in text, `"req":{"method":…}` in JSON. |
 
-`LogAttrArray` is `Array with LogAttr`, written as an array literal at the call. Groups flatten: each attribute
-becomes a `LogField`, which is what a handler receives.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogField.create(key String, value LogValue, groups LogGroupPath)` | `LogField` | A field. |
-| `groups` | `LogGroupPath` | The enclosing group names, outermost first. |
-| `key`, `value` | `String`, `LogValue` | The key within its innermost group, and the value. |
-| `dottedKey()` | `String` | The groups and the key joined with `.`: `req.method`. |
-
-`LogValue` is a union with the cases `text(value String)`, `integer(value LogInteger)`, `real(value LogReal)`
-and `boolean(value bool)`.
+`LogAttrs` is `Array with LogAttr`, written as an array literal at the call. There is no `LogField`, `LogValue` or frozen
+record.
 
 ### Loggers
 
-A `Logger` carries attributes and a group to every record it writes. It keeps the sink it was built on and
-obeys that sink's level changes, including the ones made after it was built.
+A `Logger` carries its own copy of its floor, and attributes and a group to every record it writes.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `withAttrs(attrs LogAttrArray)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
-| `withGroup(name String)` | `Logger` | A logger whose later attributes, bound or passed, are qualified by `name`. |
-| `trace`, `debug`, `info`, `warn`, `error`, `log` | — | As on `Log`, through this logger. |
-| `enabled(level LogLevel)` | `bool` | True when this logger would write `level`, its group's override included. |
-| `level()`, `setLevel`, `groupLevel`, `setGroupLevel`, `clearGroupLevel` | | As on `Log`, on this logger's sink. |
+| `withAttrs(attrs LogAttrs)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
+| `withGroup(name String)` | `Logger` | A logger whose later attributes are nested under `name`. It nests attributes only; level groups are the root's. |
+| `level()` | `LogLevel` | The floor. |
+| `setLevel(level LogLevel)` | — | Change this logger's floor, never below its group's least, so an admitted call always has a sink. |
+| `withLevel(level LogLevel)` | `Logger` | A copy of this logger with another floor. |
 
-### Changing levels at run time
+### A root and its sinks
 
-The levels belong to the sink. A change takes effect on the next call from any thread, for every `Logger`
-on that sink; concurrent changes each land.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `Log.level()` | `LogLevel` | The minimum. |
-| `Log.setLevel(level LogLevel)` | — | Set the minimum. |
-| `Log.setGroupLevel(group String, level LogLevel)` | — | Give loggers in `group` their own minimum. |
-| `Log.clearGroupLevel(group String)` | — | Return `group` to the minimum. |
-| `Log.groupLevel(group String)` | `LogLevel` | The level in effect for `group`: its override, else the minimum. |
-
-A group is named by its path joined with `.`: a logger made by `withGroup("db").withGroup("pool")` obeys the
-override for `db.pool`, else the one for `db`, else the minimum. `Log`'s own writers are outside every group.
-
-`LogLevels` is the immutable value those calls replace: `LogLevels.minimum(level)`, then `level()`,
-`groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
-`withoutGroupLevel(group)`. `LogLevelVar` is `SharedValue with LogLevels` — the live cell a sink reads (see
-[SharedValue](/docs/stdlib/runtime/#sharedvalue)).
-
-### Handlers and sinks
-
-A `LogHandler` is a service interface with one requirement, `handle(mutable self, record immutable LogRecord) returns bool`. A sink
-pairs a handler with its levels:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogSink.create(handler LogHandler.handle, levels LogLevelVar)` | `LogSink` | A sink; `handler` is a spawned service. |
-| `handler`, `levels` | `LogHandler.handle`, `LogLevelVar` | Its parts. |
-| `enabled`, `level`, `groupLevel`, `setLevel`, `setGroupLevel`, `clearGroupLevel` | | As on `Log`, on this sink. |
-
-The default sink is a registry key: `Log.setDefault(sink)` registers `sink` for every later lookup on every
-thread, and a program's own top-level `default LogSink = …` declaration takes precedence over the standard library's
-([Program-Wide Defaults](/docs/language/async/#program-wide-defaults--default)).
-
-The two handlers write each record with one write, so lines from different threads stay whole:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `TextLogHandler.create(options LogHandlerOptions)` | `TextLogHandler` | `key=value` pairs in the order `time`, `level`, `source` (`file:line`), `msg`, then the attributes; the time is RFC 3339 with milliseconds. A text value is quoted with `Json.quote`'s escapes when it is empty or holds a space, a control byte, `"` or `=`. A group's attributes print with dotted keys. |
-| `JsonLogHandler.create(options LogHandlerOptions)` | `JsonLogHandler` | One JSON object per line: `time` (RFC 3339 with nanoseconds), `level`, `source` as `{"file":…,"line":…}`, `msg`, then the attributes, a group as a nested object. A non-finite float is a string. |
-| `LogHandlerOptions.create(stream LogStream, addTime bool, addSource bool)` | `LogHandlerOptions` | Where to write, and whether to include the time and the caller's location. |
-| `LogHandlerOptions.standard()` | `LogHandlerOptions` | Stderr, time on, source off. |
-| `stream`, `addTime`, `addSource` | | The options' fields. |
-
-`LogStream` has the cases `standardError` and `standardOutput`.
-
-A handler of your own implements `LogHandler`, declares its parameter `record immutable LogRecord`, and receives a frozen `LogRecord`:
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `time` | `UnixNanos` | When the record was made. |
-| `level`, `message` | `LogLevel`, `String` | |
-| `attrs` | `LogFieldArray` | The logger's bound fields, then the call's own. |
-| `file`, `line` | `String`, `SourceLineNumber` | The caller's location. |
-| `LogRecord.create(time, level:, message:, attrs:, file:, line:)` | `LogRecord` | A record. `attrs` is an `isolated LogFieldArray`: pass a fresh array or an `isolated` local. `freeze` the record to send it to a handler. |
+A `LogRoot` is a linear owner of named sinks, each with its own levels. It makes the loggers, changes the levels, and its `end`
+closes the files it opened and gives each custom writer back to its `finish`.
 
 ```maxon
 function main() returns ExitCode
-	let options = LogHandlerOptions.create(LogStream.standardOutput, addTime: false, addSource: false)
-	let levels = LogLevelVar.create(LogLevels.minimum(LogLevel.debug))
-	Log.setDefault(LogSink.create(spawn JsonLogHandler.create(options), levels: levels))
-
-	let requests = Log.default().withAttrs([LogAttr.string("service", value: "api")]).withGroup("req")
-	requests.debug("served", attrs: [LogAttr.string("method", value: "GET"), LogAttr.int("status", value: 200)])
-	Log.setGroupLevel("req", level: LogLevel.info)
-	requests.debug("filtered")
-	Log.error("failed", attrs: [LogAttr.bool("retry", value: false)])
+	var root = LogRoot.create()
+	try root.addConsole("out", level: LogLevel.debug, format: LogFormat.text(LogOptions.create(addTime: false))) otherwise panic("sink")
+	try root.setGroupLevel("out", group: "db", level: LogLevel.warn) otherwise panic("sink")
+	let app = root.logger()
+	let db = root.logger(group: "db")
+	app.debug("started")
+	db.info("filtered")
+	db.warn("slow", attrs: [LogAttr.float("seconds", value: 1.5)])
+	let ended = try root.end() otherwise 0
+	print("{ended}\n")
 	return 0
 end 'main'
 ```
@@ -594,44 +527,48 @@ end 'main'
 Output:
 
 ```
-{"level":"DEBUG","msg":"served","service":"api","req":{"method":"GET","status":200}}
-{"level":"ERROR","msg":"failed","retry":false}
+level=DEBUG msg=started
+level=WARN msg=slow seconds=1.5
+0
 ```
 
-## TraceCapture
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `LogRoot.create()` | `LogRoot` | — | A root with no sink. |
+| `addConsole(name, stream, level, format)` | — | `LogError` | A sink that writes to a standard stream. |
+| `addFile(name, path FilePath, level, format)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
+| `addWriter(name, consumes writer LogWriter, level, format)` | — | `LogError` | A sink over a writer of the program's own. |
+| `logger(group String = "")` | `Logger` | — | A logger of a level group, whose floor is the least of its sinks' floors for the group. |
+| `setLevel(sink, level)` | — | `LogError` | Change a sink's floor. |
+| `setGroupLevel(sink, group, level)` | — | `LogError` | Give a level group its own floor on a sink. |
+| `clearGroupLevel(sink, group)` | — | `LogError` | Return a group to the sink's floor. |
+| `subscribe(listener LogLevelListener.handle)` | — | — | Send each later level change to a service. |
+| `dropped(sink)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
+| `end(destructs self)` | `Count` | `LogEndError` | Ends the root and gives how many sinks it ended. The console sinks are not ended, since the streams are the process's. Every sink is ended even where one fails, and the first failure is `closeFailed(sink)`. |
 
-`TraceCapture` records trace keys so a test can check which internal path ran. `trace` records only between
-`startCapture` and `stopCapture`; for levelled output see [Log](#log).
+`LogError` has the cases `noSuchSink(name)`, `duplicateSink(name)` and `openFailed(name, cause)`. `LogFormat` is
+`text(options)`, `json(options)` or `custom(formatter)`; `LogOptions.create(addTime, addSource)` says whether a line carries its
+time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`, and `LogOptions.standard()` is
+the time on and the source off. `LogLineFormat` has the cases `text` and `json`, and `LogStream` the cases `standardOutput` and
+`standardError`. `Logger.console` writes to standard output by default.
 
-A capture holds only the keys the program emitted itself. The capture lives in a recorder service, the
-library's `default` for its capture control: a program that calls `TraceCapture` spawns that service before
-`main` runs, and every thread and service traces into the one capture.
+### Changing levels at run time
 
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `TraceCapture.trace(key String)` | — | Send `key` to the recorder when capturing. Use a stable dotted name. |
-| `TraceCapture.startCapture()` | — | Clear the recorder, then switch capturing on. |
-| `TraceCapture.stopCapture()` | `TraceKeyArray` | Switch capturing off, then await the recorder's keys, in the order it received them; the recorder starts empty again. |
-| `TraceCapture.fired(capturedKeys TraceKeyArray, key String)` | `bool` | True when `key` was recorded at least once. |
+No word is shared between threads: each logger carries its own copy of its floor, and a change reaches it by a new logger or
+by a message. A root's change makes a new frozen `LogLevelTable` and sends it to each service that subscribed. A service
+implements `LogLevelListener` with `setLogLevels(mutates self, levels frozen with LogLevelTable)`, which hands the table to its
+logger's `applyLevels`; declare that message `@policy Latest`, so only the newest table is handled. A service that has stopped
+is dropped at the first send it fails. A service that did not subscribe, or code that holds a logger and is given no new one,
+keeps the floor it had.
 
-`trace` and `startCapture` hand the recorder a command and return: its mailbox holds as many commands as
-`InstrumentationMailboxCapacity`, so neither waits, and a message or a `spawn` factory may call them.
-`stopCapture` waits for the recorder's reply, as long as it takes, so it is called from `main`, a test body or a
-coroutine; a message or factory that reaches it is
-[E3221](/docs/cli/error-codes/#e3221--semanticholdermaywait). In a cancelled coroutine `stopCapture` returns an
-empty array.
+### Formats and writers of your own
 
-```maxon
-function main() returns ExitCode
-	TraceCapture.startCapture()
-	TraceCapture.trace("cache.miss")
-	let keys = TraceCapture.stopCapture()
-	print("{TraceCapture.fired(keys, key: "cache.miss")} {TraceCapture.fired(keys, key: "cache.hit")}\n")
-	return 0
-end 'main'
-```
-
-Output: `true false`.
+`LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`) and `LogWriter` (`write(mutates self, bytes
+ByteArray)` and `finish(consumes self)`) require `service`, since they run on whatever thread logs. A writer is moved into its
+sink and called under the sink's lock, one record whole at a time, so it keeps its state with no lock of its own. It must be
+droppable to be an interface value, so an open file is no writer: `addFile` is the file sink. A custom formatter is lent a
+`LogRecord` with `time`, `level`, `message`, `attrs`, `bound` (the bytes of the logger's bound attributes as the formatter wrote
+them), `group`, `file` and `line`.
 
 ## Process
 
@@ -650,7 +587,7 @@ and WASI, matching what each platform can report.
 | `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: the `/proc/self/ns/pid` link target on Linux, the boot-session UUID on macOS, the machine's `MachineGuid` on Windows; `""` when the host withholds it. Two processes may probe each other's ids when their namespaces are equal. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
-| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](/docs/cli/#maxon-test)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
+| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](/docs/cli/#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.enterBackgroundPriority()` | `BackgroundPriority` | — | Put this process at background scheduling priority and answer the priority the OS reports afterwards: a priority class on Windows (`BELOW_NORMAL_PRIORITY_CLASS`, 16384), a nice value under POSIX (10). Children spawned afterwards inherit it. `BackgroundPriority` is `int(i64.min to i64.max)`. |
 | `Process.environmentVariable(name String)` | `String` | `ProcessIntrospectionError.variableUnset`, `.environmentUnreadable` | The variable's value. Names are case-insensitive on Windows (`Path` answers to `PATH`) and exact elsewhere. An unset variable throws; a variable set to `""` returns `""`. |
 | `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry, in the order the OS reports them. Throws when the OS fails to hand the environment over. |
@@ -685,23 +622,24 @@ the name the host gives its executable with every byte outside printable ASCII s
 
 ## Subprocess
 
-`Subprocess` starts child processes. `Subprocess.run` waits for the child and collects its output;
+`MxSubprocess` starts child processes. `MxSubprocess.run` waits for the child and collects its output;
 `Configuration` gives full control; `StreamingSubprocess` keeps the child's pipes open for line-by-line
 conversation. A spawn from a green thread parks that green thread, so others keep running.
 
-Not available on `wasm32-wasi`, which has no process spawning: every call is refused at compile time with
-E3074.
+The library's five types of this page carry the prefix `Mx` (`MxSubprocess`, `MxExecutable`, `MxWaitDeadline`,
+`MxCollectedOutput` and `MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`,
+`Executable`, `WaitDeadline`, `CollectedOutput` and `SubprocessError`, which take no `Configuration`, `workingDirectory:` or
+`deadline:`. A program that runs a child names the `Mx` types, except where a call takes a built-in: `Directory.removeTree` and
+`Directory.removeContents` take the built-in `WaitDeadline`.
 
 ```maxon
 function main() returns ExitCode
-	let args = StringArray.create(0)
+	var args = StringArray.create(0)
 	args.push("--version")
-
-	let result = try Subprocess.run(Executable.name("git"), arguments: args) otherwise (e) 'failed'
+	let result = try MxSubprocess.run(MxExecutable.name("git"), arguments: args) otherwise (e) 'failed'
 		print("could not run git: {e.displayReason()}\n")
 		return 1
 	end 'failed'
-
 	print("{result.succeeded()} {result.exitCode()} {result.stdout.startsWith("git version")}\n")
 	return 0
 end 'main'
@@ -709,38 +647,38 @@ end 'main'
 
 With `git` on `PATH`, it prints `true 0 true`.
 
-### Subprocess
+### MxSubprocess
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Subprocess.run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline WaitDeadline = WaitDeadline.none)` | `CollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([WaitDeadline](#waitdeadline)). |
-| `Subprocess.runConfiguration(config Configuration)` | `CollectedOutput` | Run a configuration; `config.run()` calls this. |
-| `Subprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
+| `MxSubprocess.run(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
+| `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
+| `MxSubprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
 
-All of them throw `SubprocessError`.
+All of them throw `MxSubprocessError`.
 
-### WaitDeadline
+### MxWaitDeadline
 
 ```maxon
-union WaitDeadline
+union MxWaitDeadline
 	none
 	within(timeoutMs WaitDeadlineMs)
-end 'WaitDeadline'
+end 'MxWaitDeadline'
 ```
 
 How long a run or a `StreamingSubprocess.wait` waits for the child: `none` until it exits, `within(timeoutMs)`
 at most `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`). A deadline
 that passes kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
-be fully ended ([SubprocessError](#subprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
+be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for a file another process holds open ([Directory](#directory)).
 
-### Executable
+### MxExecutable
 
 ```maxon
-union Executable
+union MxExecutable
 	name(value String)
 	path(value FilePath)
-end 'Executable'
+end 'MxExecutable'
 ```
 
 `name` is searched for when the child is spawned; `path` is used as given. A relative `path` is relative
@@ -781,20 +719,20 @@ assign the fields you need, then run it.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `executable` | `Executable` | as given |
+| `executable` | `MxExecutable` | as given |
 | `arguments` | `StringArray` | empty |
 | `workingDirectory` | [`WorkingDirectory`](#workingdirectory) | `inherit` |
 | `environment` | `Environment` | `inherit` |
 | `standardInput` | `InputSource` | `none` |
 | `standardOutput` | `OutputDestination` | `collect` up to 16 MiB |
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
-| `deadline` | [`WaitDeadline`](#waitdeadline) | `none` |
+| `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `run()` | `CollectedOutput` | Run and collect. Throws `SubprocessError`. |
-| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process is outside the process tree of any deadline ([SubprocessError](#subprocesserror)). Throws `SubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
+| `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
+| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process is outside the process tree of any deadline ([MxSubprocessError](#mxsubprocesserror)). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
 `PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
 `PlatformOptions.defaults()` sets both false.
@@ -819,7 +757,7 @@ end 'InputSource'
 union OutputDestination
 	discard
 	inherit
-	collect(limitBytes int(0 to u64.max))
+	collect(limitBytes ByteLimit)
 	file(path FilePath)
 end 'OutputDestination'
 ```
@@ -847,7 +785,7 @@ override's spelling, and a map that names one variable in two spellings makes th
 |-------------------|------------|
 | `discard` | Dropped |
 | `inherit` | Passed through to this process's stream |
-| `collect(limitBytes)` | Captured into `CollectedOutput`, truncated at the `limitBytes` limit |
+| `collect(limitBytes)` | Captured into `MxCollectedOutput`, truncated at the `limitBytes` limit |
 | `file(path)` | Written to a file |
 
 A run feeds `bytes` input while it drains the child's output, so a child that writes before it
@@ -858,7 +796,7 @@ holds open and the pipes of other spawns in progress at the same moment stay wit
 
 ### Results
 
-`CollectedOutput` has public fields and a factory, `CollectedOutput.create(status, stdout:, stderr:, pid:,
+`MxCollectedOutput` has public fields and a factory, `MxCollectedOutput.create(status, stdout:, stderr:, pid:,
 durationMs:)`:
 
 | Field / method | Type | Description |
@@ -872,8 +810,8 @@ durationMs:)`:
 
 ```maxon
 union TerminationStatus
-	exited(code int(0 to u32.max))
-	signalled(code int(0 to u32.max))
+	exited(code ExitInt)
+	signalled(code ExitInt)
 end 'TerminationStatus'
 ```
 
@@ -881,10 +819,10 @@ On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying
 end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code. `isSuccess()`
 is true for `exited(0)`; `code()` returns the number either way.
 
-### SubprocessError
+### MxSubprocessError
 
 ```maxon
-union SubprocessError implements Error
+union MxSubprocessError implements Error
 	executableNotFound(name String)
 	spawnFailed(reason String)
 	busy
@@ -894,7 +832,7 @@ union SubprocessError implements Error
 	detachRefused(osError OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
-end 'SubprocessError'
+end 'MxSubprocessError'
 ```
 
 `executableNotFound` is thrown on every target when the executable does not exist: a bare name no search
@@ -940,7 +878,7 @@ is true for it and `timedOut()` false.
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
 breakaway on it.
 
-`statusLost(stdout, stderr)` is what `Subprocess.run` and `StreamingSubprocess.wait` throw for a
+`statusLost(stdout, stderr)` is what `MxSubprocess.run` and `StreamingSubprocess.wait` throw for a
 child that has ended while another process took its exit status, so the status is unavailable, before any
 deadline fired; once a deadline has fired the answer is `timeout` or `treeNotEnded` wherever the status went. It carries the
 output `run` collected; `wait` throws empty fields. Whether the status is available
@@ -965,7 +903,7 @@ end 'RunProcessError'
 
 The error the library-tier intrinsic `__Builtins.runProcess` throws: `spawnFailed` when its command names
 nothing the host can start, and `statusLost` when the child ended while another process took its exit status.
-A program starts processes through `Subprocess`, which reports its failures as `SubprocessError`.
+A program starts processes through `Subprocess`, which reports its failures as `MxSubprocessError`.
 
 ### Spawn records
 
@@ -984,22 +922,22 @@ request after request. A read or a wait parks the calling green thread, so its s
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `SubprocessError` | Spawn in the parent's working directory. |
-| `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `SubprocessError` | With a working directory. |
-| `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `SubprocessError` | With a working directory and an environment. |
-| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool)` | `StreamingSubprocess` | `SubprocessError` | As `spawnWithEnvironment`; with `traced`, the child is created for a debugger: on Windows and Linux this process becomes its debugger, and on macOS the child is created suspended, for a debugger to attach to by its `processId()`. |
-| `processId()` | `Pid` | `SubprocessError` | The child's operating-system process id. Throws once the handle is released. |
-| `writeStdinLine(line String)` | — | `SubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
-| `writeStdin(text String)` | — | `SubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
-| `takeStdout()` | `isolated ChildOutputReader` | `SubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released. The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |
-| `takeStderr()` | `isolated ChildOutputReader` | `SubprocessError` | As `takeStdout()`, for the child's stderr. Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
+| `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `MxSubprocessError` | Spawn in the parent's working directory. |
+| `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
+| `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
+| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`; with `traced`, the child is created for a debugger: on Windows and Linux this process becomes its debugger, and on macOS the child is created suspended, for a debugger to attach to by its `processId()`. |
+| `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id. Throws once the handle is released. |
+| `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
+| `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
+| `takeStdout()` | `ChildOutputReader` | `MxSubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released. The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |
+| `takeStderr()` | `ChildOutputReader` | `MxSubprocessError` | As `takeStdout()`, for the child's stderr. Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
 | `pollExit()` | `ExitPoll` | — | Whether the child has exited, without blocking or killing it: `running`, `exited(code)`, or `reapedElsewhere` when another process has taken its exit status, so this process cannot tell whether it still runs. Whether a status is available depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go. A released handle answers `running`. On Linux and macOS a child a signal killed reports `exited(128 + signal)`. |
 | `pollTermination()` | `TerminationPoll` | — | As `pollExit()`, answering how the child ended: `signalled(signal)` for a child a signal killed on Linux and macOS, `exited(code)` otherwise. |
 | `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed and a released handle answer `true`. |
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
-| `wait(deadline WaitDeadline = WaitDeadline.none)` | exit code | `SubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [SubprocessError](#subprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
+| `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
 
@@ -1007,7 +945,7 @@ request after request. A read or a wait parks the calling green thread, so its s
 union ExitPoll
 	running
 	reapedElsewhere
-	exited(code int(0 to u32.max))
+	exited(code ExitInt)
 end 'ExitPoll'
 
 union TerminationPoll
@@ -1038,33 +976,27 @@ ends its streams and the reads parked on them.
 
 ```maxon
 function main() returns ExitCode
-	let args = StringArray.create(0)
+	var args = StringArray.create(0)
 	args.push("--version")
-
-	let child = try StreamingSubprocess.spawn(Executable.name("git"), arguments: args) otherwise (e) 'spawn'
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("git"), arguments: args) otherwise (e) 'spawn'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'spawn'
-
-	let output = try child.takeStdout() otherwise return 1
+	var output = try child.takeStdout() otherwise return 1
 	let read = try output.readLine() otherwise return 1
-
 	let line = match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
-
 	let code = try child.wait() otherwise (e) 'wait'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'wait'
-
 	let state = match child.pollExit() 'poll'
 		running gives "running"
 		reapedElsewhere gives "reaped elsewhere"
 		exited(c) gives "exited {c}"
 	end 'poll'
-
 	child.release()
 	print("{line.startsWith("git version")} {code} {state}\n")
 	return 0
@@ -1075,7 +1007,7 @@ With `git` on `PATH`, it prints `true 0 exited 0`.
 
 ## SharedMemory
 
-A `SharedSegment` is a named block of memory that several processes map at once: one publishes it under a
+A `SharedSegment` is a noncopyable, named block of memory that several processes map at once: one publishes it under a
 name, another adopts the same name and sees the same bytes. Available on `x64-windows` (Win32 section
 objects), `arm64-macos` (`shm_open` and `mmap`) and both Linux targets (a `/dev/shm` file and `mmap`);
 refused at compile time elsewhere.
@@ -1088,7 +1020,6 @@ refused at compile time elsewhere.
 | `readWord(offset SegmentOffset)` | `SegmentWord` | `SharedMemoryError` | The 64-bit word `offset` bytes in. |
 | `writeWord(offset SegmentOffset, value SegmentWord)` | — | `SharedMemoryError` | Write a 64-bit word `offset` bytes in. |
 | `copyOut(offset SegmentOffset, byteCount SegmentByteCount)` | `ByteArray` | `SharedMemoryError` | An independent copy of a byte range. |
-| `close()` | — | — | Unmap and release the section, and withdraw its name if this segment published it. Idempotent. A `readWord`, `writeWord` or `copyOut` afterwards throws `SharedMemoryError.closed`. |
 
 `readWord` is an acquire load and `writeWord` a release store, so a word is how one process announces
 bytes to another: once `readWord` returns a value another process wrote with `writeWord`, every write that
@@ -1101,9 +1032,9 @@ and touches nothing.
 **`create` adopts a name that is already published**, keeping the size that section already has; on every
 target one smaller than `bytes` is refused with `SharedMemoryError.createFailed`. Two processes creating one
 name at once both succeed, one publishing and one adopting. On Linux and macOS a section whose publisher exited
-without `close()` is still published, and `create` adopts it. **`publish` only publishes**: a caller that needs
-a fresh section gets one, or `createFailed` when the name is taken. **`close` withdraws the name only when this
-segment published it**: an adopter's `close` leaves the name published for as long as the publisher holds it.
+without its drop running is still published, and `create` adopts it. **`publish` only publishes**: a caller that needs
+a fresh section gets one, or `createFailed` when the name is taken. **Dropping a segment withdraws the name only when this
+segment published it**: an adopter's drop leaves the name published for as long as the publisher holds it.
 
 | Type | Definition |
 |------|------------|
@@ -1117,7 +1048,6 @@ union SharedMemoryError implements Error
 	mapFailed
 	invalidName
 	outOfBounds
-	closed
 end 'SharedMemoryError'
 ```
 
@@ -1126,24 +1056,23 @@ end 'SharedMemoryError'
 `invalidName`: the name is empty, longer than 31 bytes, or holds a `/`, a `\` or a NUL byte. The rule is the
 same on every target (31 bytes is macOS's limit), so a name that works on one host works on all of them.
 `mapFailed`: no address space for the view. `outOfBounds`: a `readWord`, `writeWord` or `copyOut` would
-reach past the end of the section. `closed`: a `readWord`, `writeWord` or `copyOut` on a segment after its
-`close()`.
+reach past the end of the section.
 
-Always `close()` a segment. A section stays alive while any view of it is mapped, and on Linux and macOS the
-name outlives the process until it is withdrawn or the machine restarts.
+A segment has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published the name,
+withdraws it, so the section goes when its last owner does. End the owner's scope, or pass the segment to a function that
+consumes it, to release it sooner. A section stays alive while any view of it is mapped, and on Linux and macOS the name
+outlives a process whose drop did not run until it is withdrawn or the machine restarts.
 
 ```maxon
 function main() returns ExitCode
-	let segment = try SharedSegment.create("docs-demo-segment", bytes: 4096) otherwise (e) 'failed'
+	var segment = try SharedSegment.create("docs-demo-segment", bytes: 4096) otherwise (e) 'failed'
 		print("no segment: {e}\n")
 		return 1
 	end 'failed'
-
 	try segment.writeWord(8, value: 42) otherwise return 2
 	let word = try segment.readWord(8) otherwise return 2
 	let copied = try segment.copyOut(8, byteCount: 8) otherwise return 2
 	print("{segment.segmentName()} {word} {copied.count()}\n")
-	segment.close()
 	return 0
 end 'main'
 ```
