@@ -91,7 +91,7 @@ For each stage, in order:
    The rule covers the agents you dispatch, never you: the coordinator stays on the model the user
    started it on, and changes no model setting, in the session or in a settings file.
    - `haiku` for a mechanical piece: a rename, a re-pin, a tick, a doc line;
-   - `sonnet` for the spec author, the documenter, and a contained piece whose approach the plan settles,
+   - `sonnet` for the spec author and a contained piece whose approach the plan settles,
      which is most stages;
    - `opus` for a piece that is cross-pass or soundness-sensitive, involves performance or concurrency, or
      leaves a design choice open; for a diagnosis; for an optimization pass; and for a review.
@@ -146,8 +146,9 @@ When every stage is ticked or `deferred`:
 4. **An optimization pass only for `ownership`, `generics`, `declaration-identity` and `kept-answers`**, the plans
    that change how the compiler's cost grows with the program (the `optimize` skill is gone: the figures are
    `gate selftime`'s rows in `docs/self-compile-times.md`).
-5. **`documenter`**: the comments, the `docs/` sources the plan's surfaces own, the site regeneration,
-   and every `## Unreleased` entry the stages recorded.
+5. **Comments and documentation**, which each stage's author wrote with its code: check that the `docs/`
+   sources the plan's surfaces own are updated, regenerate the site, and gather every `## Unreleased`
+   entry the stages recorded.
 6. **Mark the plan's "Done" cell in `plans/README.md`.** The plan file stays.
 7. **the `land` skill's gates once**, over the whole plan: the first run wider than a stage's own cases. A
    plan changes far more than one stage did: run the whole `tests/ir` corpus, not a filter, when any stage

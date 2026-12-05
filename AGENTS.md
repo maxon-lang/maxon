@@ -70,8 +70,9 @@ about to build, gate or measure it and have not read `maxon-bin/AGENTS.md` this 
 help text; a diagnostic; syntax or semantics; a `public` stdlib API; a runtime environment variable; target
 support; LSP, VS Code or MCP behaviour.
 
-- **The `documenter` skill is the step that does this**, on the finished diff just before the commit,
-  in the same pass that writes the change's comments. What follows is what it carries out.
+- **The author of the change does this**, with the change, before the commit.
+- **A new row of `maxon-bin/diag/codes.tsv` carries its description**, written for a user who hit the
+  diagnostic: what was refused and what makes it legal. The site sync fails on a code without one.
 - **Edit the SOURCE, never the site.** `website/MAINTAINING.md`'s "what changed → which source" map names the
   `docs/*.md` file that owns each surface; the error codes' page comes from `maxon-bin/diag/codes.tsv` and `messages.tsv`.
 - **Then regenerate the site:** `node website/scripts/sync-docs.mjs`. The reference pages are generated from
@@ -112,19 +113,16 @@ Apply these standards when writing or reviewing any code:
 - **No magic values** — replace bare literal constants with named `static` constants that describe
   their meaning. Group a related set into a `static enum` rather than scattering them.
 
-### Comments — you write none; the `documenter` skill writes them all, just before the commit
+### Comments — few, written by the author of the change
 
-**While you are writing code, write NO comments.** Not a `//`, not a `///` doc comment, not the meaning
-of a row of `maxon-bin/diag/codes.tsv`. **Code changes shape while a change is being written**,
-so a comment written before the code settles is written and rewritten several times and most of it
-never reaches the commit. Only the final shape is worth commenting, and it does not exist yet.
+**The agent that writes the code writes its comments**, once the code has its final shape and before the
+commit. There is no separate pass and no separate agent for them. Most declarations end with no comment.
+The rules below bind every comment anyone writes or touches:
 
-**Every comment in this repository comes from one place: the `documenter` skill, run once on the
-finished diff, immediately before the commit.** It also updates the `docs/` source the change's surface
-owns and regenerates the site, so the Documentation section above is the same step.
-
-Running last is not a licence to write more: most declarations end with no comment. The rules below
-bind it, and bind every comment anyone touches:
+- **A comment earns its place in one of four ways:** an ordering (X must run before Y, and what silently
+  breaks otherwise); an invariant that holds outside this function and that its signature cannot state; a
+  gate that will fail (wording or output pinned by a named spec or pin); a deliberate asymmetry that
+  invites a wrong "fix". Anything else is left out.
 
 - **Minimal and concise.** The default is **no comment**. Write one only where the code cannot carry
   the point by itself, and then in as few words as it takes. A comment per line, a banner over every

@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Independent code review of a completed change in the compiler. DUPLICATION IS THE TOP PRIORITY, then latent bugs, then the AGENTS.md quality checklist. Never run by the agent that wrote the code. Runs after the optimization pass and before the commit.
+description: Independent code review of a completed change in the compiler. DUPLICATION IS THE TOP PRIORITY, then latent bugs, then the AGENTS.md quality checklist. Never run by the agent that wrote the code. Not a step of every landing: run it when the maintainer or the coordinating session asks for one, and where a class plan names it.
 ---
 
 # Review a change
@@ -291,18 +291,17 @@ never a further list beside them.
 **`AGENTS.md`'s "Code Quality" section is the checklist and is already in your context — apply
 it to every changed file, do not restate it.** The three that get missed:
 
-- **Comments are out of scope.** Do not judge, rewrite, delete or report one, or count a missing comment
-  as a finding: the `documenter` skill writes them all after this review, so the tree has few or none by
-  design.
+- **Comments are judged by `AGENTS.md`'s comment rules and nothing more.** A comment that states history, a
+  count, a path or the code's "how", or that is false, is a finding. A missing comment is not: the tree has
+  few by design.
 - **Typed ranges as narrow as PROVABLY correct** — a wrong narrow bound is a runtime panic; wide is fine
   where there is no real bound.
 - **Cross-target consistency:** an x64 change needs its arm64 equivalent — **the CODE, which you review
   by READING. Never ask for it to be RUN**: the arm64 lanes are remote and run only in CI, so
   "unverified on arm64" is never a review finding and never blocks the change.
 
-**DOCUMENTATION IS A FINDING, NOT A SUGGESTION** (`AGENTS.md`'s Documentation section). ⚠ When
-the `land` skill dispatched you, the documenter writes the docs AFTER you, so the diff you read has none yet:
-name what the change owes in your report rather than writing it. Standalone, these are yours:
+**DOCUMENTATION IS A FINDING, NOT A SUGGESTION** (`AGENTS.md`'s Documentation section). The author writes
+the docs with the change, so the diff you read holds them:
 
 - **A user-visible change with no update to its `docs/` source** — per `website/MAINTAINING.md`'s
   "what changed → which source" map — is a finding, fixed before the commit.
