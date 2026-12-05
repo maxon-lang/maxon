@@ -642,7 +642,9 @@ function budgetPlan(fleet = readFleet()) {
     const lastPoint = history[history.length - 1] ?? null;
 
     const sample = liveSample ?? (lastPoint ? { at: lastPoint.at, limits: Object.entries(lastPoint.limits).map(([key, limit]) => ({ key, ...limit })) } : null);
-    const limits = openLimits(sample, now);
+    const open = Object.entries(openLimits(sample, now));
+    const limits = Object.fromEntries(open.filter(([key]) => !key.includes(SCOPE_SEPARATOR)));
+    const scoped = open.filter(([key]) => key.includes(SCOPE_SEPARATOR)).map(([key, limit]) => ({ key, used: limit.used }));
 
     if (liveSample && (history.length === 0 || liveSample.at - history[history.length - 1].at >= HISTORY_SPACING_SECONDS)) {
       history.push({ at: liveSample.at, limits });
@@ -657,7 +659,6 @@ function budgetPlan(fleet = readFleet()) {
       const paced = windowPace(current, rate, now);
       return {
         key,
-        accountWide: !key.includes(SCOPE_SEPARATOR),
         used: current.used,
         resetsAt: new Date(current.resetsAt * 1000).toISOString(),
         rate: rate === null ? null : Number(rate.toFixed(2)),
@@ -667,14 +668,13 @@ function budgetPlan(fleet = readFleet()) {
       };
     });
 
-    const accountWide = windows.filter(window => window.accountWide).map(window => window.pace);
     const paced = !sample ? 'hold (no usage sample)'
-      : accountWide.length === 0 ? 'hold (no open account-wide window)'
-        : paceAction(slowest(accountWide), working);
+      : windows.length === 0 ? 'hold (no open account-wide window)'
+        : paceAction(slowest(windows.map(window => window.pace)), working);
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
-    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows, scoped });
   }
 
   return plan;
