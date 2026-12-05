@@ -257,9 +257,10 @@ if [ "$mode" = "package" ]; then
 			# ⭐ THE SUITE RUNS BEFORE THE ARCHIVE EXISTS, on the architecture the archive is FOR. A
 			# packaged compiler nobody ran is a claim, and this is the one step that can make it a fact.
 			echo "release.sh: running the suite on $host before packaging"
-			# The gate's lanes (`gate suites`: the corpus, the spec tests and the compiler's own tests), as CI's
-			# arm64-linux job runs them; the log keeps the name the workflow uploads.
-			sh ./gate.sh suites "$maxon" > "$DIST/spec-test-$host.log" 2>&1 \
+			# The gate's lanes of this host's own target (`gate suites --host-only`: the corpus, the spec tests and the
+			# compiler's own tests), as CI's arm64-linux job runs them: each target is proved on its own runner, and a
+			# Windows runner has no WSL distribution to run Linux programs. The log keeps the name the workflow uploads.
+			sh ./gate.sh suites "$maxon" --host-only > "$DIST/spec-test-$host.log" 2>&1 \
 				|| { echo "release.sh: the suites FAILED on $host — see $DIST/spec-test-$host.log; nothing packaged" >&2; exit 1; }
 			tail -1 "$DIST/spec-test-$host.log"
 		fi
