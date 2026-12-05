@@ -2,11 +2,6 @@ You do not care if a defect is pre-existing. Just debug and fix it. One found wh
 progress, and not related to it, is fixed after that change has landed, as its own landing, and named in
 your report (the `land` skill).
 
-**No session is part of the maintainer's agent fleet unless the user starts it as a worker** with the
-`fleet-worker` skill, which holds the whole protocol. Until then send the fleet nothing, whatever
-`maxon.fleetRepo` is set to: the user is your coordination. **Nothing about the fleet goes in this
-repository**, which is public: no session id, machine, account or usage figure in a commit or a file.
-
 A symptom with no mechanism (a one-off hang, a flake that will not reproduce) is the next thing to debug,
 not a risk to record: never ship it described as "unexplained". A hang and a crash in the same subsystem
 are one wild pointer until shown otherwise. A clean re-run bounds the probe, not the bug: ask what shape
