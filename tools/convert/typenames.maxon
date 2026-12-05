@@ -13,10 +13,10 @@ end 'typeNameHere'
 // which keeps its own.
 function rewriteTypeNames(mutates lines SourceLines)
 	for i in 0 upto lines.count() 'lines'
-		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
-			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
+		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		for (k, t) in code.enumerated() 'tokens'
 			let here = typeNameHere(t.text)
-			if here != "" and t.kind == TokKind.ident and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not declaresType(lines, name: t.text) then setLineText(lines, line: i, at: k, text: here)
+			if here != "" and isBareIdentAt(code, at: k) and not declaresType(lines, name: t.text) then setLineText(lines, line: i, at: k as Count, text: here)
 		end 'tokens'
 	end 'lines'
 end 'rewriteTypeNames'
@@ -41,34 +41,18 @@ end 'libraryBesideBuiltins'
 // besideBuiltinPrefix starts the name of a type of libraryBesideBuiltins that the library declares.
 let besideBuiltinPrefix = "Mx"
 
-// libraryOnlySubprocessTypes are the types of the library's Subprocess that the built-ins have no counterpart of, besides
+// libraryOnlySubprocessTypeNames are the types of the library's Subprocess that the built-ins have no counterpart of, besides
 // Subprocess itself: a program that names one runs a child through the library.
-function libraryOnlySubprocessTypes() returns StringArray
-	var names = StringArray.create(0)
-	for name in "Subprocess Configuration InputSource OutputDestination WorkingDirectory TerminationStatus PlatformOptions StreamingSubprocess StdioStream TreeEnd ExitPoll TerminationPoll".split(" ") 'each'
-		names.push(name.clone())
-	end 'each'
-	return names
-end 'libraryOnlySubprocessTypes'
+let libraryOnlySubprocessTypeNames = "Subprocess Configuration InputSource OutputDestination WorkingDirectory TerminationStatus PlatformOptions StreamingSubprocess StdioStream TreeEnd ExitPoll TerminationPoll"
 
 // buildsLibraryError is whether src makes a case of SubprocessError that carries a payload, which the library's union has and
 // the built-in enum, whose cases carry none, does not.
 function buildsLibraryError(src String) returns bool
-	let word = "SubprocessError."
-	var from = 0 as Count
-	while true 'scan'
-		let found = indexOf(src, needle: word, from: from)
-		if not found.found then return false
-		from = try found.at + 1 otherwise panic("out of range")
-		if found.at > 0 'before'
-			let c = src.byteAt(found.at - 1)
-			if isIdentPart(c) or c == dotByte then continue 'scan'
-		end 'before'
-		let caseStart = try found.at + word.byteLength() otherwise panic("out of range")
-		let caseEnd = wordCharsEnd(src, from: caseStart)
+	for caseStart in wordMatchEnds(src, word: "SubprocessError.", dotBefore: true) 'matches'
+		let caseEnd = identEnd(src, from: caseStart)
 		let name = src.sliceBytes(caseStart, endPos: caseEnd).clone()
 		if byteOf(src, i: caseEnd) == openParenByte and isPayloadErrorCase(name) then return true
-	end 'scan'
+	end 'matches'
 	return false
 end 'buildsLibraryError'
 
@@ -88,7 +72,7 @@ function programNamesOf(src String) returns ProgramNames
 	names.interfaceArities = interfaceArities(lines)
 	let words = wordsOf(src)
 	var libraryOnly = false
-	for word in libraryOnlySubprocessTypes() 'libraryOnly'
+	for word in libraryOnlySubprocessTypeNames.split(" ") 'libraryOnly'
 		if words.contains(word) and not declaresType(lines, name: word) then libraryOnly = true
 	end 'libraryOnly'
 	let reaches = libraryOnly or (buildsLibraryError(src) and not declaresType(lines, name: "SubprocessError"))
@@ -194,7 +178,7 @@ function wholeArguments(code Tokens, open Count) returns StringArray
 	for k in start to close.at 'tokens'
 		let text = textAt(code, at: k)
 		if k == close.at or (depth == 0 and text == ",") 'argument'
-			let argument = tokensBetween(code, start: start, stop: k)
+			let argument = sliceBetween(code, start: start, stop: k)
 			if argument.count() == 1 and kindAt(argument, at: 0) == TokKind.ident then names.push(textAt(argument, at: 0))
 			if argument.count() == 3 and textAt(argument, at: 1) == ":" and kindAt(argument, at: 2) == TokKind.ident then names.push(textAt(argument, at: 2))
 			start = try k + 1 otherwise panic("out of range")
@@ -232,13 +216,13 @@ end 'bindsKept'
 function renameProgramBesideBuiltins(mutates lines SourceLines, own StringArray)
 	let kept = keptBindings(lines)
 	for i in 0 upto lines.count() 'lines'
-		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
-			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
+		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		for (k, t) in code.enumerated() 'tokens'
 			if t.kind == TokKind.string and t.text.contains("\{") 'string'
 				let renamed = besideBuiltinsInText(t.text, own: own)
-				if renamed != t.text then setLineText(lines, line: i, at: k, text: renamed)
-			end 'string' else if t.kind == TokKind.ident and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not keptBuiltin((try lines.get(i) otherwise panic("out of range")).code, k: k) and not bindsKept(kept, line: i, typeName: t.text) 'ident'
-				setLineText(lines, line: i, at: k, text: "{besideBuiltinPrefix}{t.text}")
+				if renamed != t.text then setLineText(lines, line: i, at: k as Count, text: renamed)
+			end 'string' else if isBareIdentAt(code, at: k) and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and not keptBuiltin(code, k: k as Count) and not bindsKept(kept, line: i, typeName: t.text) 'ident'
+				setLineText(lines, line: i, at: k as Count, text: "{besideBuiltinPrefix}{t.text}")
 			end 'ident'
 		end 'tokens'
 	end 'lines'
@@ -248,33 +232,16 @@ end 'renameProgramBesideBuiltins'
 // program does not declare, written as the library's, as renameProgramBesideBuiltins writes it in code.
 function besideBuiltinsInText(literal String, own StringArray) returns String
 	var out = ByteArray.create(0)
-	var depth = 0 as Count
-	let n = literal.byteLength()
 	var at = 0 as Count
-	var i = 0 as Count
-	while i < n 'bytes'
-		let c = literal.byteAt(i)
-		if c == backslashByte and depth == 0 'escape'
-			i = i + 1
-		end 'escape' else if c == openBraceByte 'open'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'open' else if c == closeBraceByte and depth > 0 'close'
-			depth = depth - 1
-		end 'close' else if depth > 0 and isIdentStart(c) 'word'
-			let start = i
-			while (i + 1) < n and isIdentPart(literal.byteAt(i + 1)) 'part'
-				i = i + 1
-			end 'part'
-			let word = literal.sliceBytes(start, endPos: i + 1)
-			if isLibraryBesideBuiltin(word) and not own.contains(word) and (start == 0 or literal.byteAt(start - 1) != dotByte) 'rename'
-				out.append(literal.sliceBytes(at, endPos: start).toByteArray())
-				out.append(besideBuiltinPrefix.toByteArray())
-				at = start
-			end 'rename'
-		end 'word'
-		i = i + 1
-	end 'bytes'
-	out.append(literal.sliceBytes(at, endPos: n).toByteArray())
+	for span in ByteSpan.interpolatedWords(literal) 'spans'
+		let word = literal.sliceBytes(span.start, endPos: span.finish)
+		if isLibraryBesideBuiltin(word) and not own.contains(word) and (span.start == 0 or literal.byteAt(span.start - 1) != dotByte) 'rename'
+			out.append(literal.sliceBytes(at, endPos: span.start).toByteArray())
+			out.append(besideBuiltinPrefix.toByteArray())
+			at = span.start
+		end 'rename'
+	end 'spans'
+	out.append(literal.sliceBytes(at, endPos: literal.byteLength()).toByteArray())
 	return String.from(out)
 end 'besideBuiltinsInText'
 
@@ -286,9 +253,9 @@ function renameLibraryTypes(mutates lines SourceLines, ownTypes StringArray)
 	let old = "Slot"
 	if declaresType(lines, name: old) or ownTypes.contains(old) then return
 	for i in 0 upto lines.count() 'lines'
-		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
-			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
-			if t.kind == TokKind.ident and t.text == old and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") then setLineText(lines, line: i, at: k, text: "Cell")
+		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		for k in 0 upto code.count() 'tokens'
+			if isBareWordAt(code, at: k, word: old) then setLineText(lines, line: i, at: k, text: "Cell")
 		end 'tokens'
 	end 'lines'
 end 'renameLibraryTypes'

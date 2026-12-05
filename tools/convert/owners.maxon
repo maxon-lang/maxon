@@ -16,12 +16,12 @@ function writeOwners(consumes source SourceLines) returns SourceLines
 	var lines = bindSpawns(source)
 	writeOwnerArrays(lines)
 	for i in 0 upto lines.count() 'lines'
-		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
-		let binding = spawnBinding((try lines.get(i) otherwise panic("out of range")).code)
+		let line = try lines.get(i) otherwise panic("out of range")
+		if line.removed then continue 'lines'
+		let binding = spawnBinding(line.code)
 		if not binding.found then continue 'lines'
 		declareOwner((try lines.get(i) otherwise panic("out of range")).code, at: binding.at)
-		clonesAsHandles(lines, from: i, name: binding.name)
-		stopsThroughHandle(lines, from: i, name: binding.name)
+		rewriteOwnerCalls(lines, from: i, name: binding.name)
 	end 'lines'
 	return lines
 end 'writeOwners'
@@ -55,9 +55,9 @@ function bindSpawns(lines SourceLines) returns SourceLines
 			binding.code.push(ident("let"))
 			binding.code.push(ident(name))
 			binding.code.push(punct("="))
-			binding.code.append(tokensBetween(l.code, start: spawn.at, stop: spawn.stop))
+			binding.code.append(sliceBetween(l.code, start: spawn.at, stop: spawn.stop))
 			before.push(binding)
-			var code = tokensBetween(l.code, start: 0, stop: spawn.at)
+			var code = sliceBetween(l.code, start: 0, stop: spawn.at)
 			code.push(ident(name))
 			code.push(punct("."))
 			code.push(ident(handleMember))
@@ -165,28 +165,40 @@ function declareOwner(mutates code Tokens, at Count)
 	if textAt(code, at: eq - 3) == spawnedTypeAfter(code, from: try at + 1 otherwise panic("out of range")) then setText(code, at: eq - 1, text: ownerMember)
 end 'declareOwner'
 
-// stopsThroughHandle rewrites each `name.shutdown()` and `name.stopNow()` of the block that the binding at line from is in,
-// after which the block names name again, to go through a handle of the owner.
-function stopsThroughHandle(mutates lines SourceLines, from Count, name String)
-	let stop = scopeEnd(lines, from: from, depth: (try lines.get(from) otherwise panic("out of range")).indent.byteLength())
+enum NoZeroArgMethod
+	notFound
+end 'NoZeroArgMethod'
+
+function bareZeroArgMethodAt(code Tokens, at Count, name String) returns String throws NoZeroArgMethod
+	if code.count() < 5 or at > code.count() - 5 then throw NoZeroArgMethod.notFound
+	if not isBareWordAt(code, at: at, word: name) or textAt(code, at: at + 1) != "." or textAt(code, at: at + 3) != "(" or textAt(code, at: at + 4) != ")" then throw NoZeroArgMethod.notFound
+	return textAt(code, at: at + 2)
+end 'bareZeroArgMethodAt'
+
+// rewriteOwnerCalls rewrites `name.clone()` to `name.handle`, and `name.shutdown()` / `name.stopNow()` to go through
+// `name.handle` when the block still names name afterwards.
+function rewriteOwnerCalls(mutates lines SourceLines, from Count, name String)
+	let stop = scopeEnd(lines, from: from, depth: lineAt(lines, at: from).indent.byteLength())
 	for j in try from + 1 otherwise panic("out of range") upto stop 'lines'
 		var k = 0 as Count
-		while (k + 4) < (try lines.get(j) otherwise panic("out of range")).code.count() 'tokens'
+		while (k + 4) < lineAt(lines, at: j).code.count() 'tokens'
 			let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
 			let at = k
 			k = k + 1
-			let method = textAt(code, at: at + 2)
-			if textAt(code, at: at) != name or textAt(code, at: at + 1) != "." or (method != "shutdown" and method != "stopNow") or textAt(code, at: at + 3) != "(" or textAt(code, at: at + 4) != ")" then continue 'tokens'
-			if at > 0 and textAt(code, at: at - 1) == "." then continue 'tokens'
-			if not namedAfter(lines, line: j, at: at + 5, stop: stop, name: name) then continue 'tokens'
-			var out = tokensBetween(code, start: 0, stop: at + 1)
-			out.push(punct("."))
-			out.push(ident(handleMember))
-			out.append(tokensFrom(code, start: at + 1))
-			setCode(lines, at: j, code: out)
+			let method = try bareZeroArgMethodAt(code, at: at, name: name) otherwise continue 'tokens'
+			if method == "clone" 'clone'
+				var handle = Tokens.create(0)
+				handle.push(ident(handleMember))
+				setCode(lines, at: j, code: spliceTokens(code, start: at + 2, stop: at + 5, replacement: handle))
+			end 'clone' else if (method == "shutdown" or method == "stopNow") and namedAfter(lines, line: j, at: at + 5, stop: stop, name: name) 'stop'
+				var inserted = Tokens.create(0)
+				inserted.push(punct("."))
+				inserted.push(ident(handleMember))
+				setCode(lines, at: j, code: spliceTokens(code, start: at + 1, stop: at + 1, replacement: inserted))
+			end 'stop'
 		end 'tokens'
 	end 'lines'
-end 'stopsThroughHandle'
+end 'rewriteOwnerCalls'
 
 // namedAfter is whether name is written as a name after the token at of the line line, before the line stop.
 function namedAfter(lines SourceLines, line Count, at Count, stop Count, name String) returns bool
@@ -195,29 +207,11 @@ function namedAfter(lines SourceLines, line Count, at Count, stop Count, name St
 		if l.removed then continue 'lines'
 		let start = at if j == line else 0
 		for k in start upto l.code.count() 'tokens'
-			if kindAt(l.code, at: k) == TokKind.ident and textAt(l.code, at: k) == name and (k == 0 or textAt(l.code, at: k - 1) != ".") then return true
+			if isBareWordAt(l.code, at: k, word: name) then return true
 		end 'tokens'
 	end 'lines'
 	return false
 end 'namedAfter'
-
-// clonesAsHandles writes `name.handle` for each `name.clone()` of the block that the binding at line from is in.
-function clonesAsHandles(mutates lines SourceLines, from Count, name String)
-	let stop = scopeEnd(lines, from: from, depth: (try lines.get(from) otherwise panic("out of range")).indent.byteLength())
-	for j in try from + 1 otherwise panic("out of range") upto stop 'lines'
-		var k = 0 as Count
-		while (k + 4) < (try lines.get(j) otherwise panic("out of range")).code.count() 'tokens'
-			let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
-			let at = k
-			k = k + 1
-			if textAt(code, at: at) != name or (at > 0 and textAt(code, at: at - 1) == ".") or textAt(code, at: at + 1) != "." or textAt(code, at: at + 2) != "clone" or textAt(code, at: at + 3) != "(" or textAt(code, at: at + 4) != ")" then continue 'tokens'
-			var out = tokensBetween(code, start: 0, stop: at + 2)
-			out.push(ident(handleMember))
-			out.append(tokensFrom(code, start: at + 5))
-			setCode(lines, at: j, code: out)
-		end 'tokens'
-	end 'lines'
-end 'clonesAsHandles'
 
 // A local array of handles that a program fills with the services it spawns holds the owners of those services instead,
 // since a service has one owner, which the scope that holds it ends (docs/SUBSET.md, "Services"), and the scope that holds the array
@@ -301,11 +295,11 @@ function ownerArrayQualifies(lines SourceLines, a OwnerArray, service String) re
 	var pushes = 0 as Count
 	for j in try a.decl + 1 otherwise panic("out of range") upto a.stop 'lines'
 		let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
-		for (k, t) in code.enumerated() 'tokens'
-			if t.kind != TokKind.ident or t.text != a.name or (k > 0 and textAt(code, at: k - 1) == ".") then continue 'tokens'
+		for k in 0 upto code.count() 'tokens'
+			if not isBareWordAt(code, at: k, word: a.name) then continue 'tokens'
 			if k > 0 and textAt(code, at: k - 1) == "in" then continue 'tokens'
-			if (try k + 3 otherwise panic("out of range")) >= code.count() or textAt(code, at: try k + 1 otherwise panic("out of range")) != "." or textAt(code, at: try k + 3 otherwise panic("out of range")) != "(" then return false
-			let method = textAt(code, at: try k + 2 otherwise panic("out of range"))
+			if k + 3 >= code.count() or textAt(code, at: k + 1) != "." or textAt(code, at: k + 3) != "(" then return false
+			let method = textAt(code, at: k + 2)
 			if method == "count" or method == "isEmpty" or method == "enumerated" then continue 'tokens'
 			if method == "get" 'get'
 				if k == 0 or textAt(code, at: k - 1) != "try" or not getFallbackEnd(code, k: k as Count).found then return false
@@ -326,7 +320,7 @@ function pushedOwner(code Tokens, k Count) returns String
 
 	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
 	if not closing.found or closing.at != code.count() - 1 then return ""
-	let arg = tokensBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
+	let arg = sliceBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
 	if arg.count() == 1 and kindAt(arg, at: 0) == TokKind.ident then return textAt(arg, at: 0)
 	if arg.count() == 3 and kindAt(arg, at: 0) == TokKind.ident and textAt(arg, at: 1) == "." and textAt(arg, at: 2) == handleMember then return textAt(arg, at: 0)
 	return ""
@@ -346,19 +340,7 @@ end 'spawnedBefore'
 function getFallbackEnd(code Tokens, k Count) returns Found
 	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
 	if not closing.found or (try closing.at + 1 otherwise panic("out of range")) >= code.count() or textAt(code, at: try closing.at + 1 otherwise panic("out of range")) != "otherwise" then return Found.nowhere()
-	var depth = 0 as Count
-	for m in try closing.at + 2 otherwise panic("out of range") upto code.count() 'tokens'
-		let text = textAt(code, at: m)
-		if text == "(" or text == "[" 'open'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'open' else if text == ")" or text == "]" 'close'
-			if depth == 0 then return Found.of(m)
-			depth = depth - 1
-		end 'close' else if text == "," and depth == 0 'comma'
-			return Found.of(m)
-		end 'comma'
-	end 'tokens'
-	return Found.of(code.count())
+	return Found.of(parseExprEnd(code, from: try closing.at + 2 otherwise panic("out of range")))
 end 'getFallbackEnd'
 
 // ownerArrayUses rewrites the pushes and gets of the array name in a line.
@@ -373,7 +355,7 @@ function ownerArrayUses(toks Tokens, name String) returns Tokens
 		if method == "push" 'push'
 			let owner = pushedOwner(code, k: at)
 			if owner != "" 'owner'
-				var out = tokensBetween(code, start: 0, stop: at + 4)
+				var out = sliceBetween(code, start: 0, stop: at + 4)
 				out.push(ident(owner))
 				out.push(punct(")"))
 				code = out
@@ -396,7 +378,7 @@ let elementGetOpen = 4 as Count
 function elementHandle(code Tokens, k Count) returns Tokens
 	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
 	let fallbackEnd = getFallbackEnd(code, k: k)
-	var index = tokensBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
+	var index = sliceBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
 	let n = index.count()
 	if n >= 3 and textAt(index, at: n - 2) == "as" and textAt(index, at: n - 1) == "ElementIndex" 'cast'
 		setText(index, at: n - 1, text: "Count")
@@ -404,7 +386,7 @@ function elementHandle(code Tokens, k Count) returns Tokens
 		index.push(ident("as"))
 		index.push(ident("Count"))
 	end 'plain'
-	var out = tokensBetween(code, start: 0, stop: try k - 1 otherwise panic("out of range"))
+	var out = sliceBetween(code, start: 0, stop: try k - 1 otherwise panic("out of range"))
 	out.push(punct("("))
 	out.push(ident("try"))
 	out.push(ident(textAt(code, at: k)))
@@ -413,7 +395,7 @@ function elementHandle(code Tokens, k Count) returns Tokens
 	out.push(punct("("))
 	out.append(index)
 	out.push(punct(")"))
-	out.append(tokensBetween(code, start: try closing.at + 1 otherwise panic("out of range"), stop: fallbackEnd.at))
+	out.append(sliceBetween(code, start: try closing.at + 1 otherwise panic("out of range"), stop: fallbackEnd.at))
 	out.push(punct(")"))
 	out.push(punct("."))
 	out.push(ident(handleMember))

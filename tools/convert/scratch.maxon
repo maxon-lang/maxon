@@ -22,6 +22,15 @@ function scratchResizeName(code Tokens) returns String
 	return textAt(code, at: 0)
 end 'scratchResizeName'
 
+function methodCallLine(origin SourceLine, receiver String, method String, consumes args Tokens) returns SourceLine
+	var line = SourceLine.make(origin.origLine)
+	line.indent = origin.indent.clone()
+	line.code = callTokens(receiver, method: method)
+	line.code.append(args)
+	line.code.push(punct(")"))
+	return line
+end 'methodCallLine'
+
 function rewriteFilledPrefix(mutates lines SourceLines) returns SourceLines
 	var out = SourceLines.create(0)
 	for i in 0 upto lines.count() 'lines'
@@ -31,19 +40,11 @@ function rewriteFilledPrefix(mutates lines SourceLines) returns SourceLines
 			continue 'lines'
 		end 'keep'
 		let l = try lines.get(i) otherwise panic("out of range")
-		let size = tokensBetween(l.code, start: 4, stop: try l.code.count() - 1 otherwise panic("out of range"))
-		var truncate = SourceLine.make(l.origLine)
-		truncate.indent = l.indent.clone()
-		truncate.code = callTokens(name, method: "truncate")
-		truncate.code.push(Token.of(TokKind.int, text: "0"))
-		truncate.code.push(punct(")"))
-		out.push(truncate)
-		var reserve = SourceLine.make(l.origLine)
-		reserve.indent = l.indent.clone()
-		reserve.code = callTokens(name, method: "reserve")
-		reserve.code.append(size)
-		reserve.code.push(punct(")"))
-		out.push(reserve)
+		let size = sliceBetween(l.code, start: 4, stop: try l.code.count() - 1 otherwise panic("out of range"))
+		var zero = Tokens.create(0)
+		zero.push(Token.of(TokKind.int, text: "0"))
+		out.push(methodCallLine(l, receiver: name, method: "truncate", args: zero))
+		out.push(methodCallLine(l, receiver: name, method: "reserve", args: size))
 	end 'lines'
 	return out
 end 'rewriteFilledPrefix'
@@ -53,13 +54,13 @@ end 'rewriteFilledPrefix'
 // when it is.
 function fillsPrefix(mutates lines SourceLines, at Count, name String) returns bool
 	let resize = (try lines.get(at) otherwise panic("out of range")).code.clone()
-	let size = tokensBetween(resize, start: 4, stop: try resize.count() - 1 otherwise panic("out of range"))
+	let size = sliceBetween(resize, start: 4, stop: try resize.count() - 1 otherwise panic("out of range"))
 	let indent = (try lines.get(at) otherwise panic("out of range")).indent.clone()
 	let decl = nextCodeLine(lines, from: try at + 1 otherwise panic("out of range"))
 	if not decl.found then return false
-	let declCode = (try lines.get(decl.at) otherwise panic("out of range")).code.clone()
-	if declCode.count() < 4 or textAt(declCode, at: 0) != "var" or textAt(declCode, at: 2) != "=" or textAt(declCode, at: 3) != "0" or (try lines.get(decl.at) otherwise panic("out of range")).indent != indent then return false
-	let counter = textAt(declCode, at: 1)
+	let declLine = lineAt(lines, at: decl.at)
+	if declLine.code.count() < 4 or textAt(declLine.code, at: 0) != "var" or textAt(declLine.code, at: 2) != "=" or textAt(declLine.code, at: 3) != "0" or declLine.indent != indent then return false
+	let counter = textAt(declLine.code, at: 1)
 	let loop = nextCodeLine(lines, from: try decl.at + 1 otherwise panic("out of range"))
 	if not loop.found or (try lines.get(loop.at) otherwise panic("out of range")).indent != indent or not isLoopUpTo((try lines.get(loop.at) otherwise panic("out of range")).code, counter: counter, size: size) then return false
 	let last = blockEnd(lines, start: loop.at, indent: indent)
@@ -112,7 +113,7 @@ function storeAsPush(mutates lines SourceLines, j Count, name String, write bool
 	if not closing.found or not label.found or (try label.at + 2 otherwise panic("out of range")) >= closing.at or textAt(code, at: try label.at + 1 otherwise panic("out of range")) != ":" or (try closing.at + 1 otherwise panic("out of range")) >= code.count() or textAt(code, at: try closing.at + 1 otherwise panic("out of range")) != "otherwise" then return false
 	let tail = tokensFrom(code, start: try closing.at + 2 otherwise panic("out of range"))
 	var push = callTokens(name, method: "push")
-	push.append(tokensBetween(code, start: try label.at + 2 otherwise panic("out of range"), stop: closing.at))
+	push.append(sliceBetween(code, start: try label.at + 2 otherwise panic("out of range"), stop: closing.at))
 	push.push(punct(")"))
 	if tail.count() == 4 and textAt(tail, at: 0) == "panic" and textAt(tail, at: 1) == "(" and kindAt(tail, at: 2) == TokKind.string and textAt(tail, at: 3) == ")" 'panic'
 		if write then setCode(lines, at: j, code: push)

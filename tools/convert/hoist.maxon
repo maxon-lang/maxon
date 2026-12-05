@@ -22,7 +22,7 @@ function hoistBlocksInBrackets(lines SourceLines) returns SourceLines
 		end 'plain'
 		let open = found.open
 		let closeAt = found.closeAt
-		let prefix = tokensBetween(l.code, start: 0, stop: open)
+		let prefix = sliceBetween(l.code, start: 0, stop: open)
 		let last = textAt(l.code, at: try open - 1 otherwise panic("out of range"))
 		var temp = "{blockTemporaryPrefix}{l.origLine}"
 		let binds = textAt(prefix, at: 0) == "let" or textAt(prefix, at: 0) == "var"
@@ -44,7 +44,7 @@ function hoistBlocksInBrackets(lines SourceLines) returns SourceLines
 		end 'body'
 		var closing = lineAt(lines, at: closeAt)
 		let suffix = tokensFrom(closing.code, start: 3)
-		closing.code = tokensBetween(closing.code, start: 0, stop: 2)
+		closing.code = sliceBetween(closing.code, start: 0, stop: 2)
 		let closingLine = closing.origLine
 		out.push(closing)
 		var use = SourceLine.make(closingLine)
@@ -83,13 +83,7 @@ function blockInBracketsClose(lines SourceLines, i Count) returns BlockInBracket
 	if l.removed or l.code.count() < 3 or not opensBlockInBrackets(l.code) then return none
 	let c = l.code
 	// The bracket that stays open to the end of the line is the first one, and nothing but names stands before it.
-	var openAt = Found.nowhere()
-	for (k, t) in c.enumerated() 'find'
-		if t.kind == TokKind.punct and t.text == "(" 'paren'
-			openAt = Found.of(k as Count)
-			break 'find'
-		end 'paren'
-	end 'find'
+	let openAt = findTokenOfKind(c, kind: TokKind.punct, text: "(")
 	if not openAt.found or openAt.at < 1 or (try openAt.at + 1 otherwise panic("out of range")) >= c.count() then return none
 	let open = openAt.at
 	let first = textAt(c, at: 0)
@@ -104,11 +98,7 @@ function blockInBracketsClose(lines SourceLines, i Count) returns BlockInBracket
 	var depth = 0 as FullRangeInt
 	for (k, t) in c.enumerated() 'brackets'
 		if t.kind != TokKind.punct then continue 'brackets'
-		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
-			depth = try depth + 1 otherwise depth
-		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
-			depth = try depth - 1 otherwise depth
-		end 'close'
+		depth = stepSignedBracketDepth(depth, text: t.text)
 		if depth == 0 and k > open then return none
 	end 'brackets'
 	let label = textAt(c, at: c.count() - 1)

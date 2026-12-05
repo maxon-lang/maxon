@@ -9,14 +9,12 @@ function splitTopLevel(toks Tokens) returns TokenGroups
 	var depth = 0 as Count
 	var start = 0 as Count
 	for (i, t) in toks.enumerated() 'each'
-		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
-			if depth > 0 then depth = depth - 1
-		end 'close' else if t.text == "," and depth == 0 'comma'
-			groups.push(tokensBetween(toks, start: start, stop: i))
+		if t.text == "," and depth == 0 'comma'
+			groups.push(sliceBetween(toks, start: start, stop: i))
 			start = try i + 1 otherwise panic("out of range")
-		end 'comma'
+		end 'comma' else 'bracket'
+			depth = stepBracketDepth(depth, text: t.text)
+		end 'bracket'
 	end 'each'
 	groups.push(tokensFrom(toks, start: start))
 	return groups
@@ -63,11 +61,8 @@ function rewriteClosureParams(toks Tokens, mutates line SourceLine, mutates w Wa
 		end 'other'
 		let closing = findMatchingParen(out, openIdx: i + 1)
 		if not closing.found then return out
-		let params = rewriteParamList(tokensBetween(out, start: i + 2, stop: closing.at), typeParams: StringArray.create(0), line: line, w: w)
-		var rebuilt = tokensBetween(out, start: 0, stop: i + 2)
-		rebuilt.append(params)
-		rebuilt.append(tokensFrom(out, start: closing.at))
-		out = rebuilt
+		let params = rewriteParamList(sliceBetween(out, start: i + 2, stop: closing.at), typeParams: StringArray.create(0), line: line, w: w)
+		out = spliceTokens(out, start: i + 2, stop: closing.at, replacement: params)
 		i = i + 1
 	end 'each'
 	return out
@@ -80,7 +75,7 @@ function rewriteFunctionType(rhs Tokens, mutates line SourceLine, mutates w Warn
 	let closing = findMatchingParen(rhs, openIdx: 1)
 	if not closing.found then return rhs.clone()
 	var params = Tokens.create(0)
-	for (gi, group) in splitTopLevel(tokensBetween(rhs, start: 2, stop: closing.at)).enumerated() 'groups'
+	for (gi, group) in splitTopLevel(sliceBetween(rhs, start: 2, stop: closing.at)).enumerated() 'groups'
 		if gi > 0 then params.push(punct(","))
 		var g = group.clone()
 		if g.count() >= 2 and kindAt(g, at: 0) == TokKind.ident and kindAt(g, at: 1) == TokKind.ident and textAt(g, at: 1) != "with" and textAt(g, at: 0) != "mutable" then g = tokensFrom(g, start: 1)
@@ -92,7 +87,7 @@ function rewriteFunctionType(rhs Tokens, mutates line SourceLine, mutates w Warn
 		end 'mutable'
 		params.append(g)
 	end 'groups'
-	var out = tokensBetween(rhs, start: 0, stop: 2)
+	var out = sliceBetween(rhs, start: 0, stop: 2)
 	out.append(params)
 	out.append(tokensFrom(rhs, start: closing.at))
 	return out
@@ -103,11 +98,7 @@ end 'rewriteFunctionType'
 function rewriteDiscards(toks Tokens) returns Tokens
 	var i = 0 as Count
 	while (i + 2) < toks.count() 'each'
-		if textAt(toks, at: i) == "let" and textAt(toks, at: i + 1) == "_" and textAt(toks, at: i + 2) == "=" and (i == 0 or textAt(toks, at: i - 1) == "then") 'discard'
-			var out = tokensBetween(toks, start: 0, stop: i)
-			out.append(tokensFrom(toks, start: i + 1))
-			return out
-		end 'discard'
+		if textAt(toks, at: i) == "let" and textAt(toks, at: i + 1) == "_" and textAt(toks, at: i + 2) == "=" and (i == 0 or textAt(toks, at: i - 1) == "then") then return dropTokens(toks, start: i, stop: i + 1)
 		i = i + 1
 	end 'each'
 	return toks.clone()
@@ -125,11 +116,7 @@ function dropRawBufferCasts(toks Tokens) returns Tokens
 		if isWordAt(toks, at: i, word: "as") and not declares and (textAt(toks, at: i - 1) == ")" or kindAt(toks, at: i - 1) == TokKind.ident) 'cast'
 			var at = i + 1
 			if isCapabilityWord(textAt(toks, at: at)) then at = at + 1
-			if textAt(toks, at: at) == "__ManagedMemory" and ((at + 1) == toks.count() or textAt(toks, at: at + 1) != "with") 'raw'
-				var out = tokensBetween(toks, start: 0, stop: i)
-				out.append(tokensFrom(toks, start: at + 1))
-				return dropRawBufferCasts(out)
-			end 'raw'
+			if textAt(toks, at: at) == "__ManagedMemory" and ((at + 1) == toks.count() or textAt(toks, at: at + 1) != "with") then return dropRawBufferCasts(dropTokens(toks, start: i, stop: at + 1))
 		end 'cast'
 		i = i + 1
 	end 'each'
@@ -142,11 +129,7 @@ end 'dropRawBufferCasts'
 function dropBufferCStrings(toks Tokens) returns Tokens
 	var i = 1 as Count
 	while (i + 4) < toks.count() 'each'
-		if textAt(toks, at: i - 1) == "." and isWordAt(toks, at: i, word: "managed") and textAt(toks, at: i + 1) == "." and textAt(toks, at: i + 2) == "toCString" and textAt(toks, at: i + 3) == "(" and textAt(toks, at: i + 4) == ")" 'cstring'
-			var out = tokensBetween(toks, start: 0, stop: i + 1)
-			out.append(tokensFrom(toks, start: i + 5))
-			return dropBufferCStrings(out)
-		end 'cstring'
+		if textAt(toks, at: i - 1) == "." and isWordAt(toks, at: i, word: "managed") and textAt(toks, at: i + 1) == "." and textAt(toks, at: i + 2) == "toCString" and textAt(toks, at: i + 3) == "(" and textAt(toks, at: i + 4) == ")" then return dropBufferCStrings(dropTokens(toks, start: i + 1, stop: i + 5))
 		i = i + 1
 	end 'each'
 	return toks.clone()
@@ -284,6 +267,14 @@ function rewriteToStringCalls(toks Tokens) returns Tokens
 	return out
 end 'rewriteToStringCalls'
 
+function parenthesizedTokens(toks Tokens, start ElementIndex, stop ElementIndex) returns Tokens
+	var wrapped = Tokens.create(0)
+	wrapped.push(punct("("))
+	wrapped.append(sliceBetween(toks, start: start, stop: stop))
+	wrapped.push(punct(")"))
+	return wrapped
+end 'parenthesizedTokens'
+
 // rewriteTimestampCasts writes maxon's `x as Timestamp`, a count of whole Unix seconds read as a moment, as the constructor
 // `Timestamp.fromUnixSeconds(x)`: minimaxon's Timestamp is a record of seconds and nanoseconds, which no cast makes.
 function rewriteTimestampCasts(toks Tokens) returns Tokens
@@ -292,15 +283,12 @@ function rewriteTimestampCasts(toks Tokens) returns Tokens
 		if isWordAt(toks, at: i, word: "as") and isWordAt(toks, at: i + 1, word: "Timestamp") and textAt(toks, at: i + 2) != "." 'cast'
 			let start = receiverStart(toks, last: i - 1)
 			if start.found 'operand'
-				var out = tokensBetween(toks, start: 0, stop: start.at)
-				out.push(ident("Timestamp"))
-				out.push(punct("."))
-				out.push(ident("fromUnixSeconds"))
-				out.push(punct("("))
-				out.append(tokensBetween(toks, start: start.at, stop: i))
-				out.push(punct(")"))
-				out.append(tokensFrom(toks, start: i + 2))
-				return rewriteTimestampCasts(out)
+				var wrapped = Tokens.create(0)
+				wrapped.push(ident("Timestamp"))
+				wrapped.push(punct("."))
+				wrapped.push(ident("fromUnixSeconds"))
+				wrapped.append(parenthesizedTokens(toks, start: start.at, stop: i))
+				return rewriteTimestampCasts(spliceTokens(toks, start: start.at, stop: i + 2, replacement: wrapped))
 			end 'operand'
 		end 'cast'
 		i = i + 1
@@ -456,7 +444,7 @@ function rewriteRegionExprs(toks Tokens) returns Tokens
 				let stop = parseUnaryEnd(toks, from: i + 1)
 				out.push(t.clone())
 				out.push(punct("("))
-				out.append(tokensBetween(toks, start: i + 1, stop: stop))
+				out.append(sliceBetween(toks, start: i + 1, stop: stop))
 				out.push(punct(")"))
 				i = stop
 				continue 'each'
@@ -466,11 +454,11 @@ function rewriteRegionExprs(toks Tokens) returns Tokens
 					let valEnd = parseExprEnd(toks, from: try targetEnd + 1 otherwise panic("out of range"))
 					out.push(ident("exchange"))
 					out.push(punct("("))
-					out.append(tokensBetween(toks, start: i + 1, stop: targetEnd))
+					out.append(sliceBetween(toks, start: i + 1, stop: targetEnd))
 					out.push(punct(","))
 					out.push(ident("value"))
 					out.push(punct(":"))
-					out.append(tokensBetween(toks, start: try targetEnd + 1 otherwise panic("out of range"), stop: valEnd))
+					out.append(sliceBetween(toks, start: try targetEnd + 1 otherwise panic("out of range"), stop: valEnd))
 					out.push(punct(")"))
 					i = valEnd
 					continue 'each'
@@ -553,14 +541,8 @@ function parseExprEnd(toks Tokens, from Count) returns Count
 	var i = from
 	while i < toks.count() 'scan'
 		let text = textAt(toks, at: i)
-		if text == "(" or text == "[" or text == "\{" 'open'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'open' else if text == ")" or text == "]" or text == "\}" 'close'
-			if depth == 0 then return i
-			depth = depth - 1
-		end 'close' else if text == "," and depth == 0 'comma'
-			return i
-		end 'comma'
+		if (isCloseBracket(text) or text == ",") and depth == 0 then return i
+		depth = stepBracketDepth(depth, text: text)
 		i = i + 1
 	end 'scan'
 	return toks.count()
@@ -611,7 +593,7 @@ function rewriteWriteStdout(toks Tokens) returns Tokens
 	if textAt(toks, at: at) != "__Builtins" or textAt(toks, at: at + 1) != "." or textAt(toks, at: at + 2) != "writeStdout" or textAt(toks, at: at + 3) != "(" then return toks.clone()
 	let name = try toks.get(at + 2).clone() otherwise panic("convert: a token past the last")
 	let open = try toks.get(at + 3).clone() otherwise panic("convert: a token past the last")
-	var out = tokensBetween(toks, start: at, stop: at + 2)
+	var out = sliceBetween(toks, start: at, stop: at + 2)
 	out.push(Token.make(TokKind.ident, text: "writeStandard", start: name.start, finish: name.finish, line: name.line))
 	let after = open.finish
 	let line = open.line
@@ -630,23 +612,17 @@ function rewriteSubprocessDeadline(toks Tokens) returns Tokens
 	for i in 0 upto toks.count() 'calls'
 		if textAt(toks, at: i) != "Subprocess" or textAt(toks, at: i + 1) != "." or textAt(toks, at: i + 2) != "run" or textAt(toks, at: i + 3) != "(" then continue 'calls'
 		if i > 0 and textAt(toks, at: i - 1) == "." then continue 'calls'
+		let closing = findMatchingParen(toks, openIdx: i + 3)
+		if not closing.found then continue 'calls'
 		var depth = 0 as Count
-		var close = toks.count()
 		var deadline = false
-		for k in i + 3 upto toks.count() 'args'
+		for k in i + 3 upto closing.at 'args'
 			let text = textAt(toks, at: k)
-			if text == "(" or text == "[" then depth = try depth + 1 otherwise panic("convert: brackets past memory")
-			if text == ")" or text == "]" 'closing'
-				depth = try depth - 1 otherwise 0
-				if depth == 0 'done'
-					close = k
-					break 'args'
-				end 'done'
-			end 'closing'
+			depth = stepBracketDepth(depth, text: text)
 			if depth == 1 and text == "deadline" and textAt(toks, at: k + 1) == ":" then deadline = true
 		end 'args'
-		if not deadline or close == toks.count() then continue 'calls'
-		for k in i upto close 'names'
+		if not deadline then continue 'calls'
+		for k in i upto closing.at 'names'
 			if k > 0 and textAt(toks, at: k - 1) == "." then continue 'names'
 			let text = textAt(toks, at: k)
 			if text == "Subprocess" or text == "Executable" or text == "WaitDeadline" 'rename'
@@ -717,18 +693,8 @@ function rewriteFromPostfix(toks Tokens) returns Tokens
 		var close = toks.count()
 		let open = textAt(toks, at: i + 1)
 		if open == "[" 'bracketed'
-			var depth = 0 as Count
-			for k in i + 1 upto toks.count() 'scan'
-				let text = textAt(toks, at: k)
-				if text == "[" or text == "(" then depth = try depth + 1 otherwise panic("convert: brackets past memory")
-				if text == "]" or text == ")" 'closing'
-					depth = try depth - 1 otherwise 0
-					if depth == 0 'done'
-						close = k
-						break 'scan'
-					end 'done'
-				end 'closing'
-			end 'scan'
+			let past = try bracketEnd(toks, from: i + 1, open: "[", close: "]") otherwise 0
+			if past > 0 then close = past - 1
 		end 'bracketed' else if kindAt(toks, at: i + 1) == TokKind.string or kindAt(toks, at: i + 1) == TokKind.byteString 'literal'
 			close = i + 1
 		end 'literal'
@@ -738,12 +704,7 @@ function rewriteFromPostfix(toks Tokens) returns Tokens
 		while start > 0 and headContinues(toks, at: start - 1) 'head'
 			start = start - 1
 		end 'head'
-		var out = tokensBetween(toks, start: 0, stop: start)
-		out.push(punct("("))
-		out.append(tokensBetween(toks, start: start, stop: close + 1))
-		out.push(punct(")"))
-		out.append(tokensFrom(toks, start: close + 1))
-		return rewriteFromPostfix(out)
+		return rewriteFromPostfix(spliceTokens(toks, start: start, stop: close + 1, replacement: parenthesizedTokens(toks, start: start, stop: close + 1)))
 	end 'froms'
 	return toks.clone()
 end 'rewriteFromPostfix'

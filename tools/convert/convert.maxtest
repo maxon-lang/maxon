@@ -1,6 +1,6 @@
 // The conversion's rules on small programs and spec files.
 
-function specConverted(src String) returns SpecResult
+function specConverted(src String) returns FileResult
 	var run = Run.create()
 	return convertSpec(run, file: "demo.md", src: src)
 end 'specConverted'
@@ -411,3 +411,38 @@ test 'freeze, merge and swap follow the same rule in a maxtest source literal'
 	let res = convertProgram(run, file: "sample.maxtest", src: src, kind: InputKind.sourceFile, names: runNamesOf(one))
 	expectHolds(res.text, part: "\"function main(merge Count, freeze Count) returns ExitCode\\n\\tlet a = merge as ExitCode\\n\\tlet b = freeze as ExitCode\\n\\tlet c = x\\n\\tlet d = freeze(y)\\n\\tlet e = exchange(p, value: q)\\n\\treturn a\\nend 'main'\\n\"", what: "the converted maxtest source literal")
 end 'freeze, merge and swap follow the same rule in a maxtest source literal'
+
+test 'getFallbackEnd counts braces inside the fallback expression'
+	let line = splitLines("let p = try a.get(0) otherwise Point\{x: 1, y: 2\}\n").get(0).clone()
+	let finish = getFallbackEnd(line.code, k: 4)
+	if not finish.found or finish.at != line.code.count() then panic("getFallbackEnd stopped at {finish.at} of {line.code.count()}")
+end 'getFallbackEnd counts braces inside the fallback expression'
+
+test 'an escaped brace in a string literal does not interpolate a socket name'
+	if interpolates("\"\\\{name\}\"", name: "name") then panic("escaped brace treated as interpolation")
+	if not interpolates("\"\{name\}\"", name: "name") then panic("real interpolation missed")
+end 'an escaped brace in a string literal does not interpolate a socket name'
+
+test 'rewriteSubprocessDeadline ignores deadline fields inside braces and still renames top-level deadline arguments'
+	let braced = splitLines("Subprocess.run(Cfg\{deadline: 1\})\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(braced.code)), want: "Subprocess.run(Cfg\{deadline: 1\})", what: "braced deadline field")
+	let top = splitLines("Subprocess.run(Executable.name(\"p\"), deadline: WaitDeadline.within(1))\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(top.code)), want: "MxSubprocess.run(MxExecutable.name(\"p\"), deadline: MxWaitDeadline.within(1))", what: "top-level deadline argument")
+end 'rewriteSubprocessDeadline ignores deadline fields inside braces and still renames top-level deadline arguments'
+
+test 'programParameters does not split on commas inside brackets or braces'
+	let lines = splitLines("function f(a Map[String, Int], b Box\{1, 2\}, consumes s TcpClient) returns ExitCode\n\treturn 0\nend 'f'\n")
+	let params = programParameters(lines)
+	let list = try params.get("f") otherwise panic("missing parameters for f")
+	if list.count() != 3 then panic("expected 3 parameters, got {list.count()}")
+	expectText(list.get(0).name, want: "a", what: "first parameter")
+	expectText(list.get(1).name, want: "b", what: "second parameter")
+	let third = list.get(2)
+	expectText(third.name, want: "s", what: "third parameter")
+	if not third.consumed then panic("expected third parameter to be consumes")
+end 'programParameters does not split on commas inside brackets or braces'
+
+test 'directoryOf gives dot for a single-name path and the parent directory for a nested path'
+	expectText(slashed(directoryOf("Math.maxon")), want: ".", what: "single-name path directory")
+	expectText(slashed(directoryOf("helpers/tls/foo.maxon")), want: "helpers/tls", what: "nested path directory")
+end 'directoryOf gives dot for a single-name path and the parent directory for a nested path'

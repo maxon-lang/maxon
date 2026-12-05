@@ -22,7 +22,7 @@ function drainPromiseLoops(mutates lines SourceLines)
 		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
 		let decl = drainableLoop(lines, at: i, variable: textAt(code, at: 1), array: textAt(code, at: 3))
 		if not decl.found then continue 'lines'
-		var drained = tokensBetween(code, start: 0, stop: 4)
+		var drained = sliceBetween(code, start: 0, stop: 4)
 		drained.push(punct("."))
 		drained.push(ident("drain"))
 		drained.push(punct("("))
@@ -68,10 +68,9 @@ end 'drainableLoop'
 
 // awaitsName is whether a line from from up to to awaits the name itself.
 function awaitsName(lines SourceLines, from Count, to Count, name String) returns bool
-	var j = from
-	while j < to and j < lines.count() 'lines'
+	let stop = to if to < lines.count() else lines.count()
+	for j in from upto stop 'lines'
 		let l = lines.get(j)
-		j = j + 1
 		if l.removed then continue 'lines'
 		let code = l.code.clone()
 		var k = 0 as Count
@@ -88,13 +87,12 @@ end 'awaitsName'
 
 // namedBetween is whether a line from from up to to names name, other than as a member after a dot.
 function namedBetween(lines SourceLines, from Count, to Count, name String) returns bool
-	var j = from
-	while j < to and j < lines.count() 'lines'
+	let stop = to if to < lines.count() else lines.count()
+	for j in from upto stop 'lines'
 		let l = lines.get(j)
-		j = j + 1
 		if l.removed then continue 'lines'
 		for (k, t) in l.code.enumerated() 'tokens'
-			if t.kind == TokKind.ident and t.text == name and (k == 0 or textAt(l.code, at: k - 1) != ".") then return true
+			if isBareWordAt(l.code, at: k, word: name) then return true
 			if t.kind == TokKind.string and interpolatesName(t.text, name: name) then return true
 		end 'tokens'
 	end 'lines'
@@ -104,18 +102,12 @@ end 'namedBetween'
 // interpolatesAwait is whether a string's interpolation awaits the name itself, as `"{await p}"` does.
 function interpolatesAwait(text String, name String) returns bool
 	for part in interpolationParts(text) 'parts'
-		var from = 0 as Count
-		while true 'awaits'
-			let found = indexOf(part, needle: "await", from: from)
-			if not found.found then continue 'parts'
-			from = try found.at + 1 otherwise panic("out of range")
-			if found.at > 0 and isIdentPart(part.byteAt(found.at - 1)) then continue 'awaits'
-			var at = try found.at + 5 otherwise panic("out of range")
-			let spaces = at
+		for start in wordMatchEnds(part, word: "await", dotBefore: false) 'awaits'
+			var at = start
 			while at < part.byteLength() and isRegexSpace(part.byteAt(at)) 'spaces'
 				at = at + 1
 			end 'spaces'
-			if at == spaces or not part.sliceBytes(at, endPos: part.byteLength()).startsWith(name) then continue 'awaits'
+			if at == start or not part.sliceBytes(at, endPos: part.byteLength()).startsWith(name) then continue 'awaits'
 			let after = try at + name.byteLength() otherwise panic("out of range")
 			if after == part.byteLength() or not (isIdentPart(part.byteAt(after)) or part.byteAt(after) == dotByte) then return true
 		end 'awaits'

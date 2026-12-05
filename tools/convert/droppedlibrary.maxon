@@ -16,15 +16,9 @@ let logWarning = "language difference: logging has no program-wide default; the 
 // names.
 let traceCaptureWarning = "language difference: TraceCapture is not brought over from maxon (docs/DIFFERENCES.md)"
 
-// logLibraryTypes are the types that maxon's Log.maxon and LogHandlers.maxon declare for a program to name, but for LogLevel and
+// logLibraryTypeNames are the types that maxon's Log.maxon and LogHandlers.maxon declare for a program to name, but for LogLevel and
 // LogRank, which minimaxon's log library has as maxon's does.
-function logLibraryTypes() returns StringArray
-	var names = StringArray.create(0)
-	for name in "Log Logger LogSink LogLevels LogLevelVar LogRecord LogField LogFieldArray LogAttr LogAttrArray LogValue LogInteger LogReal LogGroupPath LogHandler LogStream LogHandlerOptions TextLogHandler JsonLogHandler".split(" ") 'each'
-		names.push(name.clone())
-	end 'each'
-	return names
-end 'logLibraryTypes'
+let logLibraryTypeNames = "Log Logger LogSink LogLevels LogLevelVar LogRecord LogField LogFieldArray LogAttr LogAttrArray LogValue LogInteger LogReal LogGroupPath LogHandler LogStream LogHandlerOptions TextLogHandler JsonLogHandler"
 
 // isTraceCaptureType is whether a name is a type that maxon's TraceCapture.maxon declares for a program to name.
 function isTraceCaptureType(name String) returns bool
@@ -34,7 +28,7 @@ end 'isTraceCaptureType'
 // ownLogTypes are the types of the Log library and of TraceCapture that a program declares itself, which it keeps: a test's
 // own `type Log` is no use of the library's.
 function ownLogTypes(lines SourceLines) returns StringArray
-	var names = logLibraryTypes()
+	var names = logLibraryTypeNames.split(" ")
 	names.push("TraceCapture")
 	names.push("TraceKeyArray")
 	var own = StringArray.create(0)
@@ -47,13 +41,14 @@ end 'ownLogTypes'
 // warnDroppedLibrary warns on the line of each use of SharedValue and of a type of the Log library or of TraceCapture's that
 // the program does not declare itself (own).
 function warnDroppedLibrary(mutates lines SourceLines, own StringArray, mutates w Warner)
-	let logTypes = logLibraryTypes()
+	let logTypes = logLibraryTypeNames.split(" ")
 	for i in 0 upto lines.count() 'lines'
-		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
+		let l = try lines.get(i) otherwise panic("out of range")
+		if l.removed then continue 'lines'
 		var message = ""
-		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		let code = l.code.clone()
 		for (k, t) in code.enumerated() 'tokens'
-			if t.kind != TokKind.ident or (k > 0 and textAt(code, at: k - 1) == ".") then continue 'tokens'
+			if not isBareIdentAt(code, at: k) then continue 'tokens'
 			message = ""
 			if t.text == "SharedValue" 'shared'
 				message = sharedValueWarning

@@ -191,7 +191,7 @@ function lex(src String) returns Tokens
 			i = identEnd(src, from: i + 1)
 			kind = TokKind.annot
 		end 'annot' else if c == lowerB and byteOf(src, i: i + 1) == quoteByte 'bytes'
-			i = byteStringEnd(src, from: i + 2)
+			i = quotedEnd(src, from: i + 2, quote: quoteByte, stopsAtNewline: false)
 			line = try line + newlinesBetween(src, start: start, finish: i) otherwise panic("out of range")
 			kind = TokKind.byteString
 		end 'bytes' else if c == quoteByte 'string'
@@ -200,7 +200,7 @@ function lex(src String) returns Tokens
 			unclosed = not scanned.closed
 			kind = TokKind.string
 		end 'string' else if c == apostropheByte 'label'
-			i = quotedEnd(src, from: i + 1, quote: apostropheByte)
+			i = quotedEnd(src, from: i + 1, quote: apostropheByte, stopsAtNewline: true)
 			kind = TokKind.label
 		end 'label' else if isIdentStart(c) 'ident'
 			i = identEnd(src, from: i + 1)
@@ -273,13 +273,14 @@ function identEnd(src String, from Count) returns Count
 	return i
 end 'identEnd'
 
-// quotedEnd is where a label that runs from from ends: after its closing quote, or at its line's end.
-function quotedEnd(src String, from Count, quote Byte) returns Count
+// quotedEnd is where a quoted literal or label running from from ends: after its closing quote, or at the end of its line
+// (when stopsAtNewline is set) or source.
+function quotedEnd(src String, from Count, quote Byte, stopsAtNewline bool) returns Count
 	var i = from
 	let n = src.byteLength()
-	while i < n and src.byteAt(i) != newlineByte 'scan'
+	while i < n and (not stopsAtNewline or src.byteAt(i) != newlineByte) 'scan'
 		let c = src.byteAt(i)
-		if c == backslashByte and i + 1 < n and src.byteAt(i + 1) != newlineByte 'escape'
+		if c == backslashByte and i + 1 < n and (not stopsAtNewline or src.byteAt(i + 1) != newlineByte) 'escape'
 			i = i + 2
 			continue 'scan'
 		end 'escape'
@@ -288,23 +289,6 @@ function quotedEnd(src String, from Count, quote Byte) returns Count
 	end 'scan'
 	return i
 end 'quotedEnd'
-
-// byteStringEnd is where a byte string that runs from from ends: after its closing quote, or at the end of the source. As in
-// maxon, a byte string may span lines, a raw newline in it being one of its bytes.
-function byteStringEnd(src String, from Count) returns Count
-	var i = from
-	let n = src.byteLength()
-	while i < n 'scan'
-		let c = src.byteAt(i)
-		if c == backslashByte and i + 1 < n 'escape'
-			i = i + 2
-			continue 'scan'
-		end 'escape'
-		if c == quoteByte then return i + 1
-		i = i + 1
-	end 'scan'
-	return i
-end 'byteStringEnd'
 
 function newlinesBetween(src String, start Count, finish Count) returns Count
 	var count = 0 as Count

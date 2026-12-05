@@ -5,8 +5,9 @@
 // builder used any other way is left as it is.
 function rewriteStringBuilders(mutates lines SourceLines)
 	for i in 0 upto lines.count() 'lines'
-		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
-		let name = builderDeclName((try lines.get(i) otherwise panic("out of range")).code)
+		let l = try lines.get(i) otherwise panic("out of range")
+		if l.removed then continue 'lines'
+		let name = builderDeclName(l.code)
 		if name == "" then continue 'lines'
 		let found = builderUses(lines, decl: i, name: name)
 		if not found.ok then continue 'lines'
@@ -55,8 +56,8 @@ function builderUses(lines SourceLines, decl Count, name String) returns Builder
 		let l = lines.get(j)
 		if l.removed or l.code.count() == 0 then continue 'lines'
 		if l.indent.byteLength() < indent then break 'lines'
-		for (k, t) in l.code.enumerated() 'tokens'
-			if t.kind != TokKind.ident or t.text != name or (k > 0 and textAt(l.code, at: k - 1) == ".") then continue 'tokens'
+		for k in 0 upto l.code.count() 'tokens'
+			if not isBareWordAt(l.code, at: k, word: name) then continue 'tokens'
 			if built then return BuilderUses.none()
 			if k == 0 and isAppendStatement(l.code) 'append'
 				result.appends.push(j)
@@ -88,7 +89,7 @@ end 'isBuildCall'
 // appendAsInterpolation writes `b.append(x)` as `b = "{b}x"`: a plain literal's text goes in as it is written, and any
 // other argument as an interpolated part.
 function appendAsInterpolation(code Tokens, name String) returns Tokens
-	let arg = tokensBetween(code, start: 4, stop: try code.count() - 1 otherwise panic("out of range"))
+	let arg = sliceBetween(code, start: 4, stop: try code.count() - 1 otherwise panic("out of range"))
 	var part = "\{{renderCodeTokens(arg)}\}"
 	if arg.count() == 1 'literal'
 		let text = textAt(arg, at: 0)
@@ -103,7 +104,7 @@ end 'appendAsInterpolation'
 
 // builtAsLocal replaces the call `b.build()` at index at with the String local b.
 function builtAsLocal(code Tokens, at Count) returns Tokens
-	var out = tokensBetween(code, start: 0, stop: try at + 1 otherwise panic("out of range"))
+	var out = sliceBetween(code, start: 0, stop: try at + 1 otherwise panic("out of range"))
 	out.append(tokensFrom(code, start: try at + 5 otherwise panic("out of range")))
 	return out
 end 'builtAsLocal'

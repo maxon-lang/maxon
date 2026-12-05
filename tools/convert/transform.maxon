@@ -70,6 +70,11 @@ function plainBlock(indent String) returns OpenBlock
 	return OpenBlock.make(indent.clone(), kind: BlockKind.other, generic: false, params: StringArray.create(0))
 end 'plainBlock'
 
+function pushGenericBlock(mutates stack OpenBlocks, line SourceLine, declIdx Count, kind BlockKind)
+	let header = tokensFrom(line.code, start: declIdx)
+	stack.push(OpenBlock.make(line.indent.clone(), kind: kind, generic: hasUsesClause(header), params: usesNames(header)))
+end 'pushGenericBlock'
+
 function transformLines(mutates lines SourceLines, otherFiles Arities, readForms bool, mutates w Warner)
 	var stack = OpenBlocks.create(0)
 	var matches = OpenMatches.create(0)
@@ -122,8 +127,7 @@ function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutate
 	if declWord == "type" or declWord == "union" or declWord == "enum" or declWord == "extension" or declWord == "function" then line.code = parenthesizeAssociatedTypes(line.code, arities: arities)
 	if declWord == "type" 'type'
 		transformTypeOrUnionHeader(line, kwIdx: declIdx, w: w)
-		let header = tokensFrom(line.code, start: declIdx)
-		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.typeBlock, generic: hasUsesClause(header), params: usesNames(header)))
+		pushGenericBlock(stack, line: line, declIdx: declIdx, kind: BlockKind.typeBlock)
 		return
 	end 'type'
 	if declWord == "union" 'union'
@@ -137,8 +141,7 @@ function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutate
 		return
 	end 'enum'
 	if declWord == "interface" 'interface'
-		let header = tokensFrom(line.code, start: declIdx)
-		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.interfaceBlock, generic: hasUsesClause(header), params: usesNames(header)))
+		pushGenericBlock(stack, line: line, declIdx: declIdx, kind: BlockKind.interfaceBlock)
 		return
 	end 'interface'
 	if declWord == "function" and not declaresNoFunction(line.code, fnIdx: declIdx) 'function'
@@ -184,7 +187,7 @@ function frozenField(toks Tokens, typeParams StringArray) returns Tokens
 	if (word != "var" and word != "let") or textAt(toks, at: try declIdx + 2 otherwise panic("out of range")) != "as" or textAt(toks, at: try declIdx + 3 otherwise panic("out of range")) != "immutable" then return toks.clone()
 	let typeAt = try declIdx + 4 otherwise panic("out of range")
 	if typeAt >= toks.count() or namesBareTypeParam(tokensFrom(toks, start: typeAt), typeParams: typeParams) then return toks.clone()
-	var out = tokensBetween(toks, start: 0, stop: try declIdx + 3 otherwise panic("out of range"))
+	var out = sliceBetween(toks, start: 0, stop: try declIdx + 3 otherwise panic("out of range"))
 	out.push(ident("frozen"))
 	out.push(ident("with"))
 	out.append(tokensFrom(toks, start: typeAt))
@@ -248,11 +251,7 @@ function opensBlockInBrackets(toks Tokens) returns bool
 	var depth = 0 as FullRangeInt
 	for t in toks 'each'
 		if t.kind != TokKind.punct then continue 'each'
-		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
-			depth = try depth + 1 otherwise depth
-		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
-			depth = try depth - 1 otherwise depth
-		end 'close'
+		depth = stepSignedBracketDepth(depth, text: t.text)
 	end 'each'
 	return depth > 0 and kindAt(toks, at: toks.count() - 1) == TokKind.label
 end 'opensBlockInBrackets'
@@ -334,9 +333,9 @@ function parenthesizeAssociatedTypes(toks Tokens, arities Arities) returns Token
 		let arity = try arities.get(owner) otherwise 0
 		if textAt(toks, at: i + 1) == "(" 'paren'
 			let closing = findMatchingParen(toks, openIdx: i + 1)
-			if arity == 1 and closing.found and closing.at > 0 and splitTopLevel(tokensBetween(toks, start: i + 2, stop: closing.at)).count() > 1 'tuple'
+			if arity == 1 and closing.found and closing.at > 0 and splitTopLevel(sliceBetween(toks, start: i + 2, stop: closing.at)).count() > 1 'tuple'
 				out.push(punct("("))
-				out.append(tokensBetween(toks, start: i + 1, stop: try closing.at + 1 otherwise panic("out of range")))
+				out.append(sliceBetween(toks, start: i + 1, stop: try closing.at + 1 otherwise panic("out of range")))
 				out.push(punct(")"))
 				i = closing.at
 			end 'tuple'
@@ -369,7 +368,7 @@ function parenthesizeAssociatedTypes(toks Tokens, arities Arities) returns Token
 			continue 'each'
 		end 'short'
 		out.push(punct("("))
-		out.append(tokensBetween(toks, start: i + 1, stop: stop))
+		out.append(sliceBetween(toks, start: i + 1, stop: stop))
 		out.push(punct(")"))
 		i = stop
 	end 'each'

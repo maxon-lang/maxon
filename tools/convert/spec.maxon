@@ -66,22 +66,22 @@ end 'SpecTest'
 
 typealias SpecTests = Array with SpecTest
 
-// SpecResult is a converted spec file. Tests is empty for a file that is not a spec.
-type SpecResult
+// FileResult is one converted file, whether a source file or a spec file. Tests is empty for a file that is not a spec.
+type FileResult
 	export var text as String
 	export var warnings as Warnings
 	// changed is whether text differs from the file's text with line endings normalized.
 	export var changed as bool
 	export var tests as SpecTests
 
-	static function make(consumes text String, consumes warnings Warnings, changed bool, consumes tests SpecTests) returns SpecResult
-		return SpecResult{text: text, warnings: warnings, changed: changed, tests: tests}
+	static function make(consumes text String, consumes warnings Warnings, changed bool, consumes tests SpecTests) returns FileResult
+		return FileResult{text: text, warnings: warnings, changed: changed, tests: tests}
 	end 'make'
-end 'SpecResult'
+end 'FileResult'
 
 // convertSpec converts the ```maxon blocks of every test in a spec file and marks each test that warned. Line endings become
 // LF; a block's layout follows the conversion of a program.
-function convertSpec(mutates run Run, file String, src String) returns SpecResult
+function convertSpec(mutates run Run, file String, src String) returns FileResult
 	var text = src.clone()
 	if text.startsWith(utf8BOM) then text = bytesFrom(text, start: utf8BOM.byteLength())
 	text = text.replace("\r\n", with: "\n")
@@ -96,7 +96,7 @@ function convertSpec(mutates run Run, file String, src String) returns SpecResul
 		if fence != "" 'fence'
 			let close = closingFence(lines, open: i, fence: fence)
 			let first = i + 1
-			let body = slicedTexts(lines, start: first, stop: close)
+			let body = sliceBetween(lines, start: first, stop: close)
 			if inTests and c.open and trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo 'source'
 				c.convertBlock(run, body: body, firstLine: i + 2)
 				c.out.push(line.clone())
@@ -110,7 +110,7 @@ function convertSpec(mutates run Run, file String, src String) returns SpecResul
 					c.expected.append(body.clone())
 				end 'expectation'
 				if c.open and inTests and expectationNamesMailbox(body) then c.kinds.push(mailboxWarning)
-				c.out.append(slicedTexts(lines, start: i, stop: try close + 1 otherwise panic("out of range")))
+				c.out.append(sliceBetween(lines, start: i, stop: try close + 1 otherwise panic("out of range")))
 			end 'other'
 			i = try close + 1 otherwise panic("out of range")
 			continue 'lines'
@@ -143,19 +143,11 @@ function convertSpec(mutates run Run, file String, src String) returns SpecResul
 		i = i + 1
 	end 'lines'
 	c.closeTest()
-	if c.tests.count() == 0 then return SpecResult.make(text.clone(), warnings: Warnings.create(0), changed: false, tests: SpecTests.create(0))
+	if c.tests.count() == 0 then return FileResult.make(text.clone(), warnings: Warnings.create(0), changed: false, tests: SpecTests.create(0))
 	let out = c.out.joined(separator: "\n")
 	let changed = out != text
-	return SpecResult.make(out, warnings: c.warnings.clone(), changed: changed, tests: c.tests.clone())
+	return FileResult.make(out, warnings: c.warnings.clone(), changed: changed, tests: c.tests.clone())
 end 'convertSpec'
-
-// slicedTexts are the texts from start up to stop, which is cut to their count.
-function slicedTexts(texts StringArray, start Count, stop Count) returns StringArray
-	var last = stop
-	if last > texts.count() then last = texts.count()
-	if start >= last then return StringArray.create(0)
-	return texts.slice(start, endIndex: last).toArray()
-end 'slicedTexts'
 
 // SpecConverter holds the state of one spec file's conversion.
 type SpecConverter
@@ -265,14 +257,14 @@ type SpecConverter
 		var source = true
 		for (i, line) in body.enumerated() 'lines'
 			if not isSectionMarker(line) then continue 'lines'
-			let section = sectionOf(run, body: slicedTexts(body, start: start, stop: i as Count), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
+			let section = sectionOf(run, body: sliceBetween(body, start: start, stop: i as Count), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
 			block.append(section)
 			let marker = markerHere(line)
 			block.push(marker)
 			source = namesSource(line)
 			start = try i + 1 otherwise panic("out of range")
 		end 'lines'
-		let last = sectionOf(run, body: slicedTexts(body, start: start, stop: body.count()), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
+		let last = sectionOf(run, body: sliceBetween(body, start: start, stop: body.count()), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
 		block.append(last)
 		if not sameLayout(body, converted: block) then moved = true
 	end 'convertBlock'
@@ -311,7 +303,7 @@ type SpecConverter
 		if first == last then return body.clone()
 		var sectionNames = names.clone()
 		sectionNames.lineOffset = try firstLine - blockFirst + first otherwise panic("out of range")
-		let res = convertProgram(run, file: file, src: slicedTexts(body, start: first, stop: last).joined(separator: "\n"), kind: InputKind.specProgram, names: sectionNames)
+		let res = convertProgram(run, file: file, src: sliceBetween(body, start: first, stop: last).joined(separator: "\n"), kind: InputKind.specProgram, names: sectionNames)
 		let converted = moveLibraryListing(res.text)
 		for w in res.warnings 'warnings'
 			var shifted = w.clone()
@@ -320,9 +312,9 @@ type SpecConverter
 			kinds.push(w.message.clone())
 		end 'warnings'
 		if not res.formatted and res.warnings.count() == 0 then rejected.push("{rejectedKindPrefix}{res.rejected}")
-		var section = slicedTexts(body, start: 0, stop: first)
+		var section = sliceBetween(body, start: 0, stop: first)
 		section.append(splitOnNewlines(withoutSuffix(converted, suffix: "\n")))
-		section.append(slicedTexts(body, start: last, stop: body.count()))
+		section.append(sliceBetween(body, start: last, stop: body.count()))
 		return section
 	end 'convertSection'
 end 'SpecConverter'
@@ -375,7 +367,7 @@ function testSource(lines StringArray, from Count) returns String
 		let fence = openingFence(line)
 		if fence != "" 'fence'
 			let close = closingFence(lines, open: i, fence: fence)
-			if trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo then src.append(slicedTexts(lines, start: i + 1, stop: close))
+			if trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo then src.append(sliceBetween(lines, start: i + 1, stop: close))
 			i = close
 		end 'fence'
 		i = try i + 1 otherwise panic("out of range")
@@ -414,7 +406,7 @@ function caseErrorLines(lines StringArray, from Count) returns Counts
 		end 'plain'
 		let close = closingFence(lines, open: i, fence: fence)
 		if isErrorExpectation(line) 'expectation'
-			for l in slicedTexts(lines, start: i + 1, stop: close) 'expected'
+			for l in sliceBetween(lines, start: i + 1, stop: close) 'expected'
 				fragmentLines(l, into: out)
 			end 'expected'
 		end 'expectation'
@@ -439,7 +431,7 @@ function caseOutputNamesLines(lines StringArray, from Count) returns bool
 		let close = closingFence(lines, open: i, fence: fence)
 		let kind = bytesFrom(line, start: fence.byteLength()).toLower()
 		if kind.startsWith("stdout") or kind.startsWith("stderr") 'output'
-			for l in slicedTexts(lines, start: i + 1, stop: close) 'text'
+			for l in sliceBetween(lines, start: i + 1, stop: close) 'text'
 				if namesSourceLine(l) then return true
 			end 'text'
 		end 'output'
@@ -450,16 +442,10 @@ end 'caseOutputNamesLines'
 
 // namesSourceLine is whether text holds `.maxon:` followed by a digit.
 function namesSourceLine(text String) returns bool
-	let marker = ".maxon:"
-	var from = 0 as Count
-	while true 'scan'
-		let found = indexOf(text, needle: marker, from: from)
-		if not found.found then return false
-		let after = try found.at + marker.byteLength() otherwise panic("out of range")
+	for after in positionsAfterMarker(text, marker: ".maxon:") 'each'
 		let next = byteOf(text, i: after)
 		if next >= 0x30 and next <= 0x39 then return true
-		from = after
-	end 'scan'
+	end 'each'
 	return false
 end 'namesSourceLine'
 
@@ -477,7 +463,7 @@ function caseParseErrorLines(lines StringArray, from Count) returns Counts
 		end 'plain'
 		let close = closingFence(lines, open: i, fence: fence)
 		if isErrorExpectation(line) 'expectation'
-			for l in slicedTexts(lines, start: i + 1, stop: close) 'expected'
+			for l in sliceBetween(lines, start: i + 1, stop: close) 'expected'
 				if l.contains("error E2010:") then fragmentLines(l, into: out)
 			end 'expected'
 		end 'expectation'
@@ -487,19 +473,9 @@ function caseParseErrorLines(lines StringArray, from Count) returns Counts
 end 'caseParseErrorLines'
 
 function fragmentLines(text String, mutates into Counts)
-	let marker = "<fragment>:"
-	var from = 0 as Count
-	while true 'positions'
-		let found = indexOf(text, needle: marker, from: from)
-		if not found.found then return
-		let start = try found.at + marker.byteLength() otherwise panic("out of range")
+	for start in positionsAfterMarker(text, marker: "<fragment>:") 'positions'
 		let stop = digitsEnd(text, from: start)
-		if stop > start and byteOf(text, i: stop) == colonByte 'line'
-			into.push(digitsValue(text, from: start, to: stop))
-			from = try stop + 1 otherwise panic("out of range")
-		end 'line' else 'other'
-			from = start
-		end 'other'
+		if stop > start and byteOf(text, i: stop) == colonByte then into.push(digitsValue(text, from: start, to: stop))
 	end 'positions'
 end 'fragmentLines'
 

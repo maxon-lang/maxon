@@ -52,19 +52,47 @@ function isWordAt(toks Tokens, at ElementIndex, word String) returns bool
 	return kindAt(toks, at: at) == TokKind.ident and textAt(toks, at: at) == word
 end 'isWordAt'
 
+function isBareIdentAt(toks Tokens, at ElementIndex) returns bool
+	return kindAt(toks, at: at) == TokKind.ident and (at == 0 or textAt(toks, at: at - 1) != ".")
+end 'isBareIdentAt'
+
+function isBareWordAt(toks Tokens, at ElementIndex, word String) returns bool
+	return isWordAt(toks, at: at, word: word) and (at == 0 or textAt(toks, at: at - 1) != ".")
+end 'isBareWordAt'
+
 // tokensFrom is the tokens from start on.
 function tokensFrom(toks Tokens, start ElementIndex) returns Tokens
 	if start >= toks.count() then return Tokens.create(0)
 	return toks.slice(start, endIndex: toks.count()).toArray()
 end 'tokensFrom'
 
-// tokensBetween is the tokens from start up to stop.
-function tokensBetween(toks Tokens, start ElementIndex, stop ElementIndex) returns Tokens
+function sliceBetween(items Array with T, start ElementIndex, stop ElementIndex) uses T returns Array with T where T implements Copyable
 	var last = stop
-	if last > toks.count() then last = toks.count()
-	if start >= last then return Tokens.create(0)
-	return toks.slice(start, endIndex: last).toArray()
-end 'tokensBetween'
+	if last > items.count() then last = items.count()
+	if start >= last then return items.slice(0, endIndex: 0).toArray()
+	return items.slice(start, endIndex: last).toArray()
+end 'sliceBetween'
+
+function dropTokens(toks Tokens, start ElementIndex, stop ElementIndex) returns Tokens
+	var out = sliceBetween(toks, start: 0, stop: start)
+	out.append(tokensFrom(toks, start: stop))
+	return out
+end 'dropTokens'
+
+function spliceTokens(toks Tokens, start ElementIndex, stop ElementIndex, consumes replacement Tokens) returns Tokens
+	var out = sliceBetween(toks, start: 0, stop: start)
+	out.append(replacement)
+	out.append(tokensFrom(toks, start: stop))
+	return out
+end 'spliceTokens'
+
+function nextNewline(toks Tokens, from Count) returns Count
+	var i = from
+	while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'line'
+		i = i + 1
+	end 'line'
+	return i
+end 'nextNewline'
 
 // lineAt is the line at at, which the caller has within the lines.
 function lineAt(lines SourceLines, at Count) returns SourceLine
@@ -263,13 +291,11 @@ function convertBlockComments(src String) returns String
 	var i = 0 as Count
 	while i < toks.count() 'lines'
 		let lineStart = i
-		while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'line'
-			i = i + 1
-		end 'line'
-		let lineEnd = i
+		let lineEnd = nextNewline(toks, from: i)
+		i = lineEnd
 		let hasNewline = i < toks.count()
-		if hasNewline then i = i + 1
-		let lineToks = tokensBetween(toks, start: lineStart, stop: lineEnd)
+		if i < toks.count() then i = i + 1
+		let lineToks = sliceBetween(toks, start: lineStart, stop: lineEnd)
 		var hasBlock = false
 		for t in lineToks 'find'
 			if closedBlockComment(t) then hasBlock = true
@@ -477,10 +503,8 @@ function splitLines(src String) returns SourceLines
 	var i = 0 as Count
 	while i < toks.count() 'lines'
 		let start = i
-		while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'line'
-			i = i + 1
-		end 'line'
-		let lineEnd = i
+		let lineEnd = nextNewline(toks, from: i)
+		i = lineEnd
 		if i < toks.count() then i = i + 1
 		var sl = SourceLine.make(lineNum)
 		lineNum = try lineNum + 1 otherwise panic("out of range")

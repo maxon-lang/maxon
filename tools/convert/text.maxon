@@ -81,25 +81,79 @@ function interpolationParts(text String) returns StringArray
 	return parts
 end 'interpolationParts'
 
-// hasWord is whether text holds word with no letter, digit or underscore right before it (nor a dot, where dotBefore is
-// set) and none right after it (nor a dot, where dotAfter is set).
-function hasWord(text String, word String, dotBefore bool, dotAfter bool) returns bool
-	var from = 0 as Count
+type ByteSpan
+	export var start as Count
+	export var finish as Count
+
+	static function interpolatedWords(literal String) returns ByteSpans
+		var spans = ByteSpans.create(0)
+		var depth = 0 as Count
+		let n = literal.byteLength()
+		var i = 0 as Count
+		while i < n 'bytes'
+			let c = literal.byteAt(i)
+			if c == backslashByte and depth == 0 'escape'
+				i = i + 1
+			end 'escape' else if c == openBraceByte 'open'
+				depth = try depth + 1 otherwise panic("out of range")
+			end 'open' else if c == closeBraceByte and depth > 0 'close'
+				depth = depth - 1
+			end 'close' else if depth > 0 and isIdentStart(c) 'word'
+				let start = i
+				while (i + 1) < n and isIdentPart(literal.byteAt(i + 1)) 'part'
+					i = i + 1
+				end 'part'
+				spans.push(ByteSpan{start: start, finish: i + 1})
+			end 'word'
+			i = i + 1
+		end 'bytes'
+		return spans
+	end 'interpolatedWords'
+end 'ByteSpan'
+
+typealias ByteSpans = Array with ByteSpan
+
+// wordMatchEnds are the byte positions immediately after each occurrence of word with no identifier byte (or dot, when
+// dotBefore is set) immediately before it.
+function wordMatchEnds(text String, word String, dotBefore bool) returns Counts
+	var ends = Counts.create(0)
+	var pos = 0 as Count
 	while true 'scan'
-		let found = indexOf(text, needle: word, from: from)
-		if not found.found then return false
-		from = try found.at + 1 otherwise panic("out of range")
+		let found = indexOf(text, needle: word, from: pos)
+		if not found.found then return ends
+		pos = try found.at + 1 otherwise panic("out of range")
 		if found.at > 0 'before'
 			let c = text.byteAt(found.at - 1)
 			if isIdentPart(c) or (dotBefore and c == dotByte) then continue 'scan'
 		end 'before'
-		let after = try found.at + word.byteLength() otherwise panic("out of range")
+		ends.push(try found.at + word.byteLength() otherwise panic("out of range"))
+	end 'scan'
+	return ends
+end 'wordMatchEnds'
+
+function positionsAfterMarker(text String, marker String) returns Counts
+	var positions = Counts.create(0)
+	var from = 0 as Count
+	while true 'scan'
+		let found = indexOf(text, needle: marker, from: from)
+		if not found.found then return positions
+		let after = try found.at + marker.byteLength() otherwise panic("out of range")
+		positions.push(after)
+		from = after
+	end 'scan'
+	return positions
+end 'positionsAfterMarker'
+
+// hasWord is whether text holds word with no letter, digit or underscore right before it (nor a dot, where dotBefore is
+// set) and none right after it (nor a dot, where dotAfter is set).
+function hasWord(text String, word String, dotBefore bool, dotAfter bool) returns bool
+	for after in wordMatchEnds(text, word: word, dotBefore: dotBefore) 'matches'
 		if after < text.byteLength() 'after'
 			let c = text.byteAt(after)
-			if isIdentPart(c) or (dotAfter and c == dotByte) then continue 'scan'
+			if isIdentPart(c) or (dotAfter and c == dotByte) then continue 'matches'
 		end 'after'
 		return true
-	end 'scan'
+	end 'matches'
 	return false
 end 'hasWord'
 
@@ -138,20 +192,6 @@ function indexOf(text String, needle String, from Count) returns Found
 	end 'scan'
 	return Found.nowhere()
 end 'indexOf'
-
-// lastIndexOf is where needle last starts in text.
-function lastIndexOf(text String, needle String) returns Found
-	let width = needle.byteLength()
-	let length = text.byteLength()
-	if width > length then return Found.nowhere()
-	var at = length - width
-	while true 'scan'
-		if text.sliceBytes(at, endPos: try at + width otherwise panic("out of range")) == needle then return Found.of(at)
-		if at == 0 then return Found.nowhere()
-		at = at - 1
-	end 'scan'
-	return Found.nowhere()
-end 'lastIndexOf'
 
 // splitLinesKeepingEnds is text cut after each newline, as Go's strings.SplitAfter cuts it: the last piece is what follows the
 // last newline, empty when text ends in one.

@@ -67,7 +67,7 @@ function helperDeclarationName(line String) returns String
 	if word != "type" and word != "enum" and word != "union" and word != "interface" and word != "typealias" then return ""
 	at = afterBlanks(line, from: wordEnd)
 	if at == wordEnd then return ""
-	let nameEnd = wordCharsEnd(line, from: at)
+	let nameEnd = identEnd(line, from: at)
 	if nameEnd == at then return ""
 	return line.sliceBytes(at, endPos: nameEnd).clone()
 end 'helperDeclarationName'
@@ -80,15 +80,6 @@ function afterBlanks(text String, from Count) returns Count
 	end 'blanks'
 	return at
 end 'afterBlanks'
-
-// wordCharsEnd is where the letters, digits and underscores of text from from on end, as a regular expression's \w+ reads.
-function wordCharsEnd(text String, from Count) returns Count
-	var at = from
-	while at < text.byteLength() and isIdentPart(text.byteAt(at)) 'word'
-		at = at + 1
-	end 'word'
-	return at
-end 'wordCharsEnd'
 
 // blockEnd is the line of the `end` at the indentation indent that closes the block that line start opens.
 function blockEnd(lines SourceLines, start Count, indent String) returns Count
@@ -133,17 +124,17 @@ function dropLiteralMarkers(mutates lines SourceLines)
 			end 'open' else if t.text == ")" 'close'
 				depth = try depth - 1 otherwise panic("out of range")
 			end 'close' else if depth == 0 and t.text == "," 'comma'
-				items.push(tokensBetween(l.code, start: from, stop: k))
+				items.push(sliceBetween(l.code, start: from, stop: k))
 				from = k + 1
 			end 'comma'
 		end 'items'
-		items.push(tokensBetween(l.code, start: from, stop: stop))
+		items.push(sliceBetween(l.code, start: from, stop: stop))
 		var kept = TokenGroups.create(0)
 		for item in items 'keep'
 			if item.count() > 0 and not isLiteralMarker(textAt(item, at: 0)) then kept.push(item.clone())
 		end 'keep'
 		if kept.count() == items.count() then continue 'lines'
-		var out = tokensBetween(l.code, start: 0, stop: at.at)
+		var out = sliceBetween(l.code, start: 0, stop: at.at)
 		for (j, item) in kept.enumerated() 'write'
 			if j == 0 'first'
 				out.push((try l.code.get(at.at) otherwise panic("out of range")).clone())
@@ -166,7 +157,7 @@ function exportMembersNamingHelpers(mutates lines SourceLines, helpers NamesByNa
 		let l = lines.get(i)
 		if l.removed or l.code.count() == 0 then continue 'lines'
 		let declIdx = skipModifiers(l.code)
-		if declIdx >= l.code.count() or not hasModifier(tokensBetween(l.code, start: 0, stop: declIdx), word: "public") then continue 'lines'
+		if declIdx >= l.code.count() or not hasModifier(sliceBetween(l.code, start: 0, stop: declIdx), word: "public") then continue 'lines'
 		var named = Tokens.create(0)
 		let word = textAt(l.code, at: declIdx)
 		if word == "typealias" 'typealias'
@@ -176,7 +167,7 @@ function exportMembersNamingHelpers(mutates lines SourceLines, helpers NamesByNa
 			let lp = findToken(l.code, from: declIdx + 1, text: "(")
 			if lp.found 'params'
 				let rp = findMatchingParen(l.code, openIdx: lp.at)
-				if rp.found then named = tokensBetween(l.code, start: try lp.at + 1 otherwise panic("out of range"), stop: rp.at)
+				if rp.found then named = sliceBetween(l.code, start: try lp.at + 1 otherwise panic("out of range"), stop: rp.at)
 			end 'params'
 		end 'function'
 		var namesHelper = false
@@ -221,26 +212,9 @@ end 'wordsOf'
 // interpolatedWords are the identifiers in the braces of a string literal's text.
 function interpolatedWords(literal String) returns StringArray
 	var words = StringArray.create(0)
-	var depth = 0 as Count
-	let n = literal.byteLength()
-	var i = 0 as Count
-	while i < n 'bytes'
-		let c = literal.byteAt(i)
-		if c == backslashByte and depth == 0 'escape'
-			i = i + 1
-		end 'escape' else if c == openBraceByte 'open'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'open' else if c == closeBraceByte and depth > 0 'close'
-			depth = depth - 1
-		end 'close' else if depth > 0 and isIdentStart(c) 'word'
-			let start = i
-			while (i + 1) < n and isIdentPart(literal.byteAt(i + 1)) 'part'
-				i = i + 1
-			end 'part'
-			words.push(literal.sliceBytes(start, endPos: i + 1).clone())
-		end 'word'
-		i = i + 1
-	end 'bytes'
+	for span in ByteSpan.interpolatedWords(literal) 'spans'
+		words.push(literal.sliceBytes(span.start, endPos: span.finish).clone())
+	end 'spans'
 	return words
 end 'interpolatedWords'
 
@@ -268,8 +242,7 @@ function namedByOtherModules(mutates run Run, root String, file String) returns 
 	let rel = bytesFrom(full, start: base.byteLength())
 	if not run.listed or not run.listing.contains(rel) then return NamedWords.off()
 	let module = try run.listing.get(rel).clone() otherwise panic("convert: a listed file went missing")
-	let at = lastIndexOf(rel, needle: "/")
-	let dir = bytesBefore(rel, stop: at.at) if at.found else "."
+	let dir = slashed(directoryOf(rel))
 	run.library.readWords(root)
 	var words = Names.create()
 	for (other, found) in run.library.words 'files'

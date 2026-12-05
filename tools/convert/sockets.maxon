@@ -115,27 +115,9 @@ end 'mentions'
 // interpolates is whether a string literal reads a name in one of its interpolations, `{name}`, `{name.f()}` or
 // `{await name}`: a run of letters, digits and underscores between a `{` and the next `}`.
 function interpolates(text String, name String) returns bool
-	let n = text.byteLength()
-	var i = 0 as Count
-	while i < n 'opens'
-		if text.byteAt(i) != openBraceByte 'other'
-			i = i + 1
-			continue 'opens'
-		end 'other'
-		var j = i + 1
-		while j < n and text.byteAt(j) != closeBraceByte and text.byteAt(j) != openBraceByte 'inner'
-			if isIdentPart(text.byteAt(j)) 'word'
-				let start = j
-				while j < n and isIdentPart(text.byteAt(j)) 'run'
-					j = j + 1
-				end 'run'
-				if text.sliceBytes(start, endPos: j) == name then return true
-				continue 'inner'
-			end 'word'
-			j = j + 1
-		end 'inner'
-		i = j
-	end 'opens'
+	for span in ByteSpan.interpolatedWords(text) 'spans'
+		if text.sliceBytes(span.start, endPos: span.finish) == name then return true
+	end 'spans'
 	return false
 end 'interpolates'
 
@@ -268,21 +250,9 @@ function programParameters(lines SourceLines) returns ParametersByFunction
 		let closeAt = findMatchingParen(l.code, openIdx: try fn.at + 2 otherwise panic("out of range"))
 		if not closeAt.found then continue 'lines'
 		var list = SocketParameters.create(0)
-		var part = StringArray.create(0)
-		var depth = 0 as Depth
-		for t in tokensBetween(l.code, start: try fn.at + 3 otherwise panic("out of range"), stop: closeAt.at) 'tokens'
-			if t.text == "(" 'open'
-				depth = try depth + 1 otherwise panic("out of range")
-			end 'open' else if t.text == ")" 'close'
-				depth = try depth - 1 otherwise panic("out of range")
-			end 'close' else if t.text == "," and depth == 0 'comma'
-				flushParameter(part, list: list)
-				part = StringArray.create(0)
-				continue 'tokens'
-			end 'comma'
-			part.push(t.text.clone())
-		end 'tokens'
-		flushParameter(part, list: list)
+		for part in splitTopLevel(sliceBetween(l.code, start: try fn.at + 3 otherwise panic("out of range"), stop: closeAt.at)) 'parts'
+			flushParameter(codeTexts(part), list: list)
+		end 'parts'
 		params.upsert(textAt(l.code, at: try fn.at + 1 otherwise panic("out of range")), value: list)
 	end 'lines'
 	return params
@@ -348,6 +318,41 @@ function passedAt(texts StringArray, k Count, params ParametersByFunction) retur
 	return PassedAt.none()
 end 'passedAt'
 
+// SocketScope is the non-if-let binding of a socket and the half-open range of lines in its scope after its own handler block.
+type SocketScope
+	export var declLine as Count
+	export var name as String
+	export var from as Count
+	export var stop as Count
+
+	static function collect(lines SourceLines) returns SocketScopes
+		var scopes = SocketScopes.create(0)
+		for i in 0 upto lines.count() 'lines'
+			let l = lines.get(i)
+			if not l.isCode() then continue 'lines'
+			let decl = socketDeclaration(l)
+			if decl.name == "" or decl.ifLet then continue 'lines'
+			let depth = indentDepth(l)
+			var from = i + 1
+			let n = l.code.count()
+			if n >= 2 and textAt(l.code, at: n - 2) == "otherwise" and kindAt(l.code, at: n - 1) == TokKind.label 'ownBlock'
+				while from < lines.count() and not (lines.get(from).isCode() and indentDepth(lines.get(from)) == depth and lines.get(from).first() == "end") 'skip'
+					from = from + 1
+				end 'skip'
+				if from < lines.count() then from = from + 1
+			end 'ownBlock'
+			var stop = from
+			while stop < lines.count() and (not lines.get(stop).isCode() or indentDepth(lines.get(stop)) >= depth) 'scope'
+				stop = stop + 1
+			end 'scope'
+			scopes.push(SocketScope{declLine: i, name: decl.name.clone(), from: from, stop: stop})
+		end 'lines'
+		return scopes
+	end 'collect'
+end 'SocketScope'
+
+typealias SocketScopes = Array with SocketScope
+
 // endAtExits ends each socket that a `let` or a `var` binds at each exit of its scope that leaves it open, as the compiler's
 // ending fix would: a close before a return (whose value, where it reads the socket, is taken into socketResult first), and a
 // try's `otherwise return v` made a block that closes it and returns. A socket passed to a consumes parameter of a function of
@@ -359,86 +364,61 @@ function endAtExits(consumes source SourceLines) returns SourceLines
 	var before = nameLists(lines.count())
 	var blocks = nameLists(lines.count())
 	var results = nameLists(lines.count())
-	var hasResult = Flags.create(0)
-	var hasBlock = Flags.create(0)
-	for _ in 0 upto lines.count() 'flags'
-		hasResult.push(false)
-		hasBlock.push(false)
-	end 'flags'
-	for i in 0 upto lines.count() 'lines'
-		let l = (try lines.get(i) otherwise panic("out of range")).clone()
-		if not l.isCode() then continue 'lines'
-		let decl = socketDeclaration(l)
-		if decl.name == "" or decl.ifLet then continue 'lines'
-		let name = decl.name.clone()
-		let depth = indentDepth(l)
-		var from = i + 1
-		let n = l.code.count()
-		if n >= 2 and textAt(l.code, at: n - 2) == "otherwise" and kindAt(l.code, at: n - 1) == TokKind.label 'ownBlock'
-			while from < lines.count() and not (lines.get(from).isCode() and indentDepth(lines.get(from)) == depth and lines.get(from).first() == "end") 'skip'
-				from = from + 1
-			end 'skip'
-			from = from + 1
-		end 'ownBlock'
-		var k = from
-		while k < lines.count() and (not lines.get(k).isCode() or indentDepth(lines.get(k)) >= depth) 'scope'
-			let at = k
-			k = k + 1
-			let r = lines.get(at).clone()
+	for scope in SocketScope.collect(lines) 'scopes'
+		for at in scope.from upto scope.stop 'scope'
+			let r = (try lines.get(at) otherwise panic("out of range")).clone()
 			if not r.isCode() then continue 'scope'
 			let texts = codeTexts(r.code)
-			var moved = closes(r, name: name) or movesOn(r, name: name)
+			var moved = closes(r, name: scope.name) or movesOn(r, name: scope.name)
 			for (j, t) in texts.enumerated() 'uses'
-				if t != name then continue 'uses'
+				if t != scope.name then continue 'uses'
 				let passed = passedAt(texts, k: j as Count, params: params)
 				if passed.found 'passed'
 					if passed.parameter.consumed 'consumes'
 						moved = true
-					end 'consumes' else if passed.parameter.mutated and textAt((try lines.get(i) otherwise panic("out of range")).code, at: 0) == "let" 'mutates'
-						setLineText(lines, line: i, at: 0, text: "var")
+					end 'consumes' else if passed.parameter.mutated and textAt((try lines.get(scope.declLine) otherwise panic("out of range")).code, at: 0) == "let" 'mutates'
+						setLineText(lines, line: scope.declLine, at: 0, text: "var")
 					end 'mutates'
 				end 'passed'
 			end 'uses'
 			if moved then break 'scope'
 			if (try texts.get(0) otherwise panic("out of range")) == "return" 'return'
-				if mentions(tokensFrom(r.code, start: 1), name: name) 'result'
-					addName(results, at: at, name: name)
-					try hasResult.set(at, value: true) otherwise panic("out of range")
+				if mentions(tokensFrom(r.code, start: 1), name: scope.name) 'result'
+					addName(results, at: at, name: scope.name)
 				end 'result' else 'before'
-					addName(before, at: at, name: name)
+					addName(before, at: at, name: scope.name)
 				end 'before'
 				continue 'scope'
 			end 'return'
 			let other = textIndex(texts, text: "otherwise")
-			if other.found and stringAt(texts, at: try other.at + 1 otherwise panic("out of range")) == "return" 'block'
-				addName(blocks, at: at, name: name)
-				try hasBlock.set(at, value: true) otherwise panic("out of range")
-			end 'block'
+			if other.found and stringAt(texts, at: try other.at + 1 otherwise panic("out of range")) == "return" then addName(blocks, at: at, name: scope.name)
 		end 'scope'
-	end 'lines'
+	end 'scopes'
 	var out = SourceLines.create(0)
 	var serial = 0 as Count
 	for (k, l) in lines.enumerated() 'write'
 		for name in try before.get(k) otherwise panic("out of range") 'closes'
 			out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
 		end 'closes'
-		if (try hasResult.get(k) otherwise panic("out of range")) 'result'
+		let resultNames = try results.get(k) otherwise panic("out of range")
+		if resultNames.count() > 0 'result'
 			out.append(written("{l.indent}let {socketResult} = {renderCodeTokens(tokensFrom(l.code, start: 1))}", origLine: l.origLine))
-			for name in try results.get(k) otherwise panic("out of range") 'closes'
+			for name in resultNames 'closes'
 				out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
 			end 'closes'
 			out.append(written("{l.indent}return {socketResult}", origLine: l.origLine))
 			continue 'write'
 		end 'result'
-		if not (try hasBlock.get(k) otherwise panic("out of range")) 'plain'
+		let blockNames = try blocks.get(k) otherwise panic("out of range")
+		if blockNames.count() == 0 'plain'
 			out.push(l.clone())
 			continue 'write'
 		end 'plain'
 		let other = textIndex(codeTexts(l.code), text: "otherwise").at
 		serial = try serial + 1 otherwise panic("out of range")
 		let label = "'{closedExit}{serial}'"
-		out.append(written("{l.indent}{renderCodeTokens(tokensBetween(l.code, start: 0, stop: other))} otherwise {label}", origLine: l.origLine))
-		for name in try blocks.get(k) otherwise panic("out of range") 'closes'
+		out.append(written("{l.indent}{renderCodeTokens(sliceBetween(l.code, start: 0, stop: other))} otherwise {label}", origLine: l.origLine))
+		for name in blockNames 'closes'
 			out.append(written("{l.indent}\t{socketClose(name)}", origLine: l.origLine))
 		end 'closes'
 		out.append(written("{l.indent}\t{renderCodeTokens(tokensFrom(l.code, start: try other + 1 otherwise panic("out of range")))}", origLine: l.origLine))
@@ -451,45 +431,21 @@ end 'endAtExits'
 // while the socket is open, as maxon's failure drops it and so closes it: the try's statement gets a block handler that closes
 // the socket and throws the failure on. A statement with one try and no `otherwise` is such a try; a return of one takes its
 // value into a let first and closes the socket on its way out too. The scope ends where the socket is closed or moved on.
-function closeBeforeFailures(consumes source SourceLines) returns SourceLines
-	var lines = source
+function closeBeforeFailures(lines SourceLines) returns SourceLines
 	var closing = nameLists(lines.count())
-	var hasClosing = Flags.create(0)
-	for _ in 0 upto lines.count() 'flags'
-		hasClosing.push(false)
-	end 'flags'
-	for i in 0 upto lines.count() 'lines'
-		let l = lines.get(i).clone()
-		if not l.isCode() then continue 'lines'
-		let decl = socketDeclaration(l)
-		if decl.name == "" or decl.ifLet then continue 'lines'
-		let name = decl.name.clone()
-		let depth = indentDepth(l)
-		var from = i + 1
-		let n = l.code.count()
-		if n >= 2 and textAt(l.code, at: n - 2) == "otherwise" and kindAt(l.code, at: n - 1) == TokKind.label 'ownBlock'
-			while from < lines.count() and not (lines.get(from).isCode() and indentDepth(lines.get(from)) == depth and lines.get(from).first() == "end") 'skip'
-				from = from + 1
-			end 'skip'
-			from = from + 1
-		end 'ownBlock'
-		var k = from
-		while k < lines.count() and (not lines.get(k).isCode() or indentDepth(lines.get(k)) >= depth) 'scope'
-			let at = k
-			k = k + 1
-			let r = lines.get(at).clone()
+	for scope in SocketScope.collect(lines) 'scopes'
+		for at in scope.from upto scope.stop 'scope'
+			let r = try lines.get(at) otherwise panic("out of range")
 			if not r.isCode() then continue 'scope'
-			if closes(r, name: name) or movesOn(r, name: name) then break 'scope'
-			if passesFailureOn(r) 'passes'
-				addName(closing, at: at, name: name)
-				try hasClosing.set(at, value: true) otherwise panic("out of range")
-			end 'passes'
+			if closes(r, name: scope.name) or movesOn(r, name: scope.name) then break 'scope'
+			if passesFailureOn(r) then addName(closing, at: at, name: scope.name)
 		end 'scope'
-	end 'lines'
+	end 'scopes'
 	var out = SourceLines.create(0)
 	var serial = 0 as Count
 	for (k, l) in lines.enumerated() 'write'
-		if not (try hasClosing.get(k) otherwise panic("out of range")) 'plain'
+		let closingNames = try closing.get(k) otherwise panic("out of range")
+		if closingNames.count() == 0 'plain'
 			out.push(l.clone())
 			continue 'write'
 		end 'plain'
@@ -503,13 +459,13 @@ function closeBeforeFailures(consumes source SourceLines) returns SourceLines
 		end 'returns' else 'statement'
 			out.append(written("{l.indent}{renderCodeTokens(l.code)} otherwise ({passedFailure}) {label}", origLine: l.origLine))
 		end 'statement'
-		for name in try closing.get(k) otherwise panic("out of range") 'closes'
+		for name in closingNames 'closes'
 			out.append(written("{l.indent}\t{socketClose(name)}", origLine: l.origLine))
 		end 'closes'
 		out.append(written("{l.indent}\tthrow {passedFailure}", origLine: l.origLine))
 		out.append(written("{l.indent}end {label}", origLine: l.origLine))
 		if returning 'closesAfter'
-			for name in try closing.get(k) otherwise panic("out of range") 'closes'
+			for name in closingNames 'closes'
 				out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
 			end 'closes'
 			out.append(written("{l.indent}return {result}", origLine: l.origLine))
@@ -589,7 +545,7 @@ function cancelBeforeLentExits(consumes lines SourceLines, names StringArray) re
 		end 'kept'
 		serial = try serial + 1 otherwise panic("out of range")
 		let label = "'{cancelledExit}{serial}'" if serial > 1 else "'{cancelledExit}'"
-		out.append(written("{l.indent}{renderCodeTokens(tokensBetween(l.code, start: 0, stop: other.at))} otherwise {label}", origLine: l.origLine))
+		out.append(written("{l.indent}{renderCodeTokens(sliceBetween(l.code, start: 0, stop: other.at))} otherwise {label}", origLine: l.origLine))
 		out.append(written("{l.indent}\t{promise}.cancel()", origLine: l.origLine))
 		out.append(written("{l.indent}\t{renderCodeTokens(tokensFrom(l.code, start: try other.at + 1 otherwise panic("out of range")))}", origLine: l.origLine))
 		out.append(written("{l.indent}end {label}", origLine: l.origLine))
@@ -621,10 +577,11 @@ function mutateSocketParameters(consumes source SourceLines) returns SourceLines
 		var code = Tokens.create(0)
 		for (k, t) in l.code.enumerated() 'tokens'
 			if k > 0 and t.kind == TokKind.ident and isSocketType(textAt(l.code, at: try k + 1 otherwise panic("out of range"))) and (textAt(l.code, at: k - 1) == "(" or textAt(l.code, at: k - 1) == ",") 'parameter'
-				if ownsIn(lines, from: from, to: stop, name: t.text) 'owns'
+				let paramUse = SocketParamUses.scan(lines, from: from, to: stop, name: t.text)
+				if paramUse.owns 'owns'
 					code.push(ident("consumes"))
-					if changesIn(lines, from: from, to: stop, name: t.text) then addName(owned, at: i, name: t.text)
-				end 'owns' else if changesIn(lines, from: from, to: stop, name: t.text) 'changes'
+					if paramUse.changes then addName(owned, at: i, name: t.text)
+				end 'owns' else if paramUse.changes 'changes'
 					code.push(ident("mutates"))
 				end 'changes'
 			end 'parameter'
@@ -642,39 +599,37 @@ function mutateSocketParameters(consumes source SourceLines) returns SourceLines
 	return out
 end 'mutateSocketParameters'
 
-// ownsIn is whether the lines from from up to to end a socket of the name, a parameter: close it, return it, pass it
-// consumes, adopt it or put it in a record.
-function ownsIn(lines SourceLines, from Count, to Count, name String) returns bool
-	for j in from upto to 'lines'
-		let l = try lines.get(j) otherwise panic("out of range")
-		if not l.isCode() then continue 'lines'
-		if closes(l, name: name) then return true
-		let texts = codeTexts(l.code)
-		for (k, t) in texts.enumerated() 'each'
-			if t != name or stringAt(texts, at: try k + 1 otherwise panic("out of range")) == "." then continue 'each'
-			if k > 0 and ((try texts.get(k - 1) otherwise panic("out of range")) == "return" or (try texts.get(k - 1) otherwise panic("out of range")) == "consumes") then return true
-			if texts.contains("adopt") or texts.contains("\{") then return true
-		end 'each'
-	end 'lines'
-	return false
-end 'ownsIn'
+type SocketParamUses
+	export var owns as bool
+	export var changes as bool
 
-// changesIn is whether the lines from from up to to change a socket of the name: call a method of isSocketChange on it or
-// pass it on as an argument.
-function changesIn(lines SourceLines, from Count, to Count, name String) returns bool
-	for j in from upto to 'lines'
-		let l = try lines.get(j) otherwise panic("out of range")
-		if not l.isCode() then continue 'lines'
-		let texts = codeTexts(l.code)
-		for (k, t) in texts.enumerated() 'each'
-			if t != name then continue 'each'
-			if stringAt(texts, at: try k + 1 otherwise panic("out of range")) == "." and isSocketChange(stringAt(texts, at: try k + 2 otherwise panic("out of range"))) then return true
-			let after = stringAt(texts, at: try k + 1 otherwise panic("out of range"))
-			if k > 0 and ((try texts.get(k - 1) otherwise panic("out of range")) == "(" or (try texts.get(k - 1) otherwise panic("out of range")) == ",") and (after == ")" or after == ",") then return true
-		end 'each'
-	end 'lines'
-	return false
-end 'changesIn'
+	static function scan(lines SourceLines, from Count, to Count, name String) returns SocketParamUses
+		var owns = false
+		var changes = false
+		for j in from upto to 'lines'
+			let l = try lines.get(j) otherwise panic("out of range")
+			if not l.isCode() then continue 'lines'
+			if closes(l, name: name) then owns = true
+			let texts = codeTexts(l.code)
+			for (k, t) in texts.enumerated() 'each'
+				if t != name then continue 'each'
+				let after = stringAt(texts, at: try k + 1 otherwise panic("out of range"))
+				if after == "." 'member'
+					if isSocketChange(stringAt(texts, at: try k + 2 otherwise panic("out of range"))) then changes = true
+					continue 'each'
+				end 'member'
+				if k > 0 'afterTok'
+					let before = try texts.get(k - 1) otherwise panic("out of range")
+					if before == "return" or before == "consumes" then owns = true
+					if (before == "(" or before == ",") and (after == ")" or after == ",") then changes = true
+				end 'afterTok'
+				if texts.contains("adopt") or texts.contains("\{") then owns = true
+			end 'each'
+			if owns and changes then break 'lines'
+		end 'lines'
+		return SocketParamUses{owns: owns, changes: changes}
+	end 'scan'
+end 'SocketParamUses'
 
 // discardSockets makes a discard of a new socket, `_ = try TcpClient.connect(...)`, or a try whose value no one takes,
 // `try __ManagedSocket.tcpConnect(...) otherwise (e) 'failed'`, a binding that is closed after the line, or after the block of
@@ -785,10 +740,6 @@ typealias Insertions = Array with Insertion
 function closeAtScopeEnds(consumes lines SourceLines) returns SourceLines
 	var inserts = Insertions.create(0)
 	var replaced = nameLists(lines.count())
-	var isReplaced = Flags.create(0)
-	for _ in 0 upto lines.count() 'flags'
-		isReplaced.push(false)
-	end 'flags'
 	for i in 0 upto lines.count() 'lines'
 		let l = lines.get(i)
 		if not l.isCode() then continue 'lines'
@@ -826,7 +777,6 @@ function closeAtScopeEnds(consumes lines SourceLines) returns SourceLines
 				texts.push("{r.indent}{socketClose(name)}")
 				texts.push("{r.indent}return {socketResult}")
 				try replaced.set(k, value: texts) otherwise panic("out of range")
-				try isReplaced.set(k, value: true) otherwise panic("out of range")
 			end 'returns'
 		end 'ifLet'
 		if last.found and not exits(try lines.get(last.at) otherwise panic("out of range")) and not endsEndlessLoop(lines, last: last.at) and stop <= lines.count() 'end'
@@ -845,8 +795,9 @@ function closeAtScopeEnds(consumes lines SourceLines) returns SourceLines
 			end 'texts'
 		end 'inserts'
 		if i == lines.count() then break 'write'
-		if (try isReplaced.get(i) otherwise panic("out of range")) 'replaced'
-			for t in try replaced.get(i) otherwise panic("out of range") 'texts'
+		let replacement = try replaced.get(i) otherwise panic("out of range")
+		if replacement.count() > 0 'replaced'
+			for t in replacement 'texts'
 				out.append(written(t, origLine: (try lines.get(i) otherwise panic("out of range")).origLine))
 			end 'texts'
 			continue 'write'
@@ -901,7 +852,7 @@ function hoistInlineExits(consumes lines SourceLines) returns SourceLines
 			if not at.found then break 'hoist'
 			let closeAt = findMatchingParen(l.code, openIdx: at.at)
 			if not closeAt.found then break 'hoist'
-			let inner = tokensBetween(l.code, start: try at.at + 1 otherwise panic("out of range"), stop: closeAt.at)
+			let inner = sliceBetween(l.code, start: try at.at + 1 otherwise panic("out of range"), stop: closeAt.at)
 			let texts = codeTexts(inner)
 			let other = textIndex(texts, text: "otherwise")
 			if not other.found or stringAt(texts, at: try other.at + 1 otherwise panic("out of range")) != "return" or texts.contains(",") then break 'hoist'
@@ -910,11 +861,11 @@ function hoistInlineExits(consumes lines SourceLines) returns SourceLines
 			out.append(written("{l.indent}let {name} = {renderCodeTokens(inner)}", origLine: l.origLine))
 			var code = Tokens.create(0)
 			if kindAt(l.code, at: try at.at - 1 otherwise panic("out of range")) == TokKind.ident 'call'
-				code = tokensBetween(l.code, start: 0, stop: try at.at + 1 otherwise panic("out of range"))
+				code = sliceBetween(l.code, start: 0, stop: try at.at + 1 otherwise panic("out of range"))
 				code.push(ident(name))
 				code.append(tokensFrom(l.code, start: closeAt.at))
 			end 'call' else 'group'
-				code = tokensBetween(l.code, start: 0, stop: at.at)
+				code = sliceBetween(l.code, start: 0, stop: at.at)
 				code.push(ident(name))
 				code.append(tokensFrom(l.code, start: try closeAt.at + 1 otherwise panic("out of range")))
 			end 'group'
@@ -970,13 +921,7 @@ function hoistArmExits(consumes lines SourceLines, names StringArray) returns So
 		var arms = SourceLines.create(0)
 		for a in at + 1 upto matchEnd.at 'arms'
 			let arm = (try lines.get(a) otherwise panic("out of range")).clone()
-			var thenAt = Found.nowhere()
-			for (k, t) in arm.code.enumerated() 'then'
-				if t.kind == TokKind.ident and t.text == "then" 'found'
-					thenAt = Found.of(k as Count)
-					break 'then'
-				end 'found'
-			end 'then'
+			let thenAt = findTokenOfKind(arm.code, kind: TokKind.ident, text: "then")
 			if not arm.isCode() or arm.indent != "{l.indent}\t" or not thenAt.found or (try thenAt.at + 1 otherwise panic("out of range")) >= arm.code.count() 'kept'
 				arms.push(arm)
 				continue 'arms'
@@ -989,7 +934,7 @@ function hoistArmExits(consumes lines SourceLines, names StringArray) returns So
 			end 'other'
 			serial = try serial + 1 otherwise panic("out of range")
 			let flag = "armLeaves{serial}"
-			let lead = "{renderCodeTokens(tokensBetween(arm.code, start: 0, stop: try thenAt.at + 1 otherwise panic("out of range")))} "
+			let lead = "{renderCodeTokens(sliceBetween(arm.code, start: 0, stop: try thenAt.at + 1 otherwise panic("out of range")))} "
 			if valued 'valued'
 				let result = "armResult{serial}"
 				var exit = Tokens.create(0)
