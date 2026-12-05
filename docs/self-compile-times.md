@@ -616,6 +616,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-04 | 05e8513e | The compiler takes maxon's names: the executable is maxon, the cache follows MAXON_RUN_CACHE_ROOT, and upgrade re-runs the install script | 211186 | 468 | 2692 | 2719 | 8944245 | 838.0 | 871.9 | desky x64-windows |  | 1816 |
 | 2026-12-04 | 6f744444 | Docs and skills describe the compiler after the cutover; the compiler README is split into docs/ | 211186 | 2714 | 2692 | 2652 | 8944245 | 837.9 | 869.2 | desky x64-windows |  | 1773 |
 | 2026-12-04 | 4103d825 | The user docs describe the new compiler, and a gate step checks every sample of docs/*.md | 211186 | 2706 | 2726 | 2667 | 8944245 | 844.2 | 875.5 | desky x64-windows |  | 1840 |
+| 2026-12-04 | 234c667e | The runtime's text renderers write their output once, into a room of its exact length | 211348 | 3970 | 3741 | 3729 | 8945269 | 825.5 | 855.0 | eric-pc x64-windows | C2 +3.4%, ms per 1000 lines +3.0% | 2529 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
