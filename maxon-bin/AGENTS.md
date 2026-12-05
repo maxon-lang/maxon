@@ -26,11 +26,13 @@ root `AGENTS.md` says otherwise, this file wins for them.
   through `convert/`. Where its behaviour and `docs/DIFFERENCES.md` disagree, the differences file is
   right. The final survey of skipped specs (#451) ends it: that landing deletes this rule, and each
   machine runs `git worktree remove ../maxon-old`.
-- **The converter is every agent's to keep working.** An agent whose conversion comes out wrong, or in a
-  form the compiler refuses, fixes `convert/` (with a case in its tests) and converts again. It never
-  finishes the output by hand and reports the gap for someone else: the next conversion would pay for it
-  again. The fix is part of the task that met it, whatever that task's area says, and lands before or
-  with the conversion.
+- **The converter is every agent's to keep working, and so is `maxon fix`.** A conversion is `convert`, then
+  `maxon qualify`, then `maxon fix`. An agent whose conversion comes out wrong, or in a form the compiler
+  refuses, fixes the tool whose work it is and converts again: `convert/` (with a case in its tests) for a
+  rewrite the tokens of one file decide, `maxon fix` (with a `tests/fix` pair) for one that needs a type, a
+  range or an ownership fact, since `convert/` holds no table of types. It never finishes the output by hand
+  and reports the gap for someone else: the next conversion would pay for it again. The fix is part of the
+  task that met it, whatever that task's area says, and lands before or with the conversion.
 - **Reuse the old compiler's code and tests.** Pull code from the old compiler (git history, the cutover's parent) with the
   converter (`convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
   file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends

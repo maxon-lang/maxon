@@ -1,0 +1,49 @@
+// A file of tests given to fix is checked as `test` compiles it, with the source of the module whose directory holds it, and
+// fix changes that file alone; a directory's files of tests are fixed as its other files are.
+
+let testedModuleSource = "typealias Names = Array with String\n\nfunction size(names Names) returns Count\n\treturn names.count()\nend 'size'\n"
+
+let movedTestSource = "test 'a copy keeps its count'\n\tvar xs = Names.create(0)\n\txs.push(\"a\")\n\tlet ys = xs\n\txs.push(\"b\")\n\tif size(ys) != 1 then panic(\"ys\")\nend 'a copy keeps its count'\n"
+
+let fixedTestSource = "test 'a copy keeps its count'\n\tvar xs = Names.create(0)\n\txs.push(\"a\")\n\tlet ys = xs.clone()\n\txs.push(\"b\")\n\tif size(ys) != 1 then panic(\"ys\")\nend 'a copy keeps its count'\n"
+
+// testedModule is a directory of the temporary files, made empty, whose name is the process's and the test's, holding the module
+// and its file of tests; it gives the directory.
+function testedModule(test String) returns String
+	let root = ast.temporaryPath("fix-test-file-{Process.id()}-{test}")
+	removeTree(root)
+	let dir = try FilePath.from(root) otherwise panic("the scratch directory of {test} is not a path")
+	if not Directory.create(dir) then panic("the directory {root} cannot be made")
+	writeFixed(project.joinPath(root, name: "names.maxon"), text: testedModuleSource)
+	writeFixed(project.joinPath(root, name: "names.maxtest"), text: movedTestSource)
+	return root
+end 'testedModule'
+
+// requireTestFileFixed is that the fix wrote the file of tests alone, as fixedTestSource.
+function requireTestFileFixed(result FixResult)
+	if result.writes.count() != 1 then panic("fix wrote {result.writes.count()} files, not the file of tests alone:\n{result.out}")
+	let written = result.writes.get(0)
+	if not project.endsWithMaxtest(written.path) then panic("fix wrote {written.path}, not the file of tests")
+	if written.text != fixedTestSource then panic("fix wrote:\n{written.text}")
+end 'requireTestFileFixed'
+
+test 'a file of tests is fixed with its module'
+	let root = testedModule("file")
+	requireTestFileFixed(fixProgramAt(project.joinPath(root, name: "names.maxtest"), libraries: noFixLibraries(), checkOnly: false, home: ast.Home.none(), choices: true))
+	removeTree(root)
+end 'a file of tests is fixed with its module'
+
+test 'a directory has its files of tests fixed'
+	let root = testedModule("directory")
+	requireTestFileFixed(fixProgramAt(root, libraries: noFixLibraries(), checkOnly: false, home: ast.Home.none(), choices: true))
+	removeTree(root)
+end 'a directory has its files of tests fixed'
+
+test 'a check of a file of tests names it as one that would be fixed'
+	let root = testedModule("listed")
+	let file = project.joinPath(root, name: "names.maxtest")
+	let result = fixProgramAt(file, libraries: noFixLibraries(), checkOnly: true, home: ast.Home.none(), choices: true)
+	if result.writes.count() != 0 then panic("a check wrote {result.writes.count()} files")
+	if not result.out.contains("would fix  {file}\n") then panic("a check did not list the file of tests:\n{result.out}")
+	removeTree(root)
+end 'a check of a file of tests names it as one that would be fixed'

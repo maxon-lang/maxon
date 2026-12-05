@@ -153,6 +153,9 @@ test 'a program keeps the built-in deadline of removeTree beside the library typ
 	expectHolds(res.text, part: "removeTree(base, waitForBusy: WaitDeadline.within(1))", what: "the built-in deadline")
 	expectHolds(res.text, part: "StreamingSubprocess.spawn(MxExecutable.name(\"p\")", what: "the library's executable")
 	expectHolds(res.text, part: "holder.wait(deadline: MxWaitDeadline.within(2))", what: "the library's deadline")
+	let bound = programConverted("function main() returns ExitCode\n\tlet busy = WaitDeadline.within(1)\n\tlet unremoved = Directory.removeTree(base, waitForBusy: busy)\n\tlet child = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 3\n\tlet ends = WaitDeadline.within(2)\n\t_ = try child.wait(deadline: ends) otherwise return 4\n\treturn 0\nend 'main'\n")
+	expectHolds(bound.text, part: "let busy = WaitDeadline.within(1)", what: "the built-in deadline a local gives removeTree")
+	expectHolds(bound.text, part: "let ends = MxWaitDeadline.within(2)", what: "the library's deadline a local gives the child")
 end 'a program keeps the built-in deadline of removeTree beside the library types of its own child'
 
 test 'a tuple element spelled with an underscore is written by its number in the braces of a string as in code'
@@ -243,3 +246,67 @@ test 'a receiver capability that an expected syntax error names keeps its spelli
 	let runs = specConverted("## Tests\n\n<!-- test: runs -->\n```maxon\n{program}```\n```exitcode\n0\n```\n")
 	if runs.tests.count() != 1 or runs.tests.get(0).skips.count() != 1 then panic("a test that runs a receiver capability is not skipped")
 end 'a receiver capability that an expected syntax error names keeps its spelling and skips nothing'
+
+function sourceConverted(src String) returns ConvertResult
+	var run = Run.create()
+	var one = StringArray.create(0)
+	one.push(src.clone())
+	return convertProgram(run, file: "test.maxon", src: src, kind: InputKind.sourceFile, names: runNamesOf(one))
+end 'sourceConverted'
+
+test 'a brace that closes no interpolation is escaped'
+	expectText(escapeBareCloseBraces("\"\\\{x\} \{y\} \{f(\"a\}\")\}\""), want: "\"\\\{x\\\} \{y\} \{f(\"a\\\}\")\}\"", what: "the escaped braces")
+end 'a brace that closes no interpolation is escaped'
+
+test 'a conditional try that binds a discard binds nothing'
+	let res = programConverted("function main() returns ExitCode\n\tif let _ = try f() 'ok'\n\t\treturn 1\n\tend 'ok'\n\treturn 0\nend 'main'\n")
+	expectHolds(res.text, part: "\tif try f() 'ok'\n", what: "the conditional try")
+end 'a conditional try that binds a discard binds nothing'
+
+test 'a merge is the value it merges'
+	let res = programConverted("function main() returns ExitCode\n\tlet a = make()\n\tlet b = merge a\n\treturn b\nend 'main'\n")
+	expectHolds(res.text, part: "\tlet b = a\n", what: "the merged value")
+	if res.warnings.count() != 0 then panic("a merge warned")
+end 'a merge is the value it merges'
+
+test 'a source file names the library types beside the built-ins when another file of its run runs a child through the library'
+	var texts = StringArray.create(0)
+	texts.push("function start() returns ExitCode\n\tlet child = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 1\n\treturn 0\nend 'start'\n")
+	let waits = "function deadline() returns WaitDeadline\n\treturn WaitDeadline.within(2)\nend 'deadline'\n"
+	texts.push(waits.clone())
+	var run = Run.create()
+	let res = convertProgram(run, file: "test.maxon", src: waits, kind: InputKind.sourceFile, names: runNamesOf(texts))
+	expectHolds(res.text, part: "returns MxWaitDeadline\n\treturn MxWaitDeadline.within(2)", what: "the library's deadline")
+end 'a source file names the library types beside the built-ins when another file of its run runs a child through the library'
+
+test 'a string that holds Maxon source is converted as a program, and a piece joined to another keeps its ends'
+	let res = sourceConverted("function doc() returns String\n\treturn String.from(b\"function main() returns ExitCode\n    return 0\nend 'main'\")\nend 'doc'\n")
+	expectHolds(res.text, part: "b\"function main() returns ExitCode\n\treturn 0\nend 'main'\\n\")", what: "the converted document")
+	expectHolds(res.text, part: "// TODO: the Maxon source in this string was converted and the indent of its lines 2 (counted from 1) is a tab a level where it was 4 spaces", what: "the moved columns")
+	let joined = sourceConverted("function doc(x String) returns String\n\tlet head = \"function main() returns ExitCode\\n    return 0\\nend 'main'\"\n\treturn \"\{head\}\{x\}\"\nend 'doc'\n")
+	expectHolds(joined.text, part: "let head = \"function main() returns ExitCode\\n\\treturn 0\\nend 'main'\"\n", what: "the piece without a final line break")
+	let broken = sourceConverted("function doc() returns String\n\treturn \"function main() returns ExitCode\\n\\treturn (\\nend 'main'\\n\"\nend 'doc'\n")
+	expectHolds(broken.text, part: "return \"function main() returns ExitCode\\n\\treturn (\\nend 'main'\\n\"", what: "the document that does not parse")
+	expectHolds(broken.text, part: "// TODO: the Maxon source in this string is left as written", what: "the warning of the document that does not parse")
+end 'a string that holds Maxon source is converted as a program, and a piece joined to another keeps its ends'
+
+test 'a deadline in milliseconds keeps its name in a program that names the library types beside the built-ins'
+	let library = programConverted("function wait(child StreamingSubprocess, ms WaitDeadlineMs) returns ExitCode\n\t_ = try child.wait(deadline: WaitDeadline.within(ms)) otherwise return 1\n\treturn 0\nend 'wait'\n")
+	expectHolds(library.text, part: "ms WaitDeadlineMs) returns ExitCode", what: "the library's milliseconds")
+	expectHolds(library.text, part: "MxWaitDeadline.within(ms)", what: "the library's deadline")
+	let builtin = programConverted("function wait(ms WaitDeadlineMs) returns WaitDeadline\n\treturn WaitDeadline.within(ms)\nend 'wait'\n")
+	expectHolds(builtin.text, part: "function wait(ms Count) returns WaitDeadline", what: "the built-in deadline's milliseconds")
+end 'a deadline in milliseconds keeps its name in a program that names the library types beside the built-ins'
+
+test 'a field written without as gets it, in a file and in the Maxon source of a string'
+	let res = sourceConverted("type Point\n\tvar x Count\n\texport var y Count\nend 'Point'\n\nfunction doc() returns String\n\treturn \"type Point\\n\\tvar x Count\\nend 'Point'\\n\"\nend 'doc'\n")
+	expectHolds(res.text, part: "type Point\n\tvar x as Count\n\texport var y as Count\nend 'Point'\n", what: "the fields of the file")
+	expectHolds(res.text, part: "return \"type Point\\n\\tvar x as Count\\nend 'Point'\\n\"", what: "the field of the string")
+end 'a field written without as gets it, in a file and in the Maxon source of a string'
+
+test 'a type that is an interface implements it and one that is unique is noncopyable, in a file and in the Maxon source of a string'
+	let res = sourceConverted("type Message is Printable\n\tvar text as String\nend 'Message'\n\ntype Handle is unique\n\tvar id as Count\nend 'Handle'\n\nfunction doc() returns String\n\treturn \"type Message is Printable\\n\\tvar text as String\\nend 'Message'\\n\"\nend 'doc'\n")
+	expectHolds(res.text, part: "type Message implements Printable\n", what: "the conformance of the file")
+	expectHolds(res.text, part: "type Handle is noncopyable\n", what: "the unique type")
+	expectHolds(res.text, part: "return \"type Message implements Printable\\n", what: "the conformance of the string")
+end 'a type that is an interface implements it and one that is unique is noncopyable, in a file and in the Maxon source of a string'

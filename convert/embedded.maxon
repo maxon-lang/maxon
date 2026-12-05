@@ -1,0 +1,329 @@
+// The Maxon source that a string literal of a converted file holds, a test's document among them: it is converted as a
+// program is and written back into its literal, so a case that gives it to the compiler gives it the current language.
+
+let embeddedInterpolatedWarning = "the Maxon source in this string is built by interpolation, which the conversion does not read: bring it to the current language by hand"
+
+let embeddedEscapeWarning = "the Maxon source in this string holds an escape the conversion does not read: bring it to the current language by hand"
+
+// EmbeddedNote is a warning about a converted literal, which goes on the line that holds the literal's converted text.
+type EmbeddedNote
+	export var literal as String
+	export var message as String
+
+	static function make(consumes literal String, consumes message String) returns EmbeddedNote
+		return EmbeddedNote{literal: literal, message: message}
+	end 'make'
+end 'EmbeddedNote'
+
+typealias EmbeddedNotes = Array with EmbeddedNote
+
+type EmbeddedResult
+	export var text as String
+	export var notes as EmbeddedNotes
+
+	static function make(consumes text String, consumes notes EmbeddedNotes) returns EmbeddedResult
+		return EmbeddedResult{text: text, notes: notes}
+	end 'make'
+end 'EmbeddedResult'
+
+// DecodedBody is the text a literal's body stands for, whether an interpolation builds part of it, and whether every escape
+// in it is one the conversion reads.
+type DecodedBody
+	export var text as String
+	export var interpolated as bool
+	export var readable as bool
+
+	static function make(consumes text String, interpolated bool, readable bool) returns DecodedBody
+		return DecodedBody{text: text, interpolated: interpolated, readable: readable}
+	end 'make'
+end 'DecodedBody'
+
+let byteStringOpen = "b\""
+
+let carriageReturnByte = 13 as Byte
+
+// convertEmbeddedSources is src with each string literal that holds Maxon source (isMaxonSource) converted, and the notes
+// for the literals it converted or could not.
+function convertEmbeddedSources(mutates run Run, file String, src String) returns EmbeddedResult
+	var notes = EmbeddedNotes.create(0)
+	if not src.contains("\\n") and not src.contains(byteStringOpen) then return EmbeddedResult.make(src.clone(), notes: notes)
+	let toks = lex(src)
+	var code = Tokens.create(0)
+	for t in toks 'code'
+		if t.kind != TokKind.space and t.kind != TokKind.newline and t.kind != TokKind.lineComment then code.push(t.clone())
+	end 'code'
+	let joined = joinedNames(code)
+	var out = ""
+	var k = 0 as Count
+	for t in toks 'tokens'
+		if t.kind == TokKind.string or t.kind == TokKind.byteString 'literal'
+			while k < code.count() and code.get(k).start != t.start 'find'
+				k = k + 1
+			end 'find'
+			out = "{out}{convertEmbeddedLiteral(run, file: file, literal: t.text, fragment: isFragment(code, at: k, joined: joined), notes: notes)}"
+		end 'literal' else 'other'
+			out = "{out}{t.text}"
+		end 'other'
+	end 'tokens'
+	return EmbeddedResult.make(out, notes: notes)
+end 'convertEmbeddedSources'
+
+// joinedNames are the names that a string literal of the file interpolates beside other text, which join what they hold to
+// something else at run time.
+function joinedNames(code Tokens) returns StringArray
+	var names = StringArray.create(0)
+	for t in code 'tokens'
+		if t.kind != TokKind.string then continue 'tokens'
+		var i = 0 as Count
+		let n = t.text.byteLength()
+		while i < n 'scan'
+			if t.text.byteAt(i) == backslashByte 'escape'
+				i = i + 2
+				continue 'scan'
+			end 'escape'
+			if t.text.byteAt(i) == openBraceByte and isIdentStart(byteOf(t.text, i: i + 1)) 'open'
+				let finish = identEnd(t.text, from: i + 1)
+				let whole = i == 1 and byteOf(t.text, i: finish) == closeBraceByte and finish == n - 2
+				if byteOf(t.text, i: finish) == closeBraceByte and not whole then names.push(t.text.sliceBytes(i + 1, endPos: finish).clone())
+			end 'open'
+			i = i + 1
+		end 'scan'
+	end 'tokens'
+	return names
+end 'joinedNames'
+
+// isFragment is whether the literal at at of the code is a piece of a document that the program joins to another at run
+// time: an operand of `+`, one bound to a name that a literal interpolates beside other text (joinedNames), directly or
+// through `String.from(...)`, or one that starts with a line break, as a piece appended to another does.
+function isFragment(code Tokens, at Count, joined StringArray) returns bool
+	if textAt(code, at: try at + 1 otherwise panic("out of range")) == "+" or (at > 0 and textAt(code, at: at - 1) == "+") then return true
+	var before = at
+	if before >= 4 and textAt(code, at: before - 1) == "(" and textAt(code, at: before - 2) == "from" and textAt(code, at: before - 3) == "." and textAt(code, at: before - 4) == "String" then before = before - 4
+	if before >= 3 and textAt(code, at: before - 1) == "=" and (isWordAt(code, at: before - 3, word: "let") or isWordAt(code, at: before - 3, word: "var")) and joined.contains(textAt(code, at: before - 2)) then return true
+	let text = textAt(code, at: at)
+	return text.startsWith("\"\\n") or text.startsWith("b\"\n") or text.startsWith("b\"\\n")
+end 'isFragment'
+
+function convertEmbeddedLiteral(mutates run Run, file String, literal String, fragment bool, mutates notes EmbeddedNotes) returns String
+	let bytes = literal.startsWith(byteStringOpen)
+	let open = byteStringOpen.byteLength() if bytes else 1 as Count
+	if literal.byteLength() <= open or not literal.endsWith("\"") then return literal.clone()
+	let body = literal.sliceBytes(open, endPos: literal.byteLength() - 1).clone()
+	let decoded = decodeLiteralBody(body, bytes: bytes)
+	if not isMaxonSource(decoded.text) then return literal.clone()
+	if decoded.interpolated or not decoded.readable 'unread'
+		notes.push(EmbeddedNote.make(literal.clone(), message: embeddedInterpolatedWarning if decoded.interpolated else embeddedEscapeWarning))
+		return literal.clone()
+	end 'unread'
+	var names = programNamesOf(decoded.text)
+	names.embedded = true
+	let res = convertProgram(run, file: file, src: decoded.text, kind: InputKind.specProgram, names: names)
+	if not res.formatted 'refused'
+		let why = "a piece of a document that the program joins to another, which does not parse alone" if fragment else "the current language does not read it ({firstLineOf(res.rejected)}): keep it where the case means a syntax error, else convert it by hand"
+		notes.push(EmbeddedNote.make(literal.clone(), message: "the Maxon source in this string is left as written: {why}"))
+		return literal.clone()
+	end 'refused'
+	let converted = withEndsOf(decoded.text, converted: res.text) if fragment else res.text.clone()
+	let prefix = byteStringOpen if bytes else "\""
+	let written = "{prefix}{encodeLiteralBody(converted, bytes: bytes, rawNewlines: body.contains("\n"))}\""
+	for w in res.warnings 'warnings'
+		notes.push(EmbeddedNote.make(written.clone(), message: "the Maxon source in this string, at its line {w.line}: {w.message}"))
+	end 'warnings'
+	for message in movedPositionNotes(decoded.text, converted: converted) 'moved'
+		notes.push(EmbeddedNote.make(written.clone(), message: message.clone()))
+	end 'moved'
+	return written
+end 'convertEmbeddedLiteral'
+
+// withEndsOf is a fragment's converted text with the line breaks that the fragment started and ended with, where it meets
+// the pieces joined to it.
+function withEndsOf(original String, converted String) returns String
+	var leading = ""
+	var i = 0 as Count
+	while i < original.byteLength() and original.byteAt(i) == newlineByte 'leading'
+		leading = "{leading}\n"
+		i = i + 1
+	end 'leading'
+	var text = "{leading}{trimLeadingNewlines(converted)}"
+	if not original.endsWith("\n") and text.endsWith("\n") then text = bytesBefore(text, stop: text.byteLength() - 1)
+	return text
+end 'withEndsOf'
+
+function trimLeadingNewlines(text String) returns String
+	var i = 0 as Count
+	while i < text.byteLength() and text.byteAt(i) == newlineByte 'leading'
+		i = i + 1
+	end 'leading'
+	return bytesFrom(text, start: i)
+end 'trimLeadingNewlines'
+
+function firstLineOf(text String) returns String
+	let lines = splitOnNewlines(text)
+	if lines.count() == 0 then return ""
+	return trimSpace(lines.get(0))
+end 'firstLineOf'
+
+// isMaxonSource is whether a literal's text is Maxon source: more than one line, the first that is neither blank nor a
+// comment starting at the first column with a word that begins a declaration or a statement of the top level.
+function isMaxonSource(text String) returns bool
+	if not text.contains("\n") then return false
+	for line in splitOnNewlines(text) 'lines'
+		if trimSpace(line) == "" or line.startsWith("//") then continue 'lines'
+		return startsSourceWord(line.sliceBytes(0, endPos: identEnd(line, from: 0)).clone())
+	end 'lines'
+	return false
+end 'isMaxonSource'
+
+function startsSourceWord(word String) returns bool
+	if word == "function" or word == "type" or word == "enum" or word == "union" or word == "typealias" or word == "interface" then return true
+	if word == "extension" or word == "service" or word == "test" or word == "import" then return true
+	return word == "export" or word == "public" or word == "static" or word == "let" or word == "var"
+end 'startsSourceWord'
+
+// decodeLiteralBody is the text that the body of a string literal, or of a byte string when bytes is set, stands for.
+function decodeLiteralBody(body String, bytes bool) returns DecodedBody
+	var out = ""
+	var interpolated = false
+	var readable = true
+	var plain = 0 as Count
+	var i = 0 as Count
+	let n = body.byteLength()
+	while i < n 'scan'
+		let c = body.byteAt(i)
+		if c == openBraceByte and not bytes then interpolated = true
+		if c != backslashByte or i + 1 >= n 'plain'
+			i = i + 1
+			continue 'scan'
+		end 'plain'
+		out = "{out}{body.sliceBytes(plain, endPos: i)}"
+		let escaped = body.byteAt(i + 1)
+		if isReadEscape(escaped) 'read'
+			out = "{out}{readEscapeText(escaped)}"
+		end 'read' else 'unread'
+			readable = false
+			out = "{out}{body.sliceBytes(i, endPos: i + 2)}"
+		end 'unread'
+		i = i + 2
+		plain = i
+	end 'scan'
+	out = "{out}{body.sliceBytes(plain, endPos: n)}"
+	return DecodedBody.make(out, interpolated: interpolated, readable: readable)
+end 'decodeLiteralBody'
+
+let lowerN = 110 as Byte
+
+let lowerT = 116 as Byte
+
+let lowerR = 114 as Byte
+
+function isReadEscape(c Byte) returns bool
+	return c == lowerN or c == lowerT or c == lowerR or c == quoteByte or c == backslashByte or c == openBraceByte or c == closeBraceByte or c == apostropheByte
+end 'isReadEscape'
+
+function readEscapeText(c Byte) returns String
+	if c == lowerN then return "\n"
+	if c == lowerT then return "\t"
+	if c == lowerR then return "\r"
+	if c == quoteByte then return "\""
+	if c == backslashByte then return "\\"
+	if c == openBraceByte then return "\{"
+	if c == closeBraceByte then return "\}"
+	if c == apostropheByte then return "'"
+	panic("convert: an escape that isReadEscape does not read")
+end 'readEscapeText'
+
+// encodeLiteralBody is text written as the body of a literal. A literal that held raw line breaks (a byte string) keeps its
+// lines and tabs raw but for the last line break, which is written `\n` so that the literal's closing quote does not start
+// a line; a string writes its braces escaped, as it would otherwise interpolate.
+function encodeLiteralBody(text String, bytes bool, rawNewlines bool) returns String
+	var out = ""
+	var plain = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		let c = text.byteAt(i)
+		var escaped = ""
+		if c == backslashByte 'backslash'
+			escaped = "\\\\"
+		end 'backslash' else if c == quoteByte 'quote'
+			escaped = "\\\""
+		end 'quote' else if c == newlineByte and not (rawNewlines and i + 1 < n) 'newline'
+			escaped = "\\n"
+		end 'newline' else if c == tabByte and not rawNewlines 'tab'
+			escaped = "\\t"
+		end 'tab' else if c == carriageReturnByte 'return'
+			escaped = "\\r"
+		end 'return' else if (c == openBraceByte or c == closeBraceByte) and not bytes 'brace'
+			escaped = "\\{text.sliceBytes(i, endPos: i + 1)}"
+		end 'brace' else 'kept'
+			continue 'bytes'
+		end 'kept'
+		out = "{out}{text.sliceBytes(plain, endPos: i)}{escaped}"
+		plain = i + 1
+	end 'bytes'
+	return "{out}{text.sliceBytes(plain, endPos: n)}"
+end 'encodeLiteralBody'
+
+// movedPositionNotes says where the conversion of a literal's source moved what a case may ask a position of: the lines
+// when their number changed, else the lines whose text changed. A final line break it added moves nothing.
+function movedPositionNotes(before String, converted String) returns StringArray
+	var notes = StringArray.create(0)
+	let was = linesOfText(before)
+	let now = linesOfText(converted)
+	if was.count() != now.count() 'count'
+		notes.push("the Maxon source in this string was converted from {was.count()} lines to {now.count()}: check the positions the case asks of it")
+		return notes
+	end 'count'
+	let unit = detectSpaceIndent(was)
+	var reindented = ""
+	var changed = ""
+	for i in 0 upto was.count() 'lines'
+		if was.get(i) == now.get(i) then continue 'lines'
+		if trimLeftBlanks(was.get(i)) == trimLeftBlanks(now.get(i)) 'indent'
+			reindented = "{i + 1}" if reindented == "" else "{reindented}, {i + 1}"
+		end 'indent' else 'text'
+			changed = "{i + 1}" if changed == "" else "{changed}, {i + 1}"
+		end 'text'
+	end 'lines'
+	if reindented != "" then notes.push("the Maxon source in this string was converted and the indent of its lines {reindented} (counted from 1) is a tab a level where it was {unit} spaces: a character the case asks on them moves {try unit - 1 otherwise panic("out of range")} to the left per level")
+	if changed != "" then notes.push("the Maxon source in this string was converted and its lines {changed} (counted from 1) changed: check the positions the case asks on them")
+	return notes
+end 'movedPositionNotes'
+
+function trimLeftBlanks(text String) returns String
+	var i = 0 as Count
+	while i < text.byteLength() and (text.byteAt(i) == spaceByte or text.byteAt(i) == tabByte) 'blanks'
+		i = i + 1
+	end 'blanks'
+	return bytesFrom(text, start: i)
+end 'trimLeftBlanks'
+
+function linesOfText(text String) returns StringArray
+	var lines = splitOnNewlines(text)
+	if text.endsWith("\n") and lines.count() > 0 then _ = lines.pop()
+	return lines
+end 'linesOfText'
+
+// attachEmbeddedNotes warns of each note on the line that holds its literal.
+function attachEmbeddedNotes(mutates lines SourceLines, notes EmbeddedNotes, mutates w Warner)
+	for note in notes 'notes'
+		var at = Found.nowhere()
+		for (i, l) in lines.enumerated() 'lines'
+			for t in l.code 'tokens'
+				if (t.kind == TokKind.string or t.kind == TokKind.byteString) and t.text == note.literal 'found'
+					at = Found.of(i as Count)
+					break 'lines'
+				end 'found'
+			end 'tokens'
+		end 'lines'
+		if not at.found then panic("convert: the line of a converted literal went missing")
+		warnLine(w, lines: lines, at: at.at, message: note.message)
+	end 'notes'
+end 'attachEmbeddedNotes'
+
+// dropTodos leaves the warnings of a literal's source out of its text, where a comment would move its lines: they go
+// beside the literal.
+function dropTodos(mutates lines SourceLines)
+	for mutates l in lines 'lines'
+		l.todos = StringArray.create(0)
+	end 'lines'
+end 'dropTodos'

@@ -1304,25 +1304,27 @@ function checkNativeExit(out CollectedOutput, expect Expectation) returns TestRe
 	return TestResult.passed()
 end 'checkNativeExit'
 
-// runSpecFixTest is whether a run of fix over the spec file at file makes the text of the file at expected, and a second run
-// over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
+// runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
+// second run over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
 function runSpecFixTest(file String, expected String, exe String, home ast.Home) returns TestResult
 	let text = withoutCarriageReturns(readText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
 	let display = project.lastComponent(expected.sliceBytes(0, endPos: try expected.byteLength() - fixedExtension.byteLength() otherwise 0 as Count)).clone()
-	let first = fixSpecText(display, text: text, exe: exe, home: home)
+	let first = fixSpecText(display, text: text, exe: exe, home: home, choices: true)
 	print(first.out)
 	let once = syntax.applyEdits(text, edits: first.edits)
 	if once != wanted then return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: once)}")
-	let second = fixSpecText(display, text: once, exe: exe, home: home)
+	let second = fixSpecText(display, text: once, exe: exe, home: home, choices: true)
 	_ = discarded(exe)
 	let twice = syntax.applyEdits(once, edits: second.edits)
 	if twice != once then return TestResult.failed("fixed again, it changes: {firstDifference(once, actual: twice)}")
 	return TestResult.passed()
 end 'runSpecFixTest'
 
-// runFixTest is whether the fix command makes of the program at file a program that checks clean and is the text of the file
-// at expected. A file of `// --- file:` sections is a project, which both files hold as a spec test's block does.
+// runFixTest is whether the fix command makes of the program at file a program that checks clean, or of one file whose first
+// line is an expect-error directive a program with that error first, and is the text of the file at expected. A file of
+// `// --- file:` sections is a project, which both files hold as a spec test's block does. The fixes are those of `fix`, and
+// of `fix --choices` for the program of a spec test, as a run over spec files makes them.
 function runFixTest(file String, expected String, home ast.Home) returns TestResult
 	let text = withoutCarriageReturns(readText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
@@ -1336,29 +1338,34 @@ function runFixTest(file String, expected String, home ast.Home) returns TestRes
 			end 'found'
 		end 'library'
 		var prog = FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), home: home.clone())
-		let code = specCaseCode(text)
+		let code = caseCode(text, prefix: specCasePrefix)
 		prog.qualifies = code.isSome() and spansDirectories(prog.files)
-		let leaving = match code 'leaving'
-			some(wanted) gives wanted.clone()
-			none gives ""
-		end 'leaving'
-		let built = fixProgram(prog, libraries: noFixLibraries(), expected: code, watches: ast.StringList.create(0), only: Option.none)
+		let built = fixProgram(prog, libraries: noFixLibraries(), expected: code, watches: ast.StringList.create(0), only: Option.none, choices: code.isSome())
 		print(built.said)
-		return fixedResult(built, expected: expected, leaves: leaving, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
+		return fixedResult(built, expected: expected, leaves: leftCode(code), wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
 	end 'project'
-	let outcome = fixSource(file, text: text, home: home)
+	let outcome = fixSource(file, text: text, home: home, choices: false)
 	print(outcome.said)
-	return fixedResult(outcome, expected: expected, leaves: "", wanted: wanted, actual: outcome.fileAt(0).text)
+	return fixedResult(outcome, expected: expected, leaves: leftCode(caseCode(text, prefix: expectErrorPrefix)), wanted: wanted, actual: outcome.fileAt(0).text)
 end 'runFixTest'
 
-// specCaseCode is the code that a fix case of a spec test's program expects, or nothing for any other case.
-function specCaseCode(text String) returns Option with String
-	if not hasPrefix(text, prefix: specCasePrefix) then return Option.none
+// caseCode is the code that the first line of a fix case names after prefix, or nothing where its first line is no such line.
+function caseCode(text String, prefix String) returns Option with String
+	if not hasPrefix(text, prefix: prefix) then return Option.none
 	for line in splitLines(text) 'first'
-		return Option.some(line.sliceBytes(specCasePrefix.byteLength(), endPos: line.byteLength()).clone())
+		return Option.some(trimSpace(afterPrefix(line, prefix: prefix)).clone())
 	end 'first'
 	return Option.none
-end 'specCaseCode'
+end 'caseCode'
+
+// leftCode is the code of the error that fix leaves first in a case that names one, and no code, a clean program, for one that
+// names none.
+function leftCode(code Option with String) returns String
+	return match code 'left'
+		some(named) gives named.clone()
+		none gives ""
+	end 'left'
+end 'leftCode'
 
 // fixedResult is whether the fixed program checks clean, or has the error that leaves names first, in at most fixCaseRounds
 // rounds, and its text is the wanted text of the file named expected.

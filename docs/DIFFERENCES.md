@@ -347,8 +347,8 @@
   `take`) takes any element, bounded `Droppable` alone where it drops one.
 - **A call that stores its argument moves it in.** `Array.append(other)` consumes `other` and moves its elements in, where
   maxon's `append` copies each element of `other` and leaves it whole; `growFilled` and `refill` consume their `value`,
-  where maxon's copy it. A program that uses the argument after the call writes a copy, `.clone()`, which `fix` adds where it is used again (the use after a move, in a later iteration of
-  a loop too, names the copy as its fix).
+  where maxon's copy it. A program that uses the argument after the call writes a copy, `.clone()`, which the use after a move (in a later iteration of
+  a loop too) names as its fix, and `fix` adds where no program can tell the copy from a share (see "A value has one owner").
 - **Frozen and fresh data are different types.** A frozen value has the type `frozen with T` (see "Immutable values" in SUBSET.md), so a
   match, a ternary, an assignment or a result that joins frozen and fresh data is a type error (`E3005`), where maxon gives
   the joined value the read-only side and refuses a write through it (`E3197`).
@@ -393,8 +393,9 @@
   copied, out of sight of the program. `Map.insert`, `Map.upsert` and `Set.insert` take the key, the value and the element
   `consumes`: a value built for the call moves in with no copy, and a caller that goes on using its key writes
   `key.clone()`. A key that is an element of a collection is `E3901`, and one that is used after the call `E3102`, and
-  `fix` writes the `.clone()` for both: for `E3102` at the argument the local moved into, when a `consumes` parameter
-  took it and its type can be copied. A frozen value given for a key or value of the type it holds is `E3197`, as at any
+  the `.clone()` is the fix of both, which `fix` writes where no program can tell the copy from a share (see "A value has
+  one owner"): for `E3102` at the argument the local moved into, when a `consumes` parameter took it and its type can be
+  copied. A frozen value given for a key or value of the type it holds is `E3197`, as at any
   `consumes` parameter, and `fix` writes `thaw(...)` around it when that type can be copied: maxon's map keeps the
   frozen value, and here it keeps an owned copy, which is what the library made before.
 - **A `String` is two words in place**, its bytes' address and a word of its length, an ASCII bit, an owned bit and a
@@ -416,7 +417,7 @@
   again, passed to a `let` parameter and bound to a `let` or a `var`, which holds the String it views until its last use and,
   for a `var`, may be given another view of it; storing it in a
   field or an element, returning it or passing it `consumes` (a service's message among them) is `E3901`
-  (`E3900` from a `let` that holds one, or where the String is itself borrowed), and changing or moving the String while a `let` views it is `E3186`. Each names the copy, `.clone()`, which `fix` (that `specs.ps1` runs)
+  (`E3900` from a `let` that holds one, or where the String is itself borrowed), and changing or moving the String while a `let` views it is `E3186`. Each names the copy, `.clone()`, which `fix`
   writes at the place the message names, so converted maxon code keeps its meaning with one copy where maxon made one.
 - **A `cstring` costs a copy in each row that takes one.** `cstring` and `String.cstr()` are the library tiers' (`E3185` elsewhere), as in
   maxon; `cstr()` is not mutating, as there. A `cstring` is the two words of the String it was made of, a type of its own whose
@@ -618,8 +619,9 @@
   does so no more, since no file that is converted has one.
 - An iterator lends its element: `stdlib/core/Interfaces.maxon` writes `returns borrowed` on the requirements of maxon's
   library interfaces that hand one out (`Iterator.current()`), so a loop over an iterator, and the code of an extension of
-  `Iterable` that walks one, borrow each element where maxon shares it by a reference count. Moving it on is `E3900`, and
-  `maxon fix` writes the copy, `.clone()`, with the `where ... implements Copyable` the method then needs. A method that
+  `Iterable` that walks one, borrow each element where maxon shares it by a reference count. Moving it on is `E3900`, whose
+  fix is the copy, `.clone()`, with the `where ... implements Copyable` the method then needs: a choice, since a type
+  argument may change in place, which `maxon fix --choices` makes (see "A value has one owner"). A method that
   gives a value meets a requirement that lends only where the value is a scalar that is not a float (`E3016` otherwise).
 - maxon's `Cloneable`, `clone() returns Self`, is met by the `clone()` every Copyable type has (see "Generics" in SUBSET.md): the
   interface extends `Copyable`, so a type that implements it and cannot be copied is `E3918` where maxon would refuse its
@@ -1527,6 +1529,13 @@
 - **A value has one owner** (see "Ownership" in SUBSET.md): binding a place (`let b = a`), storing it, returning it and passing it
   to `consumes` or into an interface value move it, and using the old name afterwards is `E3102`, where maxon's names
   share one record by a reference count and each sees the other's writes; `.clone()` gives a copy that changes alone. A
+  tool applies without asking only the change that keeps the program's meaning, and a copy (`.clone()`, `thaw(...)`,
+  `.toArray()`) keeps it only where no program can tell it from a share: of a type that cannot change in place (a scalar, a
+  `String`, a `Character`, a view, a frozen value, and a record, union, tuple or `Option` whose every field or payload is a
+  `let` of such a type), or of a source that can never be seen to differ (a constant laid out in the data, a part of a frozen
+  value, a part of a temporary that its statement drops). Every other copy is a choice: `maxon fix` leaves the diagnostic
+  standing, and its message names both changes, a copy with `.clone()` where the two values may change apart, or one value
+  kept, passed `mutates` to what changes it or taken `consumes` and handed back; `fix --choices` makes the copy. A
   plain `match` borrows its subject, so an arm that moves a payload out (into a destructor or a `consumes` parameter)
   needs `match consumes`, which `fix` writes, taking a `let` parameter that is the subject `consumes` too, where maxon's
   arm takes the payload. An `await` or a `cancel` of a promise held in a field of an owned local moves the promise out

@@ -1,10 +1,26 @@
 // The headers of declarations: types, unions, enums, functions and typealiases.
 
 function transformTypeOrUnionHeader(mutates line SourceLine, kwIdx Count, mutates w Warner)
-	// `type Foo is unique` becomes `type Foo is noncopyable`.
-	if textAt(line.code, at: try kwIdx + 2 otherwise panic("out of range")) == "is" and textAt(line.code, at: try kwIdx + 3 otherwise panic("out of range")) == "unique" then setText(line.code, at: try kwIdx + 3 otherwise panic("out of range"), text: "noncopyable")
+	rewriteHeaderIs(line.code, from: try kwIdx + 2 otherwise panic("out of range"))
 	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"), w: w)
 end 'transformTypeOrUnionHeader'
+
+// rewriteHeaderIs writes the `is` of a type's header before its `where`: maxon's `is unique` is `is noncopyable`, and maxon's
+// early `is Printable`, a conformance, is `implements Printable`.
+function rewriteHeaderIs(mutates code Tokens, from Count)
+	for k in from upto code.count() 'header'
+		if isWordAt(code, at: k, word: "where") then return
+		if not isWordAt(code, at: k, word: "is") then continue 'header'
+		let boundAt = k + 1
+		let bound = textAt(code, at: boundAt)
+		if bound == "unique" 'unique'
+			setText(code, at: boundAt, text: "noncopyable")
+		end 'unique' else if bound != "noncopyable" 'conformance'
+			setText(code, at: k, text: "implements")
+		end 'conformance'
+		return
+	end 'header'
+end 'rewriteHeaderIs'
 
 // setText changes the text of the token at at.
 function setText(mutates toks Tokens, at Count, text String)

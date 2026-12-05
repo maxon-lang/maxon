@@ -1,5 +1,9 @@
 let sourceExt = ".maxon"
 
+let testExt = ".maxtest"
+
+let collectRounds = 2 as Count
+
 let specExt = ".md"
 
 let exitOK = 0 as ExitCode
@@ -15,12 +19,12 @@ function usageText() returns String
 	lines.push("usage:")
 	lines.push("  convert [--specs [--advance-source]] [--write] [--check] [--out=DIR] [--listing=FILE] [--layout-cache=FILE --layout-key=KEY] [--layout-dir=DIR] [<path>...]")
 	lines.push("")
-	lines.push("Converts existing Maxon (.maxon) source files to minimaxon syntax and layout.")
+	lines.push("Converts existing Maxon source files (.maxon and .maxtest) to minimaxon syntax and layout.")
 	lines.push("Unsupported constructs are preserved with inline // TODO comments and warnings on stderr.")
 	lines.push("")
 	lines.push("Flags:")
-	lines.push("  -w, --write      rewrite .maxon files in place")
-	lines.push("  -o, --out=DIR    write converted .maxon files under DIR")
+	lines.push("  -w, --write      rewrite the files in place")
+	lines.push("  -o, --out=DIR    write the converted files under DIR")
 	lines.push("  --listing=FILE   the library's listing (stdlib/files.txt): a declaration of a file of maxon's library that no")
 	lines.push("                   public or export marks becomes export when a file of another module of the listing, or one it does")
 	lines.push("                   not list, names it (visibility.maxon); without it the rule is off")
@@ -189,7 +193,10 @@ function runMain(args StringArray) returns ExitCode
 	if paths.count() == 0 or (paths.count() == 1 and (paths.get(0)) == "-") 'stdin'
 		var reader = Console.stdin()
 		let data = try reader.readToEnd() otherwise ByteArray.create(0)
-		let res = convertFile(run, specs: specs, name: "<stdin>", text: String.from(data), spawned: StringArray.create(0))
+		let text = String.from(data)
+		var one = StringArray.create(0)
+		if not specs then one.push(text.clone())
+		let res = convertFile(run, specs: specs, name: "<stdin>", text: text, names: runNamesOf(one))
 		for w in res.warnings 'each'
 			printError("{w.toString()}\n")
 		end 'each'
@@ -210,6 +217,7 @@ function runMain(args StringArray) returns ExitCode
 		end 'file'
 		var found = StringArray.create(0)
 		walkFiles(p, isRoot: true, ext: inputExt, files: found)
+		if not specs then walkFiles(p, isRoot: true, ext: testExt, files: found)
 		found.sort()
 		for file in found 'each'
 			jobs.push(Job.make(file.clone(), relPath: relativePath(file, base: p)))
@@ -217,22 +225,23 @@ function runMain(args StringArray) returns ExitCode
 	end 'paths'
 	if jobs.count() == 0 then return usageFailure("no {inputExt} files found")
 	if jobs.count() > 1 and not writeInPlace and outDir == "" and not checkOnly then return usageFailure("multiple files require --write, --out=DIR, or --check")
-	// A type may be spawned in another file of the run than the one that declares it. A spec test's program is one test's
-	// code, which its own conversion reads.
-	var spawned = StringArray.create(0)
-	if not specs 'spawned'
+	// The files of a run are one program: a type may be spawned, declared or run through the library in another file than the
+	// one that names it. A spec test's program is one test's code, which its own conversion reads.
+	var texts = StringArray.create(0)
+	if not specs 'texts'
 		for job in jobs 'each'
-			let text = readFileText(job.srcPath)
-			for name in spawnedTypesOf(text) 'names'
-				if not spawned.contains(name) then spawned.push(name.clone())
-			end 'names'
+			texts.push(readFileText(job.srcPath))
 		end 'each'
-	end 'spawned'
-	run.layout.startCollecting()
-	for job in jobs 'collect'
-		_ = convertFile(run, specs: specs, name: job.srcPath, text: readFileText(job.srcPath), spawned: spawned)
-	end 'collect'
-	run.layout.formatCollected()
+	end 'texts'
+	let names = runNamesOf(texts)
+	// Twice: the second round gathers the files whose string literals hold Maxon source, which the first one laid out.
+	for _ in 0 upto collectRounds 'rounds'
+		run.layout.startCollecting()
+		for job in jobs 'collect'
+			_ = convertFile(run, specs: specs, name: job.srcPath, text: readFileText(job.srcPath), names: names)
+		end 'collect'
+		run.layout.formatCollected()
+	end 'rounds'
 	var changed = false
 	var hasWarnings = false
 	var changedFiles = 0 as Count
@@ -242,7 +251,7 @@ function runMain(args StringArray) returns ExitCode
 	for job in jobs 'jobs'
 		let source = try FilePath.from(job.srcPath) otherwise return usageFailure("{job.srcPath}: not a path")
 		let text = try File.readText(source) otherwise return usageFailure("open {job.srcPath}: cannot read it")
-		let res = convertFile(run, specs: specs, name: job.srcPath, text: text, spawned: spawned)
+		let res = convertFile(run, specs: specs, name: job.srcPath, text: text, names: names)
 		if specs and res.tests.count() == 0 then continue 'jobs'
 		files = try files + 1 otherwise panic("out of range")
 		for w in res.warnings 'each'
@@ -319,12 +328,25 @@ type FileResult
 	end 'make'
 end 'FileResult'
 
-function convertFile(mutates run Run, specs bool, name String, text String, spawned StringArray) returns FileResult
+// runNamesOf is what the source files of a run say together of the names each of them writes.
+function runNamesOf(texts StringArray) returns ProgramNames
+	var spawned = StringArray.create(0)
+	for text in texts 'each'
+		for name in spawnedTypesOf(text) 'names'
+			if not spawned.contains(name) then spawned.push(name.clone())
+		end 'names'
+	end 'each'
+	var names = programNamesOf(texts.joined(separator: "\n"))
+	names.spawned = spawned
+	return names
+end 'runNamesOf'
+
+function convertFile(mutates run Run, specs bool, name String, text String, names ProgramNames) returns FileResult
 	if specs 'spec'
 		let res = convertSpec(run, file: name, src: text)
 		return FileResult.make(res.text.clone(), warnings: res.warnings.clone(), changed: res.changed, tests: res.tests.clone())
 	end 'spec'
-	let res = convertProgram(run, file: name, src: text, kind: InputKind.sourceFile, names: ProgramNames.withSpawned(spawned.clone()))
+	let res = convertProgram(run, file: name, src: text, kind: InputKind.sourceFile, names: names)
 	let changed = res.text != text
 	return FileResult.make(res.text.clone(), warnings: res.warnings.clone(), changed: changed, tests: SpecTests.create(0))
 end 'convertFile'

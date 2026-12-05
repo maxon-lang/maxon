@@ -1,0 +1,75 @@
+// A command given one file of tests loads it as `test` compiles it, with the source of the module around it, and changes that
+// file alone.
+
+let otherTestSource = "test 'another file'\n\tif size(Names.create(0)) != 0 then panic(\"another\")\nend 'another file'\n"
+
+let runnableModuleSource = "typealias Names = Array with String\n\nfunction size(names Names) returns Count\n\treturn names.count()\nend 'size'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let appendingModuleSource = "typealias Names = Array with String\n\nfunction joined(names Names, more Names) returns Names\n\tvar all = names.clone()\n\tall.append(more)\n\treturn all\nend 'joined'\n"
+
+let appendingTestSource = "test 'names are joined'\n\tvar all = Names.create(0)\n\tall.append(Names.create(0))\n\tif joined(all, more: all).count() != 0 then panic(\"joined\")\nend 'names are joined'\n"
+
+// checkTestFile is the errors of a check of the file of tests at path, as `check` reads it, and with --tests when checksTests; the
+// files of the module of the first of the project's modules that holds the file are in held.
+function checkTestFile(path String, checksTests bool, mutates held ast.StringList) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	var options = Options.new(ast.Home.none())
+	options.checksTests = checksTests
+	var p = projectFor(options)
+	let first = p.modules.count()
+	let memory = project.discoverProjectInto(p, rootPath: path, errs: errs)
+	if not memory.isSome() then panic("the file of tests at {path} was not found")
+	if options.checksTests then project.addEveryTestFile(p, first: first)
+	held.append(p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone())
+	_ = compileDiscovered(p, memory: memory.unwrap(), first: first, ready: noReadyUnits(), output: "", options: options, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	return errs
+end 'checkTestFile'
+
+// requireClean fails unless errs is empty.
+function requireClean(errs diag.ErrorList, what String)
+	for e in errs 'errors'
+		panic("{what}: {e.format()}")
+	end 'errors'
+end 'requireClean'
+
+test 'a file of tests that names its module is checked with the module'
+	let root = testedModule("check")
+	writeFixed(project.joinPath(root, name: "names.maxon"), text: runnableModuleSource)
+	writeFixed(project.joinPath(root, name: "names.maxtest"), text: fixedTestSource)
+	var held = ast.StringList.create(0)
+	requireClean(checkTestFile(project.joinPath(root, name: "names.maxtest"), checksTests: false, held: held), what: "check of a file of tests")
+	removeTree(root)
+end 'a file of tests that names its module is checked with the module'
+
+test 'a file of tests is the only one that a check with the tests of its project reads'
+	let root = testedModule("check-tests")
+	writeFixed(project.joinPath(root, name: "names.maxon"), text: runnableModuleSource)
+	writeFixed(project.joinPath(root, name: "names.maxtest"), text: fixedTestSource)
+	writeFixed(project.joinPath(root, name: "other.maxtest"), text: otherTestSource)
+	var held = ast.StringList.create(0)
+	let named = project.joinPath(root, name: "names.maxtest")
+	requireClean(checkTestFile(named, checksTests: true, held: held), what: "check --tests of a file of tests")
+	var tests = 0 as Count
+	for file in held 'files'
+		if project.endsWithMaxtest(file) then tests = increment(tests)
+	end 'files'
+	if tests != 1 then panic("the project holds {tests} files of tests, not the one named: {held.count()} files")
+	removeTree(root)
+end 'a file of tests is the only one that a check with the tests of its project reads'
+
+test 'a rename of a file of tests changes that file alone'
+	let root = testedModule("rename")
+	let module = project.joinPath(root, name: "names.maxon")
+	let tests = project.joinPath(root, name: "names.maxtest")
+	writeFixed(module, text: appendingModuleSource)
+	writeFixed(tests, text: appendingTestSource)
+	var rest = StringArray.create(0)
+	rest.push(commandline.renameCommandName)
+	rest.push("Array.append=push")
+	rest.push(tests.clone())
+	if renameCommand(rest, home: ast.Home.none()) != 0 then panic("rename of a file of tests failed")
+	if readText(module) != appendingModuleSource then panic("rename changed the module around the file of tests:\n{readText(module)}")
+	if readText(tests) == appendingTestSource then panic("rename left the file of tests as it was")
+	removeTree(root)
+end 'a rename of a file of tests changes that file alone'

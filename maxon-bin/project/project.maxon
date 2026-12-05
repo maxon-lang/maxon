@@ -41,6 +41,12 @@ export function endsWithMaxtest(name String) returns bool
 	return name.endsWith(".maxtest")
 end 'endsWithMaxtest'
 
+// isSourceFile is whether a file name is Maxon source: a `.maxon` file, or a file of tests, which holds declarations and `test`
+// ones. Every command that walks files for source asks it, so that none leaves the files of tests out.
+export function isSourceFile(name String) returns bool
+	return endsWithMaxon(name) or endsWithMaxtest(name)
+end 'isSourceFile'
+
 // isManualTestFile is whether a file name ends in `.manual.maxtest`: a file of tests that is run by hand, which a run of tests
 // leaves out, and names, unless it is given --manual (docs/COMPILER.md, "Tests").
 export function isManualTestFile(name String) returns bool
@@ -495,7 +501,7 @@ function listMemory(dir String, memory SourceFiles, mutates files ast.StringList
 	for i in 0 upto memory.count() 'each'
 		let path = memory.get(i).path.clone()
 		if parentDir(path) == dir 'file'
-			if endsWithMaxon(path) or endsWithMaxtest(path) 'source'
+			if isSourceFile(path) 'source'
 				files.push(path)
 			end 'source' else if lastComponent(path) == ignoreMarkerName 'marker'
 				ignored = true
@@ -1029,14 +1035,26 @@ export function loadProjectInto(mutates p ast.Project, rootPath String, mutates 
 end 'loadProjectInto'
 
 // discoverProjectInto is loadProjectInto short of parsing: it adds the modules of the project at rootPath to p, and gives the
-// files that parseModule reads their source from, which is none but the one file of a single-file project, or none at all
-// when the path names no file or directory.
+// files that parseModule reads their source from, which is none but the one file of a single-file project, or the files of
+// the project around a file of tests (testFileProject), or none at all when the path names no file or directory. The root of
+// p stays the path named, which a compile that is done again loads from.
 export function discoverProjectInto(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList) returns Option with SourceFiles
 	p.root = rootPath.clone()
 	if isDirectoryPath(rootPath) 'dir'
 		discoverDirectory(p, rootPath: rootPath, memory: SourceFiles.create(0), errs: errs)
 		return Option.some(SourceFiles.create(0))
 	end 'dir'
+	if endsWithMaxtest(rootPath) 'tests'
+		let found = testFileProject(rootPath)
+		if not found.isSome() 'unread'
+			_ = failMissingInput(rootPath, errs: errs)
+			return Option.none
+		end 'unread'
+		var held = found.unwrap()
+		discoverFilesInto(p, rootPath: held.root, files: held.files, errs: errs)
+		p.root = rootPath.clone()
+		return Option.some(exchange(held.files, value: SourceFiles.create(0)))
+	end 'tests'
 	match consumes readTextFile(rootPath) 'rf'
 		some(text) then return Option.some(discoverSingleFile(p, path: rootPath, text: text, errs: errs))
 		none then _ = failMissingInput(rootPath, errs: errs)
@@ -1244,6 +1262,45 @@ export function projectRootOf(dir String) returns String
 	return root
 end 'projectRootOf'
 
+// TestFileProject is the project that a file of tests is read in, as `test` compiles it: the source files of the project around
+// the directory that holds the file, which is the root, and the file itself, whose tests may name those modules. No other file
+// of tests is part of it.
+export type TestFileProject
+	export var root as String
+	export var file as String
+	export var files as SourceFiles
+
+	export static function make(consumes root String, consumes file String, consumes files SourceFiles) returns TestFileProject
+		return TestFileProject{root: root, file: file, files: files}
+	end 'make'
+end 'TestFileProject'
+
+// testFileProject is the project of the file of tests at path, with the text of each file as read, or none when a file of it
+// cannot be read.
+export function testFileProject(path String) returns Option with TestFileProject
+	let file = absolutePath(path)
+	let root = projectRootOf(parentDir(file))
+	var files = SourceFiles.create(0)
+	for source in sourceFilesUnder(root) 'sources'
+		match consumes readTextFile(source) 'source'
+			some(text) then files.push(SourceFile.make(source.clone(), text: text))
+			none then return Option.none
+		end 'source'
+	end 'sources'
+	match consumes readTextFile(file) 'tests'
+		some(text) then files.push(SourceFile.make(file.clone(), text: text))
+		none then return Option.none
+	end 'tests'
+	return Option.some(TestFileProject.make(root, file: file, files: files))
+end 'testFileProject'
+
+// mayChangeFile is whether a command that changes the files of the project loaded from root may change the file at path: any
+// file of a project, and of one named by a file of tests that file alone, the source around it being read to check it.
+export function mayChangeFile(root String, path String) returns bool
+	if not endsWithMaxtest(root) then return true
+	return sameText(absolutePath(path), b: absolutePath(root))
+end 'mayChangeFile'
+
 // manualTestFilesUnder are the files of tests that are run by hand in the directory dir and in the directories below it, in order.
 export function manualTestFilesUnder(dir String) returns ast.StringList
 	var found = ast.StringList.create(0)
@@ -1288,8 +1345,9 @@ function addOneTestFile(mutates p ast.Project, first Count, file String) returns
 end 'addOneTestFile'
 
 // addEveryTestFile adds to each module of p from first on its files of tests, after its source files, which a check of the
-// project with its tests reads.
+// project with its tests reads. A project named by a file of tests holds that file already, and no other.
 export function addEveryTestFile(mutates p ast.Project, first Count)
+	if endsWithMaxtest(p.root) then return
 	for m in first upto p.modules.count() 'modules'
 		_ = addModuleTestFiles(p, m: m, includesManual: true)
 	end 'modules'

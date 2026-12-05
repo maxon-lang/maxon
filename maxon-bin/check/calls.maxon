@@ -415,7 +415,7 @@ function anchorFix(c Checker, p ast.Project, hostModule ast.Module) returns diag
 	if not at.isSome() then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(c.modID, at: at.unwrap(), text: "\n\nfunction {anchor}(anchored {qualifier}.{typeName.unwrap()})\nend '{anchor}'"))
-	return diag.Fix.make(ast.fixKindName, edits: edits)
+	return diag.Fix.make(ast.fixKindName, edits: edits, standing: diag.FixStanding.onlyChange)
 end 'anchorFix'
 
 function unknownFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, name String, qualifiers Count, consumes fix diag.Fix, mutates errs diag.ErrorList) returns ast.TypeID
@@ -994,7 +994,8 @@ let toArrayMethod = "toArray"
 
 // arrayCopyFix writes `clone()` for the `toArray()` of an array: an array's copy, where a fix copied a slice's view twice,
 // once where it was made and once where it was read.
-function arrayCopyFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+function arrayCopyFix(mutates ms ast.ModuleState, p ast.Project, call ast.NodeID, content ast.TypeID) returns diag.Fix
+	let t = ms.tree()
 	let found = ast.exprEnd(t, e: call)
 	if not found.isSome() then return diag.Fix.none()
 	let until = found.unwrap()
@@ -1002,7 +1003,7 @@ function arrayCopyFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	if until < wrote then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: try (until - wrote) as diag.U32 otherwise panic("check: an offset past a module"), until: try until as diag.U32 otherwise panic("check: an offset past a module"), text: "{cloneMethod}()"))
-	return diag.Fix.make(fixKindToArray, edits: edits)
+	return copyFix(ms.types, reads: p.types, t: content, source: CopySource.respelled, kind: fixKindToArray, edits: edits)
 end 'arrayCopyFix'
 
 // viewLacksArrayMethod is whether a method that a view of an array lacks is one an array of its elements has, push or
@@ -1015,7 +1016,7 @@ end 'viewLacksArrayMethod'
 // viewCopyFix copies the view that a call's receiver is out into an array of its own, `.toArray()`: after the receiver where
 // it is the view's making, and after the value a local was bound to where the receiver names the local, so the local holds
 // the copy it changes.
-function viewCopyFix(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns diag.Fix
+function viewCopyFix(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns diag.Fix
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return diag.Fix.none()
 	return viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee), bound: true)
@@ -1056,7 +1057,7 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'stringAppend' else if name == toStringMethod and interpolatesItself(p, ms: ms, t: content) 'toString'
 		fix = toStringFix(ms.tree(), call: call)
 	end 'toString' else if name == toArrayMethod and ast.originOf(ms.types, reads: p.types, t: content) == p.builtins.arrayOrigin 'arrayCopy'
-		fix = arrayCopyFix(ms.tree(), call: call)
+		fix = arrayCopyFix(ms, p: p, call: call, content: content)
 	end 'arrayCopy' else if viewLacksArrayMethod(p, ms: ms, content: content, name: name) 'view'
 		fix = viewCopyFix(c, p: p, ms: ms, call: call)
 	end 'view' else 'library'

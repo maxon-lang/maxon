@@ -1334,9 +1334,33 @@ end 'canCopy'
 // cloneFixIf is the fix that copies the place e, when its type can be copied, or else the bound that would let it be.
 function cloneFixIf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns diag.Fix
 	let lacking = lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: t)
-	if lacking.missing then return lackBoundFix(p, ms: ms, fn: o.fn, info: lacking, capName: "Copyable")
-	return cloneFix(ms.tree(), e: e)
+	let source = copySource(o, p: p, ms: ms, e: e)
+	if lacking.missing then return copyBoundFix(ms, p: p, fn: o.fn, t: t, lacking: lacking, source: source)
+	return cloneFix(ms, p: p, e: e, t: t, source: source)
 end 'cloneFixIf'
+
+// copyBoundFix is the bound that lets a value of t be copied where only a type parameter's lack of Copyable stops it. It is the
+// first step of the copy, so it stands as the copy from source stands.
+function copyBoundFix(mutates ms ast.ModuleState, p ast.Project, fn ast.FuncID, t ast.TypeID, lacking LackInfo, source CopySource) returns diag.Fix
+	let bound = lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: "Copyable")
+	if not bound.isSome() then return bound
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: bound.kind.clone(), edits: bound.edits.clone())
+end 'copyBoundFix'
+
+// copySource is what the value of e is to the rest of the program, where a fix copies it. A borrowed result is what it
+// lends from, its receiver; one lent from the arguments of a function is a place the caller reads again.
+function copySource(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns CopySource
+	if lendsConstant(o.c, p: p, ms: ms, e: e, t: ownType(o, node: e)) then return CopySource.unseen
+	let call = projectionOf(o, ms: ms, e: e)
+	if call != 0 'lent'
+		let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
+		if receiver == 0 then return CopySource.place
+		return copySource(o, p: p, ms: ms, e: receiver)
+	end 'lent'
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() or path.crossesFrozen() or isLentConstant(ms.tree(), l: o.c.typing.localAt(path.root as Count)) then return CopySource.unseen
+	return CopySource.place
+end 'copySource'
 
 // pushFrameOwn opens a frame for a loop or match.
 function pushFrameOwn(mutates o Ownership, target ast.NodeID)

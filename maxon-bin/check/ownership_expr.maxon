@@ -22,13 +22,15 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'awaited'
 	if fact.kind == OwnFactKind.factMoved 'moved'
 		// Either way the fix copies the value where it moved, which then stays where it was for the use.
-		let fix = movedCloneFix(ms.tree(), fact: fact)
+		let fix = movedCloneFix(o, p: p, ms: ms, fact: fact)
 		if o.c.reportsAll or not o.movesSaid.has(fact.site as Count) 'unsaid'
 			o.movesSaid.insert(fact.site as Count, value: true)
 			if site <= fact.site and fact.aroundLoop 'loop'
-				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.movedInEarlierIteration(name), fix: fix)
+				let msg = withCopyChoice(diag.movedInEarlierIteration(name), fix: fix)
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
 			end 'loop' else 'later'
-				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.useOfMovedValue(name), fix: fix)
+				let msg = withCopyChoice(diag.useOfMovedValue(name), fix: fix)
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
 			end 'later'
 		end 'unsaid'
 		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
@@ -49,8 +51,8 @@ end 'readRoot'
 function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact)
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
-	let advice = lentAdvice(o, p: p, ms: ms, holder: holder, bound: fact.moved)
 	let fix = lentFix(o, p: p, ms: ms, bound: fact.moved)
+	let advice = lentAdvice(o, p: p, ms: ms, holder: holder, bound: fact.moved, fix: fix)
 	if site <= fact.site and fact.aroundLoop 'loop'
 		failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder.clone(), line: line, advice: advice), fix: fix)
 		return
@@ -59,11 +61,13 @@ function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 end 'staleRead'
 
 // lentAdvice is how a change of what the let holder, bound to the borrowed result bound, holds is made right: a copy of
-// what it is bound to, where that can be copied, or the change made after the let's last use.
-function lentAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID) returns String
+// what it is bound to, where that can be copied, or the change made after the let's last use; where fix, that copy, is a
+// choice, the message names both choices.
+function lentAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, fix diag.Fix) returns String
 	let after = "change it after the last use of '{holder}'"
 	if bound == 0 then return after
 	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) then return after
+	if fix.isChoice() then return "{after}, or {diag.copyOrKeepOne()}"
 	return "copy what '{holder}' is bound to with '.clone()', or {after}"
 end 'lentAdvice'
 
@@ -92,13 +96,14 @@ function isObliged(o Ownership, l ast.LocalID) returns bool
 end 'isObliged'
 
 // movedCloneFix is the fix of a use of a local after it moved into a consumes parameter, a field of a record literal or a
-// binding: a copy moved there instead, written where it moved, so the local keeps its value. The use after the move is
-// what the program says it wants, as maxon's shared value gives it: the source already paid for the share, and the copy is
-// what it becomes where a value has one owner. A move of a type that cannot be copied has none (the fact then records no
-// expression), and neither has a move into anything else, such as a collection or a return, which hands the value on.
-function movedCloneFix(t ast.Tree, fact OwnFact) returns diag.Fix
+// binding: a copy moved there instead, written where it moved, so the local keeps its value. In maxon a record was shared,
+// so the local and the place it moved to were one value, each seeing the other's changes; a copy splits them, so where the
+// value can be changed in place the copy is a choice and not the program's meaning. A move of a type that cannot be copied
+// has none (the fact then records no expression), and neither has a move into anything else, such as a collection or a
+// return, which hands the value on.
+function movedCloneFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fact OwnFact) returns diag.Fix
 	if fact.moved == 0 then return diag.Fix.none()
-	return cloneFix(t, e: fact.moved)
+	return cloneFixIf(o, p: p, ms: ms, e: fact.moved, t: ownType(o, node: fact.moved))
 end 'movedCloneFix'
 
 // consume is an expression whose value is stored, passed to a consumes parameter or returned. Code that can run marks
@@ -147,8 +152,8 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
 		if ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'part'
-			let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: "")
 			let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+			let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: ""))
 			failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends; {advice}", fix: fix)
 		end 'part'
 		return out
@@ -163,8 +168,8 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return out
 	end 'parallel'
 	if path.crossesFrozen() 'frozen'
-		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: "")
 		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: ""))
 		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
 		return out
 	end 'frozen'
@@ -179,14 +184,14 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return out
 	end 'borrowedPromise'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) 'borrowed'
-		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: "")
 		let fix = borrowedMoveFix(o, p: p, ms: ms, e: e, t: t, path: path)
+		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: ""))
 		failFixed(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}; {advice}", fix: fix)
 		return out
 	end 'borrowed'
 	if path.crossesElement() 'element'
-		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
 		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection()))
 		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
 		return out
 	end 'element'
@@ -241,7 +246,8 @@ function moveOfProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	end 'element' else 'place'
 		advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: "declare '{name}' 'returns T' to give a value")
 	end 'place'
-	failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{name}' returns {what}, not a value of its own, so it cannot be moved into {dest.text()}; {advice}", fix: fix)
+	let choiceAdvice = copyChoiceAdvice(fix, advice: advice)
+	failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{name}' returns {what}, not a value of its own, so it cannot be moved into {dest.text()}; {choiceAdvice}", fix: fix)
 end 'moveOfProjection'
 
 // lendsBuiltIn is whether the call that lends is of a built-in, a collection's read of an element (get, first, last), rather
@@ -335,13 +341,14 @@ end 'mayChangeReceiver'
 // that binds the associated type to an interface value, which cannot be copied.
 function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, path AccessPath) returns diag.Fix
 	let lacking = lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: t)
-	if not lacking.missing then return cloneFix(ms.tree(), e: e)
+	if not lacking.missing then return cloneFixIf(o, p: p, ms: ms, e: e, t: t)
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let whole = root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0
 	if whole and o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).extendedIface != ast.noType 'ofInterface'
 		return conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
 	end 'ofInterface'
-	let bound = lackBoundFix(p, ms: ms, fn: o.fn, info: lacking, capName: "Copyable")
+	let source = copySource(o, p: p, ms: ms, e: e)
+	let bound = copyBoundFix(ms, p: p, fn: o.fn, t: t, lacking: lacking, source: source)
 	if bound.isSome() then return bound
 	let consuming = consumingMatchFix(o, p: p, ms: ms, binding: path.root)
 	if consuming.isSome() then return consuming
@@ -450,7 +457,8 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'frozen'
 	if root.isView() and path.steps.count() == 0 'view'
 		let fix = cloneFixIf(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: root.definedAt), t: root.ty)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{root.name}' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds; bind it to a copy with '.clone()' to change it in place")
+		let shown = withCopyChoice("'{root.name}' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds; bind it to a copy with '.clone()' to change it in place", fix: fix)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: shown)
 		return false
 	end 'view'
 	let forVariable = isForVariable(ms.tree(), l: root)
@@ -464,7 +472,8 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	if (forVariable or root.projected) and path.steps.count() == 0 'forVariable'
 		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
 		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: diag.letReassigned(root.name))
+		let shown = withCopyChoice(diag.letReassigned(root.name), fix: fix)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: shown)
 		return false
 	end 'forVariable'
 	// A plain for lends its elements read-only, their fields included: a change of a part of the variable is refused as a change
@@ -487,8 +496,8 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		end 'lender'
 	end 'part'
 	if root.projected 'projected'
-		let advice = copyAdvice(o, p: p, ms: ms, t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it")
 		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
+		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it"))
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed; {advice}")
 		return false
 	end 'projected'
@@ -682,8 +691,8 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let why = heldWhy(o, p: p, ms: ms, local: local)
 		if why != "" 'held'
 			let holder = o.c.typing.localAt(local as Count).name.clone()
-			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: pr.bound)
 			let fix = lentFix(o, p: p, ms: ms, bound: pr.bound)
+			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: pr.bound, fix: fix)
 			failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(lender.clone(), holder: holder, why: why, advice: advice), fix: fix)
 			return true
 		end 'held'
@@ -784,8 +793,8 @@ function applyStale(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			why = "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited"
 		end 'coroutine'
 		if why != "" 'held'
-			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: st.bound)
 			let fix = lentFix(o, p: p, ms: ms, bound: st.bound)
+			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: st.bound, fix: fix)
 			failFixed(o, p: p, site: st.site, code: diag.errExclusivity, msg: diag.lentHeldHere(st.place.clone(), holder: holder, why: why, advice: advice), fix: fix)
 			continue 'each'
 		end 'held'
@@ -881,13 +890,13 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'capture'
 	if k == OwnProjectionKind.projectBorrow 'borrow'
 		var fix = diag.Fix.none()
-		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms.tree(), e: pr.bound)
+		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms, p: p, e: pr.bound, t: ownType(o, node: pr.bound))
 		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, which holds a borrow of it until its scope ends, so '{text}' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own", fix: fix)
 		return
 	end 'borrow'
 	if k == OwnProjectionKind.projectLent 'lent'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
 		let fix = cloneFixIf(o, p: p, ms: ms, e: pr.bound, t: pr.ty)
+		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope"))
 		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here; {advice}", fix: fix)
 		return
 	end 'lent'
@@ -1581,7 +1590,8 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			let changing = b.clone() if a.conv == ast.Convention.convLet else a.clone()
 			if changing.conv != ast.Convention.convLet and borrowed.conv == ast.Convention.convLet 'copyable'
 				let fix = cloneFixIf(o, p: p, ms: ms, e: borrowed.expr, t: ownType(o, node: borrowed.expr))
-				failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: msg, fix: fix)
+				let shown = withCopyChoice(msg, fix: fix)
+				failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: shown, fix: fix)
 				continue 'earlier'
 			end 'copyable'
 			fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)

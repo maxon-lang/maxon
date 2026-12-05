@@ -71,7 +71,7 @@ The conversion of `stdlib/` ended at the cutover, when its last file graduated: 
 and a file brought over from git history is converted once into its module (the module's directory under `stdlib/`, group
 directory included: `crypto/chacha`), finished by hand and committed as hand-edited source.
 
-- Input: files or directories (directories are walked for `*.maxon`, skipping dot-directories, sorted by path). No path or
+- Input: files or directories (directories are walked for `*.maxon` and `*.maxtest`, skipping dot-directories, sorted by path). No path or
   `-` reads stdin and writes stdout. A single file with no flag writes stdout.
 - `--out=DIR` (or `-o DIR`) writes each file to `DIR/<path relative to the given directory>`, creating directories.
   Several files need `--out`, `--write` or `--check`.
@@ -85,7 +85,13 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
   `// TODO: message` comment on that line, so a converted file shows what blocks it.
 - The output is passed through the compiler's strict formatter (`fmt`). If the formatter rejects it, the unformatted
   candidate is written (`ConvertResult.formatted` is false); treat that as a failure to fix in the tool, not as a file to keep.
-- Without `--specs` the tool handles `.maxon` only; `--specs` converted maxon's spec files, and is no longer run (see "Spec tests").
+- A string or byte-string literal that holds Maxon source (more than one line, the first code line starting at column 0
+  with a declaration's word), a test's document among them, is converted as a program is, syntax and layout, and written
+  back into its literal. Its warnings go on the literal's line, never into its text, as do the notes that say which of its
+  lines moved or changed, so a case that asks a position of it is checked. A literal that does not parse after the
+  conversion (one the case means to be a syntax error, or a piece the program joins to another), one built by
+  interpolation and one with an escape the tool does not read are left as written, with a warning that says which.
+- Without `--specs` the tool handles `.maxon` and `.maxtest`; `--specs` converted maxon's spec files, and is no longer run (see "Spec tests").
 
 ## Where outputs go
 
@@ -116,6 +122,13 @@ Each warning is one of two kinds. Decide per message, not per file.
    cover. Fix `convert/`, run `maxon-bin\.maxon\maxon.exe test convert`, then regenerate. Add a `convert.maxtest` case only when the
    construct is not covered or the bug would come back.
    Many files that get a warning for the same construct mean a tool fix, not many edits.
+
+**The converter and `maxon fix` split the work.** `convert/` makes every rewrite that the tokens of one file decide, and
+holds no table of types. A rewrite that needs a type, a range or an ownership fact (a bare number given a range, an
+`append` of a String, a value that must be cloned or consumed) is `maxon fix`'s: a fix of the compiler with a `tests/fix`
+pair, never a rule of `convert/`. A conversion is `convert`, then `maxon qualify`, then `maxon fix`. A bare `int` is
+written as it was, with no rewrite and no warning, and so is everything a type would decide in the Maxon source of a
+literal: the tool brings a literal's program to the current syntax and layout only.
 
 Stage 1.2a realigned minimaxon with maxon: the syntax (`implements`, bare alias type arguments, quoted labels,
 `panic` of a string, keyword argument labels), error `throws`, `try ... otherwise`, the built-in names and the

@@ -120,13 +120,13 @@ end 'mapRefused'
 // escapeRefusedCharacters writes each refused character of a string literal as its escape and, in a byte string, a character
 // that is one byte as that byte's escape. A comment, which has no escapes, names the character by its code point, and its
 // malformed UTF-8, which maxon reads past, becomes U+FFFD. Code keeps what it holds: maxon refuses such a character there
-// too. The source has LF line endings.
+// too. A string literal's `}` that closes no interpolation is written `\}`. The source has LF line endings.
 function escapeRefusedCharacters(src String) returns String
-	if not hasRefusedText(src) then return src.clone()
+	if not hasRefusedText(src) and not src.contains("\}") then return src.clone()
 	var out = ""
 	for t in lex(src) 'tokens'
 		if t.kind == TokKind.string 'string'
-			out = "{out}{mapRefused(t.text, kind: EscapeKind.stringEscape, validated: false)}"
+			out = "{out}{escapeBareCloseBraces(mapRefused(t.text, kind: EscapeKind.stringEscape, validated: false))}"
 		end 'string' else if t.kind == TokKind.byteString 'bytes'
 			out = "{out}{mapRefused(t.text, kind: EscapeKind.byteEscape, validated: false)}"
 		end 'bytes' else if t.kind == TokKind.lineComment or t.kind == TokKind.blockComment 'comment'
@@ -137,3 +137,37 @@ function escapeRefusedCharacters(src String) returns String
 	end 'tokens'
 	return out
 end 'escapeRefusedCharacters'
+
+// escapeBareCloseBraces is a string literal with each `}` that closes no interpolation written `\}`: maxon reads a bare one
+// as itself, after `\{` among others, where minimaxon's lexer refuses it (E2001).
+function escapeBareCloseBraces(literal String) returns String
+	if not literal.contains("\}") then return literal.clone()
+	var out = ""
+	var depth = 0 as Count
+	var i = 0 as Count
+	let n = literal.byteLength()
+	while i < n 'scan'
+		let c = literal.byteAt(i)
+		if depth == 0 and c == backslashByte and i + 1 < n 'escape'
+			out = "{out}{literal.sliceBytes(i, endPos: i + 2)}"
+			i = i + 2
+			continue 'scan'
+		end 'escape'
+		if depth > 0 and c == quoteByte 'nested'
+			let finish = scanString(literal, i: i)
+			out = "{out}{escapeBareCloseBraces(literal.sliceBytes(i, endPos: finish).clone())}"
+			i = finish
+			continue 'scan'
+		end 'nested'
+		if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if c == closeBraceByte and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if c == closeBraceByte 'bare'
+			out = "{out}\\"
+		end 'bare'
+		out = "{out}{literal.sliceBytes(i, endPos: i + 1)}"
+		i = i + 1
+	end 'scan'
+	return out
+end 'escapeBareCloseBraces'

@@ -188,7 +188,7 @@ before the loop and outside every loop around it, is no parameter, and is named 
 any other loop stays as it is and its test skips by that difference. A test whose conversion warned, or whose source minimaxon cannot parse, carries one
 `<!-- skip: kind -->` line per kind of warning after its test marker; the runner skips and counts it, and every other test
 runs. `--check` over the specs, and the summary at the end of a conversion, give the tests converted cleanly and skipped and
-the kinds by tests blocked, most blocking first. Then `fix specs` applies the fixes that minimaxon's language differences
+the kinds by tests blocked, most blocking first. Then `fix --choices specs` applies the fixes that minimaxon's language differences
 name (a `try`, a cast, `.clone()`, `consumes`, `match consumes`, `mutates`, `mutates self`, `var`, `borrowed` on a result that a requirement lends, the bound `where T implements Copyable` or `Droppable` that a generic body needs, written in the function's header, the module written before a bare name that means one declaration of another module, as `qualify` writes it, for every such name of a test of several directories before its first check, whatever error the test expects) to every test that runs a program; a test
 that expects maxon's run-time trap where the fix adds a `try` gets a `<!-- skip: language difference: ... -->` line
 instead, and so does a test that expects a compile error which minimaxon reports first under another code for a known reason
@@ -486,13 +486,14 @@ so it may go through the doors of maxon's raw surface (see "Modules"), the buffe
 it is run as any other program is, natively and under the interpreter.
 
 A `.fix` file under `tests/fix/` is a case of `maxon fix`: the program, fixed, must check clean in at most two rounds and be the text
-of the `.fixed` file beside it. A file of `// --- file: <path>` sections is a project; when its first line is `// spec test expects: <code>`
-it is the program of a spec test that expects that compile error, fixed as `fix specs` fixes one (the names of another directory's
+of the `.fixed` file beside it; a program of one file whose first line is `// expect-error: <code>` must be left with that error first
+instead, where its fix is a choice that `fix` leaves to the author (see "A value has one owner" in DIFFERENCES.md). A file of `// --- file: <path>` sections is a project; when its first line is `// spec test expects: <code>`
+it is the program of a spec test that expects that compile error, fixed as `fix --choices specs` fixes one (the names of another directory's
 declarations written with their module first, the fixes halting at the expected error), and it must be left with that error first
 instead of clean; when its first line is `// tier: library`, its files
 are the standard library's instead, each at its path below the library's directory, so that the first directories are modules or group directories of the library
 and the fixes only a library module gets apply (the function `<module>Anchor` that names another module, which a module needs to call a member of that module's extension, is added once,
-to the module's first file, whichever of its files call: `library-anchor-once`). A `.md.fix` file is a spec file, whose tests are fixed as `fix specs` fixes
+to the module's first file, whichever of its files call: `library-anchor-once`). A `.md.fix` file is a spec file, whose tests are fixed as `fix --choices specs` fixes
 them, on the host's targets alone: one run must make the `.md.fixed` file beside it, and a second run over that must change nothing,
 since fix fixes each test again as its fixes left it until a pass changes nothing.
 
@@ -750,7 +751,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   the table and the flag is gone. Its lines stay as the record of the layout the conversions gave (the conformance halves are
   `stdlib/core/String.maxon`, `stdlib/core/Array.maxon` and `stdlib/core/FilePath.maxon`, the methods
   `stdlib/text/string/String.maxon`, `stdlib/collections/array/Array.maxon` and `stdlib/system/filepath/FilePath.maxon`). The conversion of maxon's library ended when its last file graduated (below): every file of `stdlib/` is edited by hand, and
-  nothing converts one again. `convert/` stays, for porting code of the old compiler from git history.
+  nothing converts one again. `convert/` stays, for porting code of the old compiler from git history: it walks `.maxon`
+  and `.maxtest` files, and converts the Maxon source a string literal of them holds as it converts a file, to the current
+  syntax and layout, with a warning beside the literal where it moved lines or left the literal as written (one that does
+  not parse, a piece joined to another at run time, one built by interpolation). It makes the rewrites the tokens of one
+  file decide; one that needs a type is `maxon fix`'s, which runs after `maxon qualify` on what it wrote.
   **Graduation.** Conversion is part of implementing a file, not an ongoing process: a converted file that is complete
   (every name of maxon's file that minimaxon can have is there, and the specs that fail do so for what is outside the
   file) graduates, one group directory of `stdlib/` at a time. The word `graduated` ends its line of `stdlib/files.txt`,
@@ -2664,7 +2669,7 @@ read that only borrows reads the data, and so does a `let` bound to the constant
 NAMES`, `let origin = Pt.ORIGIN`, a module's own constant or another's): the let is lent the datum, as a let bound to `get`
 is lent an element (see "Where it differs from Maxon" in DIFFERENCES.md), and owns nothing, so a use that must own it (returned, stored in a
 field or a collection, given to a `consumes` parameter, moved) is `E3900`, which `fix` mends with `.clone()` at the use, as
-for the element. Any other read that takes the value (a `var`, a `consumes` argument, a box of an interface) takes a copy
+for the element; here the copy is the only change that keeps the meaning, since nothing changes the datum. Any other read that takes the value (a `var`, a `consumes` argument, a box of an interface) takes a copy
 (`settle`), so nothing ever drops, counts or writes a datum, and the strings it holds own nothing, as every literal's word
 says. The checker knows which constants are laid out when it types each one (`ConstValue.laidOut`, `check.datumForm`, the
 walk of `ir.datumWord` over what it knows then: a field's default and a literal factory's body, typed later or in another

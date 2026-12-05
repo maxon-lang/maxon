@@ -118,9 +118,46 @@ let ifKeyword = "if"
 
 let returnKeyword = "return"
 
+// fixOf is a fix that is the only change its message names. A fix that copies a value is built by copyFix instead.
 function fixOf(consumes kind String, consumes edits diag.FixEdits) returns diag.Fix
-	return diag.Fix.make(kind, edits: edits)
+	return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.onlyChange)
 end 'fixOf'
+
+// CopySource is what the value a copy fix copies is to the rest of the program.
+export enum CopySource
+	// place is a value the program reads again after the copy, which may change apart from it.
+	place
+	// unseen is a value that can never be seen to differ from the copy: a constant laid out in the data, a part of a frozen
+	// value, or a part of a temporary that dies at the end of its statement.
+	unseen
+	// respelled is a copy the program already makes, which the fix writes as another copy of the same value.
+	respelled
+end 'CopySource'
+
+// copyFix is every fix that copies a value, of the type t, from source: the only change that keeps the program's meaning
+// where no program can tell the copy from a share, and otherwise a choice, since the program may have meant one value
+// that both holders change.
+export function copyFix(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, source CopySource, consumes kind String, consumes edits diag.FixEdits) returns diag.Fix
+	let shared = match source 'source'
+		place gives ast.changesInPlace(tt, reads: reads, t: t)
+		unseen gives false
+		respelled gives false
+	end 'source'
+	if shared then return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.choice)
+	return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.onlyChange)
+end 'copyFix'
+
+// copyChoiceAdvice is the advice of a message whose fix is the copy fix: both choices where the copy is one, else advice.
+export function copyChoiceAdvice(fix diag.Fix, advice String) returns String
+	if fix.isChoice() then return diag.copyOrKeepOne()
+	return advice.clone()
+end 'copyChoiceAdvice'
+
+// withCopyChoice is a message that offers no copy of its own, with both choices after it where its copy fix is a choice.
+export function withCopyChoice(consumes msg String, fix diag.Fix) returns String
+	if fix.isChoice() then return "{msg}; {diag.copyOrKeepOne()}"
+	return msg
+end 'withCopyChoice'
 
 function at32(offset Count) returns diag.U32
 	return try offset as diag.U32 otherwise panic("fixes: an offset past a module")
@@ -128,8 +165,12 @@ end 'at32'
 
 // wrapFix writes before and after around the expression, with parentheses around the whole of it when it is an operand.
 function wrapFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String) returns diag.Fix
+	return fixOf(kind, edits: wrapEdits(t, e: e, before: before, after: after))
+end 'wrapFix'
+
+function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String) returns diag.FixEdits
 	let found = ast.exprExtent(t, e: e)
-	if not found.isSome() then return diag.Fix.none()
+	if not found.isSome() then return diag.FixEdits.create(0)
 	let extent = found.unwrap()
 	var open = before.clone()
 	var close = after.clone()
@@ -140,8 +181,8 @@ function wrapFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, 
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: extent.begin, text: open))
 	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: close))
-	return fixOf(kind, edits: edits)
-end 'wrapFix'
+	return edits
+end 'wrapEdits'
 
 function panicClause() returns String
 	return " otherwise panic(\"{fixPanicText}\")"
@@ -622,37 +663,48 @@ export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, i
 	return fixOf(fixKindArm, edits: edits)
 end 'panicArmFix'
 
-// cloneFix copies the value of the place e instead of moving it.
-export function cloneFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+// cloneFix copies the value of the place e, of the type t, instead of moving it.
+export function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID, source CopySource) returns diag.Fix
+	let edits = cloneEdits(ms.tree(), e: e)
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: fixKindClone, edits: edits)
+end 'cloneFix'
+
+function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 	if t.kindOf(e) == ast.NodeKind.tryExpr and not ast.propagates(t, e: e) 'handled'
 		// A block handler cannot stand inside brackets, and what it leaves with is no value of the try: the copy is of the
 		// value that succeeded.
-		if ast.tryExprHandler(t, id: e) != 0 then return cloneFix(t, e: ast.tryExprE(t, id: e))
+		if ast.tryExprHandler(t, id: e) != 0 then return cloneEdits(t, e: ast.tryExprE(t, id: e))
 		// A '.clone()' after the handler would copy only the fallback, or the value it returns or throws.
-		return wrapFix(t, kind: fixKindClone, e: e, before: "(", after: ").clone()")
+		return wrapEdits(t, e: e, before: "(", after: ").clone()")
 	end 'handled'
-	let found = ast.exprEnd(t, e: e)
-	if not found.isSome() then return diag.Fix.none()
-	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.insert(t.module, at: at32(found.unwrap()), text: ".clone()"))
-	return fixOf(fixKindClone, edits: edits)
-end 'cloneFix'
+	return appendEdits(t, e: e, text: ".clone()")
+end 'cloneEdits'
 
-// toArrayFix copies the view that e gives out into an array of its own, writing `.toArray()` after it: inside a try, after
-// what the try covers, so `try a.slice(i, endIndex: j) otherwise ...` becomes `try a.slice(i, endIndex: j).toArray() otherwise
-// ...`, the copy made where the slice succeeded.
-export function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	if t.kindOf(e) == ast.NodeKind.tryExpr then return toArrayFix(t, e: ast.tryExprE(t, id: e))
-	let found = ast.exprEnd(t, e: e)
-	if not found.isSome() then return diag.Fix.none()
+// appendEdits writes text after the expression e.
+function appendEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
 	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.insert(t.module, at: at32(found.unwrap()), text: ".toArray()"))
-	return fixOf(fixKindToArray, edits: edits)
+	let found = ast.exprEnd(t, e: e)
+	if found.isSome() then edits.push(diag.FixEdit.insert(t.module, at: at32(found.unwrap()), text: text.clone()))
+	return edits
+end 'appendEdits'
+
+// toArrayFix copies the view that e gives, of the type t, out into an array of its own, writing `.toArray()` after it:
+// inside a try, after what the try covers, so `try a.slice(i, endIndex: j) otherwise ...` becomes
+// `try a.slice(i, endIndex: j).toArray() otherwise ...`, the copy made where the slice succeeded.
+export function toArrayFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID) returns diag.Fix
+	let edits = toArrayEdits(ms.tree(), e: e)
+	return copyFix(ms.types, reads: p.types, t: t, source: CopySource.place, kind: fixKindToArray, edits: edits)
 end 'toArrayFix'
 
-// thawFix passes an owned copy of the contents of the frozen value e instead of the frozen value.
-function thawFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return wrapFix(t, kind: fixKindThaw, e: e, before: "thaw(", after: ")")
+function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
+	if t.kindOf(e) == ast.NodeKind.tryExpr then return toArrayEdits(t, e: ast.tryExprE(t, id: e))
+	return appendEdits(t, e: e, text: ".toArray()")
+end 'toArrayEdits'
+
+// thawFix passes an owned copy of the contents of the frozen value e, of the type t, instead of the frozen value.
+function thawFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID) returns diag.Fix
+	let edits = wrapEdits(ms.tree(), e: e, before: "thaw(", after: ")")
+	return copyFix(ms.types, reads: p.types, t: t, source: CopySource.place, kind: fixKindThaw, edits: edits)
 end 'thawFix'
 
 // freezeFix gives up the value of e to a frozen value of it, where a frozen value of its type is wanted.
@@ -813,20 +865,25 @@ end 'bindAs'
 // scope for the rest of the block, so that e captures a clone. The clone moves into the closure, so a statement that reads
 // name after e in the same block (nameReadAfter), a line that is no statement of its own (hoistWord) and a closure whose start
 // is unknown have none.
-export function shadowCloneFix(t ast.Tree, e ast.NodeID, name String) returns diag.Fix
+export function shadowCloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, name String, t ast.TypeID, source CopySource) returns diag.Fix
+	let edits = shadowCloneEdits(ms.tree(), e: e, name: name)
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: fixKindClone, edits: edits)
+end 'shadowCloneFix'
+
+function shadowCloneEdits(t ast.Tree, e ast.NodeID, name String) returns diag.FixEdits
 	let begin = ast.exprStart(t, e: e)
 	var start = ast.lineBegin(t.text, at: begin)
 	while start < begin and t.text.byteAt(start) == tabByte 'indent'
 		start = start + 1
 	end 'indent'
-	if hoistWords(t, from: start, until: begin, before: true) == HoistWord.misplaced then return diag.Fix.none()
+	if hoistWords(t, from: start, until: begin, before: true) == HoistWord.misplaced then return diag.FixEdits.create(0)
 	let lineStart = ast.lineBegin(t.text, at: begin)
 	let indent = t.text.sliceBytes(lineStart, endPos: start)
-	if nameReadAfter(t, name: name, at: begin, tabs: indent.byteLength()) then return diag.Fix.none()
+	if nameReadAfter(t, name: name, at: begin, tabs: indent.byteLength()) then return diag.FixEdits.create(0)
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: at32(start), text: "{letKeyword} {name} = {name}.clone()\n{indent}"))
-	return fixOf(fixKindClone, edits: edits)
-end 'shadowCloneFix'
+	return edits
+end 'shadowCloneEdits'
 
 // nameReadAfter is whether the word name is written after the closure that starts at the byte at, in the block of the statement
 // that holds it, which is indented by tabs: the rest of the line is the closure, and so are the lines that follow it more

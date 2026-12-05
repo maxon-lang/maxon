@@ -802,7 +802,7 @@ function frozenFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return freezeFix(ms.tree(), e: node)
 	end 'freeze'
 	if isFrozenType(p, ms: ms, t: src) and assignable(p, ms: ms, src: ast.contentType(ms.types, reads: p.types, t: src), dst: target) and not lacksCap(c, p: p, ms: ms, wantCopy: true, t: target).missing 'thaw'
-		return thawFix(ms.tree(), e: node)
+		return thawFix(ms, p: p, e: node, t: src)
 	end 'thaw'
 	return diag.Fix.none()
 end 'frozenFix'
@@ -816,7 +816,7 @@ end 'copiesView'
 // viewCopyAt copies the view that e gives out into an array of its own (toArrayFix): where e names a local bound to the
 // view, at the value it was bound to when bound is set or the local is a var, so the local holds the one copy that every use
 // of it that needs an array, or changes it, reads.
-export function viewCopyAt(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, bound bool) returns diag.Fix
+export function viewCopyAt(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, bound bool) returns diag.Fix
 	let t = ms.tree()
 	if t.kindOf(e) != ast.NodeKind.nameExpr then return viewCopyOf(c, p: p, ms: ms, e: e)
 	var slot as Count
@@ -832,7 +832,7 @@ end 'viewCopyAt'
 
 // viewCopyOf copies the view that e gives out into an array of its own: `.toArray()` after it, or in place of the `clone()`
 // of a view, which copies the view and not its elements, as maxon's clone of a slice copied them.
-function viewCopyOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns diag.Fix
+function viewCopyOf(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns diag.Fix
 	let t = ms.tree()
 	if t.kindOf(e) == ast.NodeKind.callExpr and t.listLen(ast.callExprArgsRef(t, id: e)) == 0 'call'
 		let callee = ast.callExprCallee(t, id: e)
@@ -846,11 +846,11 @@ function viewCopyOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 			if until >= wrote and rt != ast.noType and ast.typeKind(ms.types, reads: p.types, t: rt) == ast.TypeKind.builtinView 'view'
 				var edits = diag.FixEdits.create(0)
 				edits.push(diag.FixEdit.make(t.module, begin: try (until - wrote) as diag.U32 otherwise panic("check: an offset past a module"), until: try until as diag.U32 otherwise panic("check: an offset past a module"), text: "toArray()"))
-				return diag.Fix.make(fixKindToArray, edits: edits)
+				return copyFix(ms.types, reads: p.types, t: rt, source: CopySource.place, kind: fixKindToArray, edits: edits)
 			end 'view'
 		end 'clone'
 	end 'call'
-	return toArrayFix(t, e: e)
+	return toArrayFix(ms, p: p, e: e, t: ast.nodeType(c.typing, node: e))
 end 'viewCopyOf'
 
 // viewForArray is whether a view of an array, of the type src, is given where an array of its elements, target, is needed,

@@ -1,8 +1,9 @@
 // The names of maxon's types that minimaxon writes otherwise, and what the whole of a program says about the names its
 // files write.
 
-// typeNameHere is the name minimaxon types a type of maxon's as, or empty: the payload of WaitDeadline.within is a Count here,
-// where maxon's is its own alias of that range.
+// typeNameHere is the name minimaxon types a type of maxon's as, or empty: the payload of the built-in WaitDeadline.within is a
+// Count, where maxon's is its own alias of that range, which the library's MxWaitDeadline.within still takes, so a program
+// that names the library's types keeps it.
 function typeNameHere(name String) returns String
 	if name == "WaitDeadlineMs" then return "Count"
 	return ""
@@ -153,16 +154,90 @@ function keptBuiltin(toks Tokens, k Count) returns bool
 	return false
 end 'keptBuiltin'
 
+// KeptBinding is a line that binds a local which its function gives to a call of a built-in that keeps typeName the
+// compiler's (typeKeptByCall), so that the local is made of the built-in type too.
+type KeptBinding
+	export var line as Count
+	export var typeName as String
+
+	static function make(line Count, consumes typeName String) returns KeptBinding
+		return KeptBinding{line: line, typeName: typeName}
+	end 'make'
+end 'KeptBinding'
+
+typealias KeptBindings = Array with KeptBinding
+
+function keptBindings(lines SourceLines) returns KeptBindings
+	var kept = KeptBindings.create(0)
+	for i in 0 upto lines.count() 'lines'
+		let code = lines.get(i).code.clone()
+		for open in 0 upto code.count() 'calls'
+			if textAt(code, at: open) != "(" then continue 'calls'
+			let typeName = typeKeptByCall(code, open: open)
+			if typeName == "" then continue 'calls'
+			for name in wholeArguments(code, open: open) 'arguments'
+				let binding = bindingLineOf(lines, name: name, from: i)
+				if binding.found then kept.push(KeptBinding.make(binding.at, typeName: typeName.clone()))
+			end 'arguments'
+		end 'calls'
+	end 'lines'
+	return kept
+end 'keptBindings'
+
+// wholeArguments are the names that the call whose parenthesis is at open is given as whole arguments, labelled or not.
+function wholeArguments(code Tokens, open Count) returns StringArray
+	var names = StringArray.create(0)
+	let close = findMatchingParen(code, openIdx: open)
+	if not close.found then return names
+	var start = try open + 1 otherwise panic("out of range")
+	var depth = 0 as Count
+	for k in start to close.at 'tokens'
+		let text = textAt(code, at: k)
+		if k == close.at or (depth == 0 and text == ",") 'argument'
+			let argument = tokensBetween(code, start: start, stop: k)
+			if argument.count() == 1 and kindAt(argument, at: 0) == TokKind.ident then names.push(textAt(argument, at: 0))
+			if argument.count() == 3 and textAt(argument, at: 1) == ":" and kindAt(argument, at: 2) == TokKind.ident then names.push(textAt(argument, at: 2))
+			start = try k + 1 otherwise panic("out of range")
+		end 'argument' else if text == "(" or text == "[" or text == "\{" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if (text == ")" or text == "]" or text == "\}") and depth > 0 'close'
+			depth = depth - 1
+		end 'close'
+	end 'tokens'
+	return names
+end 'wholeArguments'
+
+// bindingLineOf is the line at or above from, in the same function, that binds the local name with a `let` or a `var`.
+function bindingLineOf(lines SourceLines, name String, from Count) returns Found
+	var j = from
+	while true 'up'
+		let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
+		if (isWordAt(code, at: 0, word: "let") or isWordAt(code, at: 0, word: "var")) and textAt(code, at: 1) == name and textAt(code, at: 2) == "=" then return Found.of(j)
+		if isWordAt(code, at: skipModifiers(code), word: "function") or j == 0 then return Found.nowhere()
+		j = j - 1
+	end 'up'
+	panic("convert: the walk up a function ended without an answer")
+end 'bindingLineOf'
+
+function bindsKept(kept KeptBindings, line Count, typeName String) returns bool
+	for b in kept 'kept'
+		if b.line == line and b.typeName == typeName then return true
+	end 'kept'
+	return false
+end 'bindsKept'
+
 // renameProgramBesideBuiltins writes each type of libraryBesideBuiltins that a program names, and does not declare, as the
-// library's, except where a call of a built-in that takes the built-in type has it as an argument (keptBuiltin).
+// library's, except where a call of a built-in that takes the built-in type has it as an argument (keptBuiltin), or makes
+// a local it is given (keptBindings).
 function renameProgramBesideBuiltins(mutates lines SourceLines, own StringArray)
+	let kept = keptBindings(lines)
 	for i in 0 upto lines.count() 'lines'
 		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
 			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
 			if t.kind == TokKind.string and t.text.contains("\{") 'string'
 				let renamed = besideBuiltinsInText(t.text, own: own)
 				if renamed != t.text then setLineText(lines, line: i, at: k, text: renamed)
-			end 'string' else if t.kind == TokKind.ident and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not keptBuiltin((try lines.get(i) otherwise panic("out of range")).code, k: k) 'ident'
+			end 'string' else if t.kind == TokKind.ident and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not keptBuiltin((try lines.get(i) otherwise panic("out of range")).code, k: k) and not bindsKept(kept, line: i, typeName: t.text) 'ident'
 				setLineText(lines, line: i, at: k, text: "{besideBuiltinPrefix}{t.text}")
 			end 'ident'
 		end 'tokens'

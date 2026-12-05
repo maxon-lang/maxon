@@ -2394,6 +2394,88 @@ export function sharesOnCopy(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	return isFunctionType(tt, reads: reads, t: t) and not funcMutatesCaptures(tt, reads: reads, t: t)
 end 'sharesOnCopy'
 
+// changesInPlace is whether a value of the type can be changed where it is held, so that a program can tell a copy of it
+// from a share: a copy is then a choice of meaning, never the only change that keeps one. A value that cannot be changed
+// in place is a scalar, a String, a Character, a value whose copy is another holder of the same value, a view, which lends
+// its array only to be read, and a record of `let` fields, a union of payloads or a tuple of elements that are each such
+// a value.
+export function changesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var visiting = TypeIDList.create(0)
+	return partChangesInPlace(tt, reads: reads, t: t, visiting: visiting)
+end 'changesInPlace'
+
+// partChangesInPlace is changesInPlace of a part reached from the types in visiting, which a recursive type reaches again:
+// that part adds nothing the walk has not already looked at.
+function partChangesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+	if t == noType then return false
+	for seen in visiting 'seen'
+		if seen == t then return false
+	end 'seen'
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		invalid gives true
+		builtinArray gives true
+		builtinCursor gives true
+		builtinGroups gives true
+		builtinPromise gives true
+		builtinReply gives true
+		builtinLogSink gives true
+		typeParam gives true
+		interfaceTy gives true
+		primBool gives false
+		primString gives false
+		primCharacter gives false
+		primCString gives false
+		primVoid gives false
+		primNever gives false
+		intRange gives false
+		constInt gives false
+		floatRange gives false
+		constFloat gives false
+		builtinSlotKey gives false
+		builtinVector128 gives false
+		builtinVector256 gives false
+		builtinFrozen gives false
+		builtinService gives false
+		builtinOwner gives false
+		builtinView gives false
+		funcTy gives funcMutatesCaptures(tt, reads: reads, t: t)
+		record gives fieldsChangeInPlace(tt, reads: reads, t: t, visiting: visiting)
+		enumTy gives payloadsChangeInPlace(tt, reads: reads, t: t, visiting: visiting)
+		unionTy gives payloadsChangeInPlace(tt, reads: reads, t: t, visiting: visiting)
+	end 'k'
+end 'partChangesInPlace'
+
+// fieldsChangeInPlace is whether a field of the record t can be changed in place: a `var` field, other than a tuple's
+// element, which is a value of the tuple's own, or a field of a type that can be.
+function fieldsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+	let tuple = isTupleType(tt, reads: reads, t: t)
+	let origin = originOf(tt, reads: reads, t: t)
+	let n = typeEntry(tt, reads: reads, t: origin).fields.count()
+	visiting.push(t)
+	for i in 0 upto n 'fields'
+		let isVar = typeEntry(tt, reads: reads, t: origin).fieldAt(i).isVar
+		if isVar and not tuple then return true
+		let ft = fieldType(tt, reads: reads, owner: t, index: i)
+		if partChangesInPlace(tt, reads: reads, t: ft, visiting: visiting) then return true
+	end 'fields'
+	return false
+end 'fieldsChangeInPlace'
+
+// payloadsChangeInPlace is whether a payload of a case of the union or enum t is of a type that can be changed in place.
+function payloadsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+	let origin = originOf(tt, reads: reads, t: t)
+	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
+	visiting.push(t)
+	for c in 0 upto cases 'cases'
+		let n = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
+		for i in 0 upto n 'payload'
+			let pt = payloadType(tt, reads: reads, owner: t, caseIndex: c, index: i)
+			if partChangesInPlace(tt, reads: reads, t: pt, visiting: visiting) then return true
+		end 'payload'
+	end 'cases'
+	return false
+end 'payloadsChangeInPlace'
+
 // isMutatingFunction is whether the type is a function type whose values mutate their captures.
 export function isMutatingFunction(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return isFunctionType(tt, reads: reads, t: t) and funcMutatesCaptures(tt, reads: reads, t: t)

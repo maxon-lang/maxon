@@ -3,10 +3,16 @@
 function convertProgram(mutates run Run, file String, src String, kind InputKind, names ProgramNames) returns ConvertResult
 	var text = normalizeText(src)
 	if trimSpace(text) == "" then return ConvertResult.make("", warnings: Warnings.create(0), formatted: true, rejected: "")
+	var embedded = EmbeddedResult.make("", notes: EmbeddedNotes.create(0))
+	if not names.embedded 'embedded'
+		embedded = convertEmbeddedSources(run, file: file, src: text)
+		text = embedded.text.clone()
+	end 'embedded'
 	text = convertBlockComments(text)
 	text = joinBracketLines(text)
 	var lines = hoistBlocksInBrackets(hoistTopLevelTypealiases(splitLines(text)))
 	var w = Warner.of(file.clone())
+	attachEmbeddedNotes(lines, notes: embedded.notes, w: w)
 	if kind == InputKind.sourceFile 'source'
 		let root = libraryRoot(file)
 		if root != "" 'library'
@@ -19,9 +25,12 @@ function convertProgram(mutates run Run, file String, src String, kind InputKind
 			exportDeclarationsNamedElsewhere(lines, named: namedByOtherModules(run, root: root, file: file))
 		end 'visibility'
 	end 'source'
-	rewriteTypeNames(lines)
 	renameLibraryTypes(lines, ownTypes: names.own)
-	if kind == InputKind.specProgram and names.usesLibrarySubprocess then renameProgramBesideBuiltins(lines, own: names.own)
+	if names.usesLibrarySubprocess 'library'
+		renameProgramBesideBuiltins(lines, own: names.own)
+	end 'library' else 'builtins'
+		rewriteTypeNames(lines)
+	end 'builtins'
 	joinEndOtherwise(lines)
 	rewriteDestructors(lines, w: w)
 	rewriteStringBuilders(lines)
@@ -46,6 +55,7 @@ function convertProgram(mutates run Run, file String, src String, kind InputKind
 	writeSpawnedTypesAsServices(lines, spawned: names.spawned)
 	// A spec test that expects an error keeps maxon's layout of its directives, which may be what it is about.
 	if not (kind == InputKind.specProgram and names.expectsError) then indentDirectives(lines)
+	if names.embedded then dropTodos(lines)
 	let candidate = renderFallbackLayout(lines)
 	var laid = run.layout.format(candidate)
 	if laid.formatted and kind == InputKind.sourceFile then laid.text = writeLineIfs(laid.text)

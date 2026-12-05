@@ -108,9 +108,18 @@ function normalizeText(source String) returns String
 	src = src.replace("\r\n", with: "\n").replace("\r", with: "\n")
 	src = escapeRefusedCharacters(src)
 	let rawLines = splitOnNewlines(src)
-	let spaceUnit = detectSpaceIndent(rawLines)
+	let literal = linesInsideByteStrings(src)
+	var codeLines = StringArray.create(0)
+	for (i, line) in rawLines.enumerated() 'code'
+		if not literal.contains(i as Count) then codeLines.push(line.clone())
+	end 'code'
+	let spaceUnit = detectSpaceIndent(codeLines)
 	var lines = StringArray.create(0)
-	for line in rawLines 'each'
+	for (i, line) in rawLines.enumerated() 'each'
+		if literal.contains(i as Count) 'literal'
+			lines.push(line.clone())
+			continue 'each'
+		end 'literal'
 		let trimmedRight = trimRightBlanks(line)
 		if trimmedRight == "" 'blank'
 			lines.push("")
@@ -118,24 +127,38 @@ function normalizeText(source String) returns String
 			lines.push(convertLeadingSpaces(trimmedRight, spaceUnit: spaceUnit))
 		end 'code'
 	end 'each'
-	alignOrChains(lines)
-	indentByDepth(lines)
+	alignOrChains(lines, literal: literal)
+	indentByDepth(lines, literal: literal)
 	var res = lines.joined(separator: "\n")
 	if res != "" and not res.endsWith("\n") then res = "{res}\n"
 	return res
 end 'normalizeText'
 
+// linesInsideByteStrings are the lines, counted from 0, that start inside a byte string, whose raw line breaks are bytes of
+// the literal: their text is the literal's, which the layout of the code around it does not touch.
+function linesInsideByteStrings(src String) returns Counts
+	var inside = Counts.create(0)
+	if not src.contains("b\"") then return inside
+	for t in lex(src) 'tokens'
+		if t.kind != TokKind.byteString then continue 'tokens'
+		for k in 0 upto newlinesBetween(t.text, start: 0, finish: t.text.byteLength()) 'lines'
+			inside.push(try t.line + k otherwise panic("out of range"))
+		end 'lines'
+	end 'tokens'
+	return inside
+end 'linesInsideByteStrings'
+
 // indentByDepth gives each code line one tab per enclosing indentation level, however many tabs maxon's author used for a
 // level or for the whole block: maxon accepts any consistent indentation, minimaxon's formatter exactly one tab per level.
 // Comment-only lines and directives are left alone; they are aligned to the code around them later.
-function indentByDepth(mutates lines StringArray)
+function indentByDepth(mutates lines StringArray, literal Counts)
 	let firstColumn = directivesAtFirstColumn(lines)
 	var open = Counts.create(0)
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i).clone()
 		let count = leadingTabs(line)
 		// In maxon's layout of directives, every one at the first column, a directive stands outside the levels.
-		if count == line.byteLength() or bytesFrom(line, start: count).startsWith("//") or (firstColumn and isDirectiveText(line)) then continue 'lines'
+		if literal.contains(i) or count == line.byteLength() or bytesFrom(line, start: count).startsWith("//") or (firstColumn and isDirectiveText(line)) then continue 'lines'
 		while open.count() > 0 and (open.last()) > count 'close'
 			_ = open.pop()
 		end 'close'
@@ -167,13 +190,13 @@ end 'directivesAtFirstColumn'
 
 // alignOrChains puts the alternatives of a match arm's `or` chain at the indentation of the first one: maxon reads any
 // indentation after the `or` that ends a line, minimaxon's layout is the alternatives one under another.
-function alignOrChains(mutates lines StringArray)
+function alignOrChains(mutates lines StringArray, literal Counts)
 	var chainIndent = ""
 	var chained = false
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i).clone()
 		let trimmed = trimLeftTabs(line)
-		if trimmed == "" or trimmed.startsWith("//") then continue 'lines'
+		if literal.contains(i) or trimmed == "" or trimmed.startsWith("//") then continue 'lines'
 		var indent = bytesBefore(line, stop: try line.byteLength() - trimmed.byteLength() otherwise panic("out of range"))
 		if chained 'chained'
 			lines.set(i, value: "{chainIndent}{trimmed}")

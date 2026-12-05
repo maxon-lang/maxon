@@ -5,28 +5,129 @@
 let lentWriteProgram = "type Box\n\texport var n as Count\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'make'\nend 'Box'\n\ntypealias Boxes = Array with Box\n\nfunction bump(mutates b Box)\n\tb.n = try b.n + 1 otherwise 0\nend 'bump'\n\nfunction set(boxes Boxes)\n\t(try boxes.get(0) otherwise panic(\"there\")).n = 1\nend 'set'\n\nfunction main() returns ExitCode\n\tlet boxes = Boxes from [Box.make()]\n\tbump(try boxes.get(0) otherwise panic(\"there\"))\n\tset(boxes)\n\treturn 0\nend 'main'\n"
 
 test 'a write through a lent place gets no copy'
-	let outcome = fixSource("lent.maxon", text: lentWriteProgram, home: ast.Home.none())
+	let outcome = fixSource("lent.maxon", text: lentWriteProgram, home: ast.Home.none(), choices: false)
 	if outcome.left != diag.errAssignToImmutable then panic("fix left {outcome.left}, not the refusal of the write")
 	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
 	if fixed.text != lentWriteProgram then panic("fix changed the program:\n{fixed.text}")
 end 'a write through a lent place gets no copy'
 
 // A borrowed local before a method that consumes it is copied where the name ends, not after the method's name: a name is
-// read to the end of its word unless it is a module's member.
-let receiverCloneProgram = "type Bag\n\texport var items as Array with String\n\n\tstatic function make() returns Self\n\t\treturn Self\{items: Array.create(0)\}\n\tend 'make'\n\n\tfunction emptied(consumes self) returns Count\n\t\treturn self.items.count()\n\tend 'emptied'\nend 'Bag'\n\nfunction sizeOf(bag Bag) returns Count\n\treturn bag.emptied()\nend 'sizeOf'\n\nfunction main() returns ExitCode\n\tlet bag = Bag.make()\n\tprint(\"\{sizeOf(bag)\}\\n\")\n\treturn 0\nend 'main'\n"
+// read to the end of its word unless it is a module's member. A Bag of a let String cannot change in place, so the copy is
+// the only change; one of a var Array can, so the copy is a choice, made only by `fix --choices`.
+let receiverCloneProgram = "type Bag\n\texport let items as String\n\n\tstatic function make() returns Self\n\t\treturn Self\{items: \"x\"\}\n\tend 'make'\n\n\tfunction emptied(consumes self) returns Count\n\t\treturn self.items.byteLength()\n\tend 'emptied'\nend 'Bag'\n\nfunction sizeOf(bag Bag) returns Count\n\treturn bag.emptied()\nend 'sizeOf'\n\nfunction main() returns ExitCode\n\tlet bag = Bag.make()\n\tprint(\"\{sizeOf(bag)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let receiverChoiceProgram = "type Bag\n\texport var items as Array with String\n\n\tstatic function make() returns Self\n\t\treturn Self\{items: Array.create(0)\}\n\tend 'make'\n\n\tfunction emptied(consumes self) returns Count\n\t\treturn self.items.count()\n\tend 'emptied'\nend 'Bag'\n\nfunction sizeOf(bag Bag) returns Count\n\treturn bag.emptied()\nend 'sizeOf'\n\nfunction main() returns ExitCode\n\tlet bag = Bag.make()\n\tprint(\"\{sizeOf(bag)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let receiverCopy = "return bag.clone().emptied()"
 
 test 'a consumed receiver is copied where its name ends'
-	let outcome = fixSource("receiver.maxon", text: receiverCloneProgram, home: ast.Home.none())
-	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
-	if not fixed.text.contains("return bag.clone().emptied()") then panic("fix wrote:\n{fixed.text}")
+	requireOnlyChange("receiver.maxon", text: receiverCloneProgram, code: diag.errMoveOutOfBorrow)
+	requireFixed("receiver.maxon", text: receiverCloneProgram, choices: false, written: receiverCopy)
 end 'a consumed receiver is copied where its name ends'
+
+test 'a consumed receiver that can change in place is copied only as a choice'
+	requireChoice("receiver.maxon", text: receiverChoiceProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindClone)
+	requireUnfixed("receiver.maxon", text: receiverChoiceProgram, code: diag.errMoveOutOfBorrow)
+	requireFixed("receiver.maxon", text: receiverChoiceProgram, choices: true, written: receiverCopy)
+end 'a consumed receiver that can change in place is copied only as a choice'
+
+// requireFixed holds fix of the program, with or without choices, to a text that holds written.
+function requireFixed(path String, text String, choices bool, written String)
+	let outcome = fixSource(path, text: text, home: ast.Home.none(), choices: choices)
+	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
+	if not fixed.text.contains(written) then panic("{path}: fix wrote:\n{fixed.text}")
+end 'requireFixed'
+
+// requireUnfixed holds fix of the program, without choices, to leaving it as it was and the error of the code first.
+function requireUnfixed(path String, text String, code String)
+	let outcome = fixSource(path, text: text, home: ast.Home.none(), choices: false)
+	if outcome.left != code then panic("{path}: fix left {outcome.left}, not {code}")
+	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
+	if fixed.text != text then panic("{path}: fix changed the program:\n{fixed.text}")
+end 'requireUnfixed'
 
 // A let bound to a constant laid out in the data is lent it, so returning it is refused, as returning a let bound to `get`
 // is, and fix writes the copy at the use.
 let lentConstantProgram = "type Box\n\texport var n as Count\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\nend 'Box'\n\nlet ONE = Box.make(1)\n\nfunction one() returns Box\n\tlet b = ONE\n\treturn b\nend 'one'\n\nfunction main() returns ExitCode\n\tprint(\"\{one().n\}\\n\")\n\treturn 0\nend 'main'\n"
 
 test 'a let lent a constant is copied where it is kept'
-	let outcome = fixSource("constant.maxon", text: lentConstantProgram, home: ast.Home.none())
-	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
-	if not fixed.text.contains("\tlet b = ONE\n\treturn b.clone()\n") then panic("fix wrote:\n{fixed.text}")
+	requireFixed("constant.maxon", text: lentConstantProgram, choices: false, written: "\tlet b = ONE\n\treturn b.clone()\n")
+	requireOnlyChange("constant.maxon", text: lentConstantProgram, code: diag.errMoveOutOfBorrow)
 end 'a let lent a constant is copied where it is kept'
+
+// fixedError is the first error of the code that checking the program text reports, with its fix.
+function fixedError(path String, text String, code String) returns diag.CompileError
+	var files = project.SourceFiles.create(0)
+	files.push(project.SourceFile.make(path.clone(), text: text.clone()))
+	let errs = checkFixing(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: ast.Home.none()), libraries: noFixLibraries())
+	for e in errs 'each'
+		if e.code == code then return e.clone()
+	end 'each'
+	panic("checking {path} reported no {code}")
+end 'fixedError'
+
+// requireChoice holds the error of the code in the program to a fix of the kind, the copy or its first step, that is a choice,
+// whose message names both choices.
+function requireChoice(path String, text String, code String, kind String)
+	let e = fixedError(path, text: text, code: code)
+	if e.fix.kind != kind or not e.fix.isChoice() then panic("{path}: the fix of {code} is no {kind} offered as a choice")
+	if not e.message.contains(diag.copyOrKeepOne()) then panic("{path}: the message names one choice: {e.message}")
+end 'requireChoice'
+
+// requireOnlyChange holds the error of the code in the program to a copy fix that is the only change.
+function requireOnlyChange(path String, text String, code String)
+	let e = fixedError(path, text: text, code: code)
+	if e.fix.kind != check.fixKindClone or e.fix.standing != diag.FixStanding.onlyChange then panic("{path}: the fix of {code} is no copy that is the only change")
+	if e.message.contains(diag.copyOrKeepOne()) then panic("{path}: the message offers a choice: {e.message}")
+end 'requireOnlyChange'
+
+// A record that a borrowed parameter or a moved local would share in maxon: the builder and the local are one Doc there, so a
+// copy, which splits them, is a choice, which fix leaves to the author, the program as it was and the error first, and the
+// message names both.
+let sharedDocDecls = "typealias Names = Array with String\n\ntypealias Ids = Array with Count\n\ntype Doc\n\tvar nodes as Names\n\n\tstatic function make() returns Doc\n\t\treturn Doc\{nodes: Names.create(0)\}\n\tend 'make'\n\n\tfunction add(mutates self, name String) returns Count\n\t\tnodes.push(name.clone())\n\t\treturn nodes.count() - 1\n\tend 'add'\nend 'Doc'\n\n"
+
+let sharedDocBuilder = "type Builder\n\tvar doc as Doc\n\tvar ids as Ids\n\n\tstatic function create(\{convention\}doc Doc) returns Builder\n\t\treturn Builder\{doc: doc, ids: Ids.create(0)\}\n\tend 'create'\n\n\tfunction put(mutates self, name String)\n\t\tids.push(doc.add(name))\n\tend 'put'\nend 'Builder'\n\nfunction main() returns ExitCode\n\tvar doc = Doc.make()\n\tvar b = Builder.create(doc)\n\tb.put(\"x\")\n\tprint(\"\{doc.nodes.count()\} \{b.ids.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let conventionSlot = "\{convention\}"
+
+test 'a copy of a record that maxon shared is a choice'
+	let borrowedBuilder = sharedDocBuilder.replace(conventionSlot, with: "")
+	let borrowed = "{sharedDocDecls}{borrowedBuilder}"
+	requireChoice("borrowed.maxon", text: borrowed, code: diag.errMoveOutOfBorrow, kind: check.fixKindClone)
+	requireUnfixed("borrowed.maxon", text: borrowed, code: diag.errMoveOutOfBorrow)
+	let movedBuilder = sharedDocBuilder.replace(conventionSlot, with: "consumes ")
+	let moved = "{sharedDocDecls}{movedBuilder}"
+	requireChoice("moved.maxon", text: moved, code: diag.errUseAfterMove, kind: check.fixKindClone)
+	requireUnfixed("moved.maxon", text: moved, code: diag.errUseAfterMove)
+end 'a copy of a record that maxon shared is a choice'
+
+// A value of a type parameter may change in place, so its copy is a choice. Made, it takes the bound Copyable: on the function,
+// or on the type for a method that meets a requirement, which takes no bound of its own (E3016).
+let boundProgram = "type Box uses T\n\tvar item as T\n\n\tstatic function make(item T) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\nend 'Box'\n\ntypealias Text = Box with String\n\nfunction main() returns ExitCode\n\tlet b = Text.make(\"x\")\n\tprint(\"\{b.item\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let boundOnTypeProgram = "interface Holder uses Item\n\tfunction first() returns Item\nend 'Holder'\n\ntype Box uses T implements Holder with T\n\tvar item as T\n\n\tstatic function make(consumes item T) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\n\n\tfunction first() returns T\n\t\treturn self.item\n\tend 'first'\nend 'Box'\n\ntypealias Text = Box with String\n\nfunction main() returns ExitCode\n\tlet b = Text.make(\"x\")\n\tprint(\"\{b.first()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a copy of a type parameter is a choice, made with its bound'
+	requireChoice("bound.maxon", text: boundProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindBound)
+	requireUnfixed("bound.maxon", text: boundProgram, code: diag.errMoveOutOfBorrow)
+	requireFixed("bound.maxon", text: boundProgram, choices: true, written: "\tstatic function make(item T) returns Self where T implements Copyable\n\t\treturn Self\{item: item.clone()\}\n")
+	requireChoice("ontype.maxon", text: boundOnTypeProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindBound)
+	requireUnfixed("ontype.maxon", text: boundOnTypeProgram, code: diag.errMoveOutOfBorrow)
+	requireFixed("ontype.maxon", text: boundOnTypeProgram, choices: true, written: "type Box uses T implements Holder with T where T implements Copyable\n")
+	requireFixed("ontype.maxon", text: boundOnTypeProgram, choices: true, written: "\t\treturn self.item.clone()\n")
+end 'a copy of a type parameter is a choice, made with its bound'
+
+// A copy that no program can tell from a share is the only change: a String, a record of let fields, and a part of a
+// temporary that the statement drops.
+let stringFieldProgram = "type Tag\n\tvar name as String\n\n\tstatic function create(name String) returns Tag\n\t\treturn Tag\{name: name\}\n\tend 'create'\nend 'Tag'\n\nfunction main() returns ExitCode\n\tlet t = Tag.create(\"x\")\n\tprint(\"\{t.name\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let letRecordProgram = "type Point\n\tlet x as Count\n\tlet label as String\n\n\tstatic function make(x Count) returns Point\n\t\treturn Point\{x: x, label: \"p\"\}\n\tend 'make'\nend 'Point'\n\ntype Shape\n\tvar at as Point\n\n\tstatic function create(at Point) returns Shape\n\t\treturn Shape\{at: at\}\n\tend 'create'\nend 'Shape'\n\nfunction main() returns ExitCode\n\tlet s = Shape.create(Point.make(1))\n\tprint(\"\{s.at.x\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let temporaryPartProgram = "type Box\n\tvar n as Count\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\nend 'Box'\n\ntype Pair\n\tvar left as Box\n\tvar right as Box\n\n\tstatic function make() returns Self\n\t\treturn Self\{left: Box.make(1), right: Box.make(2)\}\n\tend 'make'\nend 'Pair'\n\nfunction keep(consumes b Box) returns Count\n\treturn b.n\nend 'keep'\n\nfunction main() returns ExitCode\n\tprint(\"\{keep(Pair.make().left)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a copy no program can tell from a share is the only change'
+	requireOnlyChange("string.maxon", text: stringFieldProgram, code: diag.errMoveOutOfBorrow)
+	requireOnlyChange("letrecord.maxon", text: letRecordProgram, code: diag.errMoveOutOfBorrow)
+	requireOnlyChange("temporary.maxon", text: temporaryPartProgram, code: diag.errMoveOutOfField)
+	requireFixed("temporary.maxon", text: temporaryPartProgram, choices: false, written: "keep(Pair.make().left.clone())")
+end 'a copy no program can tell from a share is the only change'
