@@ -1,0 +1,230 @@
+// Splicer lays a function out again with calls replaced by copies of their callees, for the inliner and the expansion of
+// lazy calls: the instructions of the function's own blocks (head) and of the blocks the copies add after them (tail), the
+// blocks added, and the block being written, one of the function's own or of those added. It is kept from one function to
+// the next so that its arrays keep their capacity.
+type Splicer
+	var head as ir.InstrList
+	var tail as ir.InstrList
+	var added as ir.BlockList
+	var writingAdded as bool
+	var writing as Count
+	var writingFirst as Count
+	// ownBlocks is how many blocks the function has of its own, which the added ones are numbered after.
+	var ownBlocks as Count
+	// keepsSpans is whether the function being written keeps spans, and then headSpans and tailSpans are the spans of head
+	// and tail: a copy of a callee is the site of its call (ir.inlineInto), and what the copy adds has the call's span.
+	var keepsSpans as bool
+	var headSpans as ir.SpanList
+	var tailSpans as ir.SpanList
+	var edge as ir.RegList
+	// The copy being made (open, enterCopy): its site, the call's result and error registers, the zeros its throws and returns
+	// pass for the one of them that is not there, and the block its exits go to.
+	var site as Count
+	var dst as ir.Reg
+	var err as ir.Reg
+	var noValue as ir.Reg
+	var noError as ir.Reg
+	var resume as Count
+
+	static function new() returns Splicer
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), edge: ir.RegList.create(0), site: ir.ownBody, dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+	end 'new'
+
+	// begin starts laying out f, which finish ends.
+	function begin(mutates self, f ir.IrFunction)
+		head.clear()
+		tail.clear()
+		added.clear()
+		ownBlocks = f.blocks.count()
+		keepsSpans = f.keepsSpans
+		headSpans.clear()
+		tailSpans.clear()
+	end 'begin'
+
+	// startOwn makes the own block b the block being written.
+	function startOwn(mutates self, b Count)
+		writingAdded = false
+		writing = b
+		writingFirst = head.count()
+	end 'startOwn'
+
+	// push puts an instruction, whose span is span, at the end of the block being written.
+	function push(mutates self, consumes x ir.Instr, span ir.Word)
+		if writingAdded 'added'
+			tail.push(x)
+			if keepsSpans then tailSpans.push(span)
+		end 'added' else 'own'
+			head.push(x)
+			if keepsSpans then headSpans.push(span)
+		end 'own'
+	end 'push'
+
+	// endBlock ends the block being written with the terminator t.
+	function endBlock(mutates self, mutates f ir.IrFunction, consumes t ir.Term)
+		if writingAdded 'added'
+			(try added.get(writing) otherwise panic("added: index out of range")).endAt = tail.count()
+			(try added.get(writing) otherwise panic("added: index out of range")).term = t
+		end 'added' else 'own'
+			f.blockAt(writing).first = writingFirst
+			f.blockAt(writing).endAt = head.count()
+			f.blockAt(writing).term = t
+		end 'own'
+	end 'endBlock'
+
+	// startAdded makes the added block at index, which takes the block parameters from params on, count of them, the block
+	// being written.
+	function startAdded(mutates self, index Count, params Count, count Count)
+		while added.count() <= index 'grow'
+			added.push(ir.Block.make(0, endAt: 0, params: 0, paramCount: 0, term: ir.newTrap()))
+		end 'grow'
+		added.set(index, value: ir.Block.make(tail.count(), endAt: tail.count(), params: params, paramCount: count, term: ir.newTrap()))
+		writingAdded = true
+		writing = index
+	end 'startAdded'
+
+	// nextBlock is the number in f of the next block to be added.
+	function nextBlock() returns Count
+		return try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
+	end 'nextBlock'
+
+	// open starts the copy of callee in place of call, whose span is span, and gives the names in f of the registers of
+	// callee that read its parameters (paramNames).
+	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word) returns ir.RegList
+		dst = call.dst
+		site = ir.ownBody
+		if keepsSpans then site = ir.inlineInto(f, callee: callee, call: span)
+		err = ir.noReg
+		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
+		return paramNames(f, call: call, callee: callee)
+	end 'open'
+
+	// enterCopy ends the block being written with a jump to the copy of callee, of pieces blocks from the next one added on,
+	// and names in names each register of callee it does not name yet. It gives the copy's first block.
+	function enterCopy(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, mutates names ir.RegList, pieces Count, span ir.Word) returns Count
+		let entry = self.nextBlock()
+		resume = try entry + pieces otherwise panic("opt: a function with more blocks than memory")
+		var anyRet = false
+		var anyThrow = false
+		for j in 0 upto callee.blocks.count() 'exits'
+			anyRet = anyRet or callee.blockAt(j).term.kind == ir.TermKind.termRet
+			anyThrow = anyThrow or callee.blockAt(j).term.kind == ir.TermKind.termThrow
+		end 'exits'
+		if anyThrow and err == ir.noReg then panic("opt: a function that throws is called with no register for its error")
+		noValue = self.zeroFor(f, r: dst, wanted: anyThrow, span: span)
+		noError = self.zeroFor(f, r: err, wanted: anyRet, span: span)
+		self.endBlock(f, t: ir.newJump(ir.blockOf(entry)))
+		freshNames(f, callee: callee, names: names)
+		return entry
+	end 'enterCopy'
+
+	// zeroFor is a new register of f of r's kind that holds 0, which no path reads, where wanted and r is a register; noReg
+	// otherwise.
+	function zeroFor(mutates self, mutates f ir.IrFunction, r ir.Reg, wanted bool, span ir.Word) returns ir.Reg
+		if not wanted or r == ir.noReg then return ir.noReg
+		let kind = f.regAt(regIndex(r))
+		let zero = f.newReg(kind)
+		self.push(ir.newConst(zero, value: 0), span: span)
+		return zero
+	end 'zeroFor'
+
+	// startCopied makes the added block at index, the copy of callee's block j by the relocation at, the block being written,
+	// with that block's parameters renamed.
+	function startCopied(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, j Count, at ir.Relocation, index Count)
+		let params = f.blockParams.count()
+		for i in 0 upto callee.blockAt(j).paramCount 'blockParams'
+			f.blockParams.push(ir.renamedReg(at.names, r: callee.blockParam(j, i: i)))
+		end 'blockParams'
+		self.startAdded(index, params: params, count: callee.blockAt(j).paramCount)
+	end 'startCopied'
+
+	// copyInstr puts a copy of callee's instruction k, relocated by at, at the end of the block being written.
+	function copyInstr(mutates self, callee ir.IrFunction, k Count, at ir.Relocation)
+		var x = callee.instrAt(k).clone()
+		ir.relocateInstr(x, at: at)
+		self.push(x, span: ir.inlinedSpan(ir.spanAt(callee, k: k), base: site))
+	end 'copyInstr'
+
+	// copyBlock puts copies of the instructions of callee's block j but its reads of parameters, relocated by at, at the end of
+	// the block being written.
+	function copyBlock(mutates self, callee ir.IrFunction, j Count, at ir.Relocation)
+		for k in callee.blockAt(j).first upto callee.blockAt(j).endAt 'instrs'
+			if callee.instrAt(k).op != ir.Opcode.opLoadParam then self.copyInstr(callee, k: k, at: at)
+		end 'instrs'
+	end 'copyBlock'
+
+	// endCopied ends the block being written with a copy of the terminator of callee's block j, relocated by at, whose returns
+	// and throws jump to the block after the copy.
+	function endCopied(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, j Count, at ir.Relocation)
+		var t = callee.blockAt(j).term.clone()
+		ir.relocateTerm(t, at: at)
+		if t.kind == ir.TermKind.termRet 'ret'
+			t = self.resumeEdge(f, value: ir.retValue(t), error: noError)
+		end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
+			t = self.resumeEdge(f, value: noValue, error: ir.throwErr(t))
+		end 'throw'
+		self.endBlock(f, t: t)
+	end 'endCopied'
+
+	// resumeEdge is the jump from a copy's exit to the block after it, which passes value to the call's result and error to
+	// its error, each where the call has one.
+	function resumeEdge(mutates self, mutates f ir.IrFunction, value ir.Reg, error ir.Reg) returns ir.Term
+		edge.clear()
+		if dst != ir.noReg then edge.push(value)
+		if err != ir.noReg then edge.push(error)
+		let start = f.args.count()
+		f.args.append(edge.clone())
+		return ir.newJumpWith(ir.blockOf(resume), argsStart: ir.indexOf(start), argsCount: ir.indexOf(edge.count()))
+	end 'resumeEdge'
+
+	// startResume makes the block after the copy, which takes the call's result and error, the block being written.
+	function startResume(mutates self, mutates f ir.IrFunction)
+		let params = f.blockParams.count()
+		if dst != ir.noReg then f.blockParams.push(dst)
+		if err != ir.noReg then f.blockParams.push(err)
+		self.startAdded(try resume - ownBlocks otherwise panic("opt: a block before the function's own"), params: params, count: f.blockParams.count() - params)
+	end 'startResume'
+
+	// finish makes what was laid out since begin f's instructions, blocks and spans.
+	function finish(mutates self, mutates f ir.IrFunction)
+		let offset = head.count()
+		for i in 0 upto added.count() 'added'
+			added.get(i).first = try added.get(i).first + offset otherwise panic("opt: a function with more instructions than memory")
+			added.get(i).endAt = try added.get(i).endAt + offset otherwise panic("opt: a function with more instructions than memory")
+		end 'added'
+		f.instrs = exchange(head, value: ir.InstrList.create(0))
+		f.instrs.append(tail.clone())
+		f.blocks.append(added.clone())
+		if keepsSpans 'spans'
+			f.spans = exchange(headSpans, value: ir.SpanList.create(0))
+			f.spans.append(tailSpans.clone())
+		end 'spans'
+	end 'finish'
+end 'Splicer'
+
+// paramNames are the names in f of the registers of callee that read its parameters, the arguments that call passes,
+// and noReg for every other register.
+function paramNames(f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns ir.RegList
+	var names = ir.RegList.create(0)
+	for _ in 0 upto callee.regs.count() 'regs'
+		names.push(ir.noReg)
+	end 'regs'
+	for k in 0 upto callee.instrs.count() 'params'
+		if callee.instrs.get(k).op == ir.Opcode.opLoadParam then try names.set(regIndex(callee.instrs.get(k).dst), value: paramArg(f, call: call, callee: callee, k: k)) otherwise panic("names: index out of range")
+	end 'params'
+	return names
+end 'paramNames'
+
+// paramArg is the argument that call, in f, passes for the parameter that callee's LoadParam k reads.
+function paramArg(f ir.IrFunction, call ir.Instr, callee ir.IrFunction, k Count) returns ir.Reg
+	let p = ir.loadParamParam(callee.instrAt(k))
+	let argsCount = ir.callArgsCount(call)
+	if p >= argsCount then panic("opt: a call passes {argsCount} arguments to a function that reads parameter {p}")
+	return f.argAt(try ir.callArgsStart(call) + p otherwise panic("opt: an argument past memory"))
+end 'paramArg'
+
+// freshNames gives each register of callee that names does not name yet a new register of f of its kind.
+function freshNames(mutates f ir.IrFunction, callee ir.IrFunction, mutates names ir.RegList)
+	for r in 0 upto callee.regs.count() 'fresh'
+		if (try names.get(r) otherwise panic("names: index out of range")) == ir.noReg then try names.set(r, value: f.newReg(callee.regs.get(r))) otherwise panic("names: index out of range")
+	end 'fresh'
+end 'freshNames'
