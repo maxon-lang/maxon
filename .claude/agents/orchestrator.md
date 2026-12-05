@@ -234,6 +234,10 @@ workers than an account has, ask the user once whether to start more sessions on
   again on a quiet machine to tell noise from a real rise, find the landing and the mechanism, and fix
   it or revert it. Dispatch the `planner` first when the fix is a design choice. Notify the user
   (PushNotification) with the figure, the landing and who has it.
+- **A machine is compared only with itself.** Machines differ in speed: the `metrics` check reads each
+  host's rows apart, and a landing is judged first against the self-compile its worker took on the same
+  machine at the start of the task, which its `DONE` gives beside the landing's row. Never set one
+  machine's figure against another's.
 - **A rise of about 1% is noise;** the lines the tool uses are the ones that count. A slow host is itself
   a finding.
 - **Drift is judged against the pinned baseline.** Re-pin with `fleet.mjs baseline` only after a rise has

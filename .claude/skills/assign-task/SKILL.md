@@ -79,7 +79,8 @@ the panel and `fleet.mjs` find the owner. The body holds:
 7. `Waits on: #<task>, …` as the first line, if it is parked behind other tasks;
 8. `Scope: fixed.` Work a ruling or a finding adds is a new task, unless this task's red set cannot go
    green without it;
-9. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`;
+9. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`, and, for a task that changes
+   `maxon-bin/` or `runtime/`, the self-compile row the worker took on its machine before its first edit;
 10. for a worker that pushes a branch the orchestrator lands: `Landing:` rebase the one commit onto main's
     tip immediately before the `DONE`, then stay on the channel until told it landed, and rebase and push
     again when asked.
