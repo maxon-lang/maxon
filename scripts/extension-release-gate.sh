@@ -31,6 +31,17 @@ ExtensionPath="vscode-extension"
 ExtensionManifest="$ExtensionPath/package.json"
 ReleaseTagGlob='v[0-9]*'
 
+# ⛔ THE EXTENSION IS NOT PUBLISHED UNTIL THE LANGUAGE SERVER RETURNS: the compiler has no `lsp-server`,
+# and vscode-extension.yml is off until the extension is updated for it. Every release until then is a
+# `skip`, so neither `release.yml`'s guard nor the preflight asks for a version bump nothing publishes.
+# The release that turns the workflow back on removes this, and the bump it then demands is real.
+ExtensionPublishingOff=1
+if [ "$ExtensionPublishingOff" -eq 1 ]; then
+	echo "extension-release-gate: the extension is not published until the language server returns" >&2
+	echo "skip"
+	exit 0
+fi
+
 previous="${1:-}"
 if [ -z "$previous" ]; then
 	# ⛔ `--no-contains HEAD`, because the publish workflow runs AT the release's own tag: the newest tag

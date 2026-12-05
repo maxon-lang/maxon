@@ -222,11 +222,10 @@ first: it is that release's exact list of builds, so a machine it does not name 
 same with the platform it is built for.
 
 The swap replaces `bin/`, `stdlib/`, `runtime/`, `examples/` and `docs/` (a release that ships no `docs/`
-leaves none), and `~/.maxon/scriptlib/`, the user's
-own packages, stays as it is. After a successful swap each script runs the new compiler's
-`check-scriptlib` when that directory exists and the compiler lists the command
-(`help check-scriptlib`); a failing check prints its diagnostics and a `scriptlib needs updating`
-notice, and the exit status stays the install's.
+leaves none), and anything else in the install directory stays as it is. Claude Code's `maxon-lsp`
+plugin returns with the language server in a later release: until then neither script offers it, and
+both still accept `--claude-plugin` / `-ClaudePlugin` and `--no-claude-plugin` / `-NoClaudePlugin`, so
+command lines written for earlier releases (and the VS Code extension's) still run.
 
 `install-script.yml` runs both on every platform against the latest release. `release.yml` starts it
 once a release is published, and a push that touches either script runs it too.

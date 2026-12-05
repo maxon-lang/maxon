@@ -215,89 +215,32 @@ jobs:
           count="$(grep -c 'Added by the Maxon installer' "$profile")"
           [ "$count" = 1 ] || { echo "::error::$profile has $count installer lines"; exit 1; }
 
-      - name: With Claude Code on PATH, the Maxon plugin is offered, installed when accepted or by --claude-plugin, skipped by --no-claude-plugin, and not offered once installed
+      - name: With Claude Code on PATH, the installer does not run it, and --claude-plugin and --no-claude-plugin are still accepted
         run: |
           set -euo pipefail
           fake="$(mktemp -d)"
           {
-            printf '%s\n' '#!/bin/sh'
-            printf '%s\n' 'echo "$*" >> "$(dirname "$0")/calls"'
-            printf '%s\n' '[ "$1 $2" != "plugin list" ] || cat "$(dirname "$0")/list"'
+            printf '%s
+' '#!/bin/sh'
+            printf '%s
+' 'echo "$*" >> "$(dirname "$0")/calls"'
           } > "$fake/claude"
           chmod +x "$fake/claude"
-          install_line='claude plugin install maxon-lsp --marketplace maxon-lang/maxon'
-          # The answer is typed once the prompt is on the terminal: input sent earlier can arrive after
-          # macOS's `script` has already passed on its end-of-file, and the read sees nothing.
-          on_a_terminal() {
-            python3 -c '
-          import os, pty, sys
-          answer = sys.argv[1].encode() + b"\n"
-          pid, fd = pty.fork()
-          if pid == 0:
-              os.execvp(sys.argv[2], sys.argv[2:])
-          seen = b""
-          while True:
-              try:
-                  chunk = os.read(fd, 1024)
-              except OSError:
-                  break
-              if not chunk:
-                  break
-              sys.stdout.buffer.write(chunk)
-              sys.stdout.flush()
-              if b"[Y/n] " not in seen and b"[Y/n] " in seen + chunk:
-                  os.write(fd, answer)
-              seen += chunk
-          _, status = os.waitpid(pid, 0)
-          sys.exit(os.waitstatus_to_exitcode(status))
-          ' "$1" sh website/public/install.sh "${@:2}"
-          }
 
-          echo '[]' > "$fake/list"
+          out="$(env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin < website/public/install.sh)"
+          echo "$out"
+          case "$out" in
+            *"returns in a later release"*) ;;
+            *) echo "::error::--claude-plugin did not say the plugin returns in a later release"; exit 1 ;;
+          esac
+          env PATH="$fake:$SYSTEM_PATH" sh -s -- --no-claude-plugin < website/public/install.sh
+          env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin --no-claude-plugin < website/public/install.sh
           out="$(env PATH="$fake:$SYSTEM_PATH" sh < website/public/install.sh)"
           echo "$out"
           case "$out" in
-            *"$install_line"*) ;;
-            *) echo "::error::without a terminal, the install did not print the plugin's install command"; exit 1 ;;
+            *maxon-lsp*) echo "::error::the install mentioned the plugin unasked"; exit 1 ;;
           esac
-          if grep -q 'plugin install' "$fake/calls"; then echo "::error::the plugin was installed without being asked"; exit 1; fi
-
-          : > "$fake/calls"
-          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal n)"
-          echo "$out"
-          case "$out" in
-            *"[Y/n]"*"$install_line"*) ;;
-            *) echo "::error::a declined offer did not print the plugin's install command"; exit 1 ;;
-          esac
-          if grep -q 'plugin install' "$fake/calls"; then echo "::error::a declined offer installed the plugin"; exit 1; fi
-
-          : > "$fake/calls"
-          PATH="$fake:$SYSTEM_PATH" on_a_terminal y
-          grep -qx 'plugin install maxon-lsp --marketplace maxon-lang/maxon' "$fake/calls" || { echo "::error::an accepted offer did not install the plugin"; exit 1; }
-
-          : > "$fake/calls"
-          env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin < website/public/install.sh
-          grep -qx 'plugin install maxon-lsp --marketplace maxon-lang/maxon' "$fake/calls" || { echo "::error::--claude-plugin did not install the plugin"; exit 1; }
-
-          : > "$fake/calls"
-          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal y --no-claude-plugin)"
-          echo "$out"
-          case "$out" in
-            *maxon-lsp*) echo "::error::--no-claude-plugin mentioned the plugin"; exit 1 ;;
-          esac
-          [ ! -s "$fake/calls" ] || { echo "::error::--no-claude-plugin ran claude: $(cat "$fake/calls")"; exit 1; }
-
-          if env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin --no-claude-plugin < website/public/install.sh; then
-            echo "::error::--claude-plugin with --no-claude-plugin was accepted"
-            exit 1
-          fi
-
-          echo '[{"id": "maxon-lsp@maxon"}]' > "$fake/list"
-          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal y)"
-          echo "$out"
-          case "$out" in
-            *maxon-lsp*) echo "::error::the plugin was offered although it is installed"; exit 1 ;;
-          esac
+          [ ! -e "$fake/calls" ] || { echo "::error::the install ran claude: $(cat "$fake/calls")"; exit 1; }
 
       # `curl | sh` cannot reach its caller's PATH, so a personal bin directory the caller's PATH already
       # holds is the only place `maxon` becomes runnable in that terminal at once. The compile goes
@@ -422,35 +365,6 @@ jobs:
           esac
           leftovers="$(find "$HOME/.maxon" -mindepth 1 -maxdepth 1 -name '.*')"
           [ -z "$leftovers" ] || { echo "::error::left behind: $leftovers"; exit 1; }
-
-      - name: A scriptlib package the new compiler rejects is reported, and the install still succeeds
-        run: |
-          set -euo pipefail
-          custom="$(mktemp -d)/maxon"
-          MAXON_INSTALL="$custom" sh -s -- --no-modify-path < website/public/install.sh
-          if ! "$custom/bin/maxon" help check-scriptlib > /dev/null 2>&1; then
-            echo "::notice::the latest release has no maxon check-scriptlib yet"
-            exit 0
-          fi
-          package="$custom/scriptlib/broken"
-          mkdir -p "$package"
-          {
-            printf '%s\n' 'public function broken() returns Count'
-            printf '\t%s\n' 'return "not a count"'
-            printf '%s\n' "end 'broken'"
-          } > "$package/Broken.maxon"
-          out="$(MAXON_INSTALL="$custom" sh -s -- --force --no-modify-path < website/public/install.sh 2>&1)"
-          echo "$out"
-          case "$out" in
-            *"scriptlib needs updating"*) ;;
-            *) echo "::error::an install over a scriptlib package the compiler rejects printed no notice"; exit 1 ;;
-          esac
-          case "$out" in
-            *Broken.maxon*) ;;
-            *) echo "::error::the notice did not carry the compiler's diagnostics"; exit 1 ;;
-          esac
-          [ -f "$package/Broken.maxon" ] || { echo "::error::the install removed the user's scriptlib package"; exit 1; }
-          "$custom/bin/maxon" version
 
       - name: MAXON_INSTALL puts the install anywhere, and refuses a directory that is not one
         run: |
@@ -690,41 +604,26 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $out -notmatch 'already installed') { throw 'a rerun did not report the install as current' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $before) { throw 'a rerun changed the user Path' }
 
-      - name: With Claude Code on PATH, the Maxon plugin install command is printed, -ClaudePlugin installs it, -NoClaudePlugin skips it, and nothing is printed once it is installed
+      - name: With Claude Code on PATH, the installer does not run it, and -ClaudePlugin and -NoClaudePlugin are still accepted
         run: |
           $fake = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'fake-claude')).FullName
           Set-Content -Encoding ascii -Path "$fake\claude.cmd" -Value @(
             '@echo off'
             'echo %*>> "%~dp0calls"'
-            'if "%1 %2"=="plugin list" type "%~dp0list"'
           )
           $env:Path = "$fake;$env:Path"
-          $installLine = 'claude plugin install maxon-lsp --marketplace maxon-lang/maxon'
 
-          Set-Content -Encoding ascii -Path "$fake\list" -Value '[]'
-          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) 6>&1 | Out-String -Width 4096
-          $out
-          if ($LASTEXITCODE -ne 0 -or -not $out.Contains($installLine)) { throw 'the install did not print the plugin install command' }
-          if ((Get-Content "$fake\calls") -match 'plugin install') { throw 'the plugin was installed without being asked' }
-
-          Remove-Item "$fake\calls"
           $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin 6>&1 | Out-String -Width 4096
           $out
-          if ($LASTEXITCODE -ne 0 -or -not ((Get-Content "$fake\calls") -contains 'plugin install maxon-lsp --marketplace maxon-lang/maxon')) { throw '-ClaudePlugin did not install the plugin' }
-
-          Remove-Item "$fake\calls"
-          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -NoClaudePlugin 6>&1 | Out-String -Width 4096
-          $out
-          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw '-NoClaudePlugin mentioned the plugin' }
-          if (Test-Path "$fake\calls") { throw "-NoClaudePlugin ran claude: $(Get-Content "$fake\calls")" }
-
+          if ($LASTEXITCODE -ne 0 -or -not $out.Contains('returns in a later release')) { throw '-ClaudePlugin did not say the plugin returns in a later release' }
+          $null = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -NoClaudePlugin 6>&1
+          if ($LASTEXITCODE -ne 0) { throw '-NoClaudePlugin was refused' }
           $null = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin -NoClaudePlugin 6>&1
-          if ($LASTEXITCODE -ne 1) { throw '-ClaudePlugin with -NoClaudePlugin was accepted' }
-
-          Set-Content -Encoding ascii -Path "$fake\list" -Value '[{"id": "maxon-lsp@maxon"}]'
+          if ($LASTEXITCODE -ne 0) { throw '-ClaudePlugin with -NoClaudePlugin was refused' }
           $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) 6>&1 | Out-String -Width 4096
           $out
-          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw 'the plugin was offered although it is installed' }
+          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw 'the install mentioned the plugin unasked' }
+          if (Test-Path "$fake\calls") { throw "the install ran claude: $(Get-Content "$fake\calls")" }
 
       # Exactly as the install page prints it, in the session it is typed into. It is the published copy it
       # fetches, not this checkout's.
@@ -905,31 +804,6 @@ jobs:
           if ($served -notlike "*/v$version/SHA256SUMS*") { throw 'the installer never read SHA256SUMS' }
           if ($served -like "*$asset*") { throw "the installer asked the mirror for $asset" }
           if ((Get-FileHash "$HOME\.maxon\bin\maxon.exe").Hash -ne $before) { throw 'the refused install changed the existing one' }
-
-      - name: A scriptlib package the new compiler rejects is reported, and the install still succeeds
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $install = [scriptblock]::Create((Get-Content -Raw website/public/install.ps1))
-          $env:MAXON_INSTALL = Join-Path $env:RUNNER_TEMP 'scriptlib-notice'
-          & $install -NoPathUpdate
-          if ($LASTEXITCODE -ne 0) { throw 'the install failed' }
-          $maxon = "$env:MAXON_INSTALL\bin\maxon.exe"
-          & $maxon help check-scriptlib *> $null
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host '::notice::the latest release has no maxon check-scriptlib yet'
-            Remove-Item Env:MAXON_INSTALL
-            $global:LASTEXITCODE = 0
-            return
-          }
-          $package = New-Item -ItemType Directory -Force -Path "$env:MAXON_INSTALL\scriptlib\broken"
-          Set-Content -LiteralPath "$package\Broken.maxon" -Encoding ascii -Value @('public function broken() returns Count', "`treturn `"not a count`"", "end 'broken'")
-          $out = & $install -Force -NoPathUpdate 6>&1 | Out-String
-          $out
-          if ($LASTEXITCODE -ne 0) { throw "the install over a rejected scriptlib package failed ($LASTEXITCODE)" }
-          if ($out -notmatch 'scriptlib needs updating') { throw 'an install over a scriptlib package the compiler rejects printed no notice' }
-          if ($out -notmatch 'Broken.maxon') { throw 'the notice did not carry the compiler''s diagnostics' }
-          if (-not (Test-Path -LiteralPath "$package\Broken.maxon")) { throw 'the install removed the user''s scriptlib package' }
-          Remove-Item Env:MAXON_INSTALL
 
       - name: MAXON_INSTALL with -NoPathUpdate installs anywhere and leaves the user PATH alone
         run: |

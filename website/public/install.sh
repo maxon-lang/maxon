@@ -27,12 +27,10 @@ main() {
 	set -eu
 
 	repo="maxon-lang/maxon"
-	claude_plugin="maxon-lsp"
 	install_entries="stdlib runtime examples docs"
 	version=""
 	modify_path=1
 	force=0
-	claude_plugin_choice="ask"
 	print_root=0
 
 	while [ $# -gt 0 ]; do
@@ -41,8 +39,10 @@ main() {
 			--version=*)        version="${1#--version=}"; version="${version#v}"; shift ;;
 			--no-modify-path)   modify_path=0; shift ;;
 			--force)            force=1; shift ;;
-			--claude-plugin)    choose_claude_plugin install; shift ;;
-			--no-claude-plugin) choose_claude_plugin skip; shift ;;
+			# Claude Code's maxon-lsp plugin returns with the language server in a later release; the
+			# flags stay accepted so that command lines written for earlier releases still run.
+			--claude-plugin)    say "Claude Code's maxon-lsp plugin returns in a later release; nothing to install now"; shift ;;
+			--no-claude-plugin) shift ;;
 			--print-root)       print_root=1; shift ;;
 			-h|--help)          usage; exit 0 ;;
 			*)                  fail "unknown option '$1' (see --help)" ;;
@@ -87,7 +87,6 @@ main() {
 			say "Maxon $version, the latest release, is already installed in $root (--force reinstalls it)"
 		fi
 		finish_path "$bin_dir" "$modify_path"
-		offer_claude_plugin
 		return 0
 	fi
 
@@ -147,9 +146,7 @@ main() {
 	rm -rf "$retired"
 
 	say "installed Maxon $version in $root"
-	check_scriptlib "$root" "$bin_dir" "$version"
 	finish_path "$bin_dir" "$modify_path"
-	offer_claude_plugin
 }
 
 usage() {
@@ -164,9 +161,9 @@ Options:
   --force             reinstall even when that release is already installed
   --no-modify-path    do not put maxon on PATH: no link in ~/.local/bin or ~/bin,
                       no line in your shell profile
-  --claude-plugin     install Claude Code's maxon-lsp plugin without asking, when
-                      claude is on PATH
-  --no-claude-plugin  neither offer nor mention Claude Code's maxon-lsp plugin
+  --claude-plugin     accepted and ignored: Claude Code's maxon-lsp plugin returns
+                      in a later release
+  --no-claude-plugin  accepted and ignored
   --print-root        print the directory Maxon would be installed in, and exit
                       without installing or downloading anything
 
@@ -241,78 +238,6 @@ swap_in() {
 		: > "$retired/$entry.placed" || return 1
 	done
 	mv -f "$unpacked/maxon" "$root/bin/maxon" || return 1
-}
-
-# Notifies and never fails: the exit status is the contract `maxon upgrade` reads (see the header), and
-# a package this release rejects is the user's to update. The `help` probe skips a release that
-# predates the command.
-check_scriptlib() {
-	root="$1"
-	bin_dir="$2"
-	version="$3"
-	[ -d "$root/scriptlib" ] || return 0
-	"$bin_dir/maxon" help check-scriptlib >/dev/null 2>&1 || return 0
-	if ! "$bin_dir/maxon" check-scriptlib; then
-		warn "$root/scriptlib needs updating for Maxon $version: the packages above do not compile with this release. The install itself is complete."
-	fi
-	return 0
-}
-
-choose_claude_plugin() {
-	if [ "$claude_plugin_choice" != ask ] && [ "$claude_plugin_choice" != "$1" ]; then
-		fail "--claude-plugin and --no-claude-plugin cannot both be given"
-	fi
-	claude_plugin_choice="$1"
-}
-
-# A subshell, because a failed redirection on `:` exits a non-interactive shell, failing the install.
-has_terminal() {
-	(: < /dev/tty) 2>/dev/null
-}
-
-offer_claude_plugin() {
-	[ "$claude_plugin_choice" != skip ] || return 0
-	claude="$(command -v claude 2>/dev/null || true)"
-	if [ -z "$claude" ]; then
-		if [ "$claude_plugin_choice" = install ]; then
-			warn "--claude-plugin: claude is not on PATH, so Claude Code's $claude_plugin plugin was not installed"
-		fi
-		return 0
-	fi
-	# Under `curl | sh` stdin is this script, so `claude` is given the terminal or nothing.
-	if "$claude" plugin list --json < /dev/null 2>/dev/null | grep -q "\"$claude_plugin@"; then
-		return 0
-	fi
-
-	install_line="claude plugin install $claude_plugin --marketplace $repo"
-	if [ "$claude_plugin_choice" = install ]; then
-		install_claude_plugin
-		return 0
-	fi
-
-	if [ -t 1 ] && has_terminal; then
-		printf 'maxon-install: Claude Code is installed. Install its %s plugin, which gives it the Maxon language server? [Y/n] ' "$claude_plugin"
-		answer=""
-		read -r answer < /dev/tty || answer="n"
-		case "$answer" in
-			""|[Yy]|[Yy][Ee][Ss])
-				install_claude_plugin
-				return 0
-				;;
-		esac
-	fi
-
-	say "to give Claude Code the Maxon language server, run: $install_line"
-}
-
-install_claude_plugin() {
-	terminal=/dev/null
-	if has_terminal; then
-		terminal=/dev/tty
-	fi
-	if ! "$claude" plugin install "$claude_plugin" --marketplace "$repo" < "$terminal"; then
-		warn "could not install the Claude Code plugin; the Maxon install itself is complete. To try again: $install_line"
-	fi
 }
 
 roll_back() {
