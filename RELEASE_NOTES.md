@@ -11,7 +11,7 @@ one `- ` bullet each: the change, then an indented `Fix:` line saying how to put
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 
-## Unreleased
+## 0.6.0 — 2026-12-05
 
 This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of
 this repository (`maxon-bin/`) from this release on. It keeps Maxon's syntax, error codes and runtime behaviour except where this

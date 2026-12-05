@@ -725,13 +725,17 @@ jobs:
       - name: An install replaces a running compiler, and the next run removes the old one
         run: |
           $install = [scriptblock]::Create((Get-Content -Raw website/public/install.ps1))
-          $info = New-Object Diagnostics.ProcessStartInfo "$HOME\.maxon\bin\maxon.exe", 'lsp-server'
+          # The debugger's prompt keeps the compiler running until its standard input closes.
+          $held = Join-Path $env:RUNNER_TEMP 'held.exe'
+          & "$HOME\.maxon\bin\maxon.exe" build examples/hello.maxon --debug-info "--output=$held"
+          if ($LASTEXITCODE -ne 0) { throw 'the program the debugger holds did not build' }
+          $info = New-Object Diagnostics.ProcessStartInfo "$HOME\.maxon\bin\maxon.exe", "debug `"$held`""
           $info.UseShellExecute = $false
           $info.RedirectStandardInput = $true
           $info.RedirectStandardOutput = $true
           $server = [Diagnostics.Process]::Start($info)
           Start-Sleep -Seconds 1
-          if ($server.HasExited) { throw 'the language server did not stay up' }
+          if ($server.HasExited) { throw 'the debugger did not stay up' }
           & $install -Force
           if ($LASTEXITCODE -ne 0) { throw 'the install over a running compiler failed' }
           if (-not (Test-Path "$HOME\.maxon\bin\maxon.exe.old")) { throw 'the running compiler was not renamed aside' }
@@ -743,13 +747,14 @@ jobs:
       - name: A locked standard library leaves the install as it was
         run: |
           $install = [scriptblock]::Create((Get-Content -Raw website/public/install.ps1))
-          $file = Get-ChildItem "$HOME\.maxon\stdlib" -Filter *.maxon | Select-Object -First 1
+          $file = Get-ChildItem "$HOME\.maxon\stdlib" -Filter *.maxon -Recurse -File | Select-Object -First 1
+          if (-not $file) { throw 'the install has no standard library source to lock' }
           $before = (Get-FileHash "$HOME\.maxon\bin\maxon.exe").Hash
           $stream = [IO.File]::Open($file.FullName, 'Open', 'Read', 'Read')
           try { & $install -Force } finally { $stream.Close() }
           if ($LASTEXITCODE -ne 1) { throw "a locked stdlib did not fail the install ($LASTEXITCODE)" }
           if ((Get-FileHash "$HOME\.maxon\bin\maxon.exe").Hash -ne $before) { throw 'the failed install changed the compiler' }
-          if (-not (Test-Path "$HOME\.maxon\stdlib\$($file.Name)")) { throw 'the standard library was not restored' }
+          if (-not (Test-Path -LiteralPath $file.FullName)) { throw 'the standard library was not restored' }
           $leftovers = @(Get-ChildItem -Force "$HOME\.maxon" | Where-Object Name -like '.*')
           if ($leftovers.Count -ne 0) { throw "left behind: $($leftovers.Name)" }
           $global:LASTEXITCODE = 0

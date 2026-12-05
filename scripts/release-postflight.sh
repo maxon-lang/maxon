@@ -47,7 +47,9 @@ DeployJob="deploy"
 DeployStep="Deploy to Cloudflare Pages"
 DeploySuccessMarker="Deployment complete"
 DeployNoCredentialMarker="::notice::no CLOUDFLARE_API_TOKEN"
-DownstreamWorkflows="homebrew docker vscode-extension website install-script"
+# vscode-extension is held, its publish job disabled, until the extension is updated for this compiler (#406); it
+# joins this list again with that release.
+DownstreamWorkflows="homebrew docker website install-script"
 
 version=""
 
