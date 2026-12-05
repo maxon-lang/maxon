@@ -182,6 +182,7 @@ still gets the `silent` `PING`; idle is not the same as gone.
 **Landing a worker's branch.** A cloud session pushes only to its own branch, so you land its commit
 with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 - it refuses a branch that is not exactly one commit fast-forwarding `origin/main`, or that holds a merge commit; the worker then rebases it;
+- the worker's brief says so: it rebases its one commit onto main's tip immediately before its `DONE`, and after the `DONE` it stays on its channel until you answer that the commit landed. When main moved in between, answer with a request to rebase, and it rebases and pushes again;
 - it pushes the commit to main, deletes the branch (the user keeps GitHub tidy), and closes the `task`;
 - a cloud session cannot force-push, so when it must replace its branch with a rebased commit, delete the remote branch and have it push again under the same name;
 - every commit is correct on its own: two commits may be pushed back to back for a cost ladder, never for correctness.
