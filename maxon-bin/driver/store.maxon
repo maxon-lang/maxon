@@ -135,20 +135,56 @@ typealias CheckedEnd = Option with CheckedRun
 // whose stamp could not be read.
 typealias FileStamps = Array with Option with FileStamp
 
-// StoredCheck is what the store keeps of its last check: the modules' paths, the directories its discovery walked as they
-// were listed before it, the project, with the sources each module's freshness was made of and the stamps of the files they
-// were read from, each module's reach part, made with that project's resolutions, and what each module's tasks found.
+// ModuleStamps are the stamps of the files of each module, by module.
+typealias ModuleStamps = Array with FileStamps
+
+// ReadFiles is what a check read from disk: the directories its discovery walked, as they were listed before it, and the files
+// of each module, by module, with the stamps it read them with.
+type ReadFiles
+	var listed as project.ListedDirectories
+	var files as Array with ast.StringList
+	var stamps as ModuleStamps
+
+	// of is what the check of p read: the directories listed, and the stamps of the files of p's modules.
+	static function of(consumes listed project.ListedDirectories, p ast.Project, consumes stamps ModuleStamps) returns ReadFiles
+		var files as Array with ast.StringList
+		files = Array.create(0)
+		for module in p.modules 'modules'
+			files.push(module.filePaths.clone())
+		end 'modules'
+		return ReadFiles{listed: listed, files: files, stamps: stamps}
+	end 'of'
+
+	// moved is whether a file read from disk has another stamp now, or is gone, or a directory listed lists another file or
+	// directory now.
+	function moved() returns bool
+		for directory in listed 'listed'
+			if not directory.listsTheSameNow() then return true
+		end 'listed'
+		for m in 0 upto stamps.count() 'modules'
+			for (i, read) in stamps.get(m).enumerated() 'files'
+				if not read.isSome() then continue 'files'
+				let path = (try (try files.get(m) otherwise panic("driver: stamps of a module whose files were not kept")).get(i as Count) otherwise panic("driver: a stamp of a file the module does not hold")).clone()
+				if not stampAgreesNow(path, read: read) then return true
+			end 'files'
+		end 'modules'
+		return false
+	end 'moved'
+end 'ReadFiles'
+
+// StoredCheck is what the store keeps of its last check: the modules' paths, the project, with the sources each module's
+// freshness was made of, what the check read from disk to make them, each module's reach part, made with that project's
+// resolutions, and what each module's tasks found.
 type StoredCheck
 	var paths as ast.StringList
-	var listed as project.ListedDirectories
 	var project as frozen with ast.Project
 	var sources as ModuleSources
-	var stamps as Array with FileStamps
+	var read as frozen with ReadFiles
 	var reaches as Array with table.Digest
 	var kept as KeptChecks
 
-	static function make(consumes paths ast.StringList, consumes listed project.ListedDirectories, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes stamps Array with FileStamps, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
-		return StoredCheck{paths: paths, listed: listed, project: project, sources: sources, stamps: stamps, reaches: reaches, kept: kept}
+	static function make(consumes paths ast.StringList, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes read frozen with ReadFiles, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
+		return StoredCheck{paths: paths, project: project, sources: sources, read: read, reaches: reaches, kept: kept}
 	end 'make'
 
 	// fresh is whether module m is fresh for a check whose sources are now: its check ran whole and its reach part, made with
@@ -168,25 +204,9 @@ type StoredCheck
 	// sourceOf is the source this check made of module m, where every file of it is on disk with the stamp this check read it
 	// with, which now holds for the files now.
 	function sourceOf(m Count, now FileStamps) returns Option with table.Digest
-		if m >= stamps.count() or not sameStamps(now, read: stamps.get(m)) then return Option.none
+		if m >= read.stamps.count() or not sameStamps(now, read: read.stamps.get(m)) then return Option.none
 		return Option.some((try sources.get(m) otherwise panic("sources: index out of range")).clone())
 	end 'sourceOf'
-
-	// readFilesMoved is whether a file this check read from disk has another stamp now, or is gone, or a directory its
-	// discovery walked lists another file or directory now.
-	function readFilesMoved() returns bool
-		for directory in listed 'listed'
-			if not directory.listsTheSameNow() then return true
-		end 'listed'
-		for m in 0 upto stamps.count() 'modules'
-			for (i, read) in stamps.get(m).enumerated() 'files'
-				if not read.isSome() then continue 'files'
-				let path = (try project.moduleAt(m).filePaths.get(i as Count) otherwise panic("driver: a stamp of a file the module does not hold")).clone()
-				if not stampAgreesNow(path, read: read) then return true
-			end 'files'
-		end 'modules'
-		return false
-	end 'readFilesMoved'
 end 'StoredCheck'
 
 typealias HeldCheck = Option with StoredCheck
@@ -244,6 +264,168 @@ function reachPart(p ast.Project, m Count, sources ModuleSources) returns table.
 	return h.digest()
 end 'reachPart'
 
+// checkGatesVariable names the directory of the check gates (CheckGates).
+let checkGatesVariable = "MAXON_LSP_CHECK_GATES"
+
+// gateStatsPerStep is how many times a held step of a load finds its gate file before it answers held: a held step lasts a
+// while, and the check's stop is still tested often.
+let gateStatsPerStep = 100 as Count
+
+// CheckGates is where a test of the language server holds the checks of a project at their load: the directory that
+// MAXON_LSP_CHECK_GATES names, read once for a session, in which a file named as the last element of a project's root holds
+// every check of that project while it exists; or none.
+type CheckGates
+	var directory as Option with String
+
+	static function none() returns CheckGates
+		return CheckGates{directory: Option.none}
+	end 'none'
+
+	static function ofEnvironment() returns CheckGates
+		let named = try Process.environmentVariable(checkGatesVariable) otherwise return CheckGates.none()
+		if named.isEmpty() then return CheckGates.none()
+		return CheckGates{directory: Option.some(named)}
+	end 'ofEnvironment'
+
+	// holds is whether the gate of the project at root holds its check: the gates' directory holds the project's gate file,
+	// which every stat of a bounded run finds there. The run blocks, and never sleeps or parks.
+	function holds(root String) returns bool
+		var gates as String
+		match directory 'directory'
+			some(named) then gates = named.clone()
+			none then return false
+		end 'directory'
+		if not project.isDirectoryPath(gates) then return false
+		let gate = try FilePath.from(project.joinPath(gates, name: project.lastComponent(root))) otherwise return false
+		for _ in 0 upto gateStatsPerStep 'stats'
+			if not File.exists(gate.clone()) then return false
+		end 'stats'
+		return true
+	end 'holds'
+end 'CheckGates'
+
+// LoadLap is one lap of a check's load: what the lap starts from (the root, the options, the gates, the texts, the basis and
+// the modules added), and what its steps have found so far.
+type LoadLap
+	var root as String
+	var options as Options
+	var gates as CheckGates
+	var files as project.SourceFiles
+	var basis as Basis
+	var added as project.CountList
+	var discovered as bool
+	var p as ast.Project
+	var errs as diag.ErrorList
+	var listed as project.ListedDirectories
+	var paths as ast.StringList
+	var sources as ModuleSources
+	var stamps as ModuleStamps
+	var marks as Placed
+	var keeps as KeptChecks
+
+	static function make(consumes root String, consumes options Options, consumes gates CheckGates, consumes files project.SourceFiles, consumes basis Basis, consumes added project.CountList) returns LoadLap
+		return LoadLap{root: root, options: options, gates: gates, files: files, basis: basis, added: added, discovered: false, p: ast.Project.new("", home: ast.Home.none()), errs: diag.ErrorList.create(0), listed: project.ListedDirectories.create(0), paths: ast.StringList.create(0), sources: ModuleSources.create(0), stamps: ModuleStamps.create(0), marks: Placed.create(0), keeps: KeptChecks.none()}
+	end 'make'
+
+	// stepped takes the lap's next step, and is whether the lap is loaded: the first step discovers the project, each later one
+	// reads one module, and the one that reads the last decides which modules the compile keeps.
+	function stepped(mutates self) returns bool
+		if not discovered 'discover'
+			self.discover()
+			return p.modules.isEmpty()
+		end 'discover'
+		let source = moduleSource(p, m: sources.count(), files: files, basis: basis, stamps: stamps)
+		sources.push(source)
+		if sources.count() < p.modules.count() then return false
+		marks = compiledMarks(p, sources: sources, basis: basis, added: added)
+		var kept = Placed.create(0)
+		for compiles in marks 'kept'
+			kept.push(not compiles)
+		end 'kept'
+		keeps = basis.transplant(p, keeps: kept)
+		return true
+	end 'stepped'
+
+	// discover finds the program's entry, lists the root's directories and discovers the project at the root, whose list of
+	// modules ends trusting the basis where it is not the one the basis holds.
+	function discover(mutates self)
+		discovered = true
+		options.entry = projectfile.checkedEntryOf(root, files: files)
+		// Listed before discovery reads the directories, so a file that comes between the two is a moved listing.
+		listed = project.listedUnder(root)
+		p = projectFor(options)
+		_ = discoverChecked(p, rootPath: root, files: files, options: options, errs: errs)
+		paths = modulePaths(p)
+		if not basis.holdsModules(paths) then basis.trusted = false
+	end 'discover'
+end 'LoadLap'
+
+typealias HeldLap = Option with LoadLap
+
+// LoadStep is what a step of a load gives: held by its gate, having done nothing; a step taken; or the lap, loaded.
+union LoadStep
+	held
+	progressed
+	loaded(lap LoadLap)
+end 'LoadStep'
+
+// StoreWork does the file work of a check of the store, whose coordinator, on the session's strand, only waits for it: a
+// function of the store that touches the file system is reached only from its messages. A check spawns one and ends it once
+// it holds its state again; it holds the lap of the check's load from the lap's start until the step that loads it, or until
+// the check takes the lap back.
+service StoreWork
+	var lap as HeldLap
+
+	static function create() returns Self
+		return Self{lap: HeldLap.none}
+	end 'create'
+
+	// begin starts a lap of the load.
+	export function begin(mutates self, consumes started LoadLap)
+		if lap.isSome() then panic("driver: a lap of a load began while another runs")
+		lap = Option.some(started)
+	end 'begin'
+
+	// loadStep takes the lap's next step where its gate does not hold it (CheckGates.holds), and gives the lap back loaded.
+	export function loadStep(mutates self) returns LoadStep
+		var held = self.takeLap()
+		if held.gates.holds(held.root) 'gated'
+			lap = Option.some(held)
+			return LoadStep.held
+		end 'gated'
+		if held.stepped() then return LoadStep.loaded(held)
+		lap = Option.some(held)
+		return LoadStep.progressed
+	end 'loadStep'
+
+	// release gives back the basis of the lap that a stop ended.
+	export function release(mutates self) returns Basis
+		var held = self.takeLap()
+		return exchange(held.basis, value: Basis.of(HeldCheck.none))
+	end 'release'
+
+	// conclude is what the store keeps of a whole check whose last lap was loaded, of the project the check left, and what its
+	// tasks found.
+	export function conclude(consumes loaded LoadLap, consumes checked frozen with ast.Project, consumes kept KeptChecks) returns StoredCheck
+		var held = loaded
+		let reaches = reachesOf(checked, sources: held.sources)
+		let read = freeze(ReadFiles.of(exchange(held.listed, value: project.ListedDirectories.create(0)), p: checked, stamps: exchange(held.stamps, value: ModuleStamps.create(0))))
+		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), read: read, reaches: reaches, kept: kept)
+	end 'conclude'
+
+	// readFilesMoved is whether a file of read has moved or gone since (ReadFiles.moved).
+	export function readFilesMoved(read frozen with ReadFiles) returns bool
+		return read.moved()
+	end 'readFilesMoved'
+
+	function takeLap(mutates self) returns LoadLap
+		return match consumes exchange(lap, value: HeldLap.none) 'lap'
+			some(begun) gives begun
+			none panic("driver: a step of a load that no lap began")
+		end 'lap'
+	end 'takeLap'
+end 'StoreWork'
+
 // CheckStore is the checked state of the project at root, checked with options, from one check to the next: a check
 // discovers the project afresh, as `maxon check` does, with the files given lying over the disk, and compiles the modules
 // that are not fresh (StoredCheck.fresh), as one compile, or two where a kept module's order part changed. A changed list of
@@ -251,53 +433,56 @@ end 'reachPart'
 type CheckStore implements lsp.Checker
 	var root as lsp.ProjectRoot
 	var options as Options
+	var gates as CheckGates
 	var stored as Option with StoredCheck
 
 	// make is the store of the project at root, which holds nothing yet. It uses no build cache: its compiles lower nothing, and
 	// a compile that can be stopped has none (compileOf). A selection with tests checks as `check --tests` does.
-	static function make(consumes root lsp.ProjectRoot, consumes options Options) returns CheckStore
+	static function make(consumes root lsp.ProjectRoot, consumes options Options, consumes gates CheckGates) returns CheckStore
 		var held = options
 		held.cacheDir = ""
 		held.keepsRunning = true
 		held.checksTests = root.readsTests()
-		return CheckStore{root: root, options: held, stored: Option.none}
+		return CheckStore{root: root, options: held, gates: gates, stored: Option.none}
 	end 'make'
 
-	// check checks the texts, unless stop is ended first: it tests the stop before each of its runs, and a run that the stop ends
-	// leaves the store holding what it held when the check began.
+	// check checks the texts, unless stop is ended first, as the coordinator of a service of its own that does its file work:
+	// it tests the stop before each step of each of its loads, and a check that the stop ends leaves the store holding what it
+	// held when the check began.
 	function check(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
+		let work = spawn StoreWork.create()
+		let answer = self.checkWith(work.handle, files: files, version: version, stop: stop)
+		// Every way out of checkWith has taken back what the service held of the check, which its end would drop.
+		work.handle.shutdown()
+		work.wait()
+		return answer
+	end 'check'
+
+	// checkWith is the check, whose loads work does: each run of it is a lap of the load, from discovery afresh.
+	function checkWith(mutates self, work StoreWork.handle, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
 		var basis = Basis.of(exchange(stored, value: HeldCheck.none))
-		options.entry = projectfile.checkedEntryOf(root.path(), files: files)
-		// Listed before discovery reads the directories, so a file that comes between the two is a moved listing.
-		let listed = project.listedUnder(root.path())
 		var added = project.CountList.create(0)
 		var reaches = ast.StringList.create(0)
 		while true 'runs'
-			if projectfile.isRequested(stop) 'stopped'
-				stored = exchange(basis.held, value: HeldCheck.none)
-				return lsp.CheckAnswer.stopped
-			end 'stopped'
-			var errs = diag.ErrorList.create(0)
-			var p = projectFor(options)
-			_ = discoverChecked(p, rootPath: root.path(), files: files, options: options, errs: errs)
+			let lap = LoadLap.make(root.path(), options: options.clone(), gates: gates.clone(), files: files.clone(), basis: exchange(basis, value: Basis.of(HeldCheck.none)), added: added.clone())
+			try work.begin(lap) otherwise panic("driver: the store's service ended before its check")
+			var load as LoadLap
+			match consumes self.loaded(work, stop: stop) 'load'
+				some(loaded) then load = loaded
+				none then return lsp.CheckAnswer.stopped
+			end 'load'
+			basis = exchange(load.basis, value: Basis.of(HeldCheck.none))
+			options.entry = load.options.entry.clone()
+			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none()))
+			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
 			if p.modules.isEmpty() 'unloadable'
 				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
 				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0))))
 			end 'unloadable'
-			let paths = modulePaths(p)
-			if not basis.holdsModules(paths) then basis.trusted = false
-			var stamps as Array with FileStamps
-			stamps = Array.create(0)
-			let sources = sourcesOf(p, files: files, basis: basis, stamps: stamps)
-			var marks = compiledMarks(p, sources: sources, basis: basis, added: added)
-			var kept = Placed.create(0)
-			for compiles in marks 'kept'
-				kept.push(not compiles)
-			end 'kept'
-			let keeps = basis.transplant(p, keeps: kept)
 			var runOptions = options.clone()
 			runOptions.reachesAlso = reaches.clone()
-			var ended = startCompile(p, memory: files.clone(), compiled: ast.CompiledSet.of(marks), goal: goalOf("", options: runOptions), makesProgram: false, output: "", options: runOptions, ready: noReadyUnits(), errs: errs, trace: Trace.off(), recheck: Option.some(Recheck.make(version, kept: keeps, stop: stop)))
+			let keeps = exchange(load.keeps, value: KeptChecks.none())
+			var ended = startCompile(p, memory: files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), goal: goalOf("", options: runOptions), makesProgram: false, output: "", options: runOptions, ready: noReadyUnits(), errs: errs, trace: Trace.off(), recheck: Option.some(Recheck.make(version, kept: keeps, stop: stop)))
 			if ended.wasStopped 'stoppedCompile'
 				stored = exchange(basis.held, value: HeldCheck.none)
 				return lsp.CheckAnswer.stopped
@@ -320,21 +505,46 @@ type CheckStore implements lsp.Checker
 			let snapshotProject = freeze(exchange(run.project, value: ast.Project.new("", home: ast.Home.none())))
 			let rechecked = compiledModules(run.compiled)
 			if reaches.isEmpty() 'keep'
-				let made = reachesOf(snapshotProject, sources: sources)
-				stored = Option.some(StoredCheck.make(paths, listed: listed.clone(), project: share(snapshotProject), sources: sources, stamps: stamps, reaches: made, kept: exchange(run.kept, value: KeptChecks.none())))
+				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
+				stored = Option.some(await concluded)
 			end 'keep'
 			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked)))
 		end 'runs'
 		panic("driver: the store's checks ended without a snapshot")
-	end 'check'
+	end 'checkWith'
 
-	// readFilesMoved is whether a file the store's check read from disk has moved or gone since (StoredCheck.readFilesMoved); a
-	// store that holds no check has read nothing a later one would not read again.
+	// loaded is the lap of the load that work runs, once its steps have loaded it; the stop is tested before each step, and
+	// where it was asked for the lap is taken back and the store holds again the check the lap began from.
+	function loaded(mutates self, work StoreWork.handle, stop projectfile.StopRequest.handle) returns HeldLap
+		while true 'steps'
+			if projectfile.isRequested(stop) 'stopped'
+				var basis = await (try work.release() otherwise panic("driver: the store's service ended before its check"))
+				stored = exchange(basis.held, value: HeldCheck.none)
+				return Option.none
+			end 'stopped'
+			match consumes await (try work.loadStep() otherwise panic("driver: the store's service ended before its check")) 'step'
+				held or
+				progressed then continue 'steps'
+				loaded(lap) then return Option.some(lap)
+			end 'step'
+		end 'steps'
+		panic("driver: a load ended without its lap")
+	end 'loaded'
+
+	// readFilesMoved is whether a file the store's check read from disk has moved or gone since (ReadFiles.moved), which a
+	// service of its own answers; a store that holds no check has read nothing a later one would not read again.
 	function readFilesMoved() returns bool
-		return match stored 'stored'
-			some(held) gives held.readFilesMoved()
-			none gives false
+		var read as frozen with ReadFiles
+		match stored 'stored'
+			some(held) then read = share(held.read)
+			none then return false
 		end 'stored'
+		let work = spawn StoreWork.create()
+		let asked = try work.readFilesMoved(read) otherwise panic("driver: the store's service ended before its question")
+		let moved = await asked
+		work.handle.shutdown()
+		work.wait()
+		return moved
 	end 'readFilesMoved'
 end 'CheckStore'
 
@@ -348,30 +558,26 @@ function compiledMarks(p ast.Project, sources ModuleSources, basis Basis, added 
 	return marks
 end 'compiledMarks'
 
-// sourcesOf are the digests of the sources of the modules of p, by module, as the parse reads them: a file from files where
-// they hold it, and from disk otherwise. A module whose files are all on disk and have the stamps they had when the check of
-// basis read them has the source it had then. stamps are set to the stamps of the files read, by module.
-function sourcesOf(p ast.Project, files project.SourceFiles, basis Basis, mutates stamps Array with FileStamps) returns ModuleSources
-	var sources = ModuleSources.create(0)
-	for m in 0 upto p.modules.count() 'modules'
-		let module = p.moduleAt(m)
-		var now = FileStamps.create(0)
-		for path in module.filePaths 'stamps'
-			if files.holds(path) 'memory'
-				now.push(Option.none)
-			end 'memory' else 'disk'
-				now.push(lsp.stampOf(path))
-			end 'disk'
-		end 'stamps'
-		let source = match consumes basis.sourceOf(m, now: now) 'held'
-			some(digest) gives digest
-			none gives readSource(module, files: files)
-		end 'held'
-		sources.push(source)
-		stamps.push(now)
-	end 'modules'
-	return sources
-end 'sourcesOf'
+// moduleSource is the digest of the source of module m of p, as the parse reads it: a file from files where they hold it, and
+// from disk otherwise. A module whose files are all on disk and have the stamps they had when the check of basis read them
+// has the source it had then. The stamps of the files read are added to stamps.
+function moduleSource(p ast.Project, m Count, files project.SourceFiles, basis Basis, mutates stamps ModuleStamps) returns table.Digest
+	let module = p.moduleAt(m)
+	var now = FileStamps.create(0)
+	for path in module.filePaths 'stamps'
+		if files.holds(path) 'memory'
+			now.push(Option.none)
+		end 'memory' else 'disk'
+			now.push(lsp.stampOf(path))
+		end 'disk'
+	end 'stamps'
+	let source = match consumes basis.sourceOf(m, now: now) 'held'
+		some(digest) gives digest
+		none gives readSource(module, files: files)
+	end 'held'
+	stamps.push(now)
+	return source
+end 'moduleSource'
 
 // discoverChecked adds to p the project at rootPath as `maxon check` reads it, with files lying over the disk, and with every
 // module's files of tests where options check them (`check --tests`), and gives the files the parse reads, or none where the

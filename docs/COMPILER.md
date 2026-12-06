@@ -2050,6 +2050,16 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
   one compile, or two. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
   stay valid beside a compiled neighbour's.
+- **A check only waits on the session's strand.** A check is a coroutine of the session's strand that coordinates it
+  (`CheckStore.check`): its file work runs in a service of the store spawned for the check (`StoreWork`), its compile in the
+  compile's services, and the coroutine waits for each. The load is a step machine of that service (`loadStep`): its first
+  step discovers the project and lists the root's directories, each later step reads one module's stamps and source, and the
+  last gives the coordinator the loaded project and what the compile keeps; the coordinator tests the check's stop before
+  each step, and takes the load's state back (`release`) where the stop was asked for. What the store keeps of a whole check
+  (`conclude`), and whether a file it read has moved since (`readFilesMoved`), are messages of such a service too. So a
+  project's check holds up neither a request on another project nor that project's check. The server's tests hold a
+  project's check at each step of its load with `MAXON_LSP_CHECK_GATES` (CLI_REFERENCE.md, "Environment Variables"), which
+  `loadStep` reads first.
 - **A snapshot is frozen.** What a check leaves is a `Snapshot`: the project with each module's tree, resolution and typing, the
   diagnostics, placed and in their order, and the modules compiled again. Every request is answered from the last
   whole check's snapshot, so a request reads one version of the texts whatever check runs next. A change to a project while

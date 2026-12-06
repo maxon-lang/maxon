@@ -193,7 +193,8 @@ and severity Error, and is placed at the place `maxon check` names, to the end o
 above has severity Information and no code, and a refusal of a project file has none. A diagnostic that lies in a file no document
 holds is published for that file. The `version` of the publish is the document's last.
 
-Checks run beside the session, one at a time for each project and side by side for different projects. A change to a document
+Checks run beside the session, one at a time for each project and side by side for different projects: a check that reads its
+files or compiles holds up neither a request on another project nor that project's check. A change to a document
 supersedes the check of its project that is running: that check stops, what it found is dropped, and the project is checked again from
 the texts as they are. A check compiles again only the modules whose own text, or the text of a module they reach, changed, and
 the diagnostics are the same as a fresh `maxon check` of the same texts would print. Each check that covers a version sends one
@@ -388,6 +389,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch) |
 | `MAXON_TEST_COMPILER` | `test` (written, not read) | Set for each test process to the executable of the `maxon` that runs the tests, read through [`TestCompiler`](STDLIB_REFERENCE.md#testcompiler): a test that starts the compiler starts the one under test |
 | `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
+| `MAXON_LSP_CHECK_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory in which a file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module, until the file is removed. Unset or empty, nothing is held |
 
 **Read by a compiled program at run time:**
 

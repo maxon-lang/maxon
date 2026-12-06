@@ -1,7 +1,9 @@
 // The language server: one session over standard input and output, answering from the compiler's checked state. Every open
 // document belongs to one project (placementOf), and each project has one checker, which a check of the project takes for as long
-// as it runs. A check runs as a coroutine of the session's strand, beside its frames and the checks of other projects, and a
-// change to a project while its check runs supersedes that check: what it found is dropped, and the project is checked again.
+// as it runs. A check runs as a coroutine of the session's strand, which only waits for the services that do its file work and
+// its compile, so the session's frames and the checks of other projects run meanwhile; a request that needs a project's check
+// starts it as such a coroutine and waits for it too. A change to a project while its check runs supersedes that check: what
+// it found is dropped, and the project is checked again.
 
 let CleanExitCode = 0 as ExitCode
 
@@ -743,21 +745,21 @@ export type Session
 		for at in 0 upto projects.count() 'projects'
 			if at >= projects.count() then panic("Session.startDue: a check's start dropped a project")
 			if not projects.get(at).due or projects.get(at).checking() then continue 'projects'
-			let ident = projects.get(at).ident
-			let pending = self.beginCheck(at)
-			events.push(async checkedEvent(pending))
-			sources.push(EventSource.check(ident))
+			self.startCheck(at)
 		end 'projects'
 	end 'startDue'
 
-	// beginCheck begins a check of the project at `at`, of its documents' texts as they are now.
-	function beginCheck(mutates self, at Count) returns PendingCheck
-		if at >= projects.count() then panic("Session.beginCheck: no project is at the place")
+	// startCheck begins a check of the project at `at`, of its documents' texts as they are now, beside the session, as an event
+	// it awaits.
+	function startCheck(mutates self, at Count)
+		if at >= projects.count() then panic("Session.startCheck: no project is at the place")
+		let ident = projects.get(at).ident
 		let files = project.SourceFiles.overDisk(buffersOf(projects.get(at).root))
 		let pending = projects.get(at).begin(files)
 		self.announceLoadOf(at)
-		return pending
-	end 'beginCheck'
+		events.push(async checkedEvent(pending))
+		sources.push(EventSource.check(ident))
+	end 'startCheck'
 
 	// endCheck gives the project ident back the checker of its check that ended, and is the project's place where what that
 	// check found is of the texts as they are; a project the session no longer holds drops the checker.
@@ -904,7 +906,8 @@ export type Session
 		if projects.get(at).checking() then self.awaitEventOf(ident)
 		if at >= projects.count() then panic("Session.settle: no project is at the place")
 		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved() then return
-		self.checkFinished(ident, ending: checkEndOf(self.beginCheck(at)))
+		self.startCheck(at)
+		self.awaitEventOf(ident)
 	end 'settle'
 
 	// checkFinished takes in the end of the check of the project ident.

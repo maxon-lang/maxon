@@ -2,30 +2,42 @@ let IsolatedCheckSlowDirName = "diagnostics-project-isolated-check-slow"
 
 let IsolatedCheckQuickDirName = "diagnostics-project-isolated-check-quick"
 
+let IsolatedCheckGatesDirName = "diagnostics-project-isolated-check-gates"
+
 let IsolatedCheckMainFileName = "main.maxon"
 
 test 'project diagnostics: a slow check of one project does not delay the check of another'
-	let slow = stagedBusyCheckProject(IsolatedCheckSlowDirName)
+	let slow = stagedProjectDiagnosticsRoot(IsolatedCheckSlowDirName)
+	harness.writeCorpusFile(slow, fileName: IsolatedCheckMainFileName, content: BusyCheckBufferSource)
 	let quick = stagedProjectDiagnosticsRoot(IsolatedCheckQuickDirName)
 	harness.writeCorpusFile(quick, fileName: IsolatedCheckMainFileName, content: BusyCheckBufferSource)
-	var client = LspClient.start()
-	if let slowFinishedMeanwhile = try quickSettlesWhileSlowChecks(client, slow: slow, quick: quick) 'settled'
+	let gate = CheckGate.closedOn(slow, gatesDirName: IsolatedCheckGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let slowPublishedWhileHeld = try quickSettlesWhileSlowIsHeld(client, slow: slow, quick: quick, gate: gate) 'settled'
 		client.release()
+		gate.discard()
 		harness.discardStagedDir(slow)
 		harness.discardStagedDir(quick)
-		Expect.isFalse(slowFinishedMeanwhile, message: "the check of the large project had published by the time the small project's check settled, so the small one did not run beside it.")
+		Expect.isFalse(slowPublishedWhileHeld, message: "the project whose check its gate held had published by the time the other project's check settled, so the gate did not hold it.")
 	end 'settled' else (e) 'failed'
+		gate.discard()
+		harness.discardStagedDir(quick)
 		abandonedStagedSession(client, staged: slow, failure: e, doing: "the session did not complete")
 	end 'failed'
 end 'project diagnostics: a slow check of one project does not delay the check of another'
 
-function quickSettlesWhileSlowChecks(mutates client LspClient, slow FilePath, quick FilePath) returns bool throws LspClientError
-	let slowUri = fileUriOf(slow.join(BusyCheckBufferFileName))
+// quickSettlesWhileSlowIsHeld settles the check of quick while the gate holds the check of slow, then opens the gate and
+// awaits slow's publish, and gives whether slow had published while it was held.
+function quickSettlesWhileSlowIsHeld(mutates client LspClient, slow FilePath, quick FilePath, gate CheckGate) returns bool throws LspClientError
+	let slowUri = fileUriOf(slow.join(IsolatedCheckMainFileName))
 	let quickUri = fileUriOf(quick.join(IsolatedCheckMainFileName))
 	_ = try client.initializeAtRoot(slow)
 	try client.initialized()
 	try client.openDocument(slowUri, content: BusyCheckBufferSource)
 	try client.openDocument(quickUri, content: BusyCheckBufferSource)
 	_ = try client.awaitSettledProjectCheckSet(quickUri)
-	return try client.projectCheckHasPublished(slowUri, settled: quickUri)
-end 'quickSettlesWhileSlowChecks'
+	let publishedWhileHeld = try heldPublished(client, uri: slowUri, settled: quickUri)
+	gate.open()
+	_ = try client.awaitSettledProjectCheckSet(slowUri)
+	return publishedWhileHeld
+end 'quickSettlesWhileSlowIsHeld'
