@@ -65,6 +65,34 @@ public function spawnCompiler(arguments StringArray, staged FilePath = Directory
 	end 'spawnFailed'
 end 'spawnCompiler'
 
+// Every server under test starts in a directory outside every checkout: a call or session that names no path must be
+// answered by the compiler under test, never by the slot of the checkout these tests run in, which a lane that runs a
+// compiler built elsewhere never builds. Only a case that names a checkout reaches one. It is the scratch directory itself:
+// `maxon test` fails a test that leaves an entry there, and a server outlives no case.
+function serverWorkingDirectory() returns FilePath
+	let dir = testScratchDir()
+	requireNoCheckoutAbove(dir)
+	return dir
+end 'serverWorkingDirectory'
+
+public function spawnServer(binary FilePath, arguments StringArray, environment Environment, what String) returns StreamingSubprocess
+	return try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(binary.clone()), arguments: arguments, workingDirectory: WorkingDirectory.at(serverWorkingDirectory()), environment: environment) otherwise (e) 'spawnFailed'
+		panic("{spawnFailureMessage(what, failure: e)}")
+	end 'spawnFailed'
+end 'spawnServer'
+
+// serverRun is a server under test run over standardInput to its end.
+public function serverRun(arguments StringArray, standardInput InputSource, what String) returns MxCollectedOutput
+	return spawnCompiler(arguments, staged: serverWorkingDirectory(), what: what, standardInput: standardInput)
+end 'serverRun'
+
+public function serverOutput(mutates server StreamingSubprocess, what String) returns ChildOutputReader
+	return try server.takeStdout() otherwise (e) 'stdoutNotTaken'
+		server.release()
+		panic("the gate could not run — the stdout of {what} could not be taken ({e.displayReason()}).")
+	end 'stdoutNotTaken'
+end 'serverOutput'
+
 public function runSystemTool(tool String, arguments StringArray, what String) returns MxCollectedOutput
 	let ran = spawnIn(MxExecutable.name(tool.clone()), arguments: arguments, staged: Directory.currentPath(), what: what)
 	if not ran.succeeded() then panic("the gate could not run — {what} exited {ran.exitCode()}: {ran.stderr}")
