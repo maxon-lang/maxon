@@ -24,7 +24,7 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 | `maxon corpus [--update-positions] [--behaviours] [--manual] [--slowest=N] [--repeat=N] [--worker-counts=N,N,...] [--env-runner=path] [--executables=N] [--target=<arch>-<os>] [dir\|file.maxon\|file.fix]...` | run the corpus (default: the nearest `tests` directory from the executable upward; see "Tests" in COMPILER.md), or the programs and projects that the paths take, compiled for the target and run through its runner: a directory takes every one within it, and a program's own path takes it, even one that says `// runs: manual`; several paths are one run of all they take, each once and sorted by path, each named by its path below the `tests` directory that holds it; `--repeat=N` runs each program N times as the jobs `file#1`..`file#N` that share one compile, side by side in the runner's window. The flags of the spec files (`--record-passed`, `--skip-passed`, `--require-passed`, `--save-results=`, `--replay-results=`, `--no-shared-library`, `--only-errors`, `--only=`, `--filter=` and `--shard=`) are refused |
 | `maxon spec-test [dir\|file.md] [--only=FILE.md]... [--filter=PATTERN]... [--shard=K/N] [--network] [--verbose] [--interpret] [--require-passed\|--skip-passed] [--record-passed] [--no-shared-library] [--only-errors] [--save-results=FILE] [--replay-results=FILE] [--executables=N]` | run maxon's spec tests (see "Tests" in COMPILER.md), by default those of the nearest `specs` directory from the executable upward; `--only=FILE.md` (repeatable) runs only the spec files of the directory it names, by file name (`--only=strings.md`), and a name the directory does not hold is refused, except with `--record-passed`, where it names a deleted file whose rows the record drops; `--filter=PATTERN` (repeatable) runs only the tests whose label `<spec>/<test>` (the spec file's name without `.md`) holds a pattern, and a pattern that selects no test of the named files refuses the run; `--shard=K/N` runs the K-th of N parts of the spec files, a file being in part (H mod N) + 1 for H the first 64 bits, big-endian, of the SHA-256 of its name without `.md`, so every host cuts the same parts (the filters are judged before the cut), as maxon's `spec-test` does. A run that `--only=`, `--filter=` or `--shard=` selects is held, with `--require-passed`, to the rows of `specs/passed.txt` of the tests it selects that are unscoped or name the host; with `--record-passed` it rewrites the row of each test it ran, drops the rows of its tests that their files no longer hold, and writes every other row back as it was, scope included; `--save-results=FILE` and `--replay-results=FILE` keep and replay the results of each selected test (replay exits 3 when the kept file's tests do not match the run's in order) and are refused with `--skip-passed`, `--only-errors`, `--only-scoped-elsewhere`, `--compile-only` or an empty path |
 | `maxon lsp` | serve the Language Server Protocol to an editor on standard input and standard output: JSON-RPC under `Content-Length` framing, full text synchronisation, and every diagnostic `maxon check` reports for the open documents' texts, each document checked in its project, with the compiler's quick fixes, hover, definition, completion, rename, semantic tokens, outline, folding, linked editing and formatting; exit 0 after `shutdown` then `exit`, 1 otherwise. An editor starts it; see [The language server](#the-language-server) |
-| `maxon mcp` | serve the Model Context Protocol to an agent on standard input and standard output: one JSON-RPC message per line, protocol revision 2025-11-25, and the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version`, each but `lookup_error_code` running a child `maxon <command>` chosen by the call's path; exit 0 when standard input ends or on `interrupt` or `terminate`, 1 when a read of standard input fails. An agent starts it; see [The MCP server](#the-mcp-server) |
+| `maxon mcp` | serve the Model Context Protocol to an agent over standard input and standard output, or over loopback Streamable HTTP (`--http[=<port>]`): protocol revision 2025-11-25, and the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version`, each but `lookup_error_code` running a child `maxon <command>` chosen by the call's path; exit 0 on `interrupt`, `terminate`, or end of standard input (on stdio, or on HTTP with `--exit-on-stdin-eof`), 1 when the command line is refused, binding fails, or a read of standard input fails. See [The MCP server](#the-mcp-server) |
 | `maxon run [<task> [args...]] [--output=<path>]` | run a task of the `.maxtasks` file of the working directory, or with no task list them, as maxon's `maxon run` does (see "Project files" in COMPILER.md); a task that describes a build has it built with the options of `build`, `--output=` among them |
 | `maxon test [target] [dir\|file.maxtest] [--filter=P]... [--list [--build]] [--json] [--no-timing] [--isolate] [--bail[=N]] [--timeout=MS] [--color=auto\|always\|never] [--debug-info] [--compile-only] [--manual] [--target=<arch>-<os>]` | maxon's `test`: run the tests of the modules under the directory (the working directory when none is named), or under the source root of the target of its `.maxproj` file, or of one file of tests (see "Project files" in COMPILER.md), a directory or a file of tests compiled from the root of the project it is in (see [Which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)): the `test` declarations of their files of tests (`.maxtest`), staged with a dispatcher into one executable, which is run once for each file of tests (once for each test with `--isolate`), the files' processes at once, and reported test by test as PASS, FAIL, CRASHED, TIMED OUT, DID NOT RUN or LEAKED (see "Tests" in COMPILER.md); exit 0 when every selected test passed, 1 when one did not or nothing was selected in any branch, 2 for a command line it refuses or a file of tests that does not parse (its diagnostics printed). The tests are found from each file's parse for the target: a test in an `#if` branch the target does not build is left out, never compiled, selected or run, marked `left out by #if` under its file by `--list` (`"leftOut": true` and no `select` with `--list --json`), and counted where there are any, on the count line (`2 tests across 1 file, 1 left out by #if.`) and as `leftOut` in the run's JSON. `--filter=P` (repeatable, comma-separated, case-insensitive) selects the tests whose name or file holds a pattern, and a pattern that selects no test in any branch refuses the run (`no test matched 'P'`, exit 1); one that selects only left-out tests names them (`1 test matching 'P' is left out by #if on x64-windows`, `K tests matching 'P' are left out by #if on x64-windows` for K above one), and a run whose selection holds only left-out tests runs nothing and exits 0; a run with no filter in which every test is left out prints `K tests are left out by #if on <target>` and exits 0, while a run of files that hold no test in any branch exits 1; `--list` prints the selected tests and runs nothing (`--build` builds the executable too); `--json` prints the report as one JSON document; `--bail[=N]` claims no new process after N failures; `--timeout=MS` kills a process that runs longer (default 120000); `--compile-only` builds the executable for the target and runs nothing, and without it a target other than the host's is refused, as the executable runs only on the host |
 | `maxon selftest [--compile-only] [--manual]` | run the compiler's own tests: `test maxon-bin`, from the root of the repository; the files of tests named `*.manual.maxtest` are left out, and named under the summary, unless `--manual` |
@@ -280,14 +280,55 @@ itself start `maxon lsp: `.
 
 ### The MCP server
 
-`maxon mcp` speaks the Model Context Protocol to an agent over standard input and standard output, and takes no option. An agent
-starts it (Claude Code does through the repository's `.mcp.json`, whose command is `maxon` with the argument `mcp`, so that no
-session holds a checkout's compiler open). Its tools run the compiler's own commands and answer what they print.
+`maxon mcp` speaks the Model Context Protocol to an agent over standard input and standard output, or over MCP Streamable HTTP on
+`127.0.0.1` (`--http`). An agent starts it (Claude Code does through the repository's `.mcp.json`, whose command is `maxon` with
+the argument `mcp`, so that no session holds a checkout's compiler open). Its tools run the compiler's own commands and answer what
+they print.
 
-**Framing.** A message is one JSON object on one line, ended by a line feed, in both directions; a message holds no line feed
-(JSON escapes one inside a string), and a blank line is ignored. A line over 64 MiB ends the session. What the server writes to
-standard error is a line that starts `maxon mcp: `. The server exits 0 when standard input ends or when it receives an `interrupt`
-or `terminate` signal, and 1 when a read of standard input fails or a line passes the cap.
+| Option | Meaning |
+|---|---|
+| `--http` | Serve MCP Streamable HTTP on `127.0.0.1` with a port chosen by the operating system. |
+| `--http=<port>` | Serve MCP Streamable HTTP on `127.0.0.1:<port>` (`1` to `65535`). Loopback-only: host spellings, `0`, out-of-range ports and non-numbers are refused with exit 1. |
+| `--idle-timeout=<seconds>` | Seconds an idle HTTP session lives before it is reaped (`1` to `86400`, default `300`). Refused without `--http`. |
+| `--max-sessions=<n>` | Most live HTTP sessions at once (`1` to `4096`, default `8`). Refused without `--http`. |
+| `--exit-on-stdin-eof` | End the HTTP server cleanly when standard input closes. Refused without `--http`. |
+
+**Stdio framing.** Without `--http`, a message is one JSON object on one line, ended by a line feed, in both directions; a message
+holds no line feed (JSON escapes one inside a string), and a blank line is ignored. A line over 64 MiB ends the session. What the
+server writes to standard error is a line that starts `maxon mcp: `. The server exits 0 when standard input ends or when it
+receives an `interrupt` or `terminate` signal, and 1 when a read of standard input fails or a line passes the cap.
+
+**HTTP transport.** With `--http`, the server binds `127.0.0.1` only (exiting 1 naming `127.0.0.1:<port>` and the reason if binding
+fails) and writes one flushed JSON line on standard output: `{"endpoint":"http://127.0.0.1:<port>/mcp"}`. Repeating an HTTP option
+is refused by name with exit 1. Nothing else is ever written to standard output; diagnostic lines go to standard error starting
+`maxon mcp: `. Request bodies are capped at 64 MiB; a body past the cap is refused `413` with an empty body by the HTTP connection
+before the handler runs. Admitted requests are checked in order and the first failure decides, returning a JSON-RPC error with
+`"id": null` and `Content-Type: application/json`:
+
+- `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (`403` otherwise); `Origin`, when present, must be `http://` plus one of
+  those (`403` otherwise).
+- A repeated `Host`, `Origin`, `Mcp-Session-Id` or `MCP-Protocol-Version` header is `400`.
+- Any path other than `/mcp` is `404`. Any method other than `POST` or `DELETE` is `405` with `Allow: POST, DELETE` (there is no
+  `GET` SSE stream).
+- A `POST` whose `Content-Type` media type is not `application/json` (parameters such as `charset=utf-8` are allowed) is `415`.
+- A `POST` body must be one JSON-RPC 2.0 object (`400` otherwise; batches are refused `400`). This runs before
+  `MCP-Protocol-Version`, because `initialize` is exempt from the protocol-version check.
+- On any request other than `initialize`, an `MCP-Protocol-Version` header other than `2025-11-25` is `400`; an absent header is
+  served.
+
+An `initialize` request with no `Mcp-Session-Id` mints a 32-character lowercase hex session id from cryptographic random bytes and
+returns it in the `Mcp-Session-Id` response header (`429` past `--max-sessions`, `500` if system entropy is unavailable, `400` if
+`initialize` carries a session id). An `initialize` notification returns `202` with no body and mints no session. Any other message
+without a `Mcp-Session-Id` is `400`; an unknown or ended session id is `404`. `DELETE /mcp` ends a known session and the process
+trees of its running calls (`204`; `400` if missing, `404` if unknown).
+
+A request's `POST` is held open until its call finishes and answered `200` `application/json`; notifications and client responses
+get `202` with an empty body. A second request in the same session carrying a request `id` already in flight is refused `400`
+(`"id": null`) while the running call continues (on stdio, a repeated in-flight `id` is accepted). Calls across all sessions run
+concurrently. A dropped client connection does not cancel a call; `notifications/cancelled`, `DELETE`, or server shutdown ends the
+call's process tree and closes its held `POST` unanswered. A session with an outstanding request is never idle; its idle timer
+starts when its last outstanding request ends and reaps idle sessions on time without incoming traffic. Without
+`--exit-on-stdin-eof`, closing standard input does not end the HTTP server.
 
 **Lifecycle.** `initialize` answers protocol revision `2025-11-25` for any revision the client asks for, the capability `tools`
 (`listChanged` is false), `serverInfo` (`name` is `maxon`, `version` is the compiler's version) and `instructions`: the
@@ -427,7 +468,7 @@ flag is refused or absent.
 
 - `maxon lint` (#414) and `maxon check-scriptlib`, and scriptlib (`.maxon` scripts that import the compiler's script library) (#423).
 - The VS Code extension's features that need the language server (#406); `vscode-extension.yml` stays off until the extension starts `maxon lsp`.
-- The MCP server's `debug_*` tools and its HTTP transport (#407), its `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
+- The MCP server's `debug_*` tools (#407), its `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
 - The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409), and `dap-server` (#411).
 - WebAssembly output (#425), the sanitizer (#424), and coverage (#412).
 - `scale-test` and the scale-rows workflow (#415).

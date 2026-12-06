@@ -1,0 +1,54 @@
+#if not os(Windows)
+	let HttpTerminateCaseDirName = "mcp-http-terminate"
+
+	let HttpTerminateTempDirName = "mcp-http-terminate-temp"
+
+	let HttpTerminateScratchPrefix = "maxon-mcp-"
+
+	let HttpTerminateCallId = 2
+
+	function waitAndTerminate(mutates server HttpMcpServer, pidFile FilePath, scratchDir FilePath) returns (Pid, bool, ExitInt) throws McpClientError
+		let childPid = try tryRecordedPid(pidFile)
+		let scratchBefore = File.exists(scratchDir)
+		let code = try server.managed.tryTerminateAndWait()
+		return (childPid, scratchBefore, code)
+	end 'waitAndTerminate'
+
+	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, bool, bool) throws McpClientError
+		let serverPid = try server.managed.tryProcessId()
+		let scratchDir = temp.join("{HttpTerminateScratchPrefix}{serverPid}")
+		let sessionId = try server.initializeOk()
+		let body = toolCallRequest(HttpTerminateCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+		let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+		let (childPid, scratchBefore, code) = try waitAndTerminate(server, pidFile: pidFile, scratchDir: scratchDir) otherwise (e) 'err'
+			runningPost.cancel()
+			throw e
+		end 'err'
+		let postOutcome = try (await runningPost).unwrap()
+		let childEnded = treeEnded(childPid)
+		let scratchAfter = File.exists(scratchDir)
+		return (scratchBefore, code, postOutcome, childEnded, scratchAfter)
+	end 'runTerminateCheck'
+#endif
+
+test 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'
+	#if not os(Windows)
+		let program = stagedProgram(HttpTerminateCaseDirName, source: SleeperSource)
+		let caseDir = harness.testScratchDir().join(HttpTerminateCaseDirName)
+		let pidFile = caseDir.join(PidFileName)
+		let temp = harness.stagingDir("{harness.testScratchDir().join(HttpTerminateTempDirName)}")
+		harness.clearStagedTree(temp)
+		let dirs = [caseDir.clone(), temp.clone()]
+		var server = try startHttpServer(environment: tempAreaAt(temp), endsWithItsStdin: false)
+		let (scratchBefore, code, postOutcome, childEnded, scratchAfter) = try runTerminateCheck(server, program: program, pidFile: pidFile, temp: temp) otherwise (e) 'failed'
+			throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+		end 'failed'
+		server.managed.finish(not childEnded or code != 0)
+		discardStagedDirs(dirs)
+		try Expect.isTrue(scratchBefore, message: "the HTTP server must have made its scratch directory")
+		try Expect.equal(code, expected: 0, message: "the HTTP server must exit 0 on terminate; got {code}")
+		try Expect.isTrue(isClosedWithoutResponse(postOutcome), message: "terminate must close held POSTs unanswered")
+		try Expect.isTrue(childEnded, message: "child survived HTTP server terminate")
+		try Expect.isFalse(scratchAfter, message: "terminate left scratch directory behind")
+	#endif
+end 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'

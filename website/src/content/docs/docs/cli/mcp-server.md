@@ -7,12 +7,12 @@ sidebar:
 
 `maxon mcp` is the compiler's Model Context Protocol server. An agent starts it and calls its tools instead of running the
 compiler's commands itself; each tool runs the command it is named for and answers what the command printed and its exit code. The
-server speaks protocol revision 2025-11-25 on standard input and standard output, one JSON message per line, and it answers a
-client that asks for another revision with that one.
+server speaks protocol revision 2025-11-25 on standard input and standard output (one JSON message per line) or over MCP Streamable
+HTTP on `127.0.0.1` (`--http`), and it answers a client that asks for another revision with that one.
 
 ## Starting the server
 
-An agent runs `maxon mcp`, which takes no option. Claude Code starts it from a `.mcp.json` file in the project:
+By default `maxon mcp` serves on standard input and standard output. Claude Code starts it from a `.mcp.json` file in the project:
 
 ```json
 {
@@ -31,6 +31,28 @@ a checkout's compiler open while it is rebuilt.
 
 On `initialize` the server sends the agent the rules for writing Maxon, the opening of
 [Writing Maxon Code](/docs/best-practices/writing-maxon-code/), as the server's instructions.
+
+## HTTP transport
+
+Pass `--http` to serve MCP Streamable HTTP on `127.0.0.1` at `/mcp` with an OS-chosen port, or `--http=<port>` (`1` to `65535`) for
+a fixed loopback port. After binding, the server writes one flushed line on stdout:
+
+```json
+{"endpoint":"http://127.0.0.1:<port>/mcp"}
+```
+
+Options for `--http` (refused without it):
+
+- `--idle-timeout=<seconds>` — reap idle sessions after `<seconds>` (`1` to `86400`, default `300`). A session with a request in
+  flight is never idle.
+- `--max-sessions=<n>` — cap concurrent sessions (`1` to `4096`, default `8`; `429` past the cap).
+- `--exit-on-stdin-eof` — exit 0 cleanly when standard input closes (without it, the HTTP server outlives its stdin).
+
+Every request must carry a loopback `Host` (`127.0.0.1:<port>` or `localhost:<port>`) and, when present, a matching `Origin`
+(`403` otherwise). `POST /mcp` requires `Content-Type: application/json` (`415` otherwise) and holds the request open until its
+answer is ready; notifications and client responses return `202`. `initialize` mints a 32-hex `Mcp-Session-Id` header, which
+subsequent requests must send (`400` if missing, `404` if unknown or expired), and `DELETE /mcp` ends a session and its running
+calls' process trees (`204`). Calls across all sessions run concurrently.
 
 ## The tools
 
@@ -70,5 +92,5 @@ serving.
 
 ## What returns in a later release
 
-The `debug_*` tools, the HTTP transport, and the `breaking_changes`, `rebuild` and `run_scale_test` tools
-are not served yet. See [Returns in a Later Release](/docs/cli/later-releases/).
+The `debug_*`, `breaking_changes`, `rebuild` and `run_scale_test` tools are not served yet. See
+[Returns in a Later Release](/docs/cli/later-releases/).

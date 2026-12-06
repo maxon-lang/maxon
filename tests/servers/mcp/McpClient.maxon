@@ -48,24 +48,113 @@ public union McpClientError implements Error
 	end 'message'
 end 'McpClientError'
 
+public typealias FilePaths = Array with FilePath
+
+public function failTest(reason String) returns TestFailure
+	try Expect.fail(reason) otherwise (err) 'recorded'
+		return err
+	end 'recorded'
+	return TestFailure.assertion
+end 'failTest'
+
+public function discardStagedDirs(dirs FilePaths)
+	for dir in dirs 'eachDir'
+		harness.discardStagedDir(dir)
+	end 'eachDir'
+end 'discardStagedDirs'
+
+// ManagedServer owns one `maxon mcp` subprocess and its process-tree lifecycle (wait, stop, abort, finish, signal).
+public type ManagedServer
+	public var process as StreamingSubprocess
+	public var stdout as ChildOutputReader
+	var label as String
+
+	public static function spawn(arguments StringArray, binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit, label String = "McpServer") returns ManagedServer
+		var command = "{binary}"
+		for arg in arguments 'args'
+			command = "{command} {arg}"
+		end 'args'
+		let what = "`{command}`"
+		var spawned = harness.spawnServer(binary, arguments: arguments, environment: environment, what: what)
+		let out = harness.serverOutput(spawned, what: what)
+		return Self{process: spawned, stdout: out, label: label.clone()}
+	end 'spawn'
+
+	public function abort(mutates self)
+		_ = self.process.endTree()
+		self.process.release()
+	end 'abort'
+
+	public function finish(mutates self, endTreeFirst bool)
+		if endTreeFirst then _ = self.process.endTree()
+		self.process.release()
+	end 'finish'
+
+	// waitExited waits for the server to exit without releasing its handle, so the caller can check its children before finish.
+	public function waitExited(mutates self) returns ExitInt throws McpClientError
+		return try self.process.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
+			throw McpClientError.failed("{self.label}: waiting for the server to exit failed: {failure.displayReason()}")
+		end 'notExited'
+	end 'waitExited'
+
+	public function closeAndWait(mutates self) returns ExitInt throws McpClientError
+		self.process.closeStdin()
+		return try self.waitExited()
+	end 'closeAndWait'
+
+	public function stop(mutates self) returns ExitInt throws McpClientError
+		let code = try self.closeAndWait() otherwise (failure) 'notExited'
+			self.abort()
+			throw failure
+		end 'notExited'
+		self.process.release()
+		return code
+	end 'stop'
+
+	public function readRemainingStdout(mutates self) returns String throws McpClientError
+		let bytes = try self.stdout.readToEnd() otherwise (e) 'readFailed'
+			throw McpClientError.failed("{self.label}: could not read remaining stdout: {e.displayReason()}")
+		end 'readFailed'
+		return String.from(bytes)
+	end 'readRemainingStdout'
+
+	#if not os(Windows)
+		public function tryProcessId() returns Pid throws McpClientError
+			return try self.process.processId() otherwise (e) 'noPid'
+				throw McpClientError.failed("{self.label}: server has no process id: {e.displayReason()}")
+			end 'noPid'
+		end 'tryProcessId'
+
+		// tryTerminateAndWait sends SIGTERM while stdin stays open and waits for exit without releasing the handle yet.
+		public function tryTerminateAndWait(mutates self) returns ExitInt throws McpClientError
+			try self.process.signal(Signal.terminate) otherwise (e) 'signalFailed'
+				throw McpClientError.failed("{self.label}: could not signal the server: {e.name}")
+			end 'signalFailed'
+			return try self.waitExited()
+		end 'tryTerminateAndWait'
+	#endif
+end 'ManagedServer'
+
+public function abortManagedTest(mutates managed ManagedServer, reason String, cleanupDirs FilePaths = FilePaths.create(0)) returns TestFailure
+	managed.abort()
+	discardStagedDirs(cleanupDirs)
+	return failTest(reason)
+end 'abortManagedTest'
+
 // McpSession is a `maxon mcp` server driven over its stdio, one JSON object per line.
 //
 // ⛔ Everything that would stop the session happening at all PANICS: a refused spawn or a read that breaks is not the
-// server answering wrongly. `close`, `finish` or `abort` MUST end every session: a dropped `StreamingSubprocess` leaks, and
-// a leak is exit 101.
+// server answering wrongly. `close` or `managed.finish`/`managed.abort` MUST end every session: a dropped
+// `StreamingSubprocess` leaks, and a leak is exit 101.
 public type McpSession
-	var server as StreamingSubprocess
-	var responses as ChildOutputReader
+	public var managed as ManagedServer
 
 	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit) returns McpSession
-		let what = "`{binary} {McpServerCommandName}`"
-		var spawned = harness.spawnServer(binary, arguments: [McpServerCommandName], environment: environment, what: what)
-		let responses = harness.serverOutput(spawned, what: what)
-		return Self{server: spawned, responses: responses}
+		return Self{managed: ManagedServer.spawn([McpServerCommandName], binary: binary, environment: environment, label: "McpSession")}
 	end 'start'
 
 	public function trySend(line String) throws McpClientError
-		try self.server.writeStdinLine(line) otherwise (e) 'writeFailed'
+		try self.managed.process.writeStdinLine(line) otherwise (e) 'writeFailed'
 			throw McpClientError.failed("McpSession: could not send `{line}`: {e.displayReason()}")
 		end 'writeFailed'
 	end 'trySend'
@@ -77,7 +166,7 @@ public type McpSession
 	end 'send'
 
 	public function tryResponse(mutates self) returns JsonDoc throws McpClientError
-		let read = try self.responses.readLineWithin(ResponseLineByteCap) otherwise (e) 'readFailed'
+		let read = try self.managed.stdout.readLineWithin(ResponseLineByteCap) otherwise (e) 'readFailed'
 			throw McpClientError.failed("McpSession: reading the server's answer failed: {e.displayReason()}")
 		end 'readFailed'
 		match read 'read'
@@ -109,57 +198,12 @@ public type McpSession
 		return self.response()
 	end 'call'
 
-	// abort ends the server's whole process tree and releases its handle; use on any error path out of a test.
-	public function abort(mutates self)
-		_ = self.server.endTree()
-		self.server.release()
-	end 'abort'
-
-	// finish releases the server handle after waiting for its exit, ending its whole tree first if requested.
-	public function finish(mutates self, endTreeFirst bool)
-		if endTreeFirst then _ = self.server.endTree()
-		self.server.release()
-	end 'finish'
-
-	// waitExited waits for the server to exit without releasing its handle, so the caller can check its children before finish.
-	public function waitExited(mutates self) returns ExitInt throws McpClientError
-		return try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
-			throw McpClientError.failed("McpSession: waiting for the server to exit failed: {failure.displayReason()}")
-		end 'notExited'
-	end 'waitExited'
-
-	public function closeAndWait(mutates self) returns ExitInt throws McpClientError
-		self.server.closeStdin()
-		return try self.waitExited()
-	end 'closeAndWait'
-
 	// close ends the session as a client does, by the end of its input, and is the server's exit code.
 	public function close(mutates self) returns ExitInt
-		self.server.closeStdin()
-		let code = try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
-			harness.requireDeadlineKill(failure, what: "the MCP server")
-			self.abort()
-			return 1
+		return try self.managed.stop() otherwise (failure) 'notExited'
+			panic("{failure.message()}")
 		end 'notExited'
-		self.server.release()
-		return code
 	end 'close'
-
-	#if not os(Windows)
-		public function tryProcessId() returns Pid throws McpClientError
-			return try self.server.processId() otherwise (e) 'noPid'
-				throw McpClientError.failed("McpSession: server has no process id: {e.displayReason()}")
-			end 'noPid'
-		end 'tryProcessId'
-
-		// tryTerminateAndWait sends SIGTERM while stdin stays open and waits for exit without releasing the handle yet.
-		public function tryTerminateAndWait(mutates self) returns ExitInt throws McpClientError
-			try self.server.signal(Signal.terminate) otherwise (e) 'signalFailed'
-				throw McpClientError.failed("McpSession: could not signal the server: {e.name}")
-			end 'signalFailed'
-			return try self.waitExited()
-		end 'tryTerminateAndWait'
-	#endif
 end 'McpSession'
 
 // exchange runs one server over `requests`, the end of its input after the last, and is its answers in order: one for each

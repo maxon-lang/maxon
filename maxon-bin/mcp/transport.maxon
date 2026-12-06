@@ -1,9 +1,17 @@
-// Arrival is what a transport hands the session loop: a client's message, the transport ending cleanly, or a read failure
-// that ends the session.
 union Arrival
 	message(client ClientId, text String)
+	http(request HttpArrival)
 	ended
 	broken(detail String)
+
+	function discard(consumes self)
+		match consumes self 'arrival'
+			http(request) then request.discard()
+			message or
+			ended or
+			broken then return
+		end 'arrival'
+	end 'discard'
 end 'Arrival'
 
 function arrivalOf(consumes read jsonrpc.ClientRead) returns Arrival
@@ -14,11 +22,16 @@ function arrivalOf(consumes read jsonrpc.ClientRead) returns Arrival
 	end 'read'
 end 'arrivalOf'
 
-function arrivalEvent(consumes inbox jsonrpc.ClientInbox.handle) returns SessionEvent
-	let asked = try inbox.next() otherwise return SessionEvent.arrival(Arrival.ended)
-	let read = try await asked otherwise return SessionEvent.arrival(Arrival.ended)
-	return SessionEvent.arrival(arrivalOf(read))
-end 'arrivalEvent'
+function stdioWaitEvent(consumes inbox jsonrpc.ClientInbox.handle, eofOnly bool) returns SessionEvent
+	let asked = try inbox.next() otherwise return SessionEvent.stdinEnded(Option.none) if eofOnly else SessionEvent.arrival(Arrival.ended)
+	let read = try await asked otherwise return SessionEvent.stdinEnded(Option.none) if eofOnly else SessionEvent.arrival(Arrival.ended)
+	if not eofOnly then return SessionEvent.arrival(arrivalOf(read))
+	return match consumes read 'read'
+		broken(detail) gives SessionEvent.stdinEnded(Option.some(detail))
+		message or
+		ended gives SessionEvent.stdinEnded(Option.none)
+	end 'read'
+end 'stdioWaitEvent'
 
 type StdioTransport
 	var input as jsonrpc.ClientInput.owner
@@ -30,17 +43,27 @@ type StdioTransport
 		return Self{input: input, inbox: inbox}
 	end 'start'
 
+	static function startEof() returns StdioTransport
+		let transport = Self.start()
+		try transport.input.handle.forwardEof(transport.inbox.handle) otherwise ignore
+		return transport
+	end 'startEof'
+
 	function listen() returns Promise with SessionEvent
 		try self.input.handle.forward(self.inbox.handle) otherwise ignore
-		return async arrivalEvent(self.inbox.handle)
+		return async stdioWaitEvent(self.inbox.handle, eofOnly: false)
 	end 'listen'
 
-	function deliver(client ClientId, id Option with jsonrpc.RequestId, text String)
+	function listenEof() returns Promise with SessionEvent
+		return async stdioWaitEvent(self.inbox.handle, eofOnly: true)
+	end 'listenEof'
+
+	function deliver(client ClientId, text String)
 		if client != StdioClientId then panic("StdioTransport.deliver: unknown client {client}")
 		jsonrpc.writeMessage(text, framing: SessionFraming)
 	end 'deliver'
 
-	// closeForShutdown shuts the inbox down once so any waiting arrivalEvent fails with serviceStopped immediately.
+	// closeForShutdown shuts the inbox down once so any waiting read fails with serviceStopped immediately.
 	function closeForShutdown()
 		self.inbox.handle.shutdown()
 	end 'closeForShutdown'
@@ -57,37 +80,210 @@ type StdioTransport
 	end 'finish'
 end 'StdioTransport'
 
-// Transport is how the session loop receives arrivals and delivers replies; stdio is the one transport today.
-union Transport
-	stdio(transport StdioTransport)
+function takeHeld(mutates held HeldRequests, owner CallOwner) returns Option with HeldRequest
+	var matchAt = Option.none as Option with Count
+	for at in 0 upto held.count() 'held'
+		if held.get(at).owner.sameAs(owner) 'found'
+			matchAt = Option.some(at)
+			break 'held'
+		end 'found'
+	end 'held'
+	return match matchAt 'pos'
+		some(at) gives Option.some(try held.remove(at) otherwise panic("takeHeld: index past held requests"))
+		none gives Option.none
+	end 'pos'
+end 'takeHeld'
 
-	function openInitialClients(mutates session Session)
-		match self 'transport'
-			stdio(_) then session.openClient(StdioClientId)
-		end 'transport'
-	end 'openInitialClients'
+function deliverHeld(mutates held HeldRequests, client ClientId, id Option with jsonrpc.RequestId, text String)
+	let requestId = match id 'id'
+		some(given) gives given.clone()
+		none panic("Transport.deliver: HTTP replies always carry a request id")
+	end 'id'
+	let owner = CallOwner.of(client, id: requestId)
+	match consumes takeHeld(held, owner: owner) 'found'
+		some(entry) then entry.answer(text)
+		none then panic("Transport.deliver: no held POST for client {client}")
+	end 'found'
+end 'deliverHeld'
 
-	function listen() returns Promise with SessionEvent
-		return match self 'transport'
-			stdio(transport) gives transport.listen()
-		end 'transport'
-	end 'listen'
+function finishDeferredHttp(mutates session Session, endpoint HttpEndpoint, client ClientId)
+	session.updateClient(client, action: ClientUpdate.endRequest, mustExist: false)
+	endpoint.rearmIdle(session)
+end 'finishDeferredHttp'
 
-	function deliver(client ClientId, id Option with jsonrpc.RequestId, text String)
-		match self 'transport'
-			stdio(transport) then transport.deliver(client, id: id, text: text)
-		end 'transport'
-	end 'deliver'
+function sweepAndRearmHttp(mutates session Session, mutates held HeldRequests, endpoint HttpEndpoint)
+	sweepExpiredInto(session, held: held, idleTimeoutMs: endpoint.config.idleTimeoutMs)
+	endpoint.rearmIdle(session)
+	session.events.push(endpoint.listen())
+end 'sweepAndRearmHttp'
 
-	function closeForShutdown()
-		match self 'transport'
-			stdio(transport) then transport.closeForShutdown()
-		end 'transport'
-	end 'closeForShutdown'
+function sweepExpiredInto(mutates session Session, mutates held HeldRequests, idleTimeoutMs DurationMs)
+	for clientId in session.expiredClients(idleTimeoutMs) 'expired'
+		session.endClient(clientId)
+		abandonHeldClient(held, client: clientId)
+	end 'expired'
+end 'sweepExpiredInto'
+
+function abandonHeldClient(mutates held HeldRequests, client ClientId)
+	var kept = HeldRequests.create(0)
+	for entry in held.drain() 'scan'
+		if entry.owner.belongsTo(client) 'drop'
+			entry.abandon()
+		end 'drop' else 'keep'
+			kept.push(entry)
+		end 'keep'
+	end 'scan'
+	held = kept
+end 'abandonHeldClient'
+
+type ClosingTransport
+	var mode as TransportMode
+
+	static function from(consumes mode TransportMode) returns ClosingTransport
+		return Self{mode: mode}
+	end 'from'
 
 	function finish(consumes self, streamEnded bool)
-		match consumes self 'transport'
+		match consumes self.mode 'mode'
 			stdio(transport) then transport.finish(streamEnded)
-		end 'transport'
+			http(endpoint) then endpoint.finish(streamEnded)
+		end 'mode'
 	end 'finish'
+end 'ClosingTransport'
+
+union TransportMode
+	stdio(transport StdioTransport)
+	http(endpoint HttpEndpoint)
+end 'TransportMode'
+
+type Transport
+	var mode as TransportMode
+	var held as HeldRequests
+	var nextClientId as ClientId
+
+	static function stdio(consumes transport StdioTransport) returns Transport
+		return Self{mode: TransportMode.stdio(transport), held: HeldRequests.create(0), nextClientId: StdioClientId}
+	end 'stdio'
+
+	static function http(consumes endpoint HttpEndpoint) returns Transport
+		return Self{mode: TransportMode.http(endpoint), held: HeldRequests.create(0), nextClientId: StdioClientId}
+	end 'http'
+
+	function openInitialClients(mutates session Session)
+		match self.mode 'mode'
+			stdio(_) then session.openClient(StdioClientId)
+			http(_) then return
+		end 'mode'
+	end 'openInitialClients'
+
+	function startBackgroundWatches(mutates events SessionEvents)
+		match self.mode 'mode'
+			stdio(_) then return
+			http(endpoint) then endpoint.startBackgroundWatches(events)
+		end 'mode'
+	end 'startBackgroundWatches'
+
+	function listen() returns Promise with SessionEvent
+		return match self.mode 'mode'
+			stdio(transport) gives transport.listen()
+			http(endpoint) gives endpoint.listen()
+		end 'mode'
+	end 'listen'
+
+	function httpPort() returns NetworkPort
+		return match self.mode 'mode'
+			http(endpoint) gives endpoint.port
+			stdio(_) panic("Transport.httpPort: stdio has no HTTP endpoint")
+		end 'mode'
+	end 'httpPort'
+
+	function httpMaxSessions() returns Count
+		return match self.mode 'mode'
+			http(endpoint) gives endpoint.config.maxSessions
+			stdio(_) panic("Transport.httpMaxSessions: stdio has no HTTP endpoint")
+		end 'mode'
+	end 'httpMaxSessions'
+
+	function isIdleArmed() returns bool
+		return match self.mode 'mode'
+			http(endpoint) gives endpoint.isIdleArmed()
+			stdio(_) gives false
+		end 'mode'
+	end 'isIdleArmed'
+
+	function rearmIdle(session Session)
+		match self.mode 'mode'
+			stdio(_) then return
+			http(endpoint) then endpoint.rearmIdle(session)
+		end 'mode'
+	end 'rearmIdle'
+
+	function allocateClientId(mutates self) returns ClientId
+		let allocated = self.nextClientId
+		self.nextClientId = try allocated + 1 otherwise panic("Transport: ran out of client ids")
+		return allocated
+	end 'allocateClientId'
+
+	function hasHeld(owner CallOwner) returns bool
+		for entry in self.held 'held'
+			if entry.owner.sameAs(owner) then return true
+		end 'held'
+		return false
+	end 'hasHeld'
+
+	function holdResponder(mutates self, consumes owner CallOwner, consumes responder HttpResponder, consumes mintedToken Option with String)
+		self.held.push(HeldRequest.make(owner, responder: responder, mintedToken: mintedToken))
+	end 'holdResponder'
+
+	function deliver(mutates self, client ClientId, id Option with jsonrpc.RequestId, text String)
+		match self.mode 'mode'
+			stdio(transport) then transport.deliver(client, text: text)
+			http(_) then deliverHeld(self.held, client: client, id: id, text: text)
+		end 'mode'
+	end 'deliver'
+
+	function abandonCall(mutates self, owner CallOwner) returns bool
+		match consumes takeHeld(self.held, owner: owner) 'found'
+			some(entry) then entry.abandon()
+			none then return false
+		end 'found'
+		return true
+	end 'abandonCall'
+
+	function abandonClient(mutates self, client ClientId)
+		abandonHeldClient(self.held, client: client)
+	end 'abandonClient'
+
+	function sweepIdle(mutates self, mutates session Session)
+		match self.mode 'mode'
+			stdio(_) then panic("Transport.sweepIdle: stdio has no idle timeout")
+			http(endpoint) then sweepExpiredInto(session, held: self.held, idleTimeoutMs: endpoint.config.idleTimeoutMs)
+		end 'mode'
+	end 'sweepIdle'
+
+	function handleIdleSweep(mutates self, mutates session Session)
+		match self.mode 'mode'
+			stdio(_) then panic("Transport.handleIdleSweep: stdio has no idle timer")
+			http(endpoint) then sweepAndRearmHttp(session, held: self.held, endpoint: endpoint)
+		end 'mode'
+	end 'handleIdleSweep'
+
+	function afterDeferredDelivered(mutates self, mutates session Session, client ClientId)
+		match self.mode 'mode'
+			stdio(_) then return
+			http(endpoint) then finishDeferredHttp(session, endpoint: endpoint, client: client)
+		end 'mode'
+	end 'afterDeferredDelivered'
+
+	function closeForShutdown(consumes self) returns ClosingTransport
+		match self.mode 'mode'
+			stdio(transport) then transport.closeForShutdown()
+			http(endpoint) then endpoint.closeForShutdown()
+		end 'mode'
+		var remaining = self.held
+		for entry in remaining.drain() 'held'
+			entry.abandon()
+		end 'held'
+		return ClosingTransport.from(self.mode)
+	end 'closeForShutdown'
 end 'Transport'

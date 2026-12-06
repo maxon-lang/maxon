@@ -22,39 +22,61 @@ export union ClientRead
 	broken(detail String)
 end 'ClientRead'
 
-typealias ClientReads = Array with ClientRead
-
-typealias ClientReadReply = stdlib.Reply with ClientRead
-
-typealias WaitingClientRead = Option with ClientReadReply
-
-// ClientInbox decouples a session loop's await from ClientInput's blocking read of standard input: shutting the inbox down
-// fails a waiting next() with serviceStopped at once, so a signal ends the loop even while standard input stays open.
-export service ClientInbox
-	var queued as ClientReads
-	var waiting as WaitingClientRead
+// InboxQueue is the single-waiter FIFO queue behind a session inbox: an arriving item answers a waiting reply at once or
+// queues until the next wait. It is kept generic over Item so both stdio reads and linear HTTP arrivals share one mechanism.
+export type InboxQueue uses Item
+	export typealias Items = Array with Item
+	export typealias ItemReply = stdlib.Reply with Item
+	typealias WaitingItem = Option with ItemReply
+	var queued as Items
+	var waiting as WaitingItem
 
 	export static function create() returns Self
-		return Self{queued: ClientReads.create(0), waiting: WaitingClientRead.none}
+		return Self{queued: Items.create(0), waiting: WaitingItem.none}
 	end 'create'
 
-	export function next(mutates self) returns ClientRead throws ReplyStopped
-		let asked = reply.later()
+	export function takeOrWait(mutates self, consumes asked ItemReply)
 		if self.queued.count() > 0 'ready'
 			asked.answer(self.queued.remove(0))
 			return
 		end 'ready'
-		match consumes exchange(self.waiting, value: WaitingClientRead.some(asked)) 'previous'
-			some(_) then panic("jsonrpc.ClientInbox.next: a second waiter arrived while one was waiting")
+		match consumes exchange(self.waiting, value: WaitingItem.some(asked)) 'previous'
+			some(_) then panic("jsonrpc.InboxQueue: a second waiter arrived while one was waiting")
 			none then return
 		end 'previous'
+	end 'takeOrWait'
+
+	export function put(mutates self, consumes item Item)
+		match consumes exchange(self.waiting, value: WaitingItem.none) 'waiter'
+			some(asked) then asked.answer(item)
+			none then self.queued.push(item)
+		end 'waiter'
+	end 'put'
+
+	export function drain(consumes self) returns Items
+		return self.queued
+	end 'drain'
+end 'InboxQueue'
+
+typealias ClientReadQueue = InboxQueue with ClientRead
+
+// ClientInbox decouples a session loop's await from ClientInput's blocking read of standard input: shutting the inbox down
+// fails a waiting next() with serviceStopped at once, so a signal ends the loop even while standard input stays open.
+export service ClientInbox
+	var queue as ClientReadQueue
+
+	export static function create() returns Self
+		return Self{queue: ClientReadQueue.create()}
+	end 'create'
+
+	export function next(mutates self) returns ClientRead throws ReplyStopped
+		let asked = reply.later()
+		self.queue.takeOrWait(asked)
+		return
 	end 'next'
 
 	export function deliver(mutates self, consumes read ClientRead)
-		match consumes exchange(self.waiting, value: WaitingClientRead.none) 'waiter'
-			some(asked) then asked.answer(read)
-			none then self.queued.push(read)
-		end 'waiter'
+		self.queue.put(read)
 	end 'deliver'
 end 'ClientInbox'
 
@@ -62,6 +84,8 @@ end 'ClientInbox'
 export function deliverRead(sink ClientInbox.handle, consumes read ClientRead)
 	try sink.deliver(read) otherwise ignore
 end 'deliverRead'
+
+let StdinEofDrainBytes = 4096 as BytePos
 
 // ClientInput reads the client's messages from standard input on a green thread of its own. A read of standard input blocks
 // the thread that makes it, so a session's own strand, whose coroutines read its children's output and run its work, never
@@ -75,19 +99,27 @@ export service ClientInput
 	end 'create'
 
 	export function next(mutates self) returns ClientRead
-		return self.nextRead()
-	end 'next'
-
-	export function forward(mutates self, sink ClientInbox.handle)
-		deliverRead(sink, read: self.nextRead())
-	end 'forward'
-
-	function nextRead(mutates self) returns ClientRead
 		return match framing 'framing'
 			contentLength gives self.nextFrame()
 			line gives self.nextLine()
 		end 'framing'
-	end 'nextRead'
+	end 'next'
+
+	export function forward(mutates self, sink ClientInbox.handle)
+		deliverRead(sink, read: self.next())
+	end 'forward'
+
+	// forwardEof drains standard input until end-of-file or read failure, delivering ClientRead.ended or ClientRead.broken.
+	export function forwardEof(mutates self, sink ClientInbox.handle)
+		while true 'draining'
+			let chunk = try self.reader.readBytes(StdinEofDrainBytes) otherwise (failure) 'unread'
+				deliverRead(sink, read: ClientRead.broken(failure.displayReason()))
+				return
+			end 'unread'
+			if chunk.isEmpty() then break 'draining'
+		end 'draining'
+		deliverRead(sink, read: ClientRead.ended)
+	end 'forwardEof'
 
 	function nextFrame(mutates self) returns ClientRead
 		let body = try reader.readContentLengthFrame() otherwise (failure) 'unframed'

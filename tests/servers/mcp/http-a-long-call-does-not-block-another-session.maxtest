@@ -1,0 +1,47 @@
+let ConcurrentSessionStagingDir = "mcp-http-concurrent-sessions"
+
+let ConcurrentSleepMs = 1500
+
+let ConcurrentIdleTimeoutSeconds = 5
+
+function concurrentSleeperSource() returns String
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep({ConcurrentSleepMs})\n\treturn 0\nend 'main'\n"
+end 'concurrentSleeperSource'
+
+function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, bool, JsonDoc, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let longSession = try server.initializeOk()
+	let otherSession = try server.initializeOk()
+	let longCall = async runHttpExecuteAsync(server.address.clone(), sessionId: longSession.clone(), id: 2, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+	let (duringCall, stillAliveDuringList) = try listWhileSleeping(server.address, otherSession: otherSession, pidFile: pidFile) otherwise (e) 'err'
+		longCall.cancel()
+		throw e
+	end 'err'
+	let ran = try (await longCall).unwrap()
+	let longAfter = try server.address.post(methodRequest(4, method: ToolsListMethod), sessionId: longSession)
+	let otherAfter = try server.address.post(methodRequest(5, method: ToolsListMethod), sessionId: otherSession)
+	return (duringCall, stillAliveDuringList, ran, longAfter, otherAfter)
+end 'runConcurrentSessionsCheck'
+
+function listWhileSleeping(address HttpMcpAddress, otherSession Option with String, pidFile FilePath) returns (HttpWireAnswer, bool) throws McpClientError
+	let pid = try tryRecordedPid(pidFile)
+	let duringCall = try address.post(methodRequest(3, method: ToolsListMethod), sessionId: otherSession)
+	return (duringCall, Process.isAlive(pid))
+end 'listWhileSleeping'
+
+test 'another sessions tools/list is answered while a long execute runs, and both sessions survive'
+	let program = stagedProgram(ConcurrentSessionStagingDir, source: concurrentSleeperSource())
+	let caseDir = harness.testScratchDir().join(ConcurrentSessionStagingDir)
+	let dirs = [caseDir.clone()]
+	let pidFile = caseDir.join(PidFileName)
+	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{ConcurrentIdleTimeoutSeconds}"])
+	let (duringCall, stillAliveDuringList, ran, longAfter, otherAfter) = try runConcurrentSessionsCheck(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(duringCall.statusCode, expected: HttpOkStatus, message: "another session's `tools/list` must be answered while a long call runs; it answered {duringCall.statusCode}")
+	try Expect.isTrue(stillAliveDuringList, message: "the other session's `tools/list` must finish BEFORE the long call ends, not wait behind it")
+	try Expect.isFalse(toolCallIsError(ran), message: "the long `execute` call must succeed: {toolCallText(ran)}")
+	try Expect.equal(longAfter.statusCode, expected: HttpOkStatus, message: "the long call's session must survive; it answered {longAfter.statusCode}")
+	try Expect.equal(otherAfter.statusCode, expected: HttpOkStatus, message: "the other session must survive too; it answered {otherAfter.statusCode}")
+end 'another sessions tools/list is answered while a long execute runs, and both sessions survive'

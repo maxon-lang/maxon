@@ -68,6 +68,8 @@ union SessionEvent
 	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
 	tick
+	idleSweep
+	stdinEnded(broken Option with String)
 	signalled
 	signalEnded
 end 'SessionEvent'
@@ -113,20 +115,22 @@ type RunningCall
 		return self.outputsEnded == BothOutputs
 	end 'took'
 
-	function stop(mutates self, becomes CallFate)
-		self.fate = becomes
+	function endTree(mutates self)
 		let ending = self.process.endTree()
 		match ending 'ending'
 			ended then return
 			survived or
 			unconfirmed then reportProblem("the process tree of a {self.tool} call could not be ended: {ending.displayReason()}")
 		end 'ending'
-	end 'stop'
+	end 'endTree'
 
-	function abandon(mutates self)
-		if self.fate == CallFate.running then self.stop(CallFate.abandoned)
-		self.fate = CallFate.abandoned
-	end 'abandon'
+	function stop(mutates self, becomes CallFate, overwrite bool = false) returns bool
+		let wasRunning = self.fate == CallFate.running
+		if not wasRunning and not overwrite then return false
+		self.fate = becomes
+		if wasRunning then self.endTree()
+		return wasRunning
+	end 'stop'
 end 'RunningCall'
 
 type OutgoingReply
@@ -138,9 +142,8 @@ type OutgoingReply
 	end 'make'
 end 'OutgoingReply'
 
-// shouldAnswer is whether a finished call is answered: only a running or timed-out call before the session begins ending.
-function shouldAnswer(fate CallFate, sessionEnding bool) returns bool
-	if sessionEnding then return false
+// shouldAnswer is whether a finished call is answered: only a running or timed-out call.
+function shouldAnswer(fate CallFate) returns bool
 	return match fate 'fate'
 		running or
 		timedOut gives true
@@ -151,29 +154,80 @@ end 'shouldAnswer'
 
 typealias RunningCalls = Array with RunningCall
 
+typealias ClientIds = Array with ClientId
+
 export type Session
 	var tools as Tools
 	var clients as Clients
 	var activeClient as Option with ClientId
 	var calls as RunningCalls
+	var cancelled as CallOwners
 	var events as SessionEvents
 	var nextKey as CallKey
 	var ticking as bool
-	var ending as bool
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, ending: false, scratch: scratch}
+		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
 	end 'make'
 
 	function openClient(mutates self, id ClientId)
-		if self.clientAt(id).isSome() then panic("Session.openClient: client {id} is already open")
-		self.clients.push(Client.open(id))
+		self.openClientWith(id, token: Option.none)
 	end 'openClient'
+
+	function openHttpClient(mutates self, id ClientId, consumes token String, nowMs InstantMs = Clock.nowMs())
+		self.openClientWith(id, token: Option.some(token), nowMs: nowMs)
+	end 'openHttpClient'
+
+	function openClientWith(mutates self, id ClientId, consumes token Option with String, nowMs InstantMs = Clock.nowMs())
+		if self.clientAt(id).isSome() then panic("Session.openClient: client {id} is already open")
+		self.clients.push(Client.open(id, sessionToken: token, nowMs: nowMs))
+	end 'openClientWith'
 
 	function hasClient(id ClientId) returns bool
 		return self.clientAt(id).isSome()
 	end 'hasClient'
+
+	function clientByToken(token String) returns Option with ClientId
+		for at in 0 upto self.clients.count() 'clients'
+			if self.clients.get(at).matchesToken(token) then return Option.some(self.clients.get(at).id)
+		end 'clients'
+		return Option.none
+	end 'clientByToken'
+
+	function updateClient(mutates self, client ClientId, action ClientUpdate, mustExist bool = true)
+		for at in 0 upto self.clients.count() 'clients'
+			if self.clients.get(at).id == client 'found'
+				clients.get(at).apply(action)
+				return
+			end 'found'
+		end 'clients'
+		if mustExist then panic("Session.updateClient: unknown client {client}")
+	end 'updateClient'
+
+	function expiredClients(idleTimeoutMs DurationMs, nowMs InstantMs = Clock.nowMs()) returns ClientIds
+		var expired = ClientIds.create(0)
+		for client in self.clients 'clients'
+			let rem = client.idleRemainingMs(idleTimeoutMs, nowMs: nowMs)
+			if rem.isSome() and rem.unwrap() == 0 then expired.push(client.id)
+		end 'clients'
+		return expired
+	end 'expiredClients'
+
+	function earliestIdleRemainingMs(idleTimeoutMs DurationMs, nowMs InstantMs = Clock.nowMs()) returns Option with DurationMs
+		var earliest = Option.none as Option with DurationMs
+		for client in self.clients 'clients'
+			let rem = client.idleRemainingMs(idleTimeoutMs, nowMs: nowMs)
+			if not rem.isSome() then continue 'clients'
+			let remaining = rem.unwrap()
+			let isSooner = match earliest 'best'
+				some(current) gives remaining < current
+				none gives true
+			end 'best'
+			if isSooner then earliest = Option.some(remaining)
+		end 'clients'
+		return earliest
+	end 'earliestIdleRemainingMs'
 
 	function clientAt(id ClientId) returns Option with Count
 		for at in 0 upto self.clients.count() 'clients'
@@ -263,7 +317,7 @@ export type Session
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).fate != CallFate.running then continue 'calls'
 			if Clock.elapsedMs(self.calls.get(at).since) > self.calls.get(at).deadlineMs 'late'
-				calls.get(at).stop(CallFate.timedOut)
+				_ = calls.get(at).stop(CallFate.timedOut)
 				continue 'calls'
 			end 'late'
 			runs = true
@@ -282,24 +336,29 @@ export type Session
 		let exitCode = exitOf(call)
 		call.process.release()
 		var answer = Option.none as Option with OutgoingReply
-		if shouldAnswer(call.fate, sessionEnding: self.ending) then answer = Option.some(OutgoingReply.make(call.owner.clone(), text: answerText(call, exitCode: exitCode)))
+		if shouldAnswer(call.fate) then answer = Option.some(OutgoingReply.make(call.owner.clone(), text: answerText(call, exitCode: exitCode)))
 		// The call's scratch directory goes before its answer, so a client holding the answer finds nothing of the call left.
 		discardCallDir(call.callDir)
 		return answer
 	end 'finishOutput'
 
-	function stopCalls(mutates self, scope CallScope, becomes CallFate)
-		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).fate == CallFate.running and self.calls.get(at).owner.matches(scope) then calls.get(at).stop(becomes)
-		end 'calls'
-	end 'stopCalls'
-
+	// cancel stops a matching call only while it is still running: a call that has already timed out keeps its timeout answer.
 	function cancel(mutates self, owner CallOwner)
-		self.stopCalls(CallScope.one(owner.clone()), becomes: CallFate.cancelled)
+		let scope = CallScope.one(owner.clone())
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).owner.matches(scope) and calls.get(at).stop(CallFate.cancelled) then self.cancelled.push(owner.clone())
+		end 'calls'
 	end 'cancel'
 
+	function takeCancelled(mutates self) returns CallOwners
+		return exchange(self.cancelled, value: CallOwners.create(0))
+	end 'takeCancelled'
+
 	function endClient(mutates self, client ClientId)
-		self.stopCalls(CallScope.client(client), becomes: CallFate.abandoned)
+		let scope = CallScope.client(client)
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).owner.matches(scope) then _ = calls.get(at).stop(CallFate.abandoned, overwrite: true)
+		end 'calls'
 		match self.clientAt(client) 'found'
 			some(at) then _ = try self.clients.remove(at) otherwise panic("Session.endClient: client index past the session's")
 			none then return
@@ -308,13 +367,14 @@ export type Session
 
 	// abandonAll ends every running call's tree, marks every call abandoned and drains remaining events without answering.
 	function abandonAll(mutates self)
-		self.ending = true
 		for at in 0 upto self.calls.count() 'calls'
-			calls.get(at).abandon()
+			_ = calls.get(at).stop(CallFate.abandoned, overwrite: true)
 		end 'calls'
 		while self.events.count() > 0 'drain'
 			match consumes self.nextEvent() 'event'
-				arrival or
+				arrival(given) then given.discard()
+				idleSweep or
+				stdinEnded or
 				signalled or
 				signalEnded then break
 				output(key, stream, text) then _ = self.finishOutput(key, stream: stream, text: text)
@@ -327,7 +387,7 @@ end 'Session'
 // exitOf is the exit code of a call's child, whose output has ended; a child that keeps running past that is ended.
 function exitOf(mutates call RunningCall) returns Option with ExitInt
 	let code = try call.process.wait(MxWaitDeadline.within(ExitWaitMs)) otherwise 'unwaited'
-		call.stop(call.fate)
+		call.endTree()
 		return Option.none
 	end 'unwaited'
 	return Option.some(code)
@@ -337,16 +397,16 @@ end 'exitOf'
 function receive(mutates session Session, methods SessionMethods, client ClientId, text String) returns jsonrpc.Handled
 	match consumes jsonrpc.parse(text) 'parsed'
 		refused(refusal) then return jsonrpc.Handled.reply(refusal.responseText())
-		accepted(doc, message) then return dispatchOn(session, methods: methods, client: client, doc: doc, message: message)
+		accepted(doc, message) then return receiveParsed(session, methods: methods, client: client, doc: doc, message: message)
 	end 'parsed'
 end 'receive'
 
-function dispatchOn(mutates session Session, methods SessionMethods, client ClientId, consumes doc JsonDoc, consumes message jsonrpc.Message) returns jsonrpc.Handled
+function receiveParsed(mutates session Session, methods SessionMethods, client ClientId, consumes doc JsonDoc, consumes message jsonrpc.Message) returns jsonrpc.Handled
 	session.activeClient = Option.some(client)
 	let handled = methods.dispatch(session, doc: doc, message: message)
 	session.activeClient = Option.none
 	return handled
-end 'dispatchOn'
+end 'receiveParsed'
 
 function signalEvent(consumes alarm InterruptAlarm.handle) returns SessionEvent
 	let asked = try alarm.whenSignalled() otherwise return SessionEvent.signalEnded
@@ -399,65 +459,117 @@ function slotChosen(consumes slot FilePath) returns Chosen
 	return Chosen.compiler(slot)
 end 'slotChosen'
 
-// serve runs a session of the Model Context Protocol over standard input and output until the client's stream ends or a
-// signal arrives, and is 0 then, or 1 when a read of the client failed.
-export function serve() returns ExitCode
-	return serveOver(Transport.stdio(StdioTransport.start()))
+// serve runs a session of the Model Context Protocol over standard input and output, or over loopback HTTP when `--http` is
+// given, until the transport ends or a signal arrives.
+export function serve(words StringArray) returns ExitCode
+	return match consumes parseMcpOptions(words) 'start'
+		stdio gives serveOver(Transport.stdio(StdioTransport.start()))
+		http(config) gives serveHttp(config)
+		refused(problem) gives refusedStart(problem)
+	end 'start'
 end 'serve'
 
+function serveHttp(config HttpConfig) returns ExitCode
+	return match consumes HttpEndpoint.start(config) 'started'
+		started(endpoint) gives announceAndServe(endpoint)
+		failed(problem) gives refusedStart(problem)
+	end 'started'
+end 'serveHttp'
+
+function announceAndServe(consumes endpoint HttpEndpoint) returns ExitCode
+	endpoint.announce()
+	return serveOver(Transport.http(endpoint))
+end 'announceAndServe'
+
+function refusedStart(problem String) returns ExitCode
+	reportProblem(problem)
+	return commandline.refusedExitCode
+end 'refusedStart'
+
 // serveOver runs the session loop over transport until the transport ends or an interrupt or terminate signal arrives,
-// taking every ending through one cleanup path that ends running calls and removes the server's scratch directory.
+// taking every ending through one cleanup path that ends running calls, abandons held answers and removes the scratch directory.
 function serveOver(consumes transport Transport) returns ExitCode
+	var active = transport
 	let methods = sessionMethods()
 	var session = Session.make(serverScratch())
-	transport.openInitialClients(session)
+	active.openInitialClients(session)
 	let alarm = try InterruptAlarm.start([Signal.interrupt, Signal.terminate]) otherwise panic("mcp: interrupt and terminate are watched on every host")
 	session.events.push(async signalEvent(alarm.handle))
-	session.events.push(transport.listen())
+	active.startBackgroundWatches(session.events)
+	session.events.push(active.listen())
 	var ending = Option.none as Option with ExitCode
 	var streamEnded = false
 	while not ending.isSome() 'events'
-		match consumes session.nextEvent() 'event'
-			arrival(given) then ending = handleArrival(session, transport: transport, methods: methods, arrival: given, streamEnded: streamEnded)
-			output(key, stream, text) then deliverOutput(session, transport: transport, key: key, stream: stream, text: text)
-			tick then session.ticked()
-			signalled then ending = Option.some(CleanExitCode)
-			signalEnded then panic("mcp: the signal watch ended before the session")
-		end 'event'
+		let event = session.nextEvent()
+		ending = stepSessionEvent(session, active: active, methods: methods, streamEnded: streamEnded, event: event)
 	end 'events'
 	let code = ending.unwrap()
 	alarm.handle.shutdown()
 	alarm.wait()
-	transport.closeForShutdown()
+	let closing = active.closeForShutdown()
 	session.abandonAll()
 	session.discardScratch()
-	transport.finish(streamEnded)
+	closing.finish(streamEnded)
 	return code
 end 'serveOver'
 
-function deliverOutput(mutates session Session, transport Transport, key CallKey, stream OutputStream, consumes text String)
+function stepSessionEvent(mutates session Session, mutates active Transport, methods SessionMethods, mutates streamEnded bool, consumes event SessionEvent) returns Option with ExitCode
+	match consumes event 'event'
+		arrival(given) then return handleArrival(session, transport: active, methods: methods, arrival: given, streamEnded: streamEnded)
+		output(key, stream, text) then deliverOutput(session, transport: active, key: key, stream: stream, text: text)
+		tick then session.ticked()
+		idleSweep then active.handleIdleSweep(session)
+		stdinEnded(broken) then return endStdinWatch(streamEnded, broken: broken)
+		signalled then return Option.some(CleanExitCode)
+		signalEnded then panic("mcp: the signal watch ended before the session")
+	end 'event'
+	return Option.none
+end 'stepSessionEvent'
+
+function endStdinWatch(mutates streamEnded bool, broken Option with String) returns Option with ExitCode
+	streamEnded = true
+	return match broken 'broken'
+		some(detail) gives Option.some(jsonrpc.brokenSession(commandLead(), detail: detail))
+		none gives Option.some(CleanExitCode)
+	end 'broken'
+end 'endStdinWatch'
+
+function deliverOutput(mutates session Session, mutates transport Transport, key CallKey, stream OutputStream, consumes text String)
 	match consumes session.finishOutput(key, stream: stream, text: text) 'answer'
-		some(reply) then transport.deliver(reply.owner.client, id: Option.some(reply.owner.id), text: reply.text)
+		some(reply) then finishDeliveredOutput(session, transport: transport, reply: reply)
 		none then return
 	end 'answer'
 end 'deliverOutput'
 
-function handleArrival(mutates session Session, transport Transport, methods SessionMethods, consumes arrival Arrival, mutates streamEnded bool) returns Option with ExitCode
+function finishDeliveredOutput(mutates session Session, mutates transport Transport, consumes reply OutgoingReply)
+	let client = reply.owner.client
+	transport.deliver(client, id: Option.some(reply.owner.id), text: reply.text)
+	transport.afterDeferredDelivered(session, client: client)
+end 'finishDeliveredOutput'
+
+function handleArrival(mutates session Session, mutates transport Transport, methods SessionMethods, consumes arrival Arrival, mutates streamEnded bool) returns Option with ExitCode
 	match consumes arrival 'arrival'
 		message(client, text) then dispatchArrival(session, transport: transport, methods: methods, client: client, text: text)
+		http(request) then dispatchHttpArrival(session, transport: transport, methods: methods, arrival: request)
 		ended then return endStdio(session, streamEnded: streamEnded, code: CleanExitCode)
 		broken(detail) then return endStdio(session, streamEnded: streamEnded, code: jsonrpc.brokenSession(commandLead(), detail: detail))
 	end 'arrival'
 	return Option.none
 end 'handleArrival'
 
-function dispatchArrival(mutates session Session, transport Transport, methods SessionMethods, client ClientId, text String)
+function dispatchHttpArrival(mutates session Session, mutates transport Transport, methods SessionMethods, consumes arrival HttpArrival)
+	handleHttpArrival(session, transport: transport, methods: methods, arrival: arrival)
+	session.events.push(transport.listen())
+end 'dispatchHttpArrival'
+
+function dispatchArrival(mutates session Session, mutates transport Transport, methods SessionMethods, client ClientId, text String)
 	match consumes receive(session, methods: methods, client: client, text: text) 'handled'
 		reply(answer) then transport.deliver(client, id: Option.none, text: answer)
 		deferred or
 		silent or
 		peerResponse then break
 	end 'handled'
+	_ = session.takeCancelled()
 	session.events.push(transport.listen())
 end 'dispatchArrival'
 

@@ -1,0 +1,147 @@
+let SessionIdHexLength = 32
+
+let HttpSessionLifecyclePastIdleMs = 1500
+
+function lifecycleServerName(answer HttpWireAnswer) returns String throws McpClientError
+	let doc = try answer.bodyDoc()
+	let resultId = try doc.getChild(doc.root, key: "result") otherwise throw McpClientError.failed("an initialize answer has no `result`: {answer.body}")
+	let serverInfoId = try doc.getChild(resultId, key: "serverInfo") otherwise throw McpClientError.failed("an initialize answer has no `serverInfo`: {answer.body}")
+	return try doc.getString(serverInfoId, key: "name") otherwise throw McpClientError.failed("an initialize answer names no server: {answer.body}")
+end 'lifecycleServerName'
+
+function isLowerHex(text String) returns bool
+	for i in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(i)
+		let ok = (b >= '0' and b <= '9') or (b >= 'a' and b <= 'f')
+		if not ok then return false
+	end 'bytes'
+	return true
+end 'isLowerHex'
+
+function runInitMintCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, Option with String, String) throws McpClientError
+	let (answer, sessionId) = try server.initializeSession()
+	let name = try lifecycleServerName(answer)
+	return (answer, sessionId, name)
+end 'runInitMintCheck'
+
+function runMissingAndDuplicateIdCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let sessionless = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: Option.none)
+	let initWithId = try server.address.post(initializeRequest(3), sessionId: sessionId)
+	let withSession = try server.address.post(methodRequest(4, method: ToolsListMethod), sessionId: sessionId)
+	return (sessionless, initWithId, withSession)
+end 'runMissingAndDuplicateIdCheck'
+
+function runUnknownIdCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let stranger = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: Option.some("00000000000000000000000000000000"))
+	let mine = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+	return (stranger, mine)
+end 'runUnknownIdCheck'
+
+function runDeleteLifecycleCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let before = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	let missing = try server.address.delete(Option.none)
+	let unknown = try server.address.delete(Option.some("ffffffffffffffffffffffffffffffff"))
+	let deleted = try server.address.delete(sessionId)
+	let after = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+	return (before, missing, unknown, deleted, after)
+end 'runDeleteLifecycleCheck'
+
+function runIdleReapCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let before = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	sleep(HttpSessionLifecyclePastIdleMs)
+	let after = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+	return (before, after)
+end 'runIdleReapCheck'
+
+function runMaxSessionsCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, Option with String, HttpWireAnswer) throws McpClientError
+	let (first, firstId) = try server.initializeSession()
+	let (second, secondId) = try server.initializeSession()
+	let firstStillWorks = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: firstId)
+	return (first, second, secondId, firstStillWorks)
+end 'runMaxSessionsCheck'
+
+test 'an http initialize mints a 32-hex session id and answers as this compiler'
+	var server = try startHttpServer()
+	let (answer, sessionId, name) = try runInitMintCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(answer.statusCode, expected: HttpOkStatus, message: "an `initialize` over HTTP must be 200; it answered {answer.statusCode} with {answer.body}")
+	try Expect.equal(name, expected: "maxon", message: "the HTTP transport must serve the same server identity as stdio")
+	try Expect.isTrue(sessionId.isSome(), message: "`initialize` must answer a 32-hex `Mcp-Session-Id` header")
+	let minted = sessionId.unwrap()
+	try Expect.equal(minted.byteLength(), expected: SessionIdHexLength, message: "`Mcp-Session-Id` must be 32 hex chars; got `{minted}`")
+	try Expect.isTrue(isLowerHex(minted), message: "`Mcp-Session-Id` must be lowercase hex; got `{minted}`")
+end 'an http initialize mints a 32-hex session id and answers as this compiler'
+
+test 'an http request carrying no session id is refused 400 and initialize with an id is 400'
+	var server = try startHttpServer()
+	let (sessionless, initWithId, withSession) = try runMissingAndDuplicateIdCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(sessionless.statusCode, expected: HttpBadRequestStatus, message: "a `tools/list` with no `Mcp-Session-Id` must be 400; it answered {sessionless.statusCode}")
+	try sessionless.expectJsonRpcNullIdError()
+	try Expect.equal(initWithId.statusCode, expected: HttpBadRequestStatus, message: "an `initialize` carrying `Mcp-Session-Id` must be 400; it answered {initWithId.statusCode}")
+	try initWithId.expectJsonRpcNullIdError()
+	try Expect.equal(withSession.statusCode, expected: HttpOkStatus, message: "the same request with the minted session id must be served")
+end 'an http request carrying no session id is refused 400 and initialize with an id is 400'
+
+test 'an http request carrying an unknown session id is refused 404'
+	var server = try startHttpServer()
+	let (stranger, mine) = try runUnknownIdCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(stranger.statusCode, expected: HttpNotFoundStatus, message: "an unknown session id must be 404; it answered {stranger.statusCode}")
+	try stranger.expectJsonRpcNullIdError()
+	try Expect.equal(mine.statusCode, expected: HttpOkStatus, message: "the minted id must still be served beside it")
+end 'an http request carrying an unknown session id is refused 404'
+
+test 'a DELETE ends the session and missing or unknown DELETE ids are refused'
+	var server = try startHttpServer()
+	let (before, missing, unknown, deleted, after) = try runDeleteLifecycleCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(before.statusCode, expected: HttpOkStatus)
+	try Expect.equal(missing.statusCode, expected: HttpBadRequestStatus, message: "`DELETE /mcp` with no id must be 400; it answered {missing.statusCode}")
+	try missing.expectJsonRpcNullIdError()
+	try Expect.equal(unknown.statusCode, expected: HttpNotFoundStatus, message: "`DELETE /mcp` with an unknown id must be 404; it answered {unknown.statusCode}")
+	try unknown.expectJsonRpcNullIdError()
+	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` must answer 204; it answered {deleted.statusCode}")
+	try Expect.equal(after.statusCode, expected: HttpNotFoundStatus, message: "a deleted session must be 404; it answered {after.statusCode}")
+end 'a DELETE ends the session and missing or unknown DELETE ids are refused'
+
+test 'a session left idle past the timeout is reaped'
+	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}"])
+	let (before, after) = try runIdleReapCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(before.statusCode, expected: HttpOkStatus)
+	try Expect.equal(after.statusCode, expected: HttpNotFoundStatus, message: "a session idle past `{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}` must be swept; it answered {after.statusCode}")
+end 'a session left idle past the timeout is reaped'
+
+test 'an initialize past --max-sessions is refused 429'
+	var server = try startHttpServer(["{McpMaxSessionsOptionPrefix}1"])
+	let (first, second, secondId, firstStillWorks) = try runMaxSessionsCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(first.statusCode, expected: HttpOkStatus)
+	try Expect.equal(second.statusCode, expected: HttpTooManyRequestsStatus, message: "a second `initialize` at `{McpMaxSessionsOptionPrefix}1` must be 429; it answered {second.statusCode} with {second.body}")
+	try second.expectJsonRpcNullIdError()
+	try Expect.isFalse(secondId.isSome(), message: "a refused `initialize` must mint no session id")
+	try Expect.equal(firstStillWorks.statusCode, expected: HttpOkStatus)
+end 'an initialize past --max-sessions is refused 429'

@@ -5,3 +5,25 @@ test 'an initialize, tools/list or tools/call notification gets no answer'
 	let first = try docs.get(0) otherwise panic("no answer to the control request")
 	try Expect.equal(responseId(first), expected: NotificationControlId, message: "JSON-RPC forbids answering a notification, whatever its method; the first answer must be the control request's: {Json.stringify(first)}")
 end 'an initialize, tools/list or tools/call notification gets no answer'
+
+function runHttpNotificationsCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let notified = try server.address.post(notificationOf("initialize"), sessionId: Option.none)
+	let (initialized, sessionId) = try server.initializeSession()
+	let listed = try server.address.post(notificationOf(ToolsListMethod), sessionId: sessionId)
+	return (notified, initialized, listed)
+end 'runHttpNotificationsCheck'
+
+test 'over http an initialize notification is accepted 202 and mints no session'
+	var server = try startHttpServer()
+	let (notified, initialized, listed) = try runHttpNotificationsCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(notified.statusCode, expected: HttpAcceptedStatus, message: "an `initialize` notification must be 202; it answered {notified.statusCode} with {notified.body}")
+	try Expect.isTrue(notified.body.isEmpty(), message: "a 202 carries no body; it carried {notified.body}")
+	try Expect.isFalse(notified.sessionId().isSome(), message: "an `initialize` notification must mint no session id")
+	try Expect.equal(initialized.statusCode, expected: HttpOkStatus, message: "the control `initialize` request must still open a session")
+	try Expect.equal(listed.statusCode, expected: HttpAcceptedStatus, message: "a `tools/list` notification on a live session must be 202; it answered {listed.statusCode}")
+	try Expect.isTrue(listed.body.isEmpty(), message: "a 202 carries no body; it carried {listed.body}")
+end 'over http an initialize notification is accepted 202 and mints no session'

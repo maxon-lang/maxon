@@ -20,10 +20,10 @@
 	end 'TerminateOutcome'
 
 	function runTerminateCase(mutates session McpSession, caseDir FilePath, temp FilePath) returns TerminateOutcome throws McpClientError
-		let scratchDir = temp.join("{TerminateScratchPrefix}{try session.tryProcessId()}")
+		let scratchDir = temp.join("{TerminateScratchPrefix}{try session.managed.tryProcessId()}")
 		let pid = try startSleeperCall(session, caseDir: caseDir, callId: TerminateCallId)
 		let scratchBefore = File.exists(scratchDir)
-		let code = try session.tryTerminateAndWait()
+		let code = try session.managed.tryTerminateAndWait()
 		let ended = treeEnded(pid)
 		return TerminateOutcome.make(scratchDir, scratchBefore: scratchBefore, pid: pid, code: code, ended: ended)
 	end 'runTerminateCase'
@@ -37,13 +37,11 @@ test 'terminate ends running calls, removes scratch and exits 0 while stdin stay
 		harness.clearStagedTree(temp)
 		var session = McpSession.start(environment: tempAreaAt(temp))
 		let outcome = try runTerminateCase(session, caseDir: caseDir, temp: temp) otherwise (e) 'failed'
-			abandonSleeperSession(session, caseDir: caseDir, extraDir: Option.some(temp), doing: "terminate test failed", failure: e)
-			return
+			throw abortManagedTest(session.managed, reason: "terminate test failed: {e.message()}", cleanupDirs: [caseDir, temp])
 		end 'failed'
-		session.finish(not outcome.ended or outcome.code != 0)
+		session.managed.finish(not outcome.ended or outcome.code != 0)
 		let scratchAfter = File.exists(outcome.scratchDir)
-		harness.discardStagedDir(caseDir)
-		harness.discardStagedDir(temp)
+		discardStagedDirs([caseDir, temp])
 		try Expect.isTrue(outcome.scratchBefore, message: "the server must have made its scratch directory {outcome.scratchDir}")
 		try Expect.equal(outcome.code, expected: 0, message: "the server must exit 0 on terminate, got {outcome.code}")
 		try Expect.isTrue(outcome.ended, message: "the program {outcome.pid} a running call started survived terminate")

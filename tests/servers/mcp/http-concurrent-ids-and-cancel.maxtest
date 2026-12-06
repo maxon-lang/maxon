@@ -1,0 +1,174 @@
+let SameIdStagingDir = "mcp-http-same-id"
+
+let DuplicateIdStagingDir = "mcp-http-duplicate-id"
+
+let CancelIsolationStagingDir = "mcp-http-cancel-isolation"
+
+let DeleteRunningStagingDir = "mcp-http-delete-running"
+
+let SharedRequestId = 2
+
+let EchoPauseMs = 400
+
+function taggedEchoSource() returns String
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet tag = try given.get(1) otherwise panic(\"pass a tag\")\n\tsleep({EchoPauseMs})\n\tprint(\"\{tag\}\")\n\treturn 0\nend 'main'\n"
+end 'taggedEchoSource'
+
+function taggedEchoArguments(program FilePath, tag String) returns String
+	return argumentsOf([pathMember(program), "\"arguments\":[{Json.quote(tag)}]"])
+end 'taggedEchoArguments'
+
+function runSameIdTwoSessions(mutates server HttpMcpServer, program FilePath) returns (JsonDoc, JsonDoc) throws McpClientError
+	let sessionA = try server.initializeOk()
+	let sessionB = try server.initializeOk()
+	let callA = async runHttpExecuteAsync(server.address.clone(), sessionId: sessionA.clone(), id: SharedRequestId, argumentsJson: taggedEchoArguments(program, tag: "alpha"))
+	let callB = async runHttpExecuteAsync(server.address.clone(), sessionId: sessionB.clone(), id: SharedRequestId, argumentsJson: taggedEchoArguments(program, tag: "beta"))
+	let resA = await callA
+	let resB = await callB
+	return (try resA.unwrap(), try resB.unwrap())
+end 'runSameIdTwoSessions'
+
+function sendDupAndCancel(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns (Pid, HttpWireAnswer, bool, HttpWireAnswer) throws McpClientError
+	let pid = try tryRecordedPid(pidFile)
+	let duplicate = try address.post(methodRequest(SharedRequestId, method: PingMethod), sessionId: sessionId)
+	let aliveAfterDup = Process.isAlive(pid)
+	let cancelled = try address.post(cancelledNotification(SharedRequestId), sessionId: sessionId)
+	return (pid, duplicate, aliveAfterDup, cancelled)
+end 'sendDupAndCancel'
+
+function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+	let firstPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+	let (pid, duplicate, aliveAfterDup, cancelled) = try sendDupAndCancel(server.address, sessionId: sessionId, pidFile: pidFile) otherwise (e) 'err'
+		firstPost.cancel()
+		throw e
+	end 'err'
+	let firstOutcome = try (await firstPost).unwrap()
+	_ = treeEnded(pid)
+	return (duplicate, cancelled, firstOutcome, aliveAfterDup)
+end 'runDuplicateInFlightId'
+
+function waitPidsAndCancelA(address HttpMcpAddress, sessionA Option with String, pidFileA FilePath, pidFileB FilePath) returns (Pid, Pid, HttpWireAnswer) throws McpClientError
+	let pidA = try tryRecordedPid(pidFileA)
+	let pidB = try tryRecordedPid(pidFileB)
+	let cancelA = try address.post(cancelledNotification(SharedRequestId), sessionId: sessionA)
+	return (pidA, pidB, cancelA)
+end 'waitPidsAndCancelA'
+
+function runCancelIsolation(mutates server HttpMcpServer, program FilePath, pidFileA FilePath, pidFileB FilePath) returns (HttpWireAnswer, HttpRawOutcome, bool, bool, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+	let sessionA = try server.initializeOk()
+	let sessionB = try server.initializeOk()
+	let bodyA = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFileA, extra: StringArray.create(0)))
+	let bodyB = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFileB, extra: StringArray.create(0)))
+	let postA = async postOutcomeAsync(server.address.clone(), body: bodyA, sessionId: sessionA.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+	let postB = async postOutcomeAsync(server.address.clone(), body: bodyB, sessionId: sessionB.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+	let (pidA, pidB, cancelA) = try waitPidsAndCancelA(server.address, sessionA: sessionA, pidFileA: pidFileA, pidFileB: pidFileB) otherwise (e) 'err'
+		postA.cancel()
+		postB.cancel()
+		throw e
+	end 'err'
+	let resA = await postA
+	let outcomeA = try resA.unwrap() otherwise (e) 'errA'
+		postB.cancel()
+		throw e
+	end 'errA'
+	let endedA = treeEnded(pidA)
+	let aliveB = Process.isAlive(pidB)
+	let cancelB = try server.address.post(cancelledNotification(SharedRequestId), sessionId: sessionB) otherwise (e) 'errB'
+		postB.cancel()
+		throw e
+	end 'errB'
+	let outcomeB = try (await postB).unwrap()
+	let endedB = treeEnded(pidB)
+	return (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB)
+end 'runCancelIsolation'
+
+function waitPidAndDelete(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns (Pid, HttpWireAnswer) throws McpClientError
+	let pid = try tryRecordedPid(pidFile)
+	let deleted = try address.delete(sessionId)
+	return (pid, deleted)
+end 'waitPidAndDelete'
+
+function runDeleteDuringCall(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+	let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+	let (pid, deleted) = try waitPidAndDelete(server.address, sessionId: sessionId, pidFile: pidFile) otherwise (e) 'err'
+		runningPost.cancel()
+		throw e
+	end 'err'
+	let outcome = try (await runningPost).unwrap()
+	let ended = treeEnded(pid)
+	return (deleted, outcome, ended)
+end 'runDeleteDuringCall'
+
+test 'the same request id in two sessions is answered on each sessions own POST'
+	let program = stagedProgram(SameIdStagingDir, source: taggedEchoSource())
+	let dirs = [harness.testScratchDir().join(SameIdStagingDir)]
+	var server = try startHttpServer()
+	let (docA, docB) = try runSameIdTwoSessions(server, program: program) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(responseId(docA), expected: SharedRequestId)
+	try Expect.equal(responseId(docB), expected: SharedRequestId)
+	try Expect.equal(structuredText(docA, key: StdoutKey), expected: "alpha", message: "session A's POST must receive session A's answer")
+	try Expect.equal(structuredText(docB, key: StdoutKey), expected: "beta", message: "session B's POST must receive session B's answer")
+end 'the same request id in two sessions is answered on each sessions own POST'
+
+test 'a duplicate in-flight request id in the same session is refused 400 while the running call survives'
+	let program = stagedProgram(DuplicateIdStagingDir, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(DuplicateIdStagingDir)
+	let dirs = [caseDir.clone()]
+	let pidFile = caseDir.join(PidFileName)
+	var server = try startHttpServer()
+	let (duplicate, cancelled, firstOutcome, aliveAfterDup) = try runDuplicateInFlightId(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(duplicate.statusCode, expected: HttpBadRequestStatus, message: "a duplicate in-flight request id in the same session must be refused 400; got {duplicate.statusCode} with {duplicate.body}")
+	try duplicate.expectJsonRpcNullIdError()
+	try Expect.isTrue(aliveAfterDup, message: "refusing a duplicate in-flight request id must leave the already-running call alive")
+	try Expect.equal(cancelled.statusCode, expected: HttpAcceptedStatus)
+	try Expect.isTrue(isClosedWithoutResponse(firstOutcome), message: "cancelling the running call afterwards must close its POST unanswered")
+end 'a duplicate in-flight request id in the same session is refused 400 while the running call survives'
+
+test 'notifications/cancelled in one session closes its POST unanswered and does not end another sessions call with the same id'
+	let program = stagedProgram(CancelIsolationStagingDir, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(CancelIsolationStagingDir)
+	let dirs = [caseDir.clone()]
+	let pidFileA = caseDir.join("pid-a.txt")
+	let pidFileB = caseDir.join("pid-b.txt")
+	var server = try startHttpServer()
+	let (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB) = try runCancelIsolation(server, program: program, pidFileA: pidFileA, pidFileB: pidFileB) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(cancelA.statusCode, expected: HttpAcceptedStatus)
+	try Expect.isTrue(isClosedWithoutResponse(outcomeA), message: "a cancelled call's POST must be closed with no answer")
+	try Expect.isTrue(endedA, message: "session A's cancelled sleeper survived")
+	try Expect.isTrue(aliveB, message: "cancelling id {SharedRequestId} in session A must NOT end session B's call with the same id")
+	try Expect.equal(cancelB.statusCode, expected: HttpAcceptedStatus)
+	try Expect.isTrue(isClosedWithoutResponse(outcomeB), message: "session B's cancelled POST must also close with no answer")
+	try Expect.isTrue(endedB, message: "session B's sleeper survived its cancel")
+end 'notifications/cancelled in one session closes its POST unanswered and does not end another sessions call with the same id'
+
+test 'DELETE during a running call ends its tree and closes its held POST unanswered'
+	let program = stagedProgram(DeleteRunningStagingDir, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(DeleteRunningStagingDir)
+	let dirs = [caseDir.clone()]
+	let pidFile = caseDir.join(PidFileName)
+	var server = try startHttpServer()
+	let (deleted, outcome, ended) = try runDeleteDuringCall(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` during a running call must answer 204; got {deleted.statusCode}")
+	try Expect.isTrue(isClosedWithoutResponse(outcome), message: "a DELETE ending a session must close its held POST with no answer")
+	try Expect.isTrue(ended, message: "the child of a DELETEd session survived")
+end 'DELETE during a running call ends its tree and closes its held POST unanswered'

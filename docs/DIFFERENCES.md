@@ -1809,9 +1809,13 @@
   each call's `path` chooses the compiler that answers it (a path inside a checkout of the compiler runs that checkout's compiler,
   any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`
   is a child `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
-  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. Calls run at once. The tools are
-  `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version` (maxon's `info`). Not served:
-  the `debug_*` tools and the HTTP transport (later tasks of #407), `breaking_changes` (#413), `rebuild` (#419) and `run_scale_test` (#415).
+  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. Calls run at once. Over `--http`
+  (loopback Streamable HTTP on `127.0.0.1` at `/mcp`), calls across all sessions run concurrently rather than one at a time, a
+  missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
+  `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
+  `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and
+  `version` (maxon's `info`). Not served: the `debug_*` tools (a later task of #407), `breaking_changes` (#413), `rebuild` (#419)
+  and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
 - **`coverage`.** minimaxon has neither the command nor the build option (#412).

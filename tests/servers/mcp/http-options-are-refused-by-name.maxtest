@@ -1,0 +1,74 @@
+let OptionsRefusedExit = 1
+
+let OptionCliDeadlineMs = 10000
+
+let HostSpelledOption = "--http=0.0.0.0:80"
+
+let LoopbackWord = "loopback"
+
+function invalidHttpPortOptions() returns StringArray
+	return ["{McpHttpOption}=0", "{McpHttpOption}=70000", "{McpHttpOption}=abc"]
+end 'invalidHttpPortOptions'
+
+function httpOnlyOptions() returns StringArray
+	return ["{McpIdleTimeoutOptionPrefix}5", "{McpMaxSessionsOptionPrefix}2", McpExitOnStdinEofOption]
+end 'httpOnlyOptions'
+
+function repeatedHttpOptions() returns Array with StringArray
+	return [[McpHttpOption, "{McpHttpOption}=8080"], ["{McpHttpOption}=8080", McpHttpOption], [McpHttpOption, "{McpIdleTimeoutOptionPrefix}5", "{McpIdleTimeoutOptionPrefix}10"], [McpHttpOption, "{McpMaxSessionsOptionPrefix}2", "{McpMaxSessionsOptionPrefix}3"], [McpHttpOption, McpExitOnStdinEofOption, McpExitOnStdinEofOption]]
+end 'repeatedHttpOptions'
+
+test 'a port that is not one is refused by name with exit 1'
+	for option in invalidHttpPortOptions() 'eachOption'
+		let run = harness.spawnCompiler([McpServerCommandName, option.clone()], what: "`{McpServerCommandName} {option}`", deadline: MxWaitDeadline.within(OptionCliDeadlineMs))
+		try Expect.equal(run.exitCode(), expected: OptionsRefusedExit, message: "`{McpServerCommandName} {option}` must be refused with exit {OptionsRefusedExit}; it exited {run.exitCode()}. Stderr: {run.stderr}")
+		try Expect.isEmpty(run.stdout, message: "a refused `{McpServerCommandName} {option}` prints nothing on stdout: {run.stdout}")
+		try Expect.contains(run.stderr, needle: option, message: "the refusal of `{McpServerCommandName} {option}` must name the option: {run.stderr}")
+	end 'eachOption'
+end 'a port that is not one is refused by name with exit 1'
+
+test 'an http-only option without --http is refused naming the option and --http with exit 1'
+	for option in httpOnlyOptions() 'eachOption'
+		let run = harness.spawnCompiler([McpServerCommandName, option.clone()], what: "`{McpServerCommandName} {option}`", deadline: MxWaitDeadline.within(OptionCliDeadlineMs))
+		try Expect.equal(run.exitCode(), expected: OptionsRefusedExit, message: "`{option}` governs HTTP sessions and must be refused without `{McpHttpOption}`; it exited {run.exitCode()}. Stderr: {run.stderr}")
+		try Expect.isEmpty(run.stdout, message: "a refused `{McpServerCommandName} {option}` prints nothing on stdout: {run.stdout}")
+		try Expect.contains(run.stderr, needle: option, message: "the refusal of `{McpServerCommandName} {option}` must name the option: {run.stderr}")
+		try Expect.contains(run.stderr, needle: McpHttpOption, message: "the refusal of `{McpServerCommandName} {option}` must name `{McpHttpOption}`: {run.stderr}")
+	end 'eachOption'
+end 'an http-only option without --http is refused naming the option and --http with exit 1'
+
+test 'a host spelling given to --http is refused by the CLI naming loopback'
+	let out = harness.spawnCompiler([McpServerCommandName, HostSpelledOption], what: "`{McpServerCommandName} {HostSpelledOption}`", deadline: MxWaitDeadline.within(OptionCliDeadlineMs))
+	try Expect.equal(out.exitCode(), expected: OptionsRefusedExit, message: "`{HostSpelledOption}` must be refused; it exited {out.exitCode()} saying {out.stdout} {out.stderr}")
+	try Expect.isEmpty(out.stdout, message: "refusal must leave stdout empty: {out.stdout}")
+	try Expect.contains(out.stderr.toLower(), needle: LoopbackWord, message: "the refusal must say that the transport is {LoopbackWord}-only; it said {out.stderr}")
+end 'a host spelling given to --http is refused by the CLI naming loopback'
+
+test 'a repeated http option is refused by name with exit 1'
+	for pair in repeatedHttpOptions() 'eachPair'
+		var argv = [McpServerCommandName]
+		for word in pair 'words'
+			argv.push(word.clone())
+		end 'words'
+		let repeated = try pair.get(pair.count() - 1) otherwise throw failTest("empty repeated option list")
+		let run = harness.spawnCompiler(argv, what: "`{McpServerCommandName}` repeated `{repeated}`", deadline: MxWaitDeadline.within(OptionCliDeadlineMs))
+		try Expect.equal(run.exitCode(), expected: OptionsRefusedExit, message: "repeating `{repeated}` must exit {OptionsRefusedExit}; got {run.exitCode()}. Stderr: {run.stderr}")
+		try Expect.isEmpty(run.stdout, message: "a repeated-option refusal prints nothing on stdout: {run.stdout}")
+		try Expect.contains(run.stderr, needle: repeated, message: "a repeated-option refusal must name `{repeated}`: {run.stderr}")
+	end 'eachPair'
+end 'a repeated http option is refused by name with exit 1'
+
+test 'binding an already-held loopback port exits 1 naming the address on stderr with empty stdout'
+	var holder = try startHttpServer()
+	let occupied = "{McpHttpOption}={holder.address.port}"
+	let expectedAddr = "{LoopbackAddress}:{holder.address.port}"
+	let run = try harness.runCompiler([McpServerCommandName, occupied.clone()], deadline: MxWaitDeadline.within(OptionCliDeadlineMs)) otherwise (e) 'spawnFailed'
+		throw abortManagedTest(holder.managed, reason: harness.spawnFailureMessage("`{McpServerCommandName} {occupied}`", failure: e))
+	end 'spawnFailed'
+	let code = try stopHttpServer(holder)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(run.exitCode(), expected: OptionsRefusedExit, message: "a bind failure must exit {OptionsRefusedExit}; got {run.exitCode()}. Stderr: {run.stderr}")
+	try Expect.isEmpty(run.stdout, message: "a bind failure must print nothing on stdout: {run.stdout}")
+	try Expect.contains(run.stderr, needle: "maxon mcp: ", message: "stderr must start with `maxon mcp: `; got {run.stderr}")
+	try Expect.contains(run.stderr, needle: expectedAddr, message: "a bind failure must name `{expectedAddr}`; got {run.stderr}")
+end 'binding an already-held loopback port exits 1 naming the address on stderr with empty stdout'

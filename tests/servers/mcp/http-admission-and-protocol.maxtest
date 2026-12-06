@@ -1,0 +1,144 @@
+let OversizedContentLength = HttpMessageCapBytes + 1
+
+function runContentTypeChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let plainText = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, contentType: Option.some("text/plain"), body: methodRequest(2, method: ToolsListMethod))
+	let missingType = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, contentType: Option.none, body: methodRequest(3, method: ToolsListMethod))
+	let parameterized = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, contentType: Option.some("application/json; charset=utf-8"), body: methodRequest(4, method: ToolsListMethod))
+	return (plainText, missingType, parameterized)
+end 'runContentTypeChecks'
+
+function runProtocolVersionChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let foreign = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, protocolVersion: Option.some("2024-11-05"), body: methodRequest(2, method: ToolsListMethod))
+	let current = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, protocolVersion: Option.some(McpProtocolVersion), body: methodRequest(3, method: ToolsListMethod))
+	let absent = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, protocolVersion: Option.none, body: methodRequest(4, method: ToolsListMethod))
+	return (foreign, current, absent)
+end 'runProtocolVersionChecks'
+
+function runBatchAndMalformedChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let batch = try server.address.post("[{methodRequest(2, method: PingMethod)}]", sessionId: sessionId)
+	let malformed = try server.address.post("\{not json", sessionId: sessionId)
+	return (batch, malformed)
+end 'runBatchAndMalformedChecks'
+
+function runRepeatedHeaderChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let sid = sessionId.clone().unwrap()
+	let dupOrigin = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: server.address.loopbackOrigin(), sessionId: sessionId, extraHeaders: [HttpHeaderPair.of("Origin", value: server.address.loopbackOrigin())], body: methodRequest(2, method: PingMethod))
+	let dupSession = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, extraHeaders: [HttpHeaderPair.of("Mcp-Session-Id", value: sid)], body: methodRequest(3, method: PingMethod))
+	let dupVersion = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, protocolVersion: Option.some(McpProtocolVersion), extraHeaders: [HttpHeaderPair.of("MCP-Protocol-Version", value: McpProtocolVersion)], body: methodRequest(4, method: PingMethod))
+	return (dupOrigin, dupSession, dupVersion)
+end 'runRepeatedHeaderChecks'
+
+function runOversizedBodyCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let sid = sessionId.clone().unwrap()
+	let rawOversized = "POST {McpRoutePath} HTTP/1.1\r\nHost: {server.address.authority()}\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {OversizedContentLength}\r\nConnection: close\r\n\r\n"
+	let oversized = match consumes try server.address.trySendRaw(rawOversized) 'outcome'
+		answered(answer) gives answer
+		closedWithoutResponse throws McpClientError.failed("oversized POST closed without answering 413")
+	end 'outcome'
+	let control = try server.address.post(methodRequest(2, method: PingMethod), sessionId: sessionId)
+	return (oversized, control)
+end 'runOversizedBodyCheck'
+
+function runStdoutSilenceCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer, String, ExitInt) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let listed = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	let notified = try server.address.post(initializedNotification(), sessionId: sessionId)
+	let deleted = try server.address.delete(sessionId)
+	server.managed.process.closeStdin()
+	let remaining = try server.managed.readRemainingStdout()
+	let code = try server.managed.waitExited()
+	return (listed, notified, deleted, remaining, code)
+end 'runStdoutSilenceCheck'
+
+test 'POST with wrong or missing Content-Type is 415 and parameterized application/json is served'
+	var server = try startHttpServer()
+	let (plainText, missingType, parameterized) = try runContentTypeChecks(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(plainText.statusCode, expected: HttpUnsupportedMediaTypeStatus, message: "`Content-Type: text/plain` must be 415; it answered {plainText.statusCode}")
+	try plainText.expectJsonRpcNullIdError()
+	try Expect.equal(missingType.statusCode, expected: HttpUnsupportedMediaTypeStatus, message: "missing `Content-Type` on POST must be 415; it answered {missingType.statusCode}")
+	try missingType.expectJsonRpcNullIdError()
+	try Expect.equal(parameterized.statusCode, expected: HttpOkStatus, message: "`application/json; charset=utf-8` must be served; it answered {parameterized.statusCode}")
+end 'POST with wrong or missing Content-Type is 415 and parameterized application/json is served'
+
+test 'foreign MCP-Protocol-Version is 400 while absent and 2025-11-25 are served'
+	var server = try startHttpServer()
+	let (foreign, current, absent) = try runProtocolVersionChecks(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(foreign.statusCode, expected: HttpBadRequestStatus, message: "a foreign `MCP-Protocol-Version` must be 400; it answered {foreign.statusCode}")
+	try foreign.expectJsonRpcNullIdError()
+	try Expect.equal(current.statusCode, expected: HttpOkStatus, message: "`MCP-Protocol-Version: {McpProtocolVersion}` must be served; it answered {current.statusCode}")
+	try Expect.equal(absent.statusCode, expected: HttpOkStatus, message: "an absent `MCP-Protocol-Version` must be served; it answered {absent.statusCode}")
+end 'foreign MCP-Protocol-Version is 400 while absent and 2025-11-25 are served'
+
+test 'JSON-RPC batch and malformed body are refused 400 with jsonrpc parse errors and id null'
+	var server = try startHttpServer()
+	let (batch, malformed) = try runBatchAndMalformedChecks(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(batch.statusCode, expected: HttpBadRequestStatus, message: "a JSON-RPC batch must be 400; it answered {batch.statusCode}")
+	try batch.expectJsonRpcNullIdError()
+	let batchDoc = try batch.bodyDoc() otherwise (e) 'badBatch'
+		throw failTest(e.message())
+	end 'badBatch'
+	try Expect.equal(rpcErrorCode(batchDoc), expected: -32600)
+	try Expect.equal(malformed.statusCode, expected: HttpBadRequestStatus, message: "malformed JSON must be 400; it answered {malformed.statusCode}")
+	try malformed.expectJsonRpcNullIdError()
+	let malformedDoc = try malformed.bodyDoc() otherwise (e) 'badMalformed'
+		throw failTest(e.message())
+	end 'badMalformed'
+	try Expect.equal(rpcErrorCode(malformedDoc), expected: RpcParseErrorCode)
+end 'JSON-RPC batch and malformed body are refused 400 with jsonrpc parse errors and id null'
+
+test 'repeated Origin, Mcp-Session-Id or MCP-Protocol-Version headers are refused 400'
+	var server = try startHttpServer()
+	let (dupOrigin, dupSession, dupVersion) = try runRepeatedHeaderChecks(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(dupOrigin.statusCode, expected: HttpBadRequestStatus, message: "repeated Origin must be 400; got {dupOrigin.statusCode}")
+	try dupOrigin.expectJsonRpcNullIdError()
+	try Expect.equal(dupSession.statusCode, expected: HttpBadRequestStatus, message: "repeated Mcp-Session-Id must be 400; got {dupSession.statusCode}")
+	try dupSession.expectJsonRpcNullIdError()
+	try Expect.equal(dupVersion.statusCode, expected: HttpBadRequestStatus, message: "repeated MCP-Protocol-Version must be 400; got {dupVersion.statusCode}")
+	try dupVersion.expectJsonRpcNullIdError()
+end 'repeated Origin, Mcp-Session-Id or MCP-Protocol-Version headers are refused 400'
+
+test 'a POST whose Content-Length exceeds the 64 MiB cap is refused 413 with an empty body'
+	var server = try startHttpServer()
+	let (oversized, control) = try runOversizedBodyCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(oversized.statusCode, expected: HttpPayloadTooLargeStatus, message: "a body past 64 MiB must be refused 413 by the HTTP connection; got {oversized.statusCode}")
+	try Expect.isEmpty(oversized.body, message: "the HTTP connection's 413 carries an empty body, not a JSON-RPC object; got {oversized.body}")
+	try Expect.equal(control.statusCode, expected: HttpOkStatus, message: "the server must keep serving after a 413")
+end 'a POST whose Content-Length exceeds the 64 MiB cap is refused 413 with an empty body'
+
+test 'the endpoint line is the only stdout an HTTP server ever prints'
+	var server = try startHttpServer()
+	let (listed, notified, deleted, remaining, code) = try runStdoutSilenceCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	server.managed.finish(code != 0)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(listed.statusCode, expected: HttpOkStatus)
+	try Expect.equal(notified.statusCode, expected: HttpAcceptedStatus)
+	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus)
+	try Expect.isEmpty(remaining, message: "nothing but the one endpoint line may ever be written to stdout; saw: {remaining}")
+end 'the endpoint line is the only stdout an HTTP server ever prints'

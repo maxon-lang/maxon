@@ -1,0 +1,23 @@
+let LongCallStagingDir = "mcp-http-long-call"
+
+let LongCallSleepMs = 2000
+
+function runLongCallKeepsSession(mutates server HttpMcpServer, program FilePath) returns (JsonDoc, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let ran = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: ExecuteTool, argumentsJson: pathArgument(program))
+	let after = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+	return (ran, after)
+end 'runLongCallKeepsSession'
+
+test 'a call that outlasts the idle timeout keeps its session'
+	let program = stagedProgram(LongCallStagingDir, source: sleepingProgramSource(LongCallSleepMs))
+	let dirs = [harness.testScratchDir().join(LongCallStagingDir)]
+	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}"])
+	let (ran, after) = try runLongCallKeepsSession(server, program: program) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.isFalse(toolCallIsError(ran), message: "the control `{ExecuteTool}` must run the sleeping program: {toolCallText(ran)}")
+	try Expect.equal(after.statusCode, expected: HttpOkStatus, message: "a session is idle from the END of its last outstanding request; it answered {after.statusCode} with {after.body}")
+end 'a call that outlasts the idle timeout keeps its session'

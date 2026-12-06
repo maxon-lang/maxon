@@ -1,0 +1,59 @@
+let StrayPath = "/tools"
+
+function runGetRouteCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let got = try server.address.request("GET", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, contentType: Option.none)
+	let posted = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	return (got, posted)
+end 'runGetRouteCheck'
+
+function runStrayPathCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let stray = try server.address.request("POST", target: StrayPath, host: server.address.authority(), sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
+	let onRoute = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: sessionId)
+	return (stray, onRoute)
+end 'runStrayPathCheck'
+
+function runNotificationCheck(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let notified = try server.address.post(initializedNotification(), sessionId: sessionId)
+	let request = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	return (notified, request)
+end 'runNotificationCheck'
+
+test 'a GET on the mcp route is refused 405 with Allow header'
+	var server = try startHttpServer()
+	let (got, posted) = try runGetRouteCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(got.statusCode, expected: HttpMethodNotAllowedStatus, message: "this transport carries no server-to-client stream, so `GET {McpRoutePath}` must be 405; it answered {got.statusCode}")
+	try Expect.equal(got.header("Allow").unwrap(), expected: "POST, DELETE", message: "405 must carry Allow: POST, DELETE")
+	try got.expectJsonRpcNullIdError()
+	try Expect.equal(posted.statusCode, expected: HttpOkStatus, message: "a POST on the same route and session must still be served")
+end 'a GET on the mcp route is refused 405 with Allow header'
+
+test 'a path other than the mcp route is 404'
+	var server = try startHttpServer()
+	let (stray, onRoute) = try runStrayPathCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(stray.statusCode, expected: HttpNotFoundStatus, message: "`POST {StrayPath}` must be 404: only `{McpRoutePath}` exists. It answered {stray.statusCode} with {stray.body}")
+	try stray.expectJsonRpcNullIdError()
+	try Expect.equal(onRoute.statusCode, expected: HttpOkStatus, message: "the same message on `{McpRoutePath}` must be served")
+end 'a path other than the mcp route is 404'
+
+test 'a notification is accepted 202 with no body'
+	var server = try startHttpServer()
+	let (notified, request) = try runNotificationCheck(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(notified.statusCode, expected: HttpAcceptedStatus, message: "JSON-RPC forbids answering a notification, so the transport must answer 202; it answered {notified.statusCode}")
+	try Expect.isTrue(notified.body.trim().isEmpty(), message: "a 202 must carry an empty body; it carried {notified.body}")
+	try Expect.equal(request.statusCode, expected: HttpOkStatus, message: "the session must go on serving requests after a notification")
+end 'a notification is accepted 202 with no body'

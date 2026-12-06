@@ -1,3 +1,142 @@
+let TestHttpPort = 8080 as NetworkPort
+
+let TestCallDeadlineMs = 1000 as DurationMs
+
+let DefaultPingBody = "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"\}"
+
+function spawnQuickChild() returns StreamingSubprocess
+	#if os(Windows)
+		let exe = MxExecutable.name("cmd.exe")
+		let args = ["/c", "exit", "0"]
+	#else
+		let exe = MxExecutable.name("sh")
+		let args = ["-c", "exit 0"]
+	#endif
+	return try StreamingSubprocess.spawn(exe, arguments: args) otherwise panic("could not spawn quick shell child")
+end 'spawnQuickChild'
+
+function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate) returns RunningCall
+	let process = spawnQuickChild()
+	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
+	var call = RunningCall.make(key, owner: CallOwner.of(client, id: jsonrpc.RequestId.number(id)), kind: ToolKind.version, tool: "version", compiler: compiler, process: process, deadlineMs: TestCallDeadlineMs, callDir: Option.none, product: Product.nothing)
+	call.fate = fate
+	return call
+end 'makeCall'
+
+function makeFacts(method HttpMethod = HttpMethod.post, target String = "/mcp", hosts StringArray = ["127.0.0.1:8080"], origins StringArray = StringArray.create(0), contentTypes StringArray = ["application/json"], sessionIds StringArray = ["session-token"], protocolVersions StringArray = [ProtocolVersion]) returns RequestFacts
+	return RequestFacts.make(method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions)
+end 'makeFacts'
+
+function assertAnswerRefused(label String, answer HttpAnswer, expectedStatus Count, expectedSnippet String)
+	let gotStatus = answer.status.number() as Count
+	if gotStatus != expectedStatus then panic("{label}: expected status {expectedStatus}, got {gotStatus} ({answer.body})")
+	if not answer.body.contains(expectedSnippet) then panic("{label}: expected body to contain '{expectedSnippet}', got {answer.body}")
+end 'assertAnswerRefused'
+
+function checkPostOrder(status Count, snippet String, method HttpMethod = HttpMethod.post, target String = "/mcp", hosts StringArray = ["127.0.0.1:8080"], origins StringArray = StringArray.create(0), contentTypes StringArray = ["application/json"], sessionIds StringArray = ["session-token"], protocolVersions StringArray = [ProtocolVersion], body String = DefaultPingBody)
+	let facts = RequestFacts.make(method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions)
+	match consumes admitPost(facts, body: body, port: TestHttpPort) 'admitted'
+		refused(answer) then assertAnswerRefused("POST {status}/{snippet}", answer: answer, expectedStatus: status, expectedSnippet: snippet)
+		ready then panic("POST {status}/{snippet}: expected refusal, got ready")
+	end 'admitted'
+end 'checkPostOrder'
+
+function assertDeleteRefused(session Session, status Count, snippet String, facts RequestFacts)
+	match consumes admitDelete(session, facts: facts, port: TestHttpPort) 'deleted'
+		refused(answer) then assertAnswerRefused("DELETE {status}/{snippet}", answer: answer, expectedStatus: status, expectedSnippet: snippet)
+		found then panic("DELETE {status}/{snippet}: expected refusal, got found")
+	end 'deleted'
+end 'assertDeleteRefused'
+
+function assertFinishOutcome(mutates session Session, key CallKey, expectAnswer bool, what String)
+	if session.finishOutput(key, stream: OutputStream.standard, text: "").isSome() then panic("first stream alone produced an answer ({what})")
+	let got = session.finishOutput(key, stream: OutputStream.errors, text: "").isSome()
+	if got != expectAnswer then panic("unexpected finishOutput outcome ({what}): got {got}, expected {expectAnswer}")
+end 'assertFinishOutcome'
+
+function unitSession() returns Session
+	return Session.make(ServerScratch.missing("no scratch in unit test"))
+end 'unitSession'
+
+function expectIdleDelay(session Session, timeoutMs DurationMs, nowMs InstantMs, expectedMs DurationMs, label String)
+	let delay = match idleTimerDelayMs(session, timeoutMs: timeoutMs, nowMs: nowMs) 'rem'
+		some(ms) gives ms
+		none panic("{label}: expected an idle delay")
+	end 'rem'
+	if delay != expectedMs then panic("{label}: expected delay {expectedMs}, got {delay}")
+end 'expectIdleDelay'
+
+function expectMinIdleDelay(firstStart InstantMs, secondStart InstantMs, label String)
+	var session = unitSession()
+	session.openHttpClient(1 as ClientId, token: "tok-a", nowMs: firstStart)
+	session.openHttpClient(2 as ClientId, token: "tok-b", nowMs: secondStart)
+	expectIdleDelay(session, timeoutMs: IdleProbeTimeoutMs, nowMs: IdleProbeNowMs, expectedMs: IdleExpectedMinDelayMs, label: label)
+end 'expectMinIdleDelay'
+
+function takeHttpArrival(consumes event SessionEvent) returns HttpArrival
+	let arrival = match consumes event 'ev'
+		arrival(arr) gives arr
+		output or
+		tick or
+		idleSweep or
+		stdinEnded or
+		signalled or
+		signalEnded panic("idle unit test: expected arrival event")
+	end 'ev'
+	return match consumes arrival 'arr'
+		http(req) gives req
+		message or
+		ended or
+		broken panic("idle unit test: expected HTTP arrival")
+	end 'arr'
+end 'takeHttpArrival'
+
+function holdBusyRequestOverLoopback(mutates session Session, mutates transport Transport, busyClient ClientId, busyOwner CallOwner) returns TcpClient
+	let port = transport.httpPort()
+	var client = try TcpClient.connect(LoopbackHost, port: port, deadlineMs: IdleTcpDeadlineMs) otherwise (e) 'noConn'
+		panic("idle unit test: could not connect to loopback port {port}: {e.name}")
+	end 'noConn'
+	try client.setReadDeadline(IdleTcpDeadlineMs) otherwise ignore
+	let wire = "POST {McpRoutePath} HTTP/1.1\r\nHost: {LoopbackHost}:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\{\}"
+	_ = try client.send(wire) otherwise (e) 'noSend'
+		try client.close() otherwise ignore
+		panic("idle unit test: could not send request: {e.name}")
+	end 'noSend'
+	let req = takeHttpArrival(await transport.listen())
+	session.updateClient(busyClient, action: ClientUpdate.beginRequest)
+	transport.holdResponder(busyOwner.clone(), responder: req.responder, mintedToken: Option.none)
+	return client
+end 'holdBusyRequestOverLoopback'
+
+function readHttpReply(consumes client TcpClient) returns String
+	var sock = client
+	var raw = ByteArray.create(0)
+	while true 'read'
+		let chunk = try sock.readSome(IdleTcpReadBytes) otherwise break 'read'
+		if chunk.isEmpty() then break 'read'
+		raw.append(chunk)
+	end 'read'
+	try sock.close() otherwise ignore
+	return String.from(raw)
+end 'readHttpReply'
+
+function driveLoopUntilIdleDropped(mutates session Session, mutates transport Transport, idleClient ClientId) returns Option with String
+	let methods = sessionMethods()
+	var streamEnded = false
+	session.events.push(transport.listen())
+	session.events.push(async tickEvent())
+	let started = Clock.nowMs()
+	while true 'wait'
+		let ev = session.nextEvent()
+		let ending = stepSessionEvent(session, active: transport, methods: methods, streamEnded: streamEnded, event: ev)
+		if ending.isSome() then return Option.some("session ended unexpectedly while waiting for idle sweep")
+		if not session.hasClient(idleClient) then return Option.none
+		if Clock.elapsedMs(started) > IdleTestWaitLimitMs then return Option.some("idle client was not dropped within {IdleTestWaitLimitMs}ms")
+		if not session.ticking then session.armTick()
+	end 'wait'
+	return Option.none
+end 'driveLoopUntilIdleDropped'
+
 test 'a call owner matches only the same client and request id'
 	let first = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number(7))
 	let same = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number(7))
@@ -14,12 +153,11 @@ test 'a call owner matches only the same client and request id'
 	if first.matches(CallScope.one(otherClient)) then panic("CallScope.one matched another client")
 	if not first.matches(CallScope.client(1 as ClientId)) then panic("CallScope.client missed its client")
 	if first.matches(CallScope.client(2 as ClientId)) then panic("CallScope.client matched another client")
-	if not first.matches(CallScope.all) then panic("CallScope.all missed a call")
 end 'a call owner matches only the same client and request id'
 
 test 'receive distinguishes immediate replies from notifications and tracks clients'
 	let methods = sessionMethods()
-	var session = Session.make(ServerScratch.missing("no scratch in unit test"))
+	var session = unitSession()
 	let first = 1 as ClientId
 	let second = 2 as ClientId
 	session.openClient(first)
@@ -43,14 +181,168 @@ test 'receive distinguishes immediate replies from notifications and tracks clie
 	if not session.hasClient(second) then panic("endClient removed another client from the session")
 end 'receive distinguishes immediate replies from notifications and tracks clients'
 
-test 'a timed-out call produces no reply once the session begins ending'
-	if not shouldAnswer(CallFate.running, sessionEnding: false) then panic("a running call before end must be answered")
-	if not shouldAnswer(CallFate.timedOut, sessionEnding: false) then panic("a timed-out call before end must be answered")
-	if shouldAnswer(CallFate.cancelled, sessionEnding: false) then panic("a cancelled call must not be answered")
-	if shouldAnswer(CallFate.abandoned, sessionEnding: false) then panic("an abandoned call must not be answered")
-	var session = Session.make(ServerScratch.missing("no scratch in unit test"))
+test 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
+	var session = unitSession()
+	session.openClient(1 as ClientId)
+	session.openClient(2 as ClientId)
+	session.calls.push(makeCall(0, client: 1 as ClientId, id: 10, fate: CallFate.timedOut))
+	session.calls.push(makeCall(1, client: 2 as ClientId, id: 20, fate: CallFate.timedOut))
+	session.calls.push(makeCall(2, client: 2 as ClientId, id: 30, fate: CallFate.running))
+	session.endClient(1 as ClientId)
+	assertFinishOutcome(session, key: 0, expectAnswer: false, what: "abandoned timed-out call")
+	session.cancel(CallOwner.of(2 as ClientId, id: jsonrpc.RequestId.number(20)))
+	if session.takeCancelled().count() != 0 then panic("late cancel of a timed-out call must not record a cancellation")
+	assertFinishOutcome(session, key: 1, expectAnswer: true, what: "active timed-out call after late cancel")
+	session.cancel(CallOwner.of(2 as ClientId, id: jsonrpc.RequestId.number(30)))
+	if session.takeCancelled().count() != 1 then panic("cancel of a running call must record a cancellation")
+	assertFinishOutcome(session, key: 2, expectAnswer: false, what: "cancelled running call")
+end 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
+
+test 'parseMcpOptions validates http port, host spellings, bounds and http-only flags'
+	let bareHttp = match parseMcpOptions(["--http"]) 'bare'
+		http(cfg) gives cfg.port == 0 and cfg.idleTimeoutMs == 300000 and cfg.maxSessions == 8 and not cfg.exitOnStdinEof
+		stdio or
+		refused gives false
+	end 'bare'
+	if not bareHttp then panic("bare --http did not produce default HttpConfig")
+	let customHttp = match parseMcpOptions(["--http=8080", "--idle-timeout=15", "--max-sessions=3", "--exit-on-stdin-eof"]) 'custom'
+		http(cfg) gives cfg.port == TestHttpPort and cfg.idleTimeoutMs == 15000 and cfg.maxSessions == 3 and cfg.exitOnStdinEof
+		stdio or
+		refused gives false
+	end 'custom'
+	if not customHttp then panic("custom --http flags did not parse")
+	for bad in ["--http=0", "--http=65536", "--http=abc", "--http=0.0.0.0:80", "--http=localhost", "--idle-timeout=5", "--max-sessions=2", "--exit-on-stdin-eof"] 'bad'
+		let ok = match parseMcpOptions([bad.clone()]) 'res'
+			refused(problem) gives problem.contains(bad)
+			stdio or
+			http gives false
+		end 'res'
+		if not ok then panic("expected refusal naming {bad}")
+	end 'bad'
+	let hostProblem = match parseMcpOptions(["--http=0.0.0.0:80"]) 'host'
+		refused(problem) gives problem.clone()
+		stdio or
+		http panic("host spelling must be refused")
+	end 'host'
+	if not hostProblem.toLower().contains("loopback") then panic("host refusal must mention loopback: {hostProblem}")
+end 'parseMcpOptions validates http port, host spellings, bounds and http-only flags'
+
+test 'http host, origin, media type and session id helpers'
+	for okAuthority in ["127.0.0.1:8080", "localhost:8080"] 'okAuthorities'
+		if not isAllowedHost(okAuthority, port: TestHttpPort) then panic("{okAuthority} host must be allowed")
+		if not isAllowedOrigin("http://{okAuthority}", port: TestHttpPort) then panic("http://{okAuthority} origin must be allowed")
+	end 'okAuthorities'
+	for badAuthority in ["evil.example:8080", "127.0.0.1:9090", "localhost"] 'badAuthorities'
+		if isAllowedHost(badAuthority, port: TestHttpPort) then panic("{badAuthority} host must be refused")
+		if isAllowedOrigin("http://{badAuthority}", port: TestHttpPort) then panic("http://{badAuthority} origin must be refused")
+	end 'badAuthorities'
+	if not isJsonMediaType("application/json") then panic("plain application/json must be accepted")
+	if not isJsonMediaType("Application/JSON; charset=utf-8") then panic("parameterized application/json must be accepted")
+	if isJsonMediaType("text/plain") then panic("text/plain must be refused")
+	let hex = try mintSessionId() otherwise panic("mintSessionId failed")
+	if hex.byteLength() != 32 then panic("session id must be 32 hex chars, got {hex}")
+end 'http host, origin, media type and session id helpers'
+
+test 'http head and DELETE admission checks apply in ruled order and first failure decides'
+	let emptySession = unitSession()
+	checkPostOrder(403, snippet: "Host", target: "/other", hosts: ["evil.example:8080"], origins: ["http://evil.example:8080"])
+	checkPostOrder(403, snippet: "missing Host", method: HttpMethod.get, hosts: StringArray.create(0), origins: ["http://evil.example:8080"])
+	checkPostOrder(403, snippet: "Origin", origins: ["http://evil.example:8080"], sessionIds: ["a", "b"])
+	checkPostOrder(400, snippet: "repeated Mcp-Session-Id", target: "/other", sessionIds: ["a", "b"])
+	checkPostOrder(400, snippet: "repeated Host", method: HttpMethod.get, hosts: ["127.0.0.1:8080", "localhost:8080"])
+	assertDeleteRefused(emptySession, status: 403, snippet: "Origin", facts: makeFacts(method: HttpMethod.delete, target: "/other", origins: ["http://evil.example:8080"]))
+	assertDeleteRefused(emptySession, status: 400, snippet: "repeated MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, target: "/other", protocolVersions: [ProtocolVersion, ProtocolVersion]))
+	assertDeleteRefused(emptySession, status: 400, snippet: "MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, sessionIds: ["unknown-session"], protocolVersions: ["1999-01-01"]))
+end 'http head and DELETE admission checks apply in ruled order and first failure decides'
+
+test 'http post route, media type, body and protocol version checks apply in ruled order'
+	checkPostOrder(404, snippet: "Not Found", method: HttpMethod.get, target: "/other")
+	checkPostOrder(405, snippet: "Method Not Allowed", method: HttpMethod.get, contentTypes: ["text/plain"])
+	checkPostOrder(415, snippet: "Unsupported Media Type", contentTypes: ["text/plain"], body: "\{")
+	checkPostOrder(400, snippet: "-32700", protocolVersions: ["1999-01-01"], body: "\{")
+	checkPostOrder(400, snippet: "MCP-Protocol-Version", protocolVersions: ["1999-01-01"])
+	let initOk = match consumes admitPost(makeFacts(protocolVersions: ["1999-01-01"]), body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}", port: TestHttpPort) 'initVer'
+		ready gives true
+		refused gives false
+	end 'initVer'
+	if not initOk then panic("initialize must not be refused for MCP-Protocol-Version")
+end 'http post route, media type, body and protocol version checks apply in ruled order'
+
+let IdleSampleTimeoutMs = 1000 as DurationMs
+
+let IdleProbeTimeoutMs = 500 as DurationMs
+
+let IdleEarlyStartMs = 1000 as InstantMs
+
+let IdleLateStartMs = 1300 as InstantMs
+
+let IdleProbeNowMs = 1400 as InstantMs
+
+let IdlePastDueNowMs = 2500 as InstantMs
+
+let IdleExpectedMinDelayMs = 100 as DurationMs
+
+test 'idleTimerDelayMs picks the minimum idle deadline, ignores busy sessions and clamps past-due'
+	var session = unitSession()
+	if idleTimerDelayMs(session, timeoutMs: IdleSampleTimeoutMs).isSome() then panic("empty session must disarm idle timer")
+	let busy = 1 as ClientId
+	session.openHttpClient(busy, token: "busy-tok", nowMs: IdleEarlyStartMs)
+	session.updateClient(busy, action: ClientUpdate.beginRequest)
+	if idleTimerDelayMs(session, timeoutMs: IdleSampleTimeoutMs, nowMs: IdleProbeNowMs).isSome() then panic("session with only busy clients must disarm idle timer")
+	expectMinIdleDelay(IdleEarlyStartMs, secondStart: IdleLateStartMs, label: "early then late")
+	expectMinIdleDelay(IdleLateStartMs, secondStart: IdleEarlyStartMs, label: "late then early")
+	var pastDue = unitSession()
+	pastDue.openHttpClient(1 as ClientId, token: "expired-tok", nowMs: IdleEarlyStartMs)
+	expectIdleDelay(pastDue, timeoutMs: IdleProbeTimeoutMs, nowMs: IdlePastDueNowMs, expectedMs: MinIdleTimerDelayMs, label: "past-due clamp")
+end 'idleTimerDelayMs picks the minimum idle deadline, ignores busy sessions and clamps past-due'
+
+let IdleTestTimeoutMs = 40 as DurationMs
+
+let IdleTestWaitLimitMs = 1500 as DurationMs
+
+let IdleTcpDeadlineMs = 5000 as SocketDeadlineMs
+
+let IdleTcpReadBytes = 4096 as ReadCapacity
+
+test 'http idle timer fires through serveOvers step without arrival, disarms when busy-only and preserves held POSTs'
+	let endpoint = match consumes HttpEndpoint.start(HttpConfig.make(0, idleTimeoutMs: IdleTestTimeoutMs, maxSessions: 4, exitOnStdinEof: false)) 'start'
+		started(ep) gives ep
+		failed(problem) panic("could not start loopback HttpEndpoint: {problem}")
+	end 'start'
+	var transport = Transport.http(endpoint)
+	var session = unitSession()
+	let idleClient = 1 as ClientId
+	let busyClient = 2 as ClientId
+	let busyReqId = jsonrpc.RequestId.number(7)
+	let busyOwner = CallOwner.of(busyClient, id: busyReqId.clone())
+	session.openHttpClient(idleClient, token: "tok-idle")
+	session.openHttpClient(busyClient, token: "tok-busy")
+	var busySocket = holdBusyRequestOverLoopback(session, transport: transport, busyClient: busyClient, busyOwner: busyOwner)
+	transport.rearmIdle(session)
+	let armedBefore = transport.isIdleArmed()
+	let problem = driveLoopUntilIdleDropped(session, transport: transport, idleClient: idleClient)
+	let idleStillPresent = session.hasClient(idleClient)
+	let busyStillPresent = session.hasClient(busyClient)
+	let heldSurvived = transport.hasHeld(busyOwner)
+	let armedAfter = transport.isIdleArmed()
+	var replyText = ""
+	if heldSurvived 'answerBusy'
+		transport.deliver(busyClient, id: Option.some(busyReqId), text: "\{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":\{\}\}")
+		replyText = readHttpReply(busySocket)
+	end 'answerBusy' else 'closeBusy'
+		try busySocket.close() otherwise ignore
+	end 'closeBusy'
+	let closing = transport.closeForShutdown()
 	session.abandonAll()
-	if not session.ending then panic("abandonAll did not mark the session ending")
-	if shouldAnswer(CallFate.timedOut, sessionEnding: session.ending) then panic("a timed-out call must not be answered after the session begins ending")
-	if shouldAnswer(CallFate.running, sessionEnding: session.ending) then panic("a running call must not be answered after the session begins ending")
-end 'a timed-out call produces no reply once the session begins ending'
+	closing.finish(false)
+	match problem 'check'
+		some(reason) then panic("{reason}")
+		none then break
+	end 'check'
+	if not armedBefore then panic("idle timer must be armed when an idle session exists")
+	if idleStillPresent then panic("idle client was not dropped by stepSessionEvent")
+	if not busyStillPresent then panic("busy client was wrongly dropped by stepSessionEvent")
+	if not heldSurvived then panic("idle sweep abandoned the busy client's held POST")
+	if armedAfter then panic("idle timer must be disarmed once only busy sessions remain")
+	if not replyText.contains("200 OK") or not replyText.contains("\"result\":\{\}") then panic("busy client's held POST did not receive its reply after sweep: {replyText}")
+end 'http idle timer fires through serveOvers step without arrival, disarms when busy-only and preserves held POSTs'

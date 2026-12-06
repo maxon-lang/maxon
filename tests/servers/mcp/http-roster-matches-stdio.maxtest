@@ -1,0 +1,28 @@
+function runRosterOverHttp(mutates server HttpMcpServer) returns StringArray throws McpClientError
+	let sessionId = try server.initializeOk()
+	let answer = try server.address.post(methodRequest(2, method: ToolsListMethod), sessionId: sessionId)
+	if answer.statusCode != HttpOkStatus then throw McpClientError.failed("mcp http tests: `tools/list` over HTTP answered {answer.statusCode}: {answer.body}")
+	return toolNames(try answer.bodyDoc())
+end 'runRosterOverHttp'
+
+function missingFrom(roster StringArray, other StringArray) returns String
+	var missing = ""
+	for name in roster 'eachName'
+		if not other.contains(name) then missing = "{missing}{name} "
+	end 'eachName'
+	return missing
+end 'missingFrom'
+
+test 'the http transport serves the same tool roster as stdio'
+	var server = try startHttpServer()
+	let overHttp = try runRosterOverHttp(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	let overStdio = toolNames(listTools())
+	try Expect.equal(code, expected: 0)
+	try Expect.isFalse(overStdio.count() == 0, message: "the stdio roster came back empty")
+	try Expect.equal(missingFrom(overHttp, other: overStdio), expected: "", message: "the HTTP transport advertises tools stdio does not")
+	try Expect.equal(missingFrom(overStdio, other: overHttp), expected: "", message: "stdio advertises tools the HTTP transport does not")
+	try Expect.equal(overHttp.count(), expected: overStdio.count(), message: "the two rosters have different tool counts")
+end 'the http transport serves the same tool roster as stdio'

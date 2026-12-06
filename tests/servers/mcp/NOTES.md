@@ -6,13 +6,9 @@ convert is REMOVED below with the issue that brings its subject back, or is COVE
 
 ## REMOVED
 
-Counts per issue: #407 task 5: 11, #407 task 6: 10, #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
+Counts per issue: #407 task 6: 12, #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
-- `http-*` (11 cases: `a-long-call-keeps-its-session`, `a-request-queued-behind-a-long-call-keeps-its-session`,
-  `debug-session`, `every-request-queued-behind-a-long-call-keeps-its-session`, `idle-sweep-needs-no-traffic`,
-  `options-are-refused-by-name`, `origin-and-host`, `roster-matches-stdio`, `routes`, `server-outlives-its-stdin`,
-  `session-lifecycle`), and the `over http` case of `notifications-get-no-answer`: the HTTP transport is task 5 of #407.
-- `debug-*` and the cases that hold a debug session (10 cases: `a-fractional-stop-timeout-is-honoured`,
+- `http-debug-session` and the debug-session no-traffic half of `http-idle-sweep-needs-no-traffic`, plus `debug-*` and the cases that hold a debug session (12 cases total: `http-debug-session`, `http-idle-sweep-needs-no-traffic` debuggee half, `a-fractional-stop-timeout-is-honoured`,
   `a-refused-debug-start-over-a-live-session-answers-its-final-lines`, `debug-builds-are-swept`, `debug-output-is-bounded`,
   `debug-start-over-a-live-session-answers-its-final-lines`, `debug-start-refuses-a-build-bound-on-an-executable`,
   `debug-start-refuses-a-test-file-by-name`, `debug-start-stops-a-source-build-at-its-bound`, `stdio-debug-tools`,
@@ -68,3 +64,7 @@ Forms the server answers another way:
 - `reference-documents-the-agent-instructions`: the instructions are the preamble alone; the scriptlib section is not in them.
 - `lookup-error-code-answers-from-the-compiled-table`: the four `lookup_error_code` cases of `standard`; the table holds a code and
   its description, so a name and a stage are not asked.
+- `http-a-long-call-does-not-block-another-session` (replaces `http-a-request-queued-behind-a-long-call-keeps-its-session` and
+  `http-every-request-queued-behind-a-long-call-keeps-its-session`): calls run concurrently rather than queuing behind one another,
+  so another session's `tools/list` is answered while a long `execute` runs and both sessions survive.
+- `http-session-lifecycle`: a missing `Mcp-Session-Id` is refused 400 (not 404), per #407's HTTP transport ruling.

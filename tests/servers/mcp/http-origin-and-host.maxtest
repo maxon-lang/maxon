@@ -1,0 +1,90 @@
+let ForeignOrigin = "http://evil.example"
+
+let ForeignHost = "evil.example"
+
+function runOriginPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let foreign = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: ForeignOrigin, sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
+	let loopback = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: server.address.loopbackOrigin(), sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	return (foreign, loopback)
+end 'runOriginPair'
+
+function runPortlessOriginChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let portlessLocalhost = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LocalhostName}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
+	let portlessLoopback = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LoopbackAddress}", sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	let ownPort = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LocalhostName}:{server.address.port}", sessionId: sessionId, body: methodRequest(4, method: ToolsListMethod))
+	return (portlessLocalhost, portlessLoopback, ownPort)
+end 'runPortlessOriginChecks'
+
+function runHostPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let foreign = try server.address.request("POST", target: McpRoutePath, host: "{ForeignHost}:{server.address.port}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
+	let named = try server.address.request("POST", target: McpRoutePath, host: "{LocalhostName}:{server.address.port}", sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	return (foreign, named)
+end 'runHostPair'
+
+function runSmuggledTargetPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let smuggled = try server.address.request("POST", target: "@{server.address.authority()}{McpRoutePath}", host: "{ForeignHost}:{server.address.port}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
+	let control = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	return (smuggled, control)
+end 'runSmuggledTargetPair'
+
+test 'a foreign Origin is refused 403 and a loopback one is served'
+	var server = try startHttpServer()
+	let expectedOrigin = server.address.loopbackOrigin()
+	let (foreign, loopback) = try runOriginPair(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(foreign.statusCode, expected: HttpForbiddenStatus, message: "an `Origin: {ForeignOrigin}` must be 403; it answered {foreign.statusCode} with {foreign.body}")
+	try foreign.expectJsonRpcNullIdError()
+	try Expect.equal(loopback.statusCode, expected: HttpOkStatus, message: "the same request with `Origin: {expectedOrigin}` must be served")
+end 'a foreign Origin is refused 403 and a loopback one is served'
+
+test 'a loopback Origin without the server own port is refused 403, because it is another origin'
+	var server = try startHttpServer()
+	let (portlessLocalhost, portlessLoopback, ownPort) = try runPortlessOriginChecks(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(portlessLocalhost.statusCode, expected: HttpForbiddenStatus, message: "`Origin: http://{LocalhostName}` is port 80, not this server's port; it answered {portlessLocalhost.statusCode}")
+	try Expect.equal(portlessLoopback.statusCode, expected: HttpForbiddenStatus, message: "`Origin: http://{LoopbackAddress}` is port 80, not this server's port; it answered {portlessLoopback.statusCode}")
+	try Expect.equal(ownPort.statusCode, expected: HttpOkStatus, message: "`Origin: http://{LocalhostName}:<port>` carries this server's own port and must be served")
+end 'a loopback Origin without the server own port is refused 403, because it is another origin'
+
+test 'a foreign Host header is refused 403 and localhost is served'
+	var server = try startHttpServer()
+	let (foreign, named) = try runHostPair(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(foreign.statusCode, expected: HttpForbiddenStatus, message: "a `Host: {ForeignHost}:<port>` must be 403; it answered {foreign.statusCode}")
+	try foreign.expectJsonRpcNullIdError()
+	try Expect.equal(named.statusCode, expected: HttpOkStatus, message: "`Host: {LocalhostName}:<port>` names this very server and must be served")
+end 'a foreign Host header is refused 403 and localhost is served'
+
+test 'a request target that is not a path cannot carry a loopback authority past a foreign Host'
+	var server = try startHttpServer()
+	let (smuggled, control) = try runSmuggledTargetPair(server) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(smuggled.statusCode, expected: HttpBadRequestStatus, message: "a target that is not a path is not a request this server reads; it answered {smuggled.statusCode} with {smuggled.body}")
+	try Expect.equal(control.statusCode, expected: HttpOkStatus, message: "the same request with the target `{McpRoutePath}` and a loopback `Host` must be served")
+end 'a request target that is not a path cannot carry a loopback authority past a foreign Host'
+
+test 'the endpoint the server prints is on loopback'
+	var server = try startHttpServer()
+	let host = server.address.hostName.clone()
+	let endpoint = server.endpoint.clone()
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(host, expected: LoopbackAddress, message: "`{McpHttpOption}` must bind {LoopbackAddress} and nothing else; it printed {endpoint}")
+	try Expect.endsWith(endpoint, needle: McpRoutePath, message: "the endpoint must name `{McpRoutePath}`; it printed {endpoint}")
+end 'the endpoint the server prints is on loopback'
