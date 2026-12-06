@@ -65,9 +65,11 @@ enum OutputStream
 end 'OutputStream'
 
 union SessionEvent
-	client(read jsonrpc.ClientRead)
+	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
 	tick
+	signalled
+	signalEnded
 end 'SessionEvent'
 
 typealias SessionEvents = Array with Promise with SessionEvent
@@ -83,7 +85,7 @@ end 'CallFate'
 
 type RunningCall
 	var key as CallKey
-	var id as jsonrpc.RequestId
+	var owner as CallOwner
 	var kind as ToolKind
 	var tool as String
 	var compiler as FilePath
@@ -97,8 +99,8 @@ type RunningCall
 	var callDir as Option with FilePath
 	var product as Product
 
-	static function make(key CallKey, consumes id jsonrpc.RequestId, kind ToolKind, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, consumes product Product) returns RunningCall
-		return Self{key: key, id: id, kind: kind, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
+	static function make(key CallKey, consumes owner CallOwner, kind ToolKind, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, consumes product Product) returns RunningCall
+		return Self{key: key, owner: owner, kind: kind, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
 	end 'make'
 
 	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
@@ -120,25 +122,72 @@ type RunningCall
 			unconfirmed then reportProblem("the process tree of a {self.tool} call could not be ended: {ending.displayReason()}")
 		end 'ending'
 	end 'stop'
+
+	function abandon(mutates self)
+		if self.fate == CallFate.running then self.stop(CallFate.abandoned)
+		self.fate = CallFate.abandoned
+	end 'abandon'
 end 'RunningCall'
+
+type OutgoingReply
+	var owner as CallOwner
+	var text as String
+
+	static function make(consumes owner CallOwner, consumes text String) returns OutgoingReply
+		return Self{owner: owner, text: text}
+	end 'make'
+end 'OutgoingReply'
+
+// shouldAnswer is whether a finished call is answered: only a running or timed-out call before the session begins ending.
+function shouldAnswer(fate CallFate, sessionEnding bool) returns bool
+	if sessionEnding then return false
+	return match fate 'fate'
+		running or
+		timedOut gives true
+		cancelled or
+		abandoned gives false
+	end 'fate'
+end 'shouldAnswer'
 
 typealias RunningCalls = Array with RunningCall
 
 export type Session
 	var tools as Tools
+	var clients as Clients
+	var activeClient as Option with ClientId
 	var calls as RunningCalls
 	var events as SessionEvents
 	var nextKey as CallKey
 	var ticking as bool
+	var ending as bool
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), calls: RunningCalls.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
+		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, ending: false, scratch: scratch}
 	end 'make'
 
-	function listen(mutates self, input jsonrpc.ClientInput.handle)
-		self.events.push(async clientEvent(jsonrpc.askNext(input)))
-	end 'listen'
+	function openClient(mutates self, id ClientId)
+		if self.clientAt(id).isSome() then panic("Session.openClient: client {id} is already open")
+		self.clients.push(Client.open(id))
+	end 'openClient'
+
+	function hasClient(id ClientId) returns bool
+		return self.clientAt(id).isSome()
+	end 'hasClient'
+
+	function clientAt(id ClientId) returns Option with Count
+		for at in 0 upto self.clients.count() 'clients'
+			if self.clients.get(at).id == id then return Option.some(at)
+		end 'clients'
+		return Option.none
+	end 'clientAt'
+
+	function currentClient() returns ClientId
+		return match self.activeClient 'active'
+			some(id) gives id
+			none panic("Session.currentClient: no client is being dispatched")
+		end 'active'
+	end 'currentClient'
 
 	function nextEvent(mutates self) returns SessionEvent
 		let at = self.events.awaitAny() as Count
@@ -174,12 +223,12 @@ export type Session
 		end 'staging'
 		let chosen = compilerFor(pathOrHere(subject))
 		match consumes chosen 'chosen'
-			compiler(path) then return self.spawnCall(id, kind: plan.kind, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir), results: plan.product.resultsPath(callDir)), compiler: path, key: key, callDir: callDir, product: plan.product.clone(), deadlineMs: plan.deadlineMs)
+			compiler(path) then return self.spawnCall(CallOwner.of(self.currentClient(), id: id.clone()), kind: plan.kind, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir), results: plan.product.resultsPath(callDir)), compiler: path, key: key, callDir: callDir, product: plan.product.clone(), deadlineMs: plan.deadlineMs)
 			refused(problem) then return refusedCall(tool, callDir: callDir, problem: problem)
 		end 'chosen'
 	end 'start'
 
-	function spawnCall(mutates self, id jsonrpc.RequestId, kind ToolKind, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, consumes product Product, deadlineMs DurationMs) returns jsonrpc.Reply
+	function spawnCall(mutates self, consumes owner CallOwner, kind ToolKind, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, consumes product Product, deadlineMs DurationMs) returns jsonrpc.Reply
 		var process = try StreamingSubprocess.spawn(MxExecutable.path(compiler.clone()), arguments: arguments) otherwise (failure) 'unspawned'
 			if checkout.spawnFoundTheSlotBusy(failure) then return refusedCall(tool, callDir: callDir, problem: checkout.slotBeingWrittenText(compiler))
 			return refusedCall(tool, callDir: callDir, problem: "{compiler} did not start: {failure.displayReason()}")
@@ -188,7 +237,7 @@ export type Session
 		let stderr = try process.takeStderr() otherwise panic("Session.start: the error output of a child just spawned is not taken yet")
 		self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
-		self.calls.push(RunningCall.make(key, id: id.clone(), kind: kind, tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
+		self.calls.push(RunningCall.make(key, owner: owner, kind: kind, tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
 		self.armTick()
 		return jsonrpc.Reply.deferred
 	end 'spawnCall'
@@ -222,46 +271,53 @@ export type Session
 		if runs then self.armTick()
 	end 'ticked'
 
-	function outputArrived(mutates self, key CallKey, stream OutputStream, consumes text String)
+	function finishOutput(mutates self, key CallKey, stream OutputStream, consumes text String) returns Option with OutgoingReply
 		let at = match self.placeOf(key) 'place'
 			some(at) gives at
-			none panic("Session.outputArrived: the output of a call the session does not hold")
+			none panic("Session.finishOutput: the output of a call the session does not hold")
 		end 'place'
-		if at >= self.calls.count() then panic("Session.outputArrived: a call past the session's")
-		if not calls.get(at).took(stream, text: text) then return
+		if at >= self.calls.count() then panic("Session.finishOutput: a call past the session's")
+		if not calls.get(at).took(stream, text: text) then return Option.none
 		var call = self.calls.remove(at)
 		let exitCode = exitOf(call)
 		call.process.release()
-		var answer = Option.none as Option with String
-		match call.fate 'fate'
-			running or
-			timedOut then answer = Option.some(answerText(call, exitCode: exitCode))
-			cancelled or
-			abandoned then break
-		end 'fate'
+		var answer = Option.none as Option with OutgoingReply
+		if shouldAnswer(call.fate, sessionEnding: self.ending) then answer = Option.some(OutgoingReply.make(call.owner.clone(), text: answerText(call, exitCode: exitCode)))
 		// The call's scratch directory goes before its answer, so a client holding the answer finds nothing of the call left.
 		discardCallDir(call.callDir)
-		match consumes answer 'answer'
-			some(text) then jsonrpc.writeMessage(text, framing: SessionFraming)
-			none then return
-		end 'answer'
-	end 'outputArrived'
+		return answer
+	end 'finishOutput'
 
-	function cancel(mutates self, id jsonrpc.RequestId)
+	function stopCalls(mutates self, scope CallScope, becomes CallFate)
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).fate == CallFate.running and self.calls.get(at).id.sameAs(id) then calls.get(at).stop(CallFate.cancelled)
+			if self.calls.get(at).fate == CallFate.running and self.calls.get(at).owner.matches(scope) then calls.get(at).stop(becomes)
 		end 'calls'
+	end 'stopCalls'
+
+	function cancel(mutates self, owner CallOwner)
+		self.stopCalls(CallScope.one(owner.clone()), becomes: CallFate.cancelled)
 	end 'cancel'
 
-	// abandonAll ends every running call's tree and waits for what the session still awaits, answering nothing more.
+	function endClient(mutates self, client ClientId)
+		self.stopCalls(CallScope.client(client), becomes: CallFate.abandoned)
+		match self.clientAt(client) 'found'
+			some(at) then _ = try self.clients.remove(at) otherwise panic("Session.endClient: client index past the session's")
+			none then return
+		end 'found'
+	end 'endClient'
+
+	// abandonAll ends every running call's tree, marks every call abandoned and drains remaining events without answering.
 	function abandonAll(mutates self)
+		self.ending = true
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).fate == CallFate.running then calls.get(at).stop(CallFate.abandoned)
+			calls.get(at).abandon()
 		end 'calls'
 		while self.events.count() > 0 'drain'
 			match consumes self.nextEvent() 'event'
-				client panic("Session.abandonAll: the session asked the client for more after it ended")
-				output(key, stream, text) then self.outputArrived(key, stream: stream, text: text)
+				arrival or
+				signalled or
+				signalEnded then break
+				output(key, stream, text) then _ = self.finishOutput(key, stream: stream, text: text)
 				tick then self.ticking = false
 			end 'event'
 		end 'drain'
@@ -277,9 +333,26 @@ function exitOf(mutates call RunningCall) returns Option with ExitInt
 	return Option.some(code)
 end 'exitOf'
 
-function clientEvent(consumes reply Promise with jsonrpc.ClientRead) returns SessionEvent
-	return SessionEvent.client(await reply)
-end 'clientEvent'
+// receive is the one place a message text becomes a Handled outcome for client.
+function receive(mutates session Session, methods SessionMethods, client ClientId, text String) returns jsonrpc.Handled
+	match consumes jsonrpc.parse(text) 'parsed'
+		refused(refusal) then return jsonrpc.Handled.reply(refusal.responseText())
+		accepted(doc, message) then return dispatchOn(session, methods: methods, client: client, doc: doc, message: message)
+	end 'parsed'
+end 'receive'
+
+function dispatchOn(mutates session Session, methods SessionMethods, client ClientId, consumes doc JsonDoc, consumes message jsonrpc.Message) returns jsonrpc.Handled
+	session.activeClient = Option.some(client)
+	let handled = methods.dispatch(session, doc: doc, message: message)
+	session.activeClient = Option.none
+	return handled
+end 'dispatchOn'
+
+function signalEvent(consumes alarm InterruptAlarm.handle) returns SessionEvent
+	let asked = try alarm.whenSignalled() otherwise return SessionEvent.signalEnded
+	_ = try await asked otherwise return SessionEvent.signalEnded
+	return SessionEvent.signalled
+end 'signalEvent'
 
 function outputEvent(consumes reader ChildOutputReader, key CallKey, stream OutputStream) returns SessionEvent
 	return SessionEvent.output(key, stream: stream, text: everythingWritten(reader))
@@ -326,34 +399,73 @@ function slotChosen(consumes slot FilePath) returns Chosen
 	return Chosen.compiler(slot)
 end 'slotChosen'
 
-// serve runs a session of the Model Context Protocol over standard input and output until the client's stream ends, and
-// is 0 then, or 1 when a read of the client failed.
+// serve runs a session of the Model Context Protocol over standard input and output until the client's stream ends or a
+// signal arrives, and is 0 then, or 1 when a read of the client failed.
 export function serve() returns ExitCode
+	return serveOver(Transport.stdio(StdioTransport.start()))
+end 'serve'
+
+// serveOver runs the session loop over transport until the transport ends or an interrupt or terminate signal arrives,
+// taking every ending through one cleanup path that ends running calls and removes the server's scratch directory.
+function serveOver(consumes transport Transport) returns ExitCode
 	let methods = sessionMethods()
 	var session = Session.make(serverScratch())
-	let input = spawn jsonrpc.ClientInput.create(SessionFraming)
-	session.listen(input.handle)
+	transport.openInitialClients(session)
+	let alarm = try InterruptAlarm.start([Signal.interrupt, Signal.terminate]) otherwise panic("mcp: interrupt and terminate are watched on every host")
+	session.events.push(async signalEvent(alarm.handle))
+	session.events.push(transport.listen())
 	var ending = Option.none as Option with ExitCode
+	var streamEnded = false
 	while not ending.isSome() 'events'
 		match consumes session.nextEvent() 'event'
-			client(read) then ending = clientRead(session, read: read, methods: methods, input: input.handle)
-			output(key, stream, text) then session.outputArrived(key, stream: stream, text: text)
+			arrival(given) then ending = handleArrival(session, transport: transport, methods: methods, arrival: given, streamEnded: streamEnded)
+			output(key, stream, text) then deliverOutput(session, transport: transport, key: key, stream: stream, text: text)
 			tick then session.ticked()
+			signalled then ending = Option.some(CleanExitCode)
+			signalEnded then panic("mcp: the signal watch ended before the session")
 		end 'event'
 	end 'events'
 	let code = ending.unwrap()
+	alarm.handle.shutdown()
+	alarm.wait()
+	transport.closeForShutdown()
 	session.abandonAll()
 	session.discardScratch()
-	jsonrpc.endInput(input)
+	transport.finish(streamEnded)
 	return code
-end 'serve'
+end 'serveOver'
 
-// clientRead handles what a read of the client gave, and is the session's exit code once the client's stream has ended.
-function clientRead(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
-	let ending = methods.take(session, read: read, framing: SessionFraming, endedCode: CleanExitCode, lead: commandLead())
-	if not ending.isSome() then session.listen(input)
-	return ending
-end 'clientRead'
+function deliverOutput(mutates session Session, transport Transport, key CallKey, stream OutputStream, consumes text String)
+	match consumes session.finishOutput(key, stream: stream, text: text) 'answer'
+		some(reply) then transport.deliver(reply.owner.client, id: Option.some(reply.owner.id), text: reply.text)
+		none then return
+	end 'answer'
+end 'deliverOutput'
+
+function handleArrival(mutates session Session, transport Transport, methods SessionMethods, consumes arrival Arrival, mutates streamEnded bool) returns Option with ExitCode
+	match consumes arrival 'arrival'
+		message(client, text) then dispatchArrival(session, transport: transport, methods: methods, client: client, text: text)
+		ended then return endStdio(session, streamEnded: streamEnded, code: CleanExitCode)
+		broken(detail) then return endStdio(session, streamEnded: streamEnded, code: jsonrpc.brokenSession(commandLead(), detail: detail))
+	end 'arrival'
+	return Option.none
+end 'handleArrival'
+
+function dispatchArrival(mutates session Session, transport Transport, methods SessionMethods, client ClientId, text String)
+	match consumes receive(session, methods: methods, client: client, text: text) 'handled'
+		reply(answer) then transport.deliver(client, id: Option.none, text: answer)
+		deferred or
+		silent or
+		peerResponse then break
+	end 'handled'
+	session.events.push(transport.listen())
+end 'dispatchArrival'
+
+function endStdio(mutates session Session, mutates streamEnded bool, code ExitCode) returns Option with ExitCode
+	streamEnded = true
+	session.endClient(StdioClientId)
+	return Option.some(code)
+end 'endStdio'
 
 function commandLead() returns String
 	return "{commandline.programName} {commandline.mcpCommandName}"
@@ -431,7 +543,7 @@ end 'answerToolsCall'
 function noticeCancelled(mutates session Session, call jsonrpc.Call)
 	let idNode = try call.doc.getChild(call.params, key: RequestIdKey) otherwise return
 	match consumes jsonrpc.requestIdAt(call.doc, node: idNode) 'id'
-		some(id) then session.cancel(id)
+		some(id) then session.cancel(CallOwner.of(session.currentClient(), id: id))
 		none then return
 	end 'id'
 end 'noticeCancelled'
@@ -483,7 +595,7 @@ function answerText(call RunningCall, exitCode Option with ExitInt) returns Stri
 	end 'product'
 	let node = structured.finish(doc)
 	let root = toolResult(doc, structured: node, isError: timedOut or exited != 0 or read.isMissing())
-	return jsonrpc.resultResponseText(call.id, doc: doc, result: root)
+	return jsonrpc.resultResponseText(call.owner.id, doc: doc, result: root)
 end 'answerText'
 
 // ServerScratch is the server's scratch directory in the system's temporary area, where each call that needs one has its

@@ -1,0 +1,93 @@
+// Arrival is what a transport hands the session loop: a client's message, the transport ending cleanly, or a read failure
+// that ends the session.
+union Arrival
+	message(client ClientId, text String)
+	ended
+	broken(detail String)
+end 'Arrival'
+
+function arrivalOf(consumes read jsonrpc.ClientRead) returns Arrival
+	return match consumes read 'read'
+		message(text) gives Arrival.message(StdioClientId, text: text)
+		ended gives Arrival.ended
+		broken(detail) gives Arrival.broken(detail)
+	end 'read'
+end 'arrivalOf'
+
+function arrivalEvent(consumes inbox jsonrpc.ClientInbox.handle) returns SessionEvent
+	let asked = try inbox.next() otherwise return SessionEvent.arrival(Arrival.ended)
+	let read = try await asked otherwise return SessionEvent.arrival(Arrival.ended)
+	return SessionEvent.arrival(arrivalOf(read))
+end 'arrivalEvent'
+
+type StdioTransport
+	var input as jsonrpc.ClientInput.owner
+	var inbox as jsonrpc.ClientInbox.owner
+
+	static function start() returns StdioTransport
+		let input = spawn jsonrpc.ClientInput.create(SessionFraming)
+		let inbox = spawn jsonrpc.ClientInbox.create()
+		return Self{input: input, inbox: inbox}
+	end 'start'
+
+	function listen() returns Promise with SessionEvent
+		try self.input.handle.forward(self.inbox.handle) otherwise ignore
+		return async arrivalEvent(self.inbox.handle)
+	end 'listen'
+
+	function deliver(client ClientId, id Option with jsonrpc.RequestId, text String)
+		if client != StdioClientId then panic("StdioTransport.deliver: unknown client {client}")
+		jsonrpc.writeMessage(text, framing: SessionFraming)
+	end 'deliver'
+
+	// closeForShutdown shuts the inbox down once so any waiting arrivalEvent fails with serviceStopped immediately.
+	function closeForShutdown()
+		self.inbox.handle.shutdown()
+	end 'closeForShutdown'
+
+	// finish drains the already-shut-down inbox and ends ClientInput; when a signal arrived while stdin stayed open,
+	// ClientInput's forward is blocked in OS read(0), so shutdown() ends the owner without waiting for read(0).
+	function finish(consumes self, streamEnded bool)
+		self.inbox.wait()
+		if streamEnded 'ended'
+			jsonrpc.endInput(self.input)
+			return
+		end 'ended'
+		self.input.shutdown()
+	end 'finish'
+end 'StdioTransport'
+
+// Transport is how the session loop receives arrivals and delivers replies; stdio is the one transport today.
+union Transport
+	stdio(transport StdioTransport)
+
+	function openInitialClients(mutates session Session)
+		match self 'transport'
+			stdio(_) then session.openClient(StdioClientId)
+		end 'transport'
+	end 'openInitialClients'
+
+	function listen() returns Promise with SessionEvent
+		return match self 'transport'
+			stdio(transport) gives transport.listen()
+		end 'transport'
+	end 'listen'
+
+	function deliver(client ClientId, id Option with jsonrpc.RequestId, text String)
+		match self 'transport'
+			stdio(transport) then transport.deliver(client, id: id, text: text)
+		end 'transport'
+	end 'deliver'
+
+	function closeForShutdown()
+		match self 'transport'
+			stdio(transport) then transport.closeForShutdown()
+		end 'transport'
+	end 'closeForShutdown'
+
+	function finish(consumes self, streamEnded bool)
+		match consumes self 'transport'
+			stdio(transport) then transport.finish(streamEnded)
+		end 'transport'
+	end 'finish'
+end 'Transport'

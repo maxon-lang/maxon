@@ -1,0 +1,56 @@
+test 'a call owner matches only the same client and request id'
+	let first = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number(7))
+	let same = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number(7))
+	let otherClient = CallOwner.of(2 as ClientId, id: jsonrpc.RequestId.number(7))
+	let otherId = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number(8))
+	let unaddressed = CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.unaddressed)
+	if not first.sameAs(same) then panic("same client and id did not match")
+	if first.sameAs(otherClient) then panic("different clients with the same id matched")
+	if first.sameAs(otherId) then panic("same client with different ids matched")
+	if unaddressed.sameAs(unaddressed) then panic("an unaddressed id matched itself")
+	if not first.belongsTo(1 as ClientId) then panic("belongsTo missed its own client")
+	if first.belongsTo(2 as ClientId) then panic("belongsTo matched another client")
+	if not first.matches(CallScope.one(same)) then panic("CallScope.one missed matching owner")
+	if first.matches(CallScope.one(otherClient)) then panic("CallScope.one matched another client")
+	if not first.matches(CallScope.client(1 as ClientId)) then panic("CallScope.client missed its client")
+	if first.matches(CallScope.client(2 as ClientId)) then panic("CallScope.client matched another client")
+	if not first.matches(CallScope.all) then panic("CallScope.all missed a call")
+end 'a call owner matches only the same client and request id'
+
+test 'receive distinguishes immediate replies from notifications and tracks clients'
+	let methods = sessionMethods()
+	var session = Session.make(ServerScratch.missing("no scratch in unit test"))
+	let first = 1 as ClientId
+	let second = 2 as ClientId
+	session.openClient(first)
+	session.openClient(second)
+	let initReply = match consumes receive(session, methods: methods, client: first, text: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}") 'init'
+		reply(text) gives text
+		deferred or
+		silent or
+		peerResponse panic("initialize did not return an immediate reply")
+	end 'init'
+	if not initReply.contains("\"protocolVersion\"") then panic("initialize reply missed protocolVersion: {initReply}")
+	let silentOk = match consumes receive(session, methods: methods, client: first, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"\}") 'notice'
+		silent gives true
+		reply or
+		deferred or
+		peerResponse gives false
+	end 'notice'
+	if not silentOk then panic("notification was not silent")
+	session.endClient(first)
+	if session.hasClient(first) then panic("endClient left the ended client in the session")
+	if not session.hasClient(second) then panic("endClient removed another client from the session")
+end 'receive distinguishes immediate replies from notifications and tracks clients'
+
+test 'a timed-out call produces no reply once the session begins ending'
+	if not shouldAnswer(CallFate.running, sessionEnding: false) then panic("a running call before end must be answered")
+	if not shouldAnswer(CallFate.timedOut, sessionEnding: false) then panic("a timed-out call before end must be answered")
+	if shouldAnswer(CallFate.cancelled, sessionEnding: false) then panic("a cancelled call must not be answered")
+	if shouldAnswer(CallFate.abandoned, sessionEnding: false) then panic("an abandoned call must not be answered")
+	var session = Session.make(ServerScratch.missing("no scratch in unit test"))
+	session.abandonAll()
+	if not session.ending then panic("abandonAll did not mark the session ending")
+	if shouldAnswer(CallFate.timedOut, sessionEnding: session.ending) then panic("a timed-out call must not be answered after the session begins ending")
+	if shouldAnswer(CallFate.running, sessionEnding: session.ending) then panic("a running call must not be answered after the session begins ending")
+end 'a timed-out call produces no reply once the session begins ending'

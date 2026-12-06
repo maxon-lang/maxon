@@ -4,20 +4,38 @@ let CancelledCallId = 2
 
 let PingId = 3
 
-test 'a cancelled call ends its child tree and is not answered'
-	let program = stagedProgram(CancelCaseDirName, source: SleeperSource)
-	let pidFile = harness.testScratchDir().join(CancelCaseDirName).join(PidFileName)
-	var session = McpSession.start()
-	session.handshake()
-	session.send(toolCallRequest(CancelledCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0))))
-	let pid = recordedPid(pidFile)
-	session.send(cancelledNotification(CancelledCallId))
-	session.send(methodRequest(PingId, method: PingMethod))
-	let answered = responseId(session.response())
+type CancelOutcome
+	var answer as JsonDoc
+	var pid as Pid
+	var ended as bool
+	var code as ExitInt
+
+	static function make(consumes answer JsonDoc, pid Pid, ended bool, code ExitInt) returns CancelOutcome
+		return Self{answer: answer, pid: pid, ended: ended, code: code}
+	end 'make'
+end 'CancelOutcome'
+
+function runCancelCase(mutates session McpSession, caseDir FilePath) returns CancelOutcome throws McpClientError
+	let pid = try startSleeperCall(session, caseDir: caseDir, callId: CancelledCallId)
+	try session.trySend(cancelledNotification(CancelledCallId))
+	try session.trySend(methodRequest(PingId, method: PingMethod))
+	let answer = try session.tryResponse()
 	let ended = treeEnded(pid)
-	let code = session.close()
-	harness.discardStagedDir(harness.testScratchDir().join(CancelCaseDirName))
-	try Expect.equal(answered, expected: PingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
-	try Expect.isTrue(ended, message: "the program {pid} a cancelled call ran is still alive")
-	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+	let code = try session.closeAndWait()
+	return CancelOutcome.make(answer, pid: pid, ended: ended, code: code)
+end 'runCancelCase'
+
+test 'a cancelled call ends its child tree and is not answered'
+	_ = stagedProgram(CancelCaseDirName, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(CancelCaseDirName)
+	var session = McpSession.start()
+	let outcome = try runCancelCase(session, caseDir: caseDir) otherwise (e) 'failed'
+		abandonSleeperSession(session, caseDir: caseDir, extraDir: Option.none, doing: "cancelled call test failed", failure: e)
+		return
+	end 'failed'
+	session.finish(not outcome.ended or outcome.code != 0)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(responseId(outcome.answer), expected: PingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
+	try Expect.isTrue(outcome.ended, message: "the program {outcome.pid} a cancelled call ran is still alive")
+	try Expect.equal(outcome.code, expected: 0, message: "the server must exit 0 at the end of its input")
 end 'a cancelled call ends its child tree and is not answered'

@@ -22,9 +22,50 @@ export union ClientRead
 	broken(detail String)
 end 'ClientRead'
 
+typealias ClientReads = Array with ClientRead
+
+typealias ClientReadReply = stdlib.Reply with ClientRead
+
+typealias WaitingClientRead = Option with ClientReadReply
+
+// ClientInbox decouples a session loop's await from ClientInput's blocking read of standard input: shutting the inbox down
+// fails a waiting next() with serviceStopped at once, so a signal ends the loop even while standard input stays open.
+export service ClientInbox
+	var queued as ClientReads
+	var waiting as WaitingClientRead
+
+	export static function create() returns Self
+		return Self{queued: ClientReads.create(0), waiting: WaitingClientRead.none}
+	end 'create'
+
+	export function next(mutates self) returns ClientRead throws ReplyStopped
+		let asked = reply.later()
+		if self.queued.count() > 0 'ready'
+			asked.answer(self.queued.remove(0))
+			return
+		end 'ready'
+		match consumes exchange(self.waiting, value: WaitingClientRead.some(asked)) 'previous'
+			some(_) then panic("jsonrpc.ClientInbox.next: a second waiter arrived while one was waiting")
+			none then return
+		end 'previous'
+	end 'next'
+
+	export function deliver(mutates self, consumes read ClientRead)
+		match consumes exchange(self.waiting, value: WaitingClientRead.none) 'waiter'
+			some(asked) then asked.answer(read)
+			none then self.queued.push(read)
+		end 'waiter'
+	end 'deliver'
+end 'ClientInbox'
+
+// deliverRead sends read to sink, dropping it without failure if sink has already shut down.
+export function deliverRead(sink ClientInbox.handle, consumes read ClientRead)
+	try sink.deliver(read) otherwise ignore
+end 'deliverRead'
+
 // ClientInput reads the client's messages from standard input on a green thread of its own. A read of standard input blocks
 // the thread that makes it, so a session's own strand, whose coroutines read its children's output and run its work, never
-// reads it: it asks for the next message (askNext) and awaits the reply.
+// reads it: it asks for the next message (askNext) or forwards one into a ClientInbox (forward) and awaits the reply.
 export service ClientInput
 	var reader as StdinReader
 	var framing as Framing
@@ -34,11 +75,19 @@ export service ClientInput
 	end 'create'
 
 	export function next(mutates self) returns ClientRead
+		return self.nextRead()
+	end 'next'
+
+	export function forward(mutates self, sink ClientInbox.handle)
+		deliverRead(sink, read: self.nextRead())
+	end 'forward'
+
+	function nextRead(mutates self) returns ClientRead
 		return match framing 'framing'
 			contentLength gives self.nextFrame()
 			line gives self.nextLine()
 		end 'framing'
-	end 'next'
+	end 'nextRead'
 
 	function nextFrame(mutates self) returns ClientRead
 		let body = try reader.readContentLengthFrame() otherwise (failure) 'unframed'

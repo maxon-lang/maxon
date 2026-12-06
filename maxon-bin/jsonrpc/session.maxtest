@@ -1,0 +1,44 @@
+function messageTextOf(consumes read ClientRead) returns String
+	return match consumes read 'read'
+		message(text) gives text
+		ended panic("expected a message read, got ended")
+		broken(detail) panic("expected a message read, got broken: {detail}")
+	end 'read'
+end 'messageTextOf'
+
+test 'ClientInbox fails a waiting next with serviceStopped on shutdown'
+	let inbox = spawn ClientInbox.create()
+	let waiting = try inbox.handle.next() otherwise panic("inbox stopped before next")
+	inbox.handle.shutdown()
+	inbox.wait()
+	let read = try await waiting otherwise (e) 'stopped'
+		if e != ReplyStopped.serviceStopped then panic("waiting next() failed with the wrong error")
+		return
+	end 'stopped'
+	match consumes read 'unexpected'
+		message(text) then panic("waiting next() succeeded after shutdown with message: {text}")
+		ended then panic("waiting next() succeeded after shutdown with ended")
+		broken(detail) then panic("waiting next() succeeded after shutdown with broken: {detail}")
+	end 'unexpected'
+end 'ClientInbox fails a waiting next with serviceStopped on shutdown'
+
+test 'ClientInbox keeps reads delivered before next and gives them in order'
+	let inbox = spawn ClientInbox.create()
+	deliverRead(inbox.handle, read: ClientRead.message("first"))
+	deliverRead(inbox.handle, read: ClientRead.message("second"))
+	let first = try await (try inbox.handle.next() otherwise panic("inbox stopped")) otherwise panic("first next failed")
+	let second = try await (try inbox.handle.next() otherwise panic("inbox stopped")) otherwise panic("second next failed")
+	inbox.handle.shutdown()
+	inbox.wait()
+	expectText(messageTextOf(first), expected: "first", what: "first queued read")
+	expectText(messageTextOf(second), expected: "second", what: "second queued read")
+end 'ClientInbox keeps reads delivered before next and gives them in order'
+
+test 'ClientInbox drops a read delivered after shutdown without failure'
+	let inbox = spawn ClientInbox.create()
+	let sink = inbox.handle
+	inbox.handle.shutdown()
+	inbox.wait()
+	deliverRead(sink, read: ClientRead.message("after shutdown"))
+	deliverRead(sink, read: ClientRead.ended)
+end 'ClientInbox drops a read delivered after shutdown without failure'

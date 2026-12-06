@@ -38,10 +38,21 @@ public typealias RequestId = int(1 to i64.max)
 
 public typealias McpResponses = Array with JsonDoc
 
+public union McpClientError implements Error
+	failed(reason String)
+
+	public function message() returns String
+		return match self 'error'
+			failed(reason) gives reason.clone()
+		end 'error'
+	end 'message'
+end 'McpClientError'
+
 // McpSession is a `maxon mcp` server driven over its stdio, one JSON object per line.
 //
 // ⛔ Everything that would stop the session happening at all PANICS: a refused spawn or a read that breaks is not the
-// server answering wrongly. `close` MUST end every session: a dropped `StreamingSubprocess` leaks, and a leak is exit 101.
+// server answering wrongly. `close`, `finish` or `abort` MUST end every session: a dropped `StreamingSubprocess` leaks, and
+// a leak is exit 101.
 public type McpSession
 	var server as StreamingSubprocess
 	var responses as ChildOutputReader
@@ -53,26 +64,44 @@ public type McpSession
 		return Self{server: spawned, responses: responses}
 	end 'start'
 
-	public function send(line String)
+	public function trySend(line String) throws McpClientError
 		try self.server.writeStdinLine(line) otherwise (e) 'writeFailed'
-			panic("McpSession: could not send `{line}`: {e.displayReason()}")
+			throw McpClientError.failed("McpSession: could not send `{line}`: {e.displayReason()}")
+		end 'writeFailed'
+	end 'trySend'
+
+	public function send(line String)
+		try self.trySend(line) otherwise (e) 'writeFailed'
+			panic("{e.message()}")
 		end 'writeFailed'
 	end 'send'
 
-	public function response(mutates self) returns JsonDoc
+	public function tryResponse(mutates self) returns JsonDoc throws McpClientError
 		let read = try self.responses.readLineWithin(ResponseLineByteCap) otherwise (e) 'readFailed'
-			panic("McpSession: reading the server's answer failed: {e.displayReason()}")
+			throw McpClientError.failed("McpSession: reading the server's answer failed: {e.displayReason()}")
 		end 'readFailed'
 		match read 'read'
-			line(text) then return try Json.parse(text) otherwise panic("McpSession: an answer is not JSON: {text}")
-			ended then panic("McpSession: the server ended its output before it answered")
-			pastTheCap then panic("McpSession: an answer ran past {ResponseLineByteCap} bytes")
+			line(text) then return try Json.parse(text) otherwise throw McpClientError.failed("McpSession: an answer is not JSON: {text}")
+			ended then throw McpClientError.failed("McpSession: the server ended its output before it answered")
+			pastTheCap then throw McpClientError.failed("McpSession: an answer ran past {ResponseLineByteCap} bytes")
 		end 'read'
+	end 'tryResponse'
+
+	public function response(mutates self) returns JsonDoc
+		return try self.tryResponse() otherwise (e) 'readFailed'
+			panic("{e.message()}")
+		end 'readFailed'
 	end 'response'
 
+	public function tryHandshake(mutates self) throws McpClientError
+		try self.trySend(initializeRequest(1))
+		_ = try self.tryResponse()
+	end 'tryHandshake'
+
 	public function handshake(mutates self)
-		self.send(initializeRequest(1))
-		_ = self.response()
+		try self.tryHandshake() otherwise (e) 'handshakeFailed'
+			panic("{e.message()}")
+		end 'handshakeFailed'
 	end 'handshake'
 
 	public function call(mutates self, id RequestId, tool String, argumentsJson String = "\{\}") returns JsonDoc
@@ -80,17 +109,57 @@ public type McpSession
 		return self.response()
 	end 'call'
 
+	// abort ends the server's whole process tree and releases its handle; use on any error path out of a test.
+	public function abort(mutates self)
+		_ = self.server.endTree()
+		self.server.release()
+	end 'abort'
+
+	// finish releases the server handle after waiting for its exit, ending its whole tree first if requested.
+	public function finish(mutates self, endTreeFirst bool)
+		if endTreeFirst then _ = self.server.endTree()
+		self.server.release()
+	end 'finish'
+
+	// waitExited waits for the server to exit without releasing its handle, so the caller can check its children before finish.
+	public function waitExited(mutates self) returns ExitInt throws McpClientError
+		return try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
+			throw McpClientError.failed("McpSession: waiting for the server to exit failed: {failure.displayReason()}")
+		end 'notExited'
+	end 'waitExited'
+
+	public function closeAndWait(mutates self) returns ExitInt throws McpClientError
+		self.server.closeStdin()
+		return try self.waitExited()
+	end 'closeAndWait'
+
 	// close ends the session as a client does, by the end of its input, and is the server's exit code.
 	public function close(mutates self) returns ExitInt
 		self.server.closeStdin()
 		let code = try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
 			harness.requireDeadlineKill(failure, what: "the MCP server")
-			self.server.release()
+			self.abort()
 			return 1
 		end 'notExited'
 		self.server.release()
 		return code
 	end 'close'
+
+	#if not os(Windows)
+		public function tryProcessId() returns Pid throws McpClientError
+			return try self.server.processId() otherwise (e) 'noPid'
+				throw McpClientError.failed("McpSession: server has no process id: {e.displayReason()}")
+			end 'noPid'
+		end 'tryProcessId'
+
+		// tryTerminateAndWait sends SIGTERM while stdin stays open and waits for exit without releasing the handle yet.
+		public function tryTerminateAndWait(mutates self) returns ExitInt throws McpClientError
+			try self.server.signal(Signal.terminate) otherwise (e) 'signalFailed'
+				throw McpClientError.failed("McpSession: could not signal the server: {e.name}")
+			end 'signalFailed'
+			return try self.waitExited()
+		end 'tryTerminateAndWait'
+	#endif
 end 'McpSession'
 
 // exchange runs one server over `requests`, the end of its input after the last, and is its answers in order: one for each

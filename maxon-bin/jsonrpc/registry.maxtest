@@ -36,6 +36,11 @@ function cancelledRequest(mutates session Session, call Call) returns Reply
 	return Reply.refused(ErrorCode.requestCancelled, text: "cancelled")
 end 'cancelledRequest'
 
+function deferredRequest(mutates session Session, call Call) returns Reply
+	session.log.push("deferred {call.method}")
+	return Reply.deferred
+end 'deferredRequest'
+
 function noticed(mutates session Session, call Call)
 	session.log.push("notification {call.method}")
 end 'noticed'
@@ -54,18 +59,33 @@ end 'registered'
 function replyOf(consumes handled Handled) returns String
 	return match consumes handled 'handled'
 		reply(text) gives text
+		deferred(_) panic("expected a reply, got a deferred request")
 		silent panic("expected a reply, got none")
 		peerResponse(doc, message) panic("expected a reply, got a response of the peer")
 	end 'handled'
 end 'replyOf'
 
+function deferredIdOf(consumes handled Handled) returns RequestId
+	return match consumes handled 'handled'
+		deferred(id) gives id
+		reply(text) panic("expected a deferred request, got a reply: {text}")
+		silent panic("expected a deferred request, got silent")
+		peerResponse(doc, message) panic("expected a deferred request, got a response of the peer")
+	end 'handled'
+end 'deferredIdOf'
+
 function isSilent(consumes handled Handled) returns bool
 	return match consumes handled 'handled'
 		reply(text) gives false
+		deferred(_) gives false
 		silent gives true
 		peerResponse(doc, message) gives false
 	end 'handled'
 end 'isSilent'
+
+function expectSilent(registry SessionRegistry, mutates session Session, text String, what String)
+	if not isSilent(registry.handle(session, text: text)) then panic("{what} was not silent")
+end 'expectSilent'
 
 test 'a request is answered by its handler with the id it came with'
 	let registry = registered()
@@ -102,9 +122,9 @@ end 'a handler refuses with invalid params, content modified and cancelled'
 test 'a notification reaches its handler and is never answered'
 	let registry = registered()
 	var session = Session.create()
-	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/notice\",\"params\":[1]\}")) then panic("a notification was answered")
-	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/absent\"\}")) then panic("an unknown notification was answered")
-	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/echo\"\}")) then panic("a request sent as a notification was answered")
+	expectSilent(registry, session: session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/notice\",\"params\":[1]\}", what: "a notification")
+	expectSilent(registry, session: session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/absent\"\}", what: "an unknown notification")
+	expectSilent(registry, session: session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/echo\"\}", what: "a request sent as a notification")
 	if session.log.count() != 1 then panic("expected one handler to run, {session.log.count()} ran")
 	expectText(session.log.get(0), expected: "notification test/notice", what: "the notification handler")
 end 'a notification reaches its handler and is never answered'
@@ -128,6 +148,7 @@ test 'a response of the peer is handed back and never answered'
 	match consumes registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":\{\"a\":1\}\}") 'result'
 		peerResponse(doc, message) then expectText(shapeOf(doc, message: message), expected: "result 9 jsonObject", what: "the peer's result")
 		reply(text) then panic("a response was answered: {text}")
+		deferred(_) then panic("a response was deferred")
 		silent then panic("a response was dropped")
 	end 'result'
 end 'a response of the peer is handed back and never answered'
@@ -150,3 +171,16 @@ test 'a method knows its kind'
 	if registry.methods.get(0).kind() != MethodKind.request then panic("a request has the wrong kind")
 	if registry.methods.get(5).kind() != MethodKind.notification then panic("a notification has the wrong kind")
 end 'a method knows its kind'
+
+test 'a deferred request gives deferred with its id, and a notification gives silent'
+	var registry = registered()
+	registry.request("test/deferred", handler: deferredRequest)
+	var session = Session.create()
+	let numberId = deferredIdOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"test/deferred\"\}"))
+	if not numberId.sameAs(RequestId.number(11)) then panic("a deferred request with a number id gave the wrong id")
+	let textId = deferredIdOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":\"req-9\",\"method\":\"test/deferred\"\}"))
+	if not textId.sameAs(RequestId.text("req-9")) then panic("a deferred request with a string id gave the wrong id")
+	expectSilent(registry, session: session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/notice\"\}", what: "a notification")
+	expectSilent(registry, session: session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/deferred\"\}", what: "a deferred request sent as a notification")
+	if session.log.count() != 3 then panic("expected 3 handlers to run, {session.log.count()} ran")
+end 'a deferred request gives deferred with its id, and a notification gives silent'

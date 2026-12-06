@@ -1,0 +1,52 @@
+#if not os(Windows)
+	let TerminateCaseDirName = "mcp-terminate-ends-calls"
+
+	let TerminateTempDirName = "mcp-terminate-temp"
+
+	let TerminateScratchPrefix = "maxon-mcp-"
+
+	let TerminateCallId = 2
+
+	type TerminateOutcome
+		var scratchDir as FilePath
+		var scratchBefore as bool
+		var pid as Pid
+		var code as ExitInt
+		var ended as bool
+
+		static function make(consumes scratchDir FilePath, scratchBefore bool, pid Pid, code ExitInt, ended bool) returns TerminateOutcome
+			return Self{scratchDir: scratchDir, scratchBefore: scratchBefore, pid: pid, code: code, ended: ended}
+		end 'make'
+	end 'TerminateOutcome'
+
+	function runTerminateCase(mutates session McpSession, caseDir FilePath, temp FilePath) returns TerminateOutcome throws McpClientError
+		let scratchDir = temp.join("{TerminateScratchPrefix}{try session.tryProcessId()}")
+		let pid = try startSleeperCall(session, caseDir: caseDir, callId: TerminateCallId)
+		let scratchBefore = File.exists(scratchDir)
+		let code = try session.tryTerminateAndWait()
+		let ended = treeEnded(pid)
+		return TerminateOutcome.make(scratchDir, scratchBefore: scratchBefore, pid: pid, code: code, ended: ended)
+	end 'runTerminateCase'
+#endif
+
+test 'terminate ends running calls, removes scratch and exits 0 while stdin stays open'
+	#if not os(Windows)
+		_ = stagedProgram(TerminateCaseDirName, source: SleeperSource)
+		let caseDir = harness.testScratchDir().join(TerminateCaseDirName)
+		let temp = harness.stagingDir("{harness.testScratchDir().join(TerminateTempDirName)}")
+		harness.clearStagedTree(temp)
+		var session = McpSession.start(environment: tempAreaAt(temp))
+		let outcome = try runTerminateCase(session, caseDir: caseDir, temp: temp) otherwise (e) 'failed'
+			abandonSleeperSession(session, caseDir: caseDir, extraDir: Option.some(temp), doing: "terminate test failed", failure: e)
+			return
+		end 'failed'
+		session.finish(not outcome.ended or outcome.code != 0)
+		let scratchAfter = File.exists(outcome.scratchDir)
+		harness.discardStagedDir(caseDir)
+		harness.discardStagedDir(temp)
+		try Expect.isTrue(outcome.scratchBefore, message: "the server must have made its scratch directory {outcome.scratchDir}")
+		try Expect.equal(outcome.code, expected: 0, message: "the server must exit 0 on terminate, got {outcome.code}")
+		try Expect.isTrue(outcome.ended, message: "the program {outcome.pid} a running call started survived terminate")
+		try Expect.isFalse(scratchAfter, message: "terminate left the server's scratch directory {outcome.scratchDir} behind")
+	#endif
+end 'terminate ends running calls, removes scratch and exits 0 while stdin stays open'

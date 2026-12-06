@@ -1,0 +1,48 @@
+typealias ClientId = int(0 to u64.max)
+
+let StdioClientId = 1 as ClientId
+
+// CallScope selects which running calls an operation applies to: one call, every call of one client, or every call.
+union CallScope
+	one(owner CallOwner)
+	client(id ClientId)
+	all
+end 'CallScope'
+
+// CallOwner identifies who owns a running call: the client that asked for it and the JSON-RPC id of that request.
+// Cancel, reply delivery and the end of a client all match through it.
+type CallOwner
+	var client as ClientId
+	var id as jsonrpc.RequestId
+
+	static function of(client ClientId, consumes id jsonrpc.RequestId) returns CallOwner
+		return Self{client: client, id: id}
+	end 'of'
+
+	function sameAs(other CallOwner) returns bool
+		return self.client == other.client and self.id.sameAs(other.id)
+	end 'sameAs'
+
+	function belongsTo(given ClientId) returns bool
+		return self.client == given
+	end 'belongsTo'
+
+	function matches(scope CallScope) returns bool
+		return match scope 'scope'
+			one(owner) gives self.sameAs(owner)
+			client(given) gives self.belongsTo(given)
+			all gives true
+		end 'scope'
+	end 'matches'
+end 'CallOwner'
+
+// Client is the state that belongs to one connected MCP client, separate from the server process's scratch and running calls.
+type Client
+	var id as ClientId
+
+	static function open(id ClientId) returns Client
+		return Self{id: id}
+	end 'open'
+end 'Client'
+
+typealias Clients = Array with Client
