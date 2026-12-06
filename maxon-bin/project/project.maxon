@@ -159,14 +159,20 @@ export let specsDirName = "specs"
 
 export let testsDirName = "tests"
 
-// findHome is the home of the compiler that runs (ast.Home): each of its directories the one of its name nearest to the
-// compiler's executable, from the executable's directory upward, as maxon finds its library tiers, so that a compiler built in
-// a checkout finds the checkout's and an installed one those installed beside it. The driver calls it once, when it starts.
+// findHome is the home of the compiler that runs (ast.Home), found from the compiler's executable's directory (homeFrom), as maxon
+// finds its library tiers, so that a compiler built in a checkout finds the checkout's and an installed one those installed beside
+// it. The driver calls it once, when it starts.
 export function findHome() returns ast.Home
 	let exe = try Process.executablePath() otherwise return ast.Home.none()
-	let start = parentDir(exe.toString())
-	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: nearestDirectory(start, name: libraryDirName), compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
+	return homeFrom(parentDir(exe.toString()))
 end 'findHome'
+
+// homeFrom is the home found from the directory start: each of its directories the one of its name nearest to start, from start
+// upward. It is the one discovery of a home: an executable of tests that compiles as the build does finds the checkout's from the
+// working directory, which its paths are named from.
+export function homeFrom(start String) returns ast.Home
+	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: nearestDirectory(start, name: libraryDirName), compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
+end 'homeFrom'
 
 // nearestDirectory is the directory called name of the nearest directory, from start upward, that has one.
 function nearestDirectory(start String, name String) returns Option with String
@@ -218,7 +224,7 @@ end 'isCompilerDirectory'
 
 // markCompiler marks every module of p but the standard library's as the compiler's own source, a library tier
 // (ast.Module.isCompiler).
-export function markCompiler(mutates p ast.Project)
+function markCompiler(mutates p ast.Project)
 	for m in 0 upto p.modules.count() 'modules'
 		if not p.modules.get(m).isLibrary then p.modules.get(m).isCompiler = true
 	end 'modules'
@@ -238,8 +244,7 @@ function addLibrary(mutates p ast.Project, rootPath String, mutates errs diag.Er
 end 'addLibrary'
 
 // addLibraryFrom adds and parses the modules of the library's source at dir, for a loaded project that has no library: one
-// loaded by a program that is not a compiler, such as the executable of the compiler's own tests, which runs from the
-// temporary directory and so has no library beside it.
+// whose home has none (ast.Home.none), given a library that is not the home's.
 export function addLibraryFrom(mutates p ast.Project, dir String, mutates errs diag.ErrorList)
 	let first = p.modules.count()
 	addLibraryFiles(p, dir: dir, files: SourceFiles.disk(), errs: errs)

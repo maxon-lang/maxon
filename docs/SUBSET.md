@@ -3663,10 +3663,11 @@ starts, which the library's `TestScratch` names from `MAXON_TEST_SCRATCH` (`outs
 there is traced as a leak is, and its test fails with maxon's report, a line `left MAXON_TEST_SCRATCH/<name>` for each entry. A run
 removes first the scratch directories that runs whose runner has ended left (maxon's `EndedRunDirectories`). A panic is uncatchable, so a test that panics is CRASHED, not FAIL: of the 83 files of tests there were when the runner came, 82 use
 `panic` (63 of `maxon-bin/`, 1 of `tools/convert/`, 14 of `tools/gen/` and 4 of `tests/modules`), as minimaxon wrote them before `Expect`. An executable of tests
-finds no standard library, runtime or compiler source beside it, wherever it is built: only the compiler's driver looks for them,
-once when it starts (`project.findHome`), and passes the `ast.Home` it found down to every project it loads (`Options.home`,
-`Project.home`), so a test that compiles has none (`ast.Home.none()`) and names the library it means (`project.addLibraryFrom`,
-`addLibraryFiles`), and what it does never depends on where its executable lives. The report prints each file's tests as
+never looks for a standard library, runtime or compiler source beside it: only the compiler's driver does, once when it starts
+(`project.findHome`), and passes the `ast.Home` it found down to every project it loads (`Options.home`, `Project.home`). A test
+that compiles as the build does finds the home of the checkout it runs in by the same discovery, from its working directory
+(`project.homeFrom`), and one that compiles with a library of its own has none (`ast.Home.none()`) and names that library
+(`project.addLibraryFrom`, `addLibraryFiles`), so what it does never depends on where its executable lives. The report prints each file's tests as
 maxon's does, the failures' details, the counts and the times, and `--no-timing` leaves the times out so that two runs print the
 same. The library's `TestFailure`
 is the error an assertion throws, and its `Expect` the assertion library a test body calls: each matcher prints its report to stderr at the call and throws `TestFailure.assertion`, with the caller's file and line from `__file__` and `__line__` (see "Default parameter values, static fields, default throws and fallthrough"). Its generic matchers need their type to be `Stringable` as well as `Equatable` or `Comparable`, since a generic body is checked once against its bounds (as maxon's, which checks each instance, needs it of the types it is called on).

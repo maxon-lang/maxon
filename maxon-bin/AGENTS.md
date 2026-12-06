@@ -113,8 +113,8 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   fast-forward push, the last round holding the lock through its checks. Never push to `main` around it.
 - **Before a landing, the focused gate passes, through `gate land`.** It is the build from the seed, the chain, the layout and the
   change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
-  held by the build and the chain, and the full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed
-  forward. Nothing else is required: no test written first, no test per change, no timing.
+  held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
+  (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
 - **A new seed is published only when `maxon-bin/`, `runtime/` or `tools/gate/` is to use a language feature, a built-in or a
   macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature.

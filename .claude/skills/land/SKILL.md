@@ -168,15 +168,16 @@ that holds a case, with `--manual` for a `.manual.maxtest`: a file of tests may 
 whose other modules it may name; a changed file that declares no test runs its directory, or its project, unfiltered. A case step that selects nothing
 prints `ran no case` and why.
 
-**By the paths changed** (the landing commits their output, or they test the gate): `tools/gen/`, a generator's input or a
+**By the paths changed** (the landing commits their output, or they test the gate or the compiler): `tools/gen/`, a generator's input or a
 `*_gen.*` file adds `generators`, which fail on a stale generated file, and `generators' tests` (also `runtime/`,
 `maxon-bin/backend/`, `tests/runtime/`); `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or
-`.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; `docs/`,
+`.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path
+under `maxon-bin/` adds `selftest` (the compiler's tests, which the build and the chain do not hold it to); `docs/`,
 `website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` adds `site pages` (`node
 scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs
 `node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
 
-**Left to CI**, named in one line: `selftest`, the corpus but the tier of a changed unit, both spec steps, the behaviours, `benchmarks compile`, the debug
+**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, both spec steps, the behaviours, `benchmarks compile`, the debug
 info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `server tests`, the converter, the fuzz, bench and nightly
 runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for <target>`, and every
 cross and other-target lane. A change whose break only those show is fixed forward. The run prints which steps it chose and the

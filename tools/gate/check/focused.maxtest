@@ -60,13 +60,24 @@ test 'the focused gate always runs the build, the chain, the layout and the case
 	if got != coreSteps then panic("a change of README.md chose {got}")
 end 'the focused gate always runs the build, the chain, the layout and the case steps'
 
-// A source of the compiler is held by the build and the chain on the host, and by its unit's compile for the other targets: no test
-// is inferred from it, and only the tiers of the corpus that join a unit's module come with it.
+// A source of the compiler is held by the build and the chain on the host, by the compiler's tests, and by its unit's compile for the
+// other targets: no case is inferred from it, and only the tiers of the corpus that join a unit's module come with it.
 test 'a change of the compiler alone selects its units and their tiers'
 	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "corpus tests/runtime; corpus tests/library; unit maxon-bin; unit runtime; unit stdlib")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "compiler from the seed, envrun, layout, single-line ifs, duplication ledger, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
+	if got != "compiler from the seed, envrun, selftest, layout, single-line ifs, duplication ledger, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler alone selects its units and their tiers'
+
+// The compiler's tests load and check its own source with the library, which its build and the chain do not test: any path of
+// maxon-bin/ runs them, and no other path does.
+test 'a change of the compiler runs its tests'
+	for path in suites.words("maxon-bin/check/access.maxon maxon-bin/resolve/resolve.maxtest maxon-bin/diag/codes.tsv") 'compiler'
+		if not chooses(path, step: suites.selftestStep) then panic("{path} chose no {suites.selftestStep}")
+	end 'compiler'
+	if chooses("runtime/sched.maxon stdlib/bytes/bytes.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tools/gate/check/check.maxon docs/COMPILER.md", step: suites.selftestStep) 'other'
+		panic("a change outside maxon-bin/ chose {suites.selftestStep}")
+	end 'other'
+end 'a change of the compiler runs its tests'
 
 // Any path of a unit selects it, a file of a project of tests of its own that is no case among them; a project of the corpus is a case
 // and no unit, and a path of no unit selects none.
@@ -217,7 +228,7 @@ end 'the steps whose output is committed are chosen by the paths'
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
 	let all = "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon specs/abs.md tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/bench/array-indexing.maxon tools/gate/check/check.maxon tools/convert/main.maxon maxon-bin/lsp/hover.maxon tests/servers/lsp/hover-docs.maxtest"
-	for name in ["selftest", "corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}", suites.serverTestsStep] 'ci'
+	for name in ["corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}", suites.serverTestsStep] 'ci'
 		if chooses(all, step: name) then panic("the focused gate chose {name}")
 	end 'ci'
 end 'the whole-tree steps are left to CI'

@@ -341,7 +341,7 @@ none of `x64_golden_gen.maxtest`'s), and a changed file that declares no test ru
 is the tests that call it. `real git tests` runs its file the same way. A case step with no case prints
 `ran no case` and why. A missing case kind fails the gate's build, as a `match` over `PathKind` and `CaseStep` names every member.
 
-By the paths changed, the steps whose output a landing commits or that test the gate: `tools/gate/land/` or what a landing merges and
+By the paths changed, the steps whose output a landing commits or that test the gate or the compiler: `tools/gate/land/` or what a landing merges and
 regenerates by (the sources of `tools/gate/main.maxon`, `tools/gate/programs/`, `tools/gate/rows/`, `tools/gate/passedrows/`,
 `tools/gate/selftime/table.maxon`) adds `real git tests` (`tools/gate/land/landing.manual.maxtest`, the tests that run git); `tools/gen/`,
 a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/driver/skips.tsv`, `maxon-bin/syntax/Maxon.g4`,
@@ -349,7 +349,9 @@ a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `max
 stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/backend/` and `tests/runtime/` add too);
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`, the check that the library's one generated file,
 `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes; a `.maxon`, `.maxtest` or `.maxonignore` file under
-`maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); a change under
+`maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); any path under
+`maxon-bin/` adds `selftest`, the compiler's tests, which load and check its own source with the library as its build does and which
+its build and the chain do not test; a change under
 `docs/` or `website/`, or of `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` (the sources of the site's
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
 page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads
@@ -357,7 +359,7 @@ to no page or to no heading of its page, printing the file, the line and the lin
 that `npm ci` installs in `website/`, and fails naming the missing one and the command that installs it. A changed `docs/*.md` adds
 `samples`, of the changed documents alone.
 
-Left to CI and named in one line: `selftest`, the corpus but the tier of a changed unit, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
+Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
 the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests`, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
