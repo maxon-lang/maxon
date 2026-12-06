@@ -1,0 +1,69 @@
+let OutstandingGenerateGatesDirName = "generate-ir-outstanding-gates"
+
+let OutstandingGenerateTemporaryDirName = "generate-ir-outstanding-temporary"
+
+// Named apart from every other case's file, so that this case's gate holds no other generate.
+let OutstandingGenerateFilename = "outstanding_generate.maxon"
+
+let RequestCancelledCode = -32800 as JsonRpcErrorCode
+
+// GenerateAtExit is how a session ended with a generateIR its gate held: what answered the generateIR, the server's exit code,
+// and the entries left in the server's temporary area.
+type GenerateAtExit
+	var answer as String
+	var exitCode as ProcessExitCode
+	var leftover as String
+
+	static function make(consumes answer String, exitCode ProcessExitCode, consumes leftover String) returns GenerateAtExit
+		return GenerateAtExit{answer: answer, exitCode: exitCode, leftover: leftover}
+	end 'make'
+end 'GenerateAtExit'
+
+test 'generateIR outstanding when the session ends is answered requestCancelled and leaves nothing behind'
+	let gate = WorkGate.closedNamed("{OutstandingGenerateFilename}{WorkGateBuildSuffix}", gatesDirName: OutstandingGenerateGatesDirName)
+	let temporary = harness.freshOutsideCheckoutDir(OutstandingGenerateTemporaryDirName)
+	var client = LspClient.start(environment: gate.environmentWithTemporaryArea(temporary))
+	if let ended = try generateOutstandingAtExit(client, temporary: temporary) 'ended'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(temporary)
+		try Expect.equal(ended.answer, expected: "{RequestCancelledCode}", message: "a generateIR its gate held when the session ended was answered {ended.answer}, not refused requestCancelled")
+		try Expect.equal(ended.exitCode, expected: 0, message: "the server exited {ended.exitCode} after `shutdown` then `exit` with a generateIR outstanding")
+		try Expect.isEmpty(ended.leftover, message: "the server left entries in its temporary area: {ended.leftover}")
+	end 'ended' else (e) 'failed'
+		gate.discard()
+		abandonedStagedSession(client, staged: temporary, failure: e, doing: "the session did not answer a generateIR outstanding when it ended, or did not exit")
+	end 'failed'
+end 'generateIR outstanding when the session ends is answered requestCancelled and leaves nothing behind'
+
+// generateOutstandingAtExit asks for a generateIR the gate holds, ends the session, and gives how the generateIR was answered
+// (its error code, or "answered"), the exit code, and what is left in the temporary area.
+function generateOutstandingAtExit(mutates client LspClient, temporary FilePath) returns GenerateAtExit throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	let generate = try client.startGenerateIr(WellFormedSource, filename: OutstandingGenerateFilename)
+	try client.shutdown()
+	try client.exit()
+	let answer = try generateRefusalOf(client, id: generate)
+	let exitCode = try client.waitForExit()
+	return GenerateAtExit.make(answer, exitCode: exitCode, leftover: leftoverIn(temporary))
+end 'generateOutstandingAtExit'
+
+function generateRefusalOf(mutates client LspClient, id LspRequestIdNumber) returns String throws LspClientError
+	_ = try client.awaitGenerateIr(id) otherwise (e) 'refused'
+		match e 'reason'
+			serverRefused(code, _) then return "{code}"
+			transportFailed or
+			malformedResponse then throw e
+		end 'reason'
+	end 'refused'
+	return "answered"
+end 'generateRefusalOf'
+
+function leftoverIn(dir FilePath) returns String
+	var names = ""
+	for entry in try Directory.list(dir) otherwise panic("the test could not run: could not list {dir}") 'entries'
+		names = "{names}{entry.filename()} "
+	end 'entries'
+	return names
+end 'leftoverIn'

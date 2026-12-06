@@ -1180,6 +1180,10 @@ public type LspClient
 	// The Compiler Explorer's own request: a source text rather than an open document, so nothing about it
 	// is a `textDocument/*` shape.
 	public function generateIr(mutates self, source String, filename String) returns GenerateIrResult throws LspClientError
+		return try self.awaitGenerateIr(try self.startGenerateIr(source, filename: filename))
+	end 'generateIr'
+
+	public function startGenerateIr(mutates self, source String, filename String) returns LspRequestIdNumber throws LspClientError
 		var doc = JsonDoc.create()
 		var message = beginMessage(doc, method: MethodGenerateIr)
 		var params = JsonObjectBuilder.create()
@@ -1187,7 +1191,11 @@ public type LspClient
 		params.putString(doc, key: FilenameKey, value: filename)
 		let jsonRpcParamsNode = params.finish(doc)
 		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
-		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return try self.sendWithoutAwaiting(doc, message: message)
+	end 'startGenerateIr'
+
+	public function awaitGenerateIr(mutates self, id LspRequestIdNumber) returns GenerateIrResult throws LspClientError
+		let (replyDoc, result) = try self.awaitReply(id)
 		var errors = GenerateIrErrorArray.create(0)
 		for element in try elementsOf(replyDoc, id: try memberNode(replyDoc, of: result, key: ErrorsKey)) 'eachError'
 			let line = try integerMember(replyDoc, of: element, key: LineKey)
@@ -1195,7 +1203,7 @@ public type LspClient
 			errors.push(GenerateIrError.create(try stringMember(replyDoc, of: element, key: MessageKey), line: line, column: column))
 		end 'eachError'
 		return GenerateIrResult.of(try stringMember(replyDoc, of: result, key: IrKey), errors: errors)
-	end 'generateIr'
+	end 'awaitGenerateIr'
 
 	// The VS Code status bar's request: the projects the server holds, with no parameters of its own.
 	public function listProjects(mutates self) returns ListProjectsResult throws LspClientError

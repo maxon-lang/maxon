@@ -241,7 +241,8 @@ wait.
 **`maxon/generateIR`** is a request that is not advertised. It compiles a source text in memory for the host and returns its Target IR,
 which the VS Code Compiler Explorer shows. Its params are `source` and `filename`, both required (otherwise `-32602`); the result is
 `{ "ir": "…", "errors": [ { "message": "…", "line": 1, "column": 1 } ] }`, where `ir` is the text `maxon build --emit-ir` writes and is empty
-when the compile fails, and `line` and `column` are 1-based.
+when the compile fails, and `line` and `column` are 1-based. The compile runs outside the session, so later requests may be answered
+before it; one still compiling when the session ends is answered `-32800` (request cancelled).
 
 **`maxon/listProjects`** is a request that is not advertised and takes no params. It lists the projects of the open file documents,
 one entry for each distinct root:

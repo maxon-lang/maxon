@@ -104,14 +104,15 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			client(read) then ending = readArrived(session, read: read, methods: methods, input: input)
 			checkEnded(ident, ending) then session.checkFinished(ident, ending: ending)
 			resolved(ident, projectFile, ending) then session.runEnded(ident, projectFile: projectFile, ending: ending)
+			generated(id, answer) then answerGenerated(id, answer: answer)
 		end 'event'
 		if ending.isSome() 'ending'
-			session.stopChecks()
+			session.stopWork()
 			return ending.unwrap()
 		end 'ending'
 		if not session.exited then session.startDue()
 	end 'events'
-	session.stopChecks()
+	session.stopWork()
 	return exitCodeOf(session.shutdownRequested)
 end 'served'
 
@@ -340,27 +341,49 @@ union RunEnd
 end 'RunEnd'
 
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
-// of the run ident of a project file.
+// of the run ident of a project file, or the answer of the generate request id.
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
 	resolved(ident ProjectIdent, projectFile String, ending RunEnd)
+	generated(id jsonrpc.RequestId, answer IrAnswer)
 end 'SessionEvent'
 
-// EventSource is what an event awaited comes from, by the place of its promise among the session's events.
+// EventSource is what an event awaited comes from, by the place of its promise among the session's events; a generate holds
+// the request that stops it.
 union EventSource
 	client
 	check(ident ProjectIdent)
 	run(ident ProjectIdent)
+	generate(stop projectfile.StopRequest.handle)
 
 	function isOf(ident ProjectIdent) returns bool
 		return match self 'source'
-			client gives false
+			client or
+			generate gives false
 			check(of) gives of == ident
 			run(of) gives of == ident
 		end 'source'
 	end 'isOf'
+
+	function isGenerate() returns bool
+		return match self 'source'
+			generate gives true
+			client or
+			check or
+			run gives false
+		end 'source'
+	end 'isGenerate'
 end 'EventSource'
+
+// generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
+function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.owner) returns SessionEvent
+	var request = stop
+	let answer = generator.generate(path, text: text, serial: serial, stop: request.handle)
+	request.handle.shutdown()
+	request.wait()
+	return SessionEvent.generated(id, answer: answer)
+end 'generatedEvent'
 
 // resolvedEvent runs each target of the project file in the roster's order, beside the session, until one is stopped.
 function resolvedEvent(consumes pending PendingRun) returns SessionEvent
@@ -465,7 +488,7 @@ export type Session
 
 	function newIdent(mutates self) returns ProjectIdent
 		let ident = nextIdent
-		nextIdent = try nextIdent + 1 otherwise panic("Session.newIdent: more projects and runs than a count holds")
+		nextIdent = try nextIdent + 1 otherwise panic("Session.newIdent: more projects, runs and generates than a count holds")
 		return ident
 	end 'newIdent'
 
@@ -993,27 +1016,56 @@ export type Session
 		return self.takeEvent(at)
 	end 'eventOf'
 
-	// takeIn takes in the event a check or a run ended with.
+	// takeIn takes in the event a check, a run or a generate ended with.
 	function takeIn(mutates self, consumes event SessionEvent)
 		match consumes event 'event'
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
 			resolved(ident, projectFile, ending) then self.runEnded(ident, projectFile: projectFile, ending: ending)
-			client panic("Session.takeIn: only a check or a run is taken in")
+			generated(id, answer) then answerGenerated(id, answer: answer)
+			client panic("Session.takeIn: only a check, a run or a generate is taken in")
 		end 'event'
 	end 'takeIn'
 
-	// stopChecks asks every running check and run of a project file to stop, and takes in the end of each: the session ends
-	// with no check running and no project file's program alive.
-	function stopChecks(mutates self)
+	// startGenerate begins the generate the request id asks for, beside the session, as an event it awaits.
+	function startGenerate(mutates self, consumes id jsonrpc.RequestId, consumes path String, consumes text String)
+		let serial = self.newIdent()
+		let request = spawn projectfile.StopRequest.create()
+		let stop = request.handle.clone()
+		events.push(async generatedEvent(id, path: path, text: text, serial: serial as Count, generator: compiler.generator(), stop: request))
+		sources.push(EventSource.generate(stop))
+	end 'startGenerate'
+
+	// stopWork asks every generate, running check and run of a project file to stop, and takes in the end of each: the session
+	// ends with every request answered, no check running and no project file's program alive.
+	function stopWork(mutates self)
+		self.stopGenerates()
 		self.dropProjectFiles()
 		for at in 0 upto projects.count() 'projects'
-			if at >= projects.count() then panic("Session.stopChecks: a check's end dropped a project")
+			if at >= projects.count() then panic("Session.stopWork: a check's end dropped a project")
 			if not projects.get(at).checking() then continue 'projects'
 			projects.get(at).supersede()
 			let ident = projects.get(at).ident
 			self.awaitEventOf(ident)
 		end 'projects'
-	end 'stopChecks'
+	end 'stopWork'
+
+	// stopGenerates asks every generate the session awaits to stop, and answers each as it ends: one stopped before its compile
+	// is refused as cancelled.
+	function stopGenerates(mutates self)
+		for source in sources 'sources'
+			match source 'source'
+				generate(stop) then stop.shutdown()
+				client or
+				check or
+				run then continue 'sources'
+			end 'source'
+		end 'sources'
+		for at in 0 upto sources.count() 'generates'
+			while at < sources.count() and sources.get(at).isGenerate() 'taken'
+				self.takeIn(self.takeEvent(at))
+			end 'taken'
+		end 'generates'
+	end 'stopGenerates'
 
 	// projectOf is the place of the project the document at i belongs to, held from now on where it was not.
 	function projectOf(mutates self, i Count) returns Count
@@ -1474,23 +1526,34 @@ function filesBelow(snapshot frozen with Snapshot, root String) returns Count
 	return found
 end 'filesBelow'
 
+// generatedIrOf begins the generate the call asks for, which the session answers when it ends (answerGenerated).
 function generatedIrOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let source = try call.doc.getString(call.params, key: SourceKey)
 	let filename = try call.doc.getString(call.params, key: FilenameKey)
-	let path = project.joinPath(Directory.currentPath().toString(), name: filename)
+	session.startGenerate(call.id.clone(), path: project.joinPath(Directory.currentPath().toString(), name: filename), text: source.clone())
+	return jsonrpc.Reply.deferred
+end 'generatedIrOf'
+
+// answerGenerated writes the response to the generate request id.
+function answerGenerated(id jsonrpc.RequestId, consumes answer IrAnswer)
+	writeContentLengthFrame(generatedResponseText(id, answer: answer))
+end 'answerGenerated'
+
+function generatedResponseText(id jsonrpc.RequestId, consumes answer IrAnswer) returns String
 	var doc = JsonDoc.create()
 	var errors = JsonNodeIdArray.create(0)
 	var ir = ""
-	match consumes session.compiler.generateIr(path, text: source) 'answer'
+	match consumes answer 'answer'
 		generated(text) then ir = text
 		refused(found) then pushIrErrors(found, into: errors, doc: doc)
+		stopped then return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.requestCancelled, text: "Request cancelled - {MethodGenerateIr} was stopped before its compile began"))
 	end 'answer'
 	var result = jsonrpc.ObjectBuilder.create()
 	result.putText(doc, key: IrKey, text: ir)
 	result.putNode(ErrorsKey, node: doc.add(JsonNode.arrayNode(errors)))
 	let node = result.finish(doc)
-	return jsonrpc.Reply.answered(doc, result: node)
-end 'generatedIrOf'
+	return jsonrpc.resultResponseText(id, doc: doc, result: node)
+end 'generatedResponseText'
 
 function pushIrErrors(found diag.ErrorList, mutates into JsonNodeIdArray, mutates doc JsonDoc)
 	for error in found 'errors'

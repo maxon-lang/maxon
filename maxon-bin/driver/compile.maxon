@@ -124,7 +124,34 @@ service BuildWork
 		let compiled = ast.CompiledSet.from(first, count: p.modules.count())
 		return BuildStep.prepared(prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf(output, options: cached), makesProgram: output != "", output: output, options: cached, ready: ready, errs: errs, trace: traced, recheck: Option.none))
 	end 'prepare'
+
+	// generateIr is, where the gate of hold does not hold the generate of path, the IR of the program text as
+	// `build --emit-ir` writes it: the whole compile, linked to a temporary executable named for serial and deleted.
+	export function generateIr(path String, text String, serial Count, options Options, hold Option with BuildHold) returns IrStep
+		if gateHolds(hold, path: path) then return IrStep.held
+		var errs = diag.ErrorList.create(0)
+		var irOptions = options.clone()
+		irOptions.keepsIrText = true
+		irOptions.cacheDir = ""
+		irOptions.keepsRunning = true
+		let shared = SharedRuntime.prepare(irOptions, errs: errs)
+		if errs.count() > 0 then return IrStep.answered(lsp.IrAnswer.refused(errs))
+		let output = ast.temporaryPath("maxon-lsp-ir-{Process.id()}-{serial}{executableExtension(hostTarget())}")
+		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
+		_ = project.deleteFile(output)
+		if errs.count() > 0 'refused'
+			diag.sortErrors(errs)
+			return IrStep.answered(lsp.IrAnswer.refused(errs))
+		end 'refused'
+		return IrStep.answered(lsp.IrAnswer.generated(compiled.generated.irText.clone()))
+	end 'generateIr'
 end 'BuildWork'
+
+// IrStep is what a generate's message gives: held by its gate, having done nothing, or its answer.
+union IrStep
+	held
+	answered(answer lsp.IrAnswer)
+end 'IrStep'
 
 // buildPath is compilePath for the compiler's build, check and test commands and the runner of a project file's run, whose
 // compile runs as messages of services, on every core: the last of them settles the diagnostics (PathBuild.settled) and

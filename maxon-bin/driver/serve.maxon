@@ -12,28 +12,42 @@ type LspCompiler implements lsp.Compiler
 		return CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone())
 	end 'checkerOf'
 
-	function generateIr(path String, text String) returns lsp.IrAnswer
-		var errs = diag.ErrorList.create(0)
-		var irOptions = options.clone()
-		irOptions.keepsIrText = true
-		irOptions.cacheDir = ""
-		irOptions.keepsRunning = true
-		let shared = SharedRuntime.prepare(irOptions, errs: errs)
-		if errs.count() > 0 then return lsp.IrAnswer.refused(errs)
-		let output = ast.temporaryPath("maxon-lsp-ir-{Process.id()}{executableExtension(hostTarget())}")
-		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
-		_ = project.deleteFile(output)
-		if errs.count() > 0 'refused'
-			diag.sortErrors(errs)
-			return lsp.IrAnswer.refused(errs)
-		end 'refused'
-		return lsp.IrAnswer.generated(compiled.generated.irText.clone())
-	end 'generateIr'
+	function generator() returns lsp.Generator
+		return LspGenerator.make(options.clone(), gates: gates.clone())
+	end 'generator'
 
 	function resolver() returns lsp.Resolver
 		return LspResolver.make(options.home.clone(), gates: gates.clone())
 	end 'resolver'
 end 'LspCompiler'
+
+// LspGenerator compiles a program to its IR for a session of the language server, as one message of a build's service
+// (BuildWork.generateIr), which the gates hold (BuildHold).
+type LspGenerator implements lsp.Generator
+	var options as Options
+	var gates as WorkGates
+
+	static function make(consumes options Options, consumes gates WorkGates) returns LspGenerator
+		return LspGenerator{options: options, gates: gates}
+	end 'make'
+
+	// generate tests stop before each message, and is stopped where stop was asked for while the gate held the compile.
+	function generate(path String, text String, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
+		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
+		let work = spawn BuildWork.create()
+		var answer = lsp.IrAnswer.stopped
+		while not stopAsked(hold) 'held'
+			match consumes await (try work.handle.generateIr(path.clone(), text: text.clone(), serial: serial, options: options.clone(), hold: hold.clone()) otherwise panic("LspGenerator.generate: the build's service ended before its generate")) 'step'
+				held then continue 'held'
+				answered(given) then answer = given
+			end 'step'
+			break 'held'
+		end 'held'
+		work.handle.shutdown()
+		work.wait()
+		return answer
+	end 'generate'
+end 'LspGenerator'
 
 // LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees; the
 // gates hold the build of each runner (BuildHold).

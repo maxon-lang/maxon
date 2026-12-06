@@ -1,0 +1,46 @@
+let HeldGenerateQuickDirName = "generate-ir-held-quick"
+
+let HeldGenerateGatesDirName = "generate-ir-held-gates"
+
+// Named apart from every other case's file, so that this case's gate holds no other generate.
+let HeldGenerateFilename = "held_generate.maxon"
+
+let HeldGenerateMainFileName = "main.maxon"
+
+// Where the hover asks: the name of `main` in BusyCheckBufferSource.
+let HeldGenerateHoverLine = 0 as LspCoordinate
+
+let HeldGenerateHoverCharacter = 9 as LspCoordinate
+
+test 'generateIR held at its gate does not stall a request on another project'
+	let quick = stagedProjectDiagnosticsRoot(HeldGenerateQuickDirName)
+	harness.writeCorpusFile(quick, fileName: HeldGenerateMainFileName, content: BusyCheckBufferSource)
+	let gate = WorkGate.closedNamed("{HeldGenerateFilename}{WorkGateBuildSuffix}", gatesDirName: HeldGenerateGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let answered = try hoverWhileGenerateIsHeld(client, quick: quick, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(quick)
+		let (hover, generated) = answered
+		try Expect.isTrue(hover.isPresent, message: "a hover on `main` in another project's document was answered with nothing while a generateIR was held")
+		requireIrOfMain(generated)
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		abandonedStagedSession(client, staged: quick, failure: e, doing: "the session did not answer a request on a project while a generateIR was held at its gate, or the generateIR got no answer once the gate opened")
+	end 'failed'
+end 'generateIR held at its gate does not stall a request on another project'
+
+// hoverWhileGenerateIsHeld asks for a generateIR the gate holds, then for a hover on quick's document, which waits for quick's
+// check, then opens the gate and awaits the generateIR's deferred answer. A generateIR answered before the gate opened is
+// skipped by the hover's wait, so the wait for it fails.
+function hoverWhileGenerateIsHeld(mutates client LspClient, quick FilePath, gate WorkGate) returns (HoverResult, GenerateIrResult) throws LspClientError
+	let quickUri = fileUriOf(quick.join(HeldGenerateMainFileName))
+	_ = try client.initializeAtRoot(quick)
+	try client.initialized()
+	let generate = try client.startGenerateIr(WellFormedSource, filename: HeldGenerateFilename)
+	try client.openDocument(quickUri, content: BusyCheckBufferSource)
+	let hover = try client.hover(quickUri, line: HeldGenerateHoverLine, character: HeldGenerateHoverCharacter)
+	gate.open()
+	let generated = try client.awaitGenerateIr(generate)
+	return (hover, generated)
+end 'hoverWhileGenerateIsHeld'

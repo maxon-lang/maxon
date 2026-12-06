@@ -2085,6 +2085,14 @@ session's strand waits for. The build of a target's runner is `buildPath`'s, who
   the run's coroutine waits, so a slow build holds up no other project; the run's stop ends a build its gate holds
   (`BuildHold`), which the server's tests hold with a file named as the project file's last element followed by `.build` in
   the directory `MAXON_LSP_GATES` names.
+- **A request whose answer is made outside the session's state is answered later.** `maxon/generateIR` is the one such request:
+  its handler answers `jsonrpc.Reply.deferred` and begins a generate beside the session, through `lsp.Generator`
+  (`LspGenerator` in `driver/serve.maxon`), whose whole compile is one message of a build's service (`BuildWork.generateIr`);
+  the session takes in its end (`SessionEvent.generated`) and writes the response by the request's id, so the answer may come
+  after those of later requests. A generate's gate is the generated file's last element followed by `.build`, and the
+  generate's stop ends it while its gate holds it. At the session's end every generate is stopped and answered, one stopped
+  before its compile with `requestCancelled`. A request that waits for its own project's check is not such a request: it
+  waits inline.
 - **A checkout is served by its own build.** A session of a server that is not the checkout's own passes the session to the
   `maxon lsp --relayed` of the compiler built in a trusted checkout (`relay.maxon`), replaying what it must know, so a
   change to the compiler is seen in the editor by the next build of it. Which compiler that is, and the wait while one is
