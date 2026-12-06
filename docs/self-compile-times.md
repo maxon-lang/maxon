@@ -650,6 +650,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 17ff3379 | The compiler's tests load the library the build uses, and a compiler change runs them | 221785 | 2762 | 2768 | 2763 | 9443381 | 859.8 | 894.1 | desky x64-windows |  | 1871 |
 | 2026-12-06 | a7469c66 | Sign every image the compiler builds to run itself with get-task-allow | 221662 | 2800 | 2734 | 2707 | 9435701 | 873.9 | 909.5 | desky x64-windows |  | 1875 |
 | 2026-12-06 | d3146d4b | The language server's check loads its project in a service, so a slow load never stalls another project | 221848 | 2831 | 2795 | 2709 | 9442357 | 857.9 | 890.8 | desky x64-windows |  | 1904 |
+| 2026-12-06 | 3aef75db | maxon test finds tests from the target's parse and reports those #if leaves out | 222050 | 2787 | 2765 | 2700 | 9451317 | 885.4 | 920.0 | desky x64-windows | Cached +4.5% | 1959 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
