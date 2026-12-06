@@ -1125,22 +1125,21 @@
 	end 'yieldProcessor'
 
 	// startThread starts a worker's thread at once, with the main thread's stack reserve, which pthread maps and the
-	// system commits a page at a time. The thread starts in rt.threadStart with its context, and nothing joins it.
+	// system commits a page at a time. The thread starts in rt.threadStart with its context, and nothing joins it. Its
+	// pthread_attr_t and thread id live in its own frame, so the monitor thread allocates no heap box when it starts one.
 	function startThread(context Count)
-		let attributes = allocUncounted(macosPthreadAttrBytes)
-		let thread = allocUncounted(wordBytes)
+		let attributes = __Raw.frameBuffer(macosPthreadAttrBytes)
+		var thread = 0 as Count
 		if intResult(__Raw.callImport1("pthread_attr_init", arg1: attributes)) != 0 'attributes'
 			panic("cannot make a worker thread's attributes")
 		end 'attributes'
 		if intResult(__Raw.callImport2("pthread_attr_setstacksize", arg1: attributes, arg2: stackReserveBytes)) != 0 'stack'
 			panic("cannot give a worker thread its stack")
 		end 'stack'
-		if intResult(__Raw.callImport4("pthread_create", arg1: thread, arg2: attributes, arg3: __Raw.threadStartAddress(), arg4: context)) != 0 'failed'
+		if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: attributes, arg3: __Raw.threadStartAddress(), arg4: context)) != 0 'failed'
 			panic("cannot start a worker thread")
 		end 'failed'
 		_ = __Raw.callImport1("pthread_attr_destroy", arg1: attributes)
-		freeUncounted(thread)
-		freeUncounted(attributes)
 	end 'startThread'
 
 	// onlineProcessors is how many processors are online, as maxon's runtime counts them; 0 when libSystem does not say.

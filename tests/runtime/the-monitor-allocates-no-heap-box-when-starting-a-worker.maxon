@@ -1,0 +1,53 @@
+// The monitor thread allocates no heap box when it starts a new worker thread (retake -> handOffProc -> startThread), so
+// liveBoxes never races an in-flight allocation on monitorThread(scheduler)'s heap during quiesceForCount.
+// native-only
+//> monitor heap empty
+
+let testBlockMicros = 5000 as Count
+
+let testRetakeAttempts = 50 as Count
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let count = procCount(scheduler)
+	let runners = alloc(try count * wordBytes otherwise panic("runners past memory"))
+	let done = alloc(wordBytes)
+	__Raw.storeRelease(done, offset: 0, value: unset)
+	for i in 0 upto count 'spawn'
+		let g = greenSpawn(__Raw.codeAddress("testRunner"))
+		greenSetArgument(g, index: 0, value: done)
+		__Raw.storeWord(runners, offset: try i * wordBytes otherwise panic("index past memory"), value: g)
+		greenReady(g)
+	end 'spawn'
+	for _ in 0 upto testRetakeAttempts 'attempts'
+		if __Raw.loadAcquire(scheduler, offset: schedRetakesOffset) > 0 then break 'attempts'
+		enterBlocking()
+		sleepMicros(__Raw.threadContext(), micros: testBlockMicros)
+		exitBlocking()
+	end 'attempts'
+	__Raw.storeRelease(done, offset: 0, value: set)
+	for i in 0 upto count 'join'
+		_ = greenAwait(__Raw.loadWord(runners, offset: try i * wordBytes otherwise panic("index past memory")))
+	end 'join'
+	free(done)
+	free(runners)
+	let monitor = monitorThread(scheduler)
+	if monitor != noThread and __Raw.loadAcquire(monitor, offset: contextHeapOffset) != noHeap 'allocated'
+		panic("the monitor thread allocated a heap while starting a worker")
+	end 'allocated'
+	testWrite("monitor heap empty\n")
+	return 0
+end 'main'
+
+function testRunner(g Count) returns Count
+	let done = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(done, offset: 0) == unset 'spin'
+		greenYield()
+	end 'spin'
+	return 0
+end 'testRunner'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

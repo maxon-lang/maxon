@@ -1,0 +1,53 @@
+// Many green threads wait with a 1 ms deadline on event entries that never fire: a deadline that expires between arming
+// the waiter's timer and publishing the waiter in its entry's state word must not leave the waiter parked forever.
+// native-only
+//> all expired
+
+let testWaiters = 32 as Count
+
+let testRounds = 40 as Count
+
+let testDeadlineNanos = 1000000 as Count
+
+let testMarginNanos = 2000 as Count
+
+function main() returns ExitCode
+	let waiters = alloc(testWaiters * wordBytes)
+	let entries = alloc(testWaiters * wordBytes)
+	for i in 0 upto testWaiters 'spawn'
+		let at = i * wordBytes
+		let entry = eventUserNew()
+		__Raw.storeWord(entries, offset: at, value: entry)
+		let g = greenSpawn(__Raw.codeAddress("testWaiter"))
+		greenSetArgument(g, index: 0, value: entry)
+		__Raw.storeWord(waiters, offset: at, value: g)
+		greenReady(g)
+	end 'spawn'
+	for i in 0 upto testWaiters 'join'
+		let at = i * wordBytes
+		_ = greenAwait(__Raw.loadWord(waiters, offset: at))
+		eventUserFree(__Raw.loadWord(entries, offset: at))
+	end 'join'
+	free(entries)
+	free(waiters)
+	testWrite("all expired\n")
+	return 0
+end 'main'
+
+function testWaiter(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	for _ in 0 upto testRounds 'rounds'
+		let deadline = eventDeadline(testDeadlineNanos)
+		let startWait = __Raw.wrappingSub(deadline, right: testMarginNanos)
+		while nanotime(__Raw.threadContext()) < startWait 'approach'
+			greenYield()
+		end 'approach'
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status != eventExpired then panic("a wait on an unsignalled entry ended with status {status}")
+	end 'rounds'
+	return 0
+end 'testWaiter'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'
