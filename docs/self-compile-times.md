@@ -658,6 +658,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 427939c4 | The debugger's batch carries the program's output in its event stream, through a traced spawn with one pipe | 223640 | 3031 | 2880 | 2904 | 10069813 | 958.2 | 995.7 | desky x64-windows | C2 +4.7%, ms per 1000 lines +4.1% | 1956 |
 | 2026-12-06 | ab27c894 | The MCP server serves the debug tools over one maxon debug child per client | 224856 | 2793 | 2875 | 2806 | 10116213 | 954.9 | 993.9 | desky x64-windows |  | 1908 |
 | 2026-12-06 | 16266ea6 | The MCP debug cases run a session only where the debugger runs one, and pin its refusal elsewhere | 224859 | 2947 | 2868 | 2902 | 10117045 | 954.6 | 993.6 | desky x64-windows |  | 1909 |
+| 2026-12-06 | 7153369c | Every parameter is readable where `break <function>` stops | 225038 | 4294 | 4206 | 4115 | 10125877 | 957.5 | 996.8 | desky x64-windows | busy machine | 2579 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
