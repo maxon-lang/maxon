@@ -1,0 +1,26 @@
+// A program that outlasts its bound is stopped, and the call answers what the program printed before it was stopped: the bound
+// covers the compile as well as the run, so an answer without the program's first line proves nothing about the run.
+
+let BoundCaseDirName = "mcp-execute-is-stopped-at-its-bound"
+
+let BoundSeconds = 10
+
+let SleepingProgramMs = 60000
+
+let WellShortOfTheSleepMs = 40000
+
+let StartedLine = "started sleeping"
+
+let SleepingSource = "function main() returns ExitCode\n\tprint(\"started sleeping\\n\")\n\tsleep(60000)\n\tprint(\"slept\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'execute stops a program that outlasts its bound and answers what it printed instead of waiting for it'
+	let program = stagedProgram(BoundCaseDirName, source: SleepingSource)
+	let started = Clock.nowMs()
+	let answer = callTool(ExecuteTool, argumentsJson: argumentsOf([pathMember(program), secondsMember(BoundSeconds)]))
+	let tookMs = Clock.elapsedMs(started)
+	harness.discardStagedDir(harness.testScratchDir().join(BoundCaseDirName))
+	try Expect.isTrue(toolCallIsError(answer), message: "a program sleeping {SleepingProgramMs} ms under a {BoundSeconds} s bound must be stopped and the call answered as a failure: {toolCallText(answer)}")
+	try Expect.contains(structuredText(answer, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(answer)}")
+	try Expect.contains(structuredText(answer, key: StdoutKey), needle: StartedLine, message: "a stop that came before the program printed `{StartedLine}` stopped the compile and proves nothing about the run: {toolCallText(answer)}")
+	try Expect.lessThan(tookMs, than: WellShortOfTheSleepMs, message: "the call took {tookMs} ms, so nothing stopped the {SleepingProgramMs} ms program at its {BoundSeconds} s bound")
+end 'execute stops a program that outlasts its bound and answers what it printed instead of waiting for it'

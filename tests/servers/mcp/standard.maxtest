@@ -1,0 +1,132 @@
+// `maxon mcp`: the handshake, the tools it advertises, their schemas, and the refusals that keep a wrong answer from reading
+// as a right one: a tool no roster lists, an argument no tool declares, a method no registry serves.
+
+let ServedProtocolVersion = "2025-11-25"
+
+let ServerName = "maxon"
+
+let AskedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18", "1999-01-01"]
+
+let ServedTools = [BuildTool, ExecuteTool, TestTool, FmtTool, CheckTool, DumpIrTool, LookupTool, VersionTool]
+
+let UnservedTools = ["breaking_changes", "rebuild", "run_scale_test", "info"]
+
+let ProgramTools = [BuildTool, ExecuteTool, FmtTool, CheckTool, DumpIrTool]
+
+let SourceTools = [BuildTool, ExecuteTool, FmtTool]
+
+let RepoRootArgument = "repoRoot"
+
+let UndeclaredArgument = "mmTrace"
+
+let UnknownMethod = "unknown/method"
+
+let UnknownToolPrefix = "Unknown tool: "
+
+let VersionCaseDirName = "mcp-version-answers-this-compiler"
+
+test 'initialize answers the protocol revision, the server info and the tools capability'
+	let doc = answerOf(initializeRequest(1))
+	let result = resultNode(doc)
+	try Expect.equal(try doc.getString(result, key: "protocolVersion") otherwise panic("no protocolVersion: {Json.stringify(doc)}"), expected: ServedProtocolVersion)
+	let info = try doc.getChild(result, key: "serverInfo") otherwise panic("no serverInfo: {Json.stringify(doc)}")
+	try Expect.equal(try doc.getString(info, key: "name") otherwise panic("no server name: {Json.stringify(doc)}"), expected: ServerName)
+	let capabilities = try doc.getChild(result, key: "capabilities") otherwise panic("no capabilities: {Json.stringify(doc)}")
+	try Expect.isTrue(doc.hasChild(capabilities, key: "tools"), message: "the server serves tools and did not advertise them: {Json.stringify(doc)}")
+end 'initialize answers the protocol revision, the server info and the tools capability'
+
+test 'initialize answers the one revision it serves for any version a client asks for'
+	for asked in AskedProtocolVersions 'versions'
+		let doc = answerOf(initializeRequestFor(1, protocolVersion: asked))
+		try Expect.equal(try doc.getString(resultNode(doc), key: "protocolVersion") otherwise panic("no protocolVersion: {Json.stringify(doc)}"), expected: ServedProtocolVersion, message: "a client asking for {asked} was not answered {ServedProtocolVersion}")
+	end 'versions'
+end 'initialize answers the one revision it serves for any version a client asks for'
+
+test 'notifications/initialized produces no answer'
+	let docs = exchange([initializeRequest(1), initializedNotification(), methodRequest(2, method: ToolsListMethod)], answers: 2)
+	try Expect.equal(responseId(try docs.get(0) otherwise panic("no first answer")), expected: 1)
+	try Expect.equal(responseId(try docs.get(1) otherwise panic("no second answer")), expected: 2, message: "the second answer must be the `{ToolsListMethod}` request's: a notification is not answered")
+end 'notifications/initialized produces no answer'
+
+test 'tools/list advertises the tools this compiler serves and no other'
+	let names = toolNames(listTools())
+	try Expect.equal(names.count(), expected: ServedTools.count(), message: "the server must advertise exactly {ServedTools.count()} tools; it advertised: {harness.joined(names, separator: harness.Space)}")
+	for tool in ServedTools 'served'
+		try Expect.isTrue(names.contains(tool), message: "`{tool}` is missing from the advertised tools: {harness.joined(names, separator: harness.Space)}")
+	end 'served'
+	for tool in UnservedTools 'unserved'
+		try Expect.isFalse(names.contains(tool), message: "`{tool}` is not served and must not be advertised")
+	end 'unserved'
+end 'tools/list advertises the tools this compiler serves and no other'
+
+test 'build advertises the arguments of a build and none that names a checkout'
+	let listed = listTools()
+	let properties = toolPropertyKeys(listed, toolName: BuildTool)
+	for argument in [PathArgumentName, "output", "target", "emitIr", TimeoutSecondsArgument] 'declared'
+		try Expect.isTrue(properties.contains(argument), message: "`{BuildTool}` does not declare `{argument}`: {harness.joined(properties, separator: harness.Space)}")
+	end 'declared'
+	for tool in toolNames(listed) 'tools'
+		try Expect.isFalse(toolPropertyKeys(listed, toolName: tool).contains(RepoRootArgument), message: "`{tool}` declares `{RepoRootArgument}`: a path chooses the compiler, and no argument names a checkout")
+	end 'tools'
+end 'build advertises the arguments of a build and none that names a checkout'
+
+test 'the tools that build, run or format a program also take its text inline'
+	let listed = listTools()
+	for tool in SourceTools 'tools'
+		try Expect.isTrue(toolPropertyKeys(listed, toolName: tool).contains(SourceArgument), message: "`{tool}` does not declare `{SourceArgument}`")
+	end 'tools'
+end 'the tools that build, run or format a program also take its text inline'
+
+test 'a call missing a required argument is refused by name and runs no child'
+	let doc = callTool(CheckTool)
+	try Expect.isTrue(toolCallIsError(doc), message: "`{CheckTool}` with no `{PathArgumentName}` was answered as a success: {toolCallText(doc)}")
+	try Expect.contains(toolRefusal(doc), needle: PathArgumentName, message: "the refusal must name the argument that is missing; it said: {toolRefusal(doc)}")
+	try Expect.isFalse(structuredHas(doc, key: ExitCodeKey), message: "a refused call ran a child: {toolCallText(doc)}")
+end 'a call missing a required argument is refused by name and runs no child'
+
+test 'a call with an argument its tool does not declare is refused by name and runs no child'
+	let doc = callTool(FmtTool, argumentsJson: argumentsOf(["\"{UndeclaredArgument}\":true"]))
+	try Expect.isTrue(toolCallIsError(doc), message: "`{FmtTool}` with `{UndeclaredArgument}` was answered as a success: {toolCallText(doc)}")
+	try Expect.contains(toolRefusal(doc), needle: UndeclaredArgument, message: "the refusal must name the argument it refused; it said: {toolRefusal(doc)}")
+	try Expect.isFalse(structuredHas(doc, key: ExitCodeKey), message: "a refused call ran a child: {toolCallText(doc)}")
+end 'a call with an argument its tool does not declare is refused by name and runs no child'
+
+test 'every tool refuses repoRoot by name: no argument names a checkout'
+	for tool in ProgramTools 'tools'
+		let doc = callTool(tool, argumentsJson: argumentsOf(["\"{RepoRootArgument}\":\"/somewhere\""]))
+		try Expect.isTrue(toolCallIsError(doc), message: "`{tool}` with `{RepoRootArgument}` was answered as a success: {toolCallText(doc)}")
+		try Expect.contains(toolRefusal(doc), needle: RepoRootArgument, message: "the refusal of `{tool}` must name the argument it refused; it said: {toolRefusal(doc)}")
+	end 'tools'
+end 'every tool refuses repoRoot by name: no argument names a checkout'
+
+test 'an argument of the wrong JSON type is refused by name'
+	let doc = callTool(FmtTool, argumentsJson: argumentsOf(["\"{PathArgumentName}\":42"]))
+	try Expect.isTrue(toolCallIsError(doc), message: "`{FmtTool}` with a number for `{PathArgumentName}` was answered as a success: {toolCallText(doc)}")
+	try Expect.contains(toolRefusal(doc), needle: PathArgumentName, message: "the refusal must name the argument it refused; it said: {toolRefusal(doc)}")
+end 'an argument of the wrong JSON type is refused by name'
+
+test 'a tool the server does not serve is refused by name with a protocol error'
+	for tool in UnservedTools 'tools'
+		let doc = callTool(tool)
+		try Expect.equal(rpcErrorCode(doc), expected: RpcInvalidParamsCode, message: "`{tool}` is not served and must be refused as invalid params")
+		try Expect.contains(rpcErrorMessage(doc), needle: "{UnknownToolPrefix}{tool}", message: "the refusal must name the tool; it said: {rpcErrorMessage(doc)}")
+	end 'tools'
+end 'a tool the server does not serve is refused by name with a protocol error'
+
+test 'version answers what the compiler that answers for a path prints'
+	let outside = harness.freshOutsideCheckoutDir(VersionCaseDirName)
+	let answer = callTool(VersionTool, argumentsJson: pathArgument(outside.join(harness.StagedProgramFileName)))
+	let direct = harness.spawnCompiler([VersionTool])
+	harness.discardStagedDir(outside)
+	try Expect.isFalse(toolCallIsError(answer), message: "`{VersionTool}` failed: {toolCallText(answer)}")
+	try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: 0)
+	try Expect.equal(structuredText(answer, key: StdoutKey), expected: direct.stdout, message: "`{VersionTool}` did not answer what `{harness.CompilerUnderTestName} {VersionTool}` prints")
+end 'version answers what the compiler that answers for a path prints'
+
+test 'an unknown method and a line that is no JSON are answered with their protocol errors'
+	let unknown = answerOf(methodRequest(1, method: UnknownMethod))
+	try Expect.equal(rpcErrorCode(unknown), expected: RpcMethodNotFoundCode)
+	try Expect.contains(rpcErrorMessage(unknown), needle: UnknownMethod, message: "the refusal must name the method; it said: {rpcErrorMessage(unknown)}")
+	let malformed = answerOf("not valid json at all")
+	try Expect.equal(rpcErrorCode(malformed), expected: RpcParseErrorCode)
+end 'an unknown method and a line that is no JSON are answered with their protocol errors'

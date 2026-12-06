@@ -1,0 +1,644 @@
+let TickMs = 100 as DurationMs
+
+let ExitWaitMs = 5000 as WaitDeadlineMs
+
+let CleanExitCode = 0 as ExitCode
+
+let SessionFraming = jsonrpc.Framing.line
+
+let ProtocolVersion = "2025-11-25"
+
+let MethodInitialized = "notifications/initialized"
+
+let MethodPing = "ping"
+
+let MethodToolsList = "tools/list"
+
+let MethodToolsCall = "tools/call"
+
+let MethodCancelled = "notifications/cancelled"
+
+let ToolsCapabilityKey = "tools"
+
+let ToolsCapability = "\{\"listChanged\":false\}"
+
+let ParamsNameKey = "name"
+
+let ParamsArgumentsKey = "arguments"
+
+let RequestIdKey = "requestId"
+
+let TextContentType = "text"
+
+// UnknownExit stands for the exit of a child that could not be waited for; no exit code is negative.
+let UnknownExit = -1 as JsonInt
+
+let BothOutputs = 2 as OutputsEnded
+
+// ScratchPrefix names a server's scratch directory in the system's temporary area, followed by its process id, by which a
+// later server knows one whose server has ended.
+let ScratchPrefix = "maxon-mcp-"
+
+let StagedSourceName = "snippet.maxon"
+
+let BuildOutputStem = "program"
+
+let IrExtension = ".ir"
+
+let IrKey = "ir"
+
+let ToolKey = "tool"
+
+let ErrorKey = "error"
+
+let FormattedKey = "formatted"
+
+typealias OutputsEnded = int(0 to 2)
+
+typealias CallKey = int(0 to u64.max)
+
+enum OutputStream
+	standard
+	errors
+end 'OutputStream'
+
+union SessionEvent
+	client(read jsonrpc.ClientRead)
+	output(key CallKey, stream OutputStream, text String)
+	tick
+end 'SessionEvent'
+
+typealias SessionEvents = Array with Promise with SessionEvent
+
+// CallFate is what ends a running call's child: its own exit, its deadline, the client's cancel, or the end of the session.
+// Only a call that runs to its exit or its deadline is answered.
+enum CallFate
+	running
+	timedOut
+	cancelled
+	abandoned
+end 'CallFate'
+
+type RunningCall
+	var key as CallKey
+	var id as jsonrpc.RequestId
+	var tool as String
+	var compiler as FilePath
+	var process as StreamingSubprocess
+	var since as InstantMs
+	var deadlineMs as DurationMs
+	var stdout as String
+	var stderr as String
+	var outputsEnded as OutputsEnded
+	var fate as CallFate
+	var callDir as Option with FilePath
+	var product as Product
+
+	static function make(key CallKey, consumes id jsonrpc.RequestId, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, product Product) returns RunningCall
+		return Self{key: key, id: id, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
+	end 'make'
+
+	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
+	function took(mutates self, stream OutputStream, consumes text String) returns bool
+		match stream 'stream'
+			standard then self.stdout = text
+			errors then self.stderr = text
+		end 'stream'
+		self.outputsEnded = try self.outputsEnded + 1 otherwise panic("RunningCall.took: a stream of the child ended twice")
+		return self.outputsEnded == BothOutputs
+	end 'took'
+
+	function stop(mutates self, becomes CallFate)
+		self.fate = becomes
+		let ending = self.process.endTree()
+		match ending 'ending'
+			ended then return
+			survived or
+			unconfirmed then reportProblem("the process tree of a {self.tool} call could not be ended: {ending.displayReason()}")
+		end 'ending'
+	end 'stop'
+end 'RunningCall'
+
+typealias RunningCalls = Array with RunningCall
+
+export type Session
+	var tools as Tools
+	var calls as RunningCalls
+	var events as SessionEvents
+	var nextKey as CallKey
+	var ticking as bool
+	var scratch as ServerScratch
+
+	static function make(consumes scratch ServerScratch) returns Session
+		return Self{tools: toolRoster(), calls: RunningCalls.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
+	end 'make'
+
+	function listen(mutates self, input jsonrpc.ClientInput.handle)
+		self.events.push(async clientEvent(jsonrpc.askNext(input)))
+	end 'listen'
+
+	function nextEvent(mutates self) returns SessionEvent
+		let at = self.events.awaitAny() as Count
+		let pending = try self.events.remove(at) otherwise panic("Session.nextEvent: an event past the session's")
+		return await pending
+	end 'nextEvent'
+
+	function placeOf(key CallKey) returns Option with Count
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).key == key then return Option.some(at)
+		end 'calls'
+		return Option.none
+	end 'placeOf'
+
+	// start runs a call's child beside the session, which answers the call when its output has ended. A call that stages a
+	// source or writes a build the answer reads back has a scratch directory of its own in the server's, removed when it ends.
+	function start(mutates self, id jsonrpc.RequestId, tool String, consumes plan ChildPlan) returns jsonrpc.Reply
+		let key = self.nextKey
+		self.nextKey = try key + 1 otherwise panic("Session.start: the session ran out of call keys")
+		var callDir = Option.none as Option with FilePath
+		if needsScratch(plan) 'scratch'
+			match self.scratch 'server'
+				ready(dir) then callDir = Option.some(dir.join("{key}"))
+				missing(problem) then return toolFailure(tool, problem: "the call needs a scratch directory, and the server has none: {problem}")
+			end 'server'
+			if not Directory.create(dirOf(callDir)) then return toolFailure(tool, problem: "could not create the call's scratch directory {dirOf(callDir)}")
+		end 'scratch'
+		let subject = subjectPathOf(plan.subject, callDir: callDir)
+		match plan.subject 'staging'
+			source(text) then try File.writeText(dirOf(callDir).join(StagedSourceName), content: text) otherwise return refusedCall(tool, callDir: callDir, problem: "could not stage the inline source in {dirOf(callDir)}")
+			unnamed or
+			path then break
+		end 'staging'
+		let chosen = compilerFor(pathOrHere(subject))
+		match consumes chosen 'chosen'
+			compiler(path) then return self.spawnCall(id, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir)), compiler: path, key: key, callDir: callDir, product: productOf(plan), deadlineMs: plan.deadlineMs)
+			refused(problem) then return refusedCall(tool, callDir: callDir, problem: problem)
+		end 'chosen'
+	end 'start'
+
+	function spawnCall(mutates self, id jsonrpc.RequestId, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, product Product, deadlineMs DurationMs) returns jsonrpc.Reply
+		var process = try StreamingSubprocess.spawn(MxExecutable.path(compiler.clone()), arguments: arguments) otherwise (failure) 'unspawned'
+			if checkout.spawnFoundTheSlotBusy(failure) then return refusedCall(tool, callDir: callDir, problem: checkout.slotBeingWrittenText(compiler))
+			return refusedCall(tool, callDir: callDir, problem: "{compiler} did not start: {failure.displayReason()}")
+		end 'unspawned'
+		let stdout = try process.takeStdout() otherwise panic("Session.start: the output of a child just spawned is not taken yet")
+		let stderr = try process.takeStderr() otherwise panic("Session.start: the error output of a child just spawned is not taken yet")
+		self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
+		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
+		self.calls.push(RunningCall.make(key, id: id.clone(), tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
+		self.armTick()
+		return jsonrpc.Reply.deferred
+	end 'spawnCall'
+
+	// discardScratch removes the server's scratch directory as the session ends.
+	function discardScratch()
+		match self.scratch 'server'
+			ready(dir) then removeScratchDir(dir)
+			missing then return
+		end 'server'
+	end 'discardScratch'
+
+	function armTick(mutates self)
+		if self.ticking then return
+		self.ticking = true
+		self.events.push(async tickEvent())
+	end 'armTick'
+
+	// ticked ends the tree of each running call past its deadline, and ticks on while a call runs.
+	function ticked(mutates self)
+		self.ticking = false
+		var runs = false
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).fate != CallFate.running then continue 'calls'
+			if Clock.elapsedMs(self.calls.get(at).since) > self.calls.get(at).deadlineMs 'late'
+				calls.get(at).stop(CallFate.timedOut)
+				continue 'calls'
+			end 'late'
+			runs = true
+		end 'calls'
+		if runs then self.armTick()
+	end 'ticked'
+
+	function outputArrived(mutates self, key CallKey, stream OutputStream, consumes text String)
+		let at = match self.placeOf(key) 'place'
+			some(at) gives at
+			none panic("Session.outputArrived: the output of a call the session does not hold")
+		end 'place'
+		if at >= self.calls.count() then panic("Session.outputArrived: a call past the session's")
+		if not calls.get(at).took(stream, text: text) then return
+		var call = self.calls.remove(at)
+		let exitCode = exitOf(call)
+		call.process.release()
+		var answer = Option.none as Option with String
+		match call.fate 'fate'
+			running or
+			timedOut then answer = Option.some(answerText(call, exitCode: exitCode))
+			cancelled or
+			abandoned then break
+		end 'fate'
+		// The call's scratch directory goes before its answer, so a client holding the answer finds nothing of the call left.
+		discardCallDir(call.callDir)
+		match consumes answer 'answer'
+			some(text) then jsonrpc.writeMessage(text, framing: SessionFraming)
+			none then return
+		end 'answer'
+	end 'outputArrived'
+
+	function cancel(mutates self, id jsonrpc.RequestId)
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).fate == CallFate.running and self.calls.get(at).id.sameAs(id) then calls.get(at).stop(CallFate.cancelled)
+		end 'calls'
+	end 'cancel'
+
+	// abandonAll ends every running call's tree and waits for what the session still awaits, answering nothing more.
+	function abandonAll(mutates self)
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).fate == CallFate.running then calls.get(at).stop(CallFate.abandoned)
+		end 'calls'
+		while self.events.count() > 0 'drain'
+			match consumes self.nextEvent() 'event'
+				client panic("Session.abandonAll: the session asked the client for more after it ended")
+				output(key, stream, text) then self.outputArrived(key, stream: stream, text: text)
+				tick then self.ticking = false
+			end 'event'
+		end 'drain'
+	end 'abandonAll'
+end 'Session'
+
+// exitOf is the exit code of a call's child, whose output has ended; a child that keeps running past that is ended.
+function exitOf(mutates call RunningCall) returns Option with ExitInt
+	let code = try call.process.wait(MxWaitDeadline.within(ExitWaitMs)) otherwise 'unwaited'
+		call.stop(call.fate)
+		return Option.none
+	end 'unwaited'
+	return Option.some(code)
+end 'exitOf'
+
+function clientEvent(consumes reply Promise with jsonrpc.ClientRead) returns SessionEvent
+	return SessionEvent.client(await reply)
+end 'clientEvent'
+
+function outputEvent(consumes reader ChildOutputReader, key CallKey, stream OutputStream) returns SessionEvent
+	return SessionEvent.output(key, stream: stream, text: everythingWritten(reader))
+end 'outputEvent'
+
+// everythingWritten is what the child wrote to the stream reader reads, to its end, or why that could not be read.
+function everythingWritten(consumes reader ChildOutputReader) returns String
+	var owned = reader
+	let bytes = try owned.readToEnd() otherwise (failure) 'unread'
+		return "(the output could not be read: {failure.displayReason()})"
+	end 'unread'
+	return String.from(bytes)
+end 'everythingWritten'
+
+function tickEvent() returns SessionEvent
+	sleep(TickMs as Milliseconds)
+	return SessionEvent.tick
+end 'tickEvent'
+
+// Chosen is the compiler that runs a call: the one a path's checkout builds, or the server's own.
+union Chosen
+	compiler(path FilePath)
+	refused(problem String)
+end 'Chosen'
+
+// compilerFor is the compiler that answers for path: the slot compiler of the checkout it is inside, or the server's own.
+function compilerFor(path FilePath) returns Chosen
+	var dir = path.clone() if path.isAbsolute() else Directory.currentPath().join("{path}")
+	while true 'climb'
+		if checkout.isCheckout(dir) 'checkout'
+			match checkout.answererOf(dir) 'answerer'
+				running then break 'climb'
+				slot(slot) then return slotChosen(slot.clone())
+			end 'answerer'
+		end 'checkout'
+		let above = try dir.parent() otherwise break 'climb'
+		dir = above
+	end 'climb'
+	return Chosen.compiler(try Process.executablePath() otherwise panic("mcp: the server cannot name its own executable"))
+end 'compilerFor'
+
+function slotChosen(consumes slot FilePath) returns Chosen
+	if not File.exists(slot) then return Chosen.refused(checkout.noSlotText)
+	return Chosen.compiler(slot)
+end 'slotChosen'
+
+// serve runs a session of the Model Context Protocol over standard input and output until the client's stream ends, and
+// is 0 then, or 1 when a read of the client failed.
+export function serve() returns ExitCode
+	let methods = sessionMethods()
+	var session = Session.make(serverScratch())
+	let input = spawn jsonrpc.ClientInput.create(SessionFraming)
+	session.listen(input.handle)
+	var ending = Option.none as Option with ExitCode
+	while not ending.isSome() 'events'
+		match consumes session.nextEvent() 'event'
+			client(read) then ending = clientRead(session, read: read, methods: methods, input: input.handle)
+			output(key, stream, text) then session.outputArrived(key, stream: stream, text: text)
+			tick then session.ticked()
+		end 'event'
+	end 'events'
+	let code = ending.unwrap()
+	session.abandonAll()
+	session.discardScratch()
+	jsonrpc.endInput(input)
+	return code
+end 'serve'
+
+// clientRead handles what a read of the client gave, and is the session's exit code once the client's stream has ended.
+function clientRead(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
+	let ending = methods.take(session, read: read, framing: SessionFraming, endedCode: CleanExitCode, lead: commandLead())
+	if not ending.isSome() then session.listen(input)
+	return ending
+end 'clientRead'
+
+function commandLead() returns String
+	return "{commandline.programName} {commandline.mcpCommandName}"
+end 'commandLead'
+
+// reportProblem tells the client's user, on standard error, of what the server could not do.
+function reportProblem(problem String)
+	printError("{commandLead()}: {problem}\n")
+end 'reportProblem'
+
+typealias SessionMethods = jsonrpc.Registry with Session
+
+typealias SessionMethod = jsonrpc.Method with Session
+
+// sessionMethods is the one roster of the methods the session serves: what `initialize` advertises and what the dispatch
+// answers are both read from it.
+function sessionMethods() returns SessionMethods
+	var methods = SessionMethods.handshake(answerInitialize, initialized: MethodInitialized)
+	methods.request(MethodPing, handler: answerPing)
+	methods.add(SessionMethod.request(MethodToolsList, capability: jsonrpc.Capability.options(ToolsCapabilityKey, json: ToolsCapability), handler: answerToolsList))
+	methods.request(MethodToolsCall, handler: answerToolsCall)
+	methods.notification(MethodCancelled, handler: noticeCancelled)
+	return methods
+end 'sessionMethods'
+
+function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var info = jsonrpc.ObjectBuilder.create()
+	info.putText(doc, key: "name", text: commandline.programName)
+	info.putText(doc, key: "version", text: commandline.compilerVersion)
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putText(doc, key: "protocolVersion", text: ProtocolVersion)
+	result.putNode("capabilities", node: sessionMethods().capabilities(doc))
+	result.putNode("serverInfo", node: info.finish(doc))
+	result.putText(doc, key: "instructions", text: AgentInstructions)
+	let root = result.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: root)
+end 'answerInitialize'
+
+function answerPing(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var empty = jsonrpc.ObjectBuilder.create()
+	let root = empty.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: root)
+end 'answerPing'
+
+function answerToolsList(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	let root = toolsListResult(session.tools, doc: doc)
+	return jsonrpc.Reply.answered(doc, result: root)
+end 'answerToolsList'
+
+function answerToolsCall(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	let name = try call.doc.getString(call.params, key: ParamsNameKey) otherwise return jsonrpc.Reply.invalidParams(call)
+	var found = Option.none as Option with Count
+	for at in 0 upto session.tools.count() 'tools'
+		if session.tools.get(at).name == name then found = Option.some(at)
+	end 'tools'
+	if not found.isSome() then return jsonrpc.Reply.refused(jsonrpc.ErrorCode.invalidParams, text: "Unknown tool: {name}")
+	var doc = call.doc.clone()
+	var empty = jsonrpc.ObjectBuilder.create()
+	var arguments = empty.finish(doc)
+	if doc.hasChild(call.params, key: ParamsArgumentsKey) then arguments = try doc.getChild(call.params, key: ParamsArgumentsKey) otherwise panic("answerToolsCall: the arguments were just found")
+	let tool = try session.tools.get(found.unwrap()) otherwise panic("answerToolsCall: the tool was just found")
+	let problem = argumentsProblem(tool, doc: doc, arguments: arguments)
+	if problem.isSome() then return toolFailure(name, problem: problem.unwrap())
+	if tool.kind == ToolKind.lookupErrorCode then return lookupErrorCode(textOf(doc, given: arguments, name: CodeArgument))
+	let planned = planOf(tool, doc: doc, arguments: arguments)
+	match consumes planned 'planned'
+		ready(plan) then return session.start(call.id, tool: name, plan: plan)
+		refused(problem) then return toolFailure(name, problem: problem)
+	end 'planned'
+end 'answerToolsCall'
+
+function noticeCancelled(mutates session Session, call jsonrpc.Call)
+	let idNode = try call.doc.getChild(call.params, key: RequestIdKey) otherwise return
+	match consumes jsonrpc.requestIdAt(call.doc, node: idNode) 'id'
+		some(id) then session.cancel(id)
+		none then return
+	end 'id'
+end 'noticeCancelled'
+
+// toolFailure is a tool's answer to a call it refuses before any child runs.
+function toolFailure(tool String, problem String) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var structured = answerOf(tool, doc: doc)
+	structured.putText(doc, key: ErrorKey, text: problem)
+	return toolReply(structured, doc: doc, isError: true)
+end 'toolFailure'
+
+// answerOf begins the structured answer of a call of tool, which every answer names.
+function answerOf(tool String, mutates doc JsonDoc) returns jsonrpc.ObjectBuilder
+	var structured = jsonrpc.ObjectBuilder.create()
+	structured.putText(doc, key: ToolKey, text: tool)
+	return structured
+end 'answerOf'
+
+function toolReply(mutates structured jsonrpc.ObjectBuilder, consumes doc JsonDoc, isError bool) returns jsonrpc.Reply
+	var held = doc
+	let node = structured.finish(held)
+	let root = toolResult(held, structured: node, isError: isError)
+	return jsonrpc.Reply.answered(held, result: root)
+end 'toolReply'
+
+// answerText is the answer to a call whose child has ended: what it wrote and its exit, or that its deadline ended it.
+function answerText(call RunningCall, exitCode Option with ExitInt) returns String
+	var doc = JsonDoc.create()
+	var structured = answerOf(call.tool, doc: doc)
+	structured.putText(doc, key: "compiler", text: "{call.compiler}")
+	let timedOut = call.fate == CallFate.timedOut
+	if timedOut then structured.putText(doc, key: ErrorKey, text: "the call ran past its deadline of {call.deadlineMs} ms, and its process tree was ended")
+	let exited = match exitCode 'exit'
+		some(code) gives code as JsonInt
+		none gives UnknownExit
+	end 'exit'
+	if exited != UnknownExit then structured.putNumber(doc, key: "exitCode", number: exited)
+	structured.putText(doc, key: "stdout", text: call.stdout)
+	structured.putText(doc, key: "stderr", text: call.stderr)
+	if call.tool == testToolName and exited != UnknownExit then putReport(structured, doc: doc, stdout: call.stdout)
+	let read = ProductRead.nothing if timedOut or exited != 0 else readProduct(call)
+	match read 'product'
+		nothing then break
+		text(key, value) then structured.putText(doc, key: key, text: value)
+		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
+	end 'product'
+	let node = structured.finish(doc)
+	let root = toolResult(doc, structured: node, isError: timedOut or exited != 0 or read.isMissing())
+	return jsonrpc.resultResponseText(call.id, doc: doc, result: root)
+end 'answerText'
+
+// ServerScratch is the server's scratch directory in the system's temporary area, where each call that needs one has its
+// own, or the problem that left the server none.
+union ServerScratch
+	ready(dir FilePath)
+	missing(problem String)
+end 'ServerScratch'
+
+// serverScratch removes the scratch directories that servers which have ended left, and makes this server's.
+function serverScratch() returns ServerScratch
+	let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
+		return ServerScratch.missing(refusal.problem())
+	end 'refused'
+	for problem in scratch.removeEndedIn(area, prefix: ScratchPrefix) 'problems'
+		reportProblem(problem)
+	end 'problems'
+	var made as String
+	let madeProblem = scratch.fresh(area.join(scratch.ownName(ScratchPrefix)), made: made)
+	if madeProblem.isSome() then return ServerScratch.missing(madeProblem.unwrap())
+	return ServerScratch.ready(FilePath.init(made))
+end 'serverScratch'
+
+function removeScratchDir(dir FilePath)
+	for stuck in scratch.removeTree(dir) 'stuck'
+		reportProblem("could not remove {stuck}, in the server's scratch directory")
+	end 'stuck'
+end 'removeScratchDir'
+
+function discardCallDir(callDir Option with FilePath)
+	match callDir 'call'
+		some(dir) then removeScratchDir(dir)
+		none then return
+	end 'call'
+end 'discardCallDir'
+
+// refusedCall is the answer to a call refused after its scratch directory was made, which it removes.
+function refusedCall(tool String, callDir Option with FilePath, problem String) returns jsonrpc.Reply
+	discardCallDir(callDir)
+	return toolFailure(tool, problem: problem)
+end 'refusedCall'
+
+function dirOf(callDir Option with FilePath) returns FilePath
+	return match callDir 'call'
+		some(dir) gives dir.clone()
+		none panic("mcp: a call that stages a file has no scratch directory")
+	end 'call'
+end 'dirOf'
+
+function pathOrHere(subject Option with FilePath) returns FilePath
+	return match subject 'subject'
+		some(at) gives at.clone()
+		none gives Directory.currentPath()
+	end 'subject'
+end 'pathOrHere'
+
+function isSource(subject Subject) returns bool
+	return match subject 'subject'
+		source gives true
+		unnamed or
+		path gives false
+	end 'subject'
+end 'isSource'
+
+function needsScratch(plan ChildPlan) returns bool
+	return plan.kind == ToolKind.dumpIr or isSource(plan.subject)
+end 'needsScratch'
+
+// subjectPathOf is the path a call works on: the one it names, or the source it staged in its scratch directory.
+function subjectPathOf(subject Subject, callDir Option with FilePath) returns Option with FilePath
+	return match subject 'subject'
+		unnamed gives Option.none
+		path(at) gives Option.some(at.clone())
+		source gives Option.some(dirOf(callDir).join(StagedSourceName))
+	end 'subject'
+end 'subjectPathOf'
+
+// subjectWordOf is the subject the child's command line names: `version`'s path only chooses the compiler that answers.
+function subjectWordOf(kind ToolKind, subject Option with FilePath) returns Option with String
+	if kind == ToolKind.version then return Option.none
+	return match subject 'subject'
+		some(at) gives Option.some("{at}")
+		none gives Option.none
+	end 'subject'
+end 'subjectWordOf'
+
+// childOutputOf is where the server puts a build's output: in the call's scratch directory for `dump_ir`, and for a build of
+// a staged source that names no output.
+function childOutputOf(plan ChildPlan, callDir Option with FilePath) returns Option with String
+	let scratched = plan.kind == ToolKind.dumpIr or (plan.kind == ToolKind.build and isSource(plan.subject) and not plan.namesOutput)
+	if not scratched then return Option.none
+	return Option.some("{dirOf(callDir).join(BuildOutputStem)}")
+end 'childOutputOf'
+
+// Product is a file of the call's scratch directory that its answer carries: the IR `dump_ir` built, or the source `fmt`
+// formatted in place.
+enum Product
+	nothing
+	ir
+	formatted
+end 'Product'
+
+function productOf(plan ChildPlan) returns Product
+	if plan.kind == ToolKind.dumpIr then return Product.ir
+	if plan.kind == ToolKind.fmt and isSource(plan.subject) then return Product.formatted
+	return Product.nothing
+end 'productOf'
+
+union ProductRead
+	nothing
+	text(key String, value String)
+	missing(problem String)
+
+	function isMissing() returns bool
+		return match self 'read'
+			missing gives true
+			nothing or
+			text gives false
+		end 'read'
+	end 'isMissing'
+end 'ProductRead'
+
+// readProduct is what a call that ran to a clean exit answers of its scratch directory.
+function readProduct(call RunningCall) returns ProductRead
+	return match call.product 'product'
+		nothing gives ProductRead.nothing
+		ir gives irRead(dirOf(call.callDir))
+		formatted gives fileRead(dirOf(call.callDir).join(StagedSourceName), key: FormattedKey)
+	end 'product'
+end 'readProduct'
+
+function irRead(dir FilePath) returns ProductRead
+	let entries = try Directory.list(dir) otherwise return ProductRead.missing("could not list {dir} for the IR the build wrote")
+	for entry in entries 'entries'
+		if entry.filename().endsWith(IrExtension) then return fileRead(entry, key: IrKey)
+	end 'entries'
+	return ProductRead.missing("the build wrote no IR in {dir}")
+end 'irRead'
+
+function fileRead(file FilePath, key String) returns ProductRead
+	let text = try File.readText(file) otherwise return ProductRead.missing("could not read back {file}")
+	return ProductRead.text(key.clone(), value: text)
+end 'fileRead'
+
+// putReport puts the report `test --json` wrote as the answer's `report`; output that is no report stays text alone.
+function putReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, stdout String)
+	let report = try Json.parse(stdout) otherwise return
+	structured.putNode("report", node: jsonrpc.copyNode(report, node: report.root, into: doc))
+end 'putReport'
+
+// toolResult carries structured both as `structuredContent` and as the text of its one content block.
+function toolResult(mutates doc JsonDoc, structured JsonNodeId, isError bool) returns JsonNodeId
+	var block = jsonrpc.ObjectBuilder.create()
+	block.putText(doc, key: "type", text: TextContentType)
+	block.putText(doc, key: "text", text: Json.stringifyPrettyNode(doc, root: structured))
+	var content = JsonNodeIdArray.create(0)
+	content.push(block.finish(doc))
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode("content", node: doc.add(JsonNode.arrayNode(content)))
+	result.putNode("structuredContent", node: structured)
+	result.putBool(doc, key: "isError", flag: isError)
+	return result.finish(doc)
+end 'toolResult'

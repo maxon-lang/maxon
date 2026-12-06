@@ -1,0 +1,86 @@
+let BrokenSessionExitCode = 1 as ExitCode
+
+// Framing is how a session's messages are delimited on standard input and output: each after a Content-Length header, as the
+// Language Server Protocol frames them, or one to a line, as the Model Context Protocol does there.
+export enum Framing
+	contentLength
+	line
+end 'Framing'
+
+// writeMessage sends text to the client as one message of framing.
+export function writeMessage(text String, framing Framing)
+	match framing 'framing'
+		contentLength then writeContentLengthFrame(text)
+		line then writeLineFrame(text)
+	end 'framing'
+end 'writeMessage'
+
+// ClientRead is what a read of the client gave: a message, the end of its stream, or a read that failed.
+export union ClientRead
+	message(text String)
+	ended
+	broken(detail String)
+end 'ClientRead'
+
+// ClientInput reads the client's messages from standard input on a green thread of its own. A read of standard input blocks
+// the thread that makes it, so a session's own strand, whose coroutines read its children's output and run its work, never
+// reads it: it asks for the next message (askNext) and awaits the reply.
+export service ClientInput
+	var reader as StdinReader
+	var framing as Framing
+
+	export static function create(framing Framing) returns Self
+		return Self{reader: Console.stdin(), framing: framing}
+	end 'create'
+
+	export function next(mutates self) returns ClientRead
+		return match framing 'framing'
+			contentLength gives self.nextFrame()
+			line gives self.nextLine()
+		end 'framing'
+	end 'next'
+
+	function nextFrame(mutates self) returns ClientRead
+		let body = try reader.readContentLengthFrame() otherwise (failure) 'unframed'
+			return match consumes failure 'failure'
+				ended gives ClientRead.ended
+				malformed(detail) gives ClientRead.broken(detail)
+			end 'failure'
+		end 'unframed'
+		return ClientRead.message(body)
+	end 'nextFrame'
+
+	// nextLine passes over a line of nothing but blanks, which carries no message.
+	function nextLine(mutates self) returns ClientRead
+		var text = ""
+		while text.trim().isEmpty() 'blank'
+			let read = try reader.readLineWithin(StreamMessageCap) otherwise (failure) 'unread'
+				return ClientRead.broken(failure.displayReason())
+			end 'unread'
+			match consumes read 'read'
+				line(given) then text = given
+				ended then return ClientRead.ended
+				pastTheCap then return ClientRead.broken("a message ran past {StreamMessageCap} bytes")
+			end 'read'
+		end 'blank'
+		return ClientRead.message(text)
+	end 'nextLine'
+end 'ClientInput'
+
+// askNext asks input for the client's next message, whose reply the session awaits.
+export function askNext(input ClientInput.handle) returns Promise with ClientRead
+	return try input.next() otherwise panic("jsonrpc: the service that reads the client ended before its session")
+end 'askNext'
+
+// endInput ends the service that reads the client, which no read is asked of any more.
+export function endInput(consumes input ClientInput.owner)
+	input.handle.shutdown()
+	input.wait()
+end 'endInput'
+
+// brokenSession prints the detail of a read of the client that failed after lead, the command that serves the session, and is
+// the exit code of the session it ends.
+export function brokenSession(lead String, detail String) returns ExitCode
+	printError("{lead}: {detail}\n")
+	return BrokenSessionExitCode
+end 'brokenSession'

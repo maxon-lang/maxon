@@ -1,0 +1,106 @@
+public let ToolsListMethod = "tools/list"
+
+public let RpcMethodNotFoundCode = -32601
+
+public let RpcParseErrorCode = -32700
+
+public let TestTool = "test"
+
+public let DumpIrTool = "dump_ir"
+
+public let PathArgumentName = "path"
+
+public let SourceArgument = "source"
+
+public let ArgumentsArgument = "arguments"
+
+public let ExitCodeKey = "exitCode"
+
+public let ErrorKey = "error"
+
+public let StdoutKey = "stdout"
+
+// answerOf is the one answer a server of its own gives to `request`, sent alone.
+public function answerOf(request String) returns JsonDoc
+	let docs = exchange([request.clone()], answers: 1)
+	return (try docs.get(0) otherwise panic("answerOf: no answer to `{request}`")).clone()
+end 'answerOf'
+
+public function initializeRequestFor(id RequestId, protocolVersion String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"initialize\",\"params\":\{\"protocolVersion\":\"{protocolVersion}\"\}\}"
+end 'initializeRequestFor'
+
+// notificationOf is a request that carries no id, so JSON-RPC forbids any answer to it.
+public function notificationOf(method String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":\{\}\}"
+end 'notificationOf'
+
+// listTools is the answer of `tools/list` from a server of its own.
+public function listTools() returns JsonDoc
+	return answerAfterInitialize(methodRequest(InitializedRequestId, method: ToolsListMethod))
+end 'listTools'
+
+// ⛔ A roster that is missing, or a tool it does not list, is a BROKEN ANSWER and panics: an empty list would let an
+// assertion about what is absent pass against an answer that never listed anything.
+function toolEntries(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(resultNode(doc), key: "tools") otherwise panic("`{ToolsListMethod}` answered no `tools`: {Json.stringify(doc)}")
+end 'toolEntries'
+
+function entryCount(doc JsonDoc) returns Count
+	return try doc.arrayLength(toolEntries(doc)) otherwise panic("`tools` is not an array: {Json.stringify(doc)}")
+end 'entryCount'
+
+function entryAt(doc JsonDoc, at ElementIndex) returns JsonNodeId
+	return try doc.arrayAt(toolEntries(doc), index: at) otherwise panic("`tools` has no entry {at}: {Json.stringify(doc)}")
+end 'entryAt'
+
+function entryName(doc JsonDoc, entry JsonNodeId) returns String
+	return try doc.getString(entry, key: "name") otherwise panic("a listed tool has no `name`: {Json.stringify(doc)}")
+end 'entryName'
+
+public function toolNames(doc JsonDoc) returns StringArray
+	var names = StringArray.create(0)
+	for at in 0 upto entryCount(doc) 'entries'
+		names.push(entryName(doc, entry: entryAt(doc, at: at)))
+	end 'entries'
+	return names
+end 'toolNames'
+
+public function toolPropertyKeys(doc JsonDoc, toolName String) returns StringArray
+	for at in 0 upto entryCount(doc) 'entries'
+		let entry = entryAt(doc, at: at)
+		if entryName(doc, entry: entry) != toolName then continue 'entries'
+		let schema = try doc.getChild(entry, key: "inputSchema") otherwise panic("`{toolName}` lists no `inputSchema`: {Json.stringify(doc)}")
+		let properties = try doc.getChild(schema, key: "properties") otherwise panic("`{toolName}`'s `inputSchema` lists no `properties`: {Json.stringify(doc)}")
+		return doc.get(properties).keys.clone()
+	end 'entries'
+	panic("`{ToolsListMethod}` lists no tool `{toolName}`: {Json.stringify(doc)}")
+end 'toolPropertyKeys'
+
+function structuredNode(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(resultNode(doc), key: "structuredContent") otherwise panic("a tool answer has no `structuredContent`: {Json.stringify(doc)}")
+end 'structuredNode'
+
+public function structuredInt(doc JsonDoc, key String) returns JsonInt
+	return try doc.getInt(structuredNode(doc), key: key) otherwise panic("a tool answer's `structuredContent` has no number `{key}`: {Json.stringify(doc)}")
+end 'structuredInt'
+
+public function structuredHas(doc JsonDoc, key String) returns bool
+	return doc.hasChild(structuredNode(doc), key: key)
+end 'structuredHas'
+
+// toolRefusal is the text of a call the server refused before it ran any child: its `error`.
+public function toolRefusal(doc JsonDoc) returns String
+	return structuredText(doc, key: ErrorKey)
+end 'toolRefusal'
+
+// filesWrittenBeside lists every file under the directory of the staged program `kept`, other than `kept`: empty is what a
+// tool that writes nothing leaves.
+public function filesWrittenBeside(kept FilePath) returns String
+	let dir = try kept.parent() otherwise panic("a staged program sits in a directory: {kept}")
+	var written = FilePathArray.create(0)
+	for entry in harness.filesUnder(dir) 'files'
+		if "{entry}" != "{kept}" then written.push(entry.clone())
+	end 'files'
+	return harness.spacedPaths(written)
+end 'filesWrittenBeside'

@@ -1,0 +1,185 @@
+// Subject is what a call works on: nothing named (the working directory), a path, or inline source the server stages.
+export union Subject
+	unnamed
+	path(at FilePath)
+	source(text String)
+end 'Subject'
+
+// ChildPlan is how a call runs: its tool, its subject, its deadline, and the words of the child's command line that follow the
+// subject.
+export type ChildPlan
+	export var kind as ToolKind
+	export var subject as Subject
+	export var deadlineMs as DurationMs
+	// namesOutput is whether the call named the output of a build, which the server otherwise puts in the call's scratch.
+	export var namesOutput as bool
+	var options as StringArray
+	var programArguments as StringArray
+
+	static function make(kind ToolKind, consumes subject Subject, deadlineMs DurationMs, namesOutput bool, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
+		return Self{kind: kind, subject: subject, deadlineMs: deadlineMs, namesOutput: namesOutput, options: options, programArguments: programArguments}
+	end 'make'
+end 'ChildPlan'
+
+export union Planned
+	ready(plan ChildPlan)
+	refused(problem String)
+end 'Planned'
+
+// argumentsProblem is what refuses a call's arguments, by name: each argument the tool does not declare, or whose value is
+// not of its kind, or a required one that is absent.
+export function argumentsProblem(tool Tool, doc JsonDoc, arguments JsonNodeId) returns Option with String
+	if doc.get(arguments).kind != JsonKind.jsonObject then return Option.some("the arguments are not an object")
+	for name in doc.get(arguments).keys 'names'
+		let declared = declaredArgument(tool, name: name)
+		if not declared.isSome() then return Option.some("'{name}' is not an argument of {tool.name}")
+		let value = try doc.getChild(arguments, key: name) otherwise panic("argumentsProblem: a key of the object names no member")
+		let argument = try tool.arguments.get(declared.unwrap()) otherwise panic("argumentsProblem: the argument was just found")
+		let problem = valueProblem(argument, doc: doc, value: value)
+		if problem.isSome() then return problem
+	end 'names'
+	for argument in tool.arguments 'required'
+		if argument.required and not doc.hasChild(arguments, key: argument.name) then return Option.some("{tool.name} needs the argument '{argument.name}'")
+	end 'required'
+	return Option.none
+end 'argumentsProblem'
+
+// planOf is how a call of tool, whose arguments argumentsProblem found none in, runs its child, or the problem that refuses
+// it: both a path and a source, or neither where the tool needs one.
+export function planOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns Planned
+	let hasPath = doc.hasChild(arguments, key: PathArgument)
+	let hasSource = doc.hasChild(arguments, key: SourceArgument)
+	if hasPath and hasSource then return Planned.refused("'{PathArgument}' and '{SourceArgument}' each name what {tool.name} works on: give one")
+	if needsSubject(tool.kind) and not hasPath and not hasSource then return Planned.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
+	var subject = Subject.unnamed
+	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return Planned.refused("'{PathArgument}' is not a path"))
+	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
+	return Planned.ready(ChildPlan.make(tool.kind, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), namesOutput: doc.hasChild(arguments, key: OutputArgument), options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
+end 'planOf'
+
+// needsSubject is whether a call of the tool of kind must name a path or a source: a tool whose path alone is required says so
+// in the roster.
+function needsSubject(kind ToolKind) returns bool
+	return match kind 'kind'
+		execute or
+		fmt gives true
+		build or
+		test or
+		check or
+		dumpIr or
+		lookupErrorCode or
+		version gives false
+	end 'kind'
+end 'needsSubject'
+
+function declaredArgument(tool Tool, name String) returns Option with Count
+	for at in 0 upto tool.arguments.count() 'arguments'
+		if tool.arguments.get(at).name == name then return Option.some(at)
+	end 'arguments'
+	return Option.none
+end 'declaredArgument'
+
+function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns Option with String
+	let kind = doc.get(value).kind
+	let fits = match argument.kind 'kind'
+		text gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
+		flag gives kind == JsonKind.jsonBool
+		textList gives kind == JsonKind.jsonArray and isTextList(doc, list: value)
+		seconds gives kind == JsonKind.jsonNumber and isWholeSeconds(doc.get(value).numberValue)
+	end 'kind'
+	if fits then return Option.none
+	return Option.some("'{argument.name}' is not {kindPhrase(argument.kind)}")
+end 'valueProblem'
+
+function kindPhrase(kind ArgumentKind) returns String
+	return match kind 'kind'
+		text gives "text that is not empty"
+		flag gives "true or false"
+		textList gives "a list of text"
+		seconds gives "a whole number of seconds, {FewestTimeoutSeconds}-{MostTimeoutSeconds}"
+	end 'kind'
+end 'kindPhrase'
+
+function isTextList(doc JsonDoc, list JsonNodeId) returns bool
+	let count = try doc.arrayLength(list) otherwise panic("isTextList: an array has a length")
+	for at in 0 upto count 'items'
+		let item = try doc.arrayAt(list, index: at) otherwise panic("isTextList: an item inside the list's length")
+		if doc.get(item).kind != JsonKind.jsonString then return false
+	end 'items'
+	return true
+end 'isTextList'
+
+function isWholeSeconds(value JsonFloat) returns bool
+	return value == trunc(value) and value >= FewestTimeoutSeconds as JsonFloat and value <= MostTimeoutSeconds as JsonFloat
+end 'isWholeSeconds'
+
+function textOf(doc JsonDoc, given JsonNodeId, name String) returns String
+	return try doc.getString(given, key: name) otherwise panic("textOf: '{name}' was checked to be text")
+end 'textOf'
+
+function flagOf(doc JsonDoc, given JsonNodeId, name String) returns bool
+	if not doc.hasChild(given, key: name) then return false
+	return try doc.getBool(given, key: name) otherwise panic("flagOf: '{name}' was checked to be a flag")
+end 'flagOf'
+
+function listOf(doc JsonDoc, given JsonNodeId, name String) returns StringArray
+	var out = StringArray.create(0)
+	if not doc.hasChild(given, key: name) then return out
+	let list = try doc.getChild(given, key: name) otherwise panic("listOf: '{name}' was just found")
+	let count = try doc.arrayLength(list) otherwise panic("listOf: '{name}' was checked to be a list")
+	for at in 0 upto count 'items'
+		let item = try doc.arrayAt(list, index: at) otherwise panic("listOf: an item inside the list's length")
+		out.push(doc.get(item).stringValue.clone())
+	end 'items'
+	return out
+end 'listOf'
+
+function deadlineOf(doc JsonDoc, given JsonNodeId) returns DurationMs
+	var seconds = DefaultTimeoutSeconds
+	if doc.hasChild(given, key: TimeoutArgument) then seconds = try doc.getInt(given, key: TimeoutArgument) otherwise panic("deadlineOf: the timeout was checked to be whole")
+	let ms = try seconds * MillisecondsPerSecond otherwise panic("deadlineOf: the timeout was checked to be within its range")
+	return try ms as DurationMs otherwise panic("deadlineOf: the timeout was checked to be within its range")
+end 'deadlineOf'
+
+// optionsOf are the options of the child's command line that the call's arguments ask for.
+function optionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
+	var words = StringArray.create(0)
+	if doc.hasChild(given, key: OutputArgument) then words.push("{commandline.outputFlag}{textOf(doc, given: given, name: OutputArgument)}")
+	if doc.hasChild(given, key: TargetArgument) then words.push("{commandline.targetFlag}{textOf(doc, given: given, name: TargetArgument)}")
+	if doc.hasChild(given, key: FilterArgument) then words.push("{commandline.filterFlag}{textOf(doc, given: given, name: FilterArgument)}")
+	if flagOf(doc, given: given, name: EmitIrArgument) then words.push(commandline.emitIrFlag)
+	return words
+end 'optionsOf'
+
+// childArguments is the command line of the child `maxon <command>` that runs plan: subjectWord is the path it works on, where
+// the command is given one, and output the build's output the server chose.
+function childArguments(plan ChildPlan, subjectWord Option with String, output Option with String) returns StringArray
+	var words = StringArray.create(0)
+	words.push(commandOf(plan.kind))
+	if plan.kind == ToolKind.test then words.push(commandline.jsonFlag)
+	match subjectWord 'subject'
+		some(word) then words.push(word.clone())
+		none then break
+	end 'subject'
+	match output 'output'
+		some(path) then words.push("{commandline.outputFlag}{path}")
+		none then break
+	end 'output'
+	words.append(plan.options.clone())
+	if plan.kind == ToolKind.dumpIr then words.push(commandline.emitIrFlag)
+	words.append(plan.programArguments.clone())
+	return words
+end 'childArguments'
+
+function commandOf(kind ToolKind) returns String
+	return match kind 'kind'
+		build or
+		dumpIr gives commandline.buildCommandName
+		execute gives commandline.executeCommandName
+		test gives commandline.testCommandName
+		fmt gives commandline.fmtCommandName
+		check gives commandline.checkCommandName
+		version gives commandline.versionCommandName
+		lookupErrorCode panic("commandOf: `lookup_error_code` is answered in the server and runs no child")
+	end 'kind'
+end 'commandOf'

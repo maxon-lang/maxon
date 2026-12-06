@@ -1,0 +1,235 @@
+let McpServerCommandName = "mcp"
+
+let ResponseLineByteCap = 16777216
+
+let ServerExitDeadlineMs = 10000
+
+let ArgumentMemberSeparator = ","
+
+public let RpcInvalidParamsCode = -32602
+
+public let ExecuteTool = "execute"
+
+public let CheckTool = "check"
+
+public let VersionTool = "version"
+
+public let BuildTool = "build"
+
+public let FmtTool = "fmt"
+
+public let LookupTool = "lookup_error_code"
+
+#if os(Windows)
+	let TempAreaVariable = "TEMP"
+#else
+	let TempAreaVariable = "TMPDIR"
+#endif
+
+public let PingMethod = "ping"
+
+public let TimeoutSecondsArgument = "timeoutSeconds"
+
+public let DeadlineMarker = "ran past its deadline"
+
+public let WellFormedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+public typealias RequestId = int(1 to i64.max)
+
+public typealias McpResponses = Array with JsonDoc
+
+// McpSession is a `maxon mcp` server driven over its stdio, one JSON object per line.
+//
+// ⛔ Everything that would stop the session happening at all PANICS: a refused spawn or a read that breaks is not the
+// server answering wrongly. `close` MUST end every session: a dropped `StreamingSubprocess` leaks, and a leak is exit 101.
+public type McpSession
+	var server as StreamingSubprocess
+	var responses as ChildOutputReader
+
+	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit) returns McpSession
+		var spawned = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(binary.clone()), arguments: [McpServerCommandName], workingDirectory: WorkingDirectory.at(Directory.currentPath()), environment: environment) otherwise (e) 'spawnFailed'
+			panic("McpSession: `{binary} {McpServerCommandName}` did not spawn ({e.displayReason()})")
+		end 'spawnFailed'
+		let responses = try spawned.takeStdout() otherwise (e) 'stdoutNotTaken'
+			spawned.release()
+			panic("McpSession: the server's stdout could not be taken ({e.displayReason()})")
+		end 'stdoutNotTaken'
+		return Self{server: spawned, responses: responses}
+	end 'start'
+
+	public function send(line String)
+		try self.server.writeStdinLine(line) otherwise (e) 'writeFailed'
+			panic("McpSession: could not send `{line}`: {e.displayReason()}")
+		end 'writeFailed'
+	end 'send'
+
+	public function response(mutates self) returns JsonDoc
+		let read = try self.responses.readLineWithin(ResponseLineByteCap) otherwise (e) 'readFailed'
+			panic("McpSession: reading the server's answer failed: {e.displayReason()}")
+		end 'readFailed'
+		match read 'read'
+			line(text) then return try Json.parse(text) otherwise panic("McpSession: an answer is not JSON: {text}")
+			ended then panic("McpSession: the server ended its output before it answered")
+			pastTheCap then panic("McpSession: an answer ran past {ResponseLineByteCap} bytes")
+		end 'read'
+	end 'response'
+
+	public function handshake(mutates self)
+		self.send(initializeRequest(1))
+		_ = self.response()
+	end 'handshake'
+
+	public function call(mutates self, id RequestId, tool String, argumentsJson String = "\{\}") returns JsonDoc
+		self.send(toolCallRequest(id, tool: tool, argumentsJson: argumentsJson))
+		return self.response()
+	end 'call'
+
+	// close ends the session as a client does, by the end of its input, and is the server's exit code.
+	public function close(mutates self) returns ExitInt
+		self.server.closeStdin()
+		let code = try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
+			harness.requireDeadlineKill(failure, what: "the MCP server")
+			self.server.release()
+			return 1
+		end 'notExited'
+		self.server.release()
+		return code
+	end 'close'
+end 'McpSession'
+
+// exchange runs one server over `requests`, the end of its input after the last, and is its answers in order: one for each
+// request that carries an id.
+public function exchange(requests StringArray, answers Count) returns McpResponses
+	var session = McpSession.start()
+	for request in requests 'send'
+		session.send(request)
+	end 'send'
+	var docs = McpResponses.create(0)
+	while docs.count() < answers 'read'
+		docs.push(session.response())
+	end 'read'
+	_ = session.close()
+	return docs
+end 'exchange'
+
+// callTool is the answer of one `tools/call` made after `initialize` by a server of its own.
+public function callTool(tool String, argumentsJson String = "\{\}") returns JsonDoc
+	return answerAfterInitialize(toolCallRequest(InitializedRequestId, tool: tool, argumentsJson: argumentsJson))
+end 'callTool'
+
+// answerAfterInitialize is the answer of one request, whose id is InitializedRequestId, made after `initialize` by a server of
+// its own.
+public function answerAfterInitialize(request String) returns JsonDoc
+	let docs = exchange([initializeRequest(1), request.clone()], answers: 2)
+	return (try docs.get(1) otherwise panic("answerAfterInitialize: no answer to `{request}`")).clone()
+end 'answerAfterInitialize'
+
+public let InitializedRequestId = 2
+
+public function initializeRequest(id RequestId) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"initialize\",\"params\":\{\"protocolVersion\":\"2025-06-18\"\}\}"
+end 'initializeRequest'
+
+public function initializedNotification() returns String
+	return "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"\}"
+end 'initializedNotification'
+
+public function methodRequest(id RequestId, method String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":\{\}\}"
+end 'methodRequest'
+
+public function toolCallRequest(id RequestId, tool String, argumentsJson String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":\{\"name\":\"{tool}\",\"arguments\":{argumentsJson}\}\}"
+end 'toolCallRequest'
+
+public function cancelledNotification(id RequestId) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":\{\"requestId\":{id}\}\}"
+end 'cancelledNotification'
+
+public function argumentsOf(members StringArray) returns String
+	var joined = ""
+	for member in members 'members'
+		joined = member.clone() if joined.isEmpty() else "{joined}{ArgumentMemberSeparator}{member}"
+	end 'members'
+	return "\{{joined}\}"
+end 'argumentsOf'
+
+public function pathMember(file FilePath) returns String
+	return "\"path\":{Json.quote("{file}")}"
+end 'pathMember'
+
+public function secondsMember(seconds Count) returns String
+	return "\"{TimeoutSecondsArgument}\":{seconds}"
+end 'secondsMember'
+
+public function pathArgument(file FilePath) returns String
+	return argumentsOf([pathMember(file)])
+end 'pathArgument'
+
+public function sourceMember(source String) returns String
+	return "\"source\":{Json.quote(source)}"
+end 'sourceMember'
+
+public function sourceArgument(source String) returns String
+	return argumentsOf([sourceMember(source)])
+end 'sourceArgument'
+
+// tempAreaAt is the environment of a server whose system temporary area is dir, where it makes its scratch directory.
+public function tempAreaAt(dir FilePath) returns Environment
+	var environment = EnvMap.create()
+	environment.upsert(TempAreaVariable, value: "{dir}")
+	return Environment.inheritUpdating(environment)
+end 'tempAreaAt'
+
+// entryNamesIn are the names of the directory's entries, each followed by a space.
+public function entryNamesIn(dir FilePath) returns String
+	var names = ""
+	for entry in try Directory.list(dir) otherwise panic("could not list {dir}") 'entries'
+		names = "{names}{entry.filename()} "
+	end 'entries'
+	return names
+end 'entryNamesIn'
+
+public function responseId(doc JsonDoc) returns JsonInt
+	return try doc.getInt(doc.root, key: "id") otherwise panic("an answer has no number `id`: {Json.stringify(doc)}")
+end 'responseId'
+
+public function resultNode(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: "result") otherwise panic("an answer has no `result`: {Json.stringify(doc)}")
+end 'resultNode'
+
+public function rpcErrorCode(doc JsonDoc) returns JsonInt
+	let error = try doc.getChild(doc.root, key: "error") otherwise panic("an answer has no `error`: {Json.stringify(doc)}")
+	return try doc.getInt(error, key: "code") otherwise panic("an error has no `code`: {Json.stringify(doc)}")
+end 'rpcErrorCode'
+
+public function rpcErrorMessage(doc JsonDoc) returns String
+	let error = try doc.getChild(doc.root, key: "error") otherwise panic("an answer has no `error`: {Json.stringify(doc)}")
+	return try doc.getString(error, key: "message") otherwise panic("an error has no `message`: {Json.stringify(doc)}")
+end 'rpcErrorMessage'
+
+// ⛔ A missing field is a BROKEN ANSWER, not an empty one: answering "" would let an assertion on the text pass against an
+// answer that never carried it.
+public function toolCallText(doc JsonDoc) returns String
+	let content = try doc.getChild(resultNode(doc), key: "content") otherwise panic("a tool answer has no `content`: {Json.stringify(doc)}")
+	let first = try doc.arrayAt(content, index: 0) otherwise panic("a tool answer's `content` is empty: {Json.stringify(doc)}")
+	return try doc.getString(first, key: "text") otherwise panic("a tool answer's first block has no `text`: {Json.stringify(doc)}")
+end 'toolCallText'
+
+public function toolCallIsError(doc JsonDoc) returns bool
+	return try doc.getBool(resultNode(doc), key: "isError") otherwise panic("a tool answer has no `isError`: {Json.stringify(doc)}")
+end 'toolCallIsError'
+
+public function structuredText(doc JsonDoc, key String) returns String
+	let structured = try doc.getChild(resultNode(doc), key: "structuredContent") otherwise panic("a tool answer has no `structuredContent`: {Json.stringify(doc)}")
+	return try doc.getString(structured, key: key) otherwise panic("a tool answer's `structuredContent` has no text `{key}`: {Json.stringify(doc)}")
+end 'structuredText'
+
+// stagedProgram is a directory of the test scratch directory holding only `source` as its one program.
+public function stagedProgram(dirName String, source String) returns FilePath
+	let dir = harness.stagingDir("{harness.testScratchDir().join(dirName)}")
+	harness.clearStagedTree(dir)
+	let program = dir.join(harness.StagedProgramFileName)
+	harness.writeStagedFile(program, content: source)
+	return program
+end 'stagedProgram'

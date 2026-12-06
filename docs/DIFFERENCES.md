@@ -1805,7 +1805,13 @@
 - **Debug info for an inlined callee's locals and a box split into slots.** The sidecar does not describe them; they read as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** minimaxon has no Debug Adapter Protocol server (#411).
-- **`mcp-server`.** minimaxon has no MCP server (#407).
+- **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:
+  each call's `path` chooses the compiler that answers it (a path inside a checkout of the compiler runs that checkout's compiler,
+  any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`
+  is a child `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
+  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. Calls run at once. The tools are
+  `build`, `execute`, `test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version` (maxon's `info`). Not served: `spec_test`,
+  the `debug_*` tools and the HTTP transport (later tasks of #407), `breaking_changes` (#413), `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
 - **`coverage`.** minimaxon has neither the command nor the build option (#412).

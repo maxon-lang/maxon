@@ -19,6 +19,7 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 | `maxon corpus [--update-positions] [--behaviours] [--manual] [--slowest=N] [--repeat=N] [--worker-counts=N,N,...] [--env-runner=path] [--executables=N] [--target=<arch>-<os>] [dir\|file.maxon\|file.fix]...` | run the corpus (default: the nearest `tests` directory from the executable upward; see "Tests" in COMPILER.md), or the programs and projects that the paths take, compiled for the target and run through its runner: a directory takes every one within it, and a program's own path takes it, even one that says `// runs: manual`; several paths are one run of all they take, each once and sorted by path, each named by its path below the `tests` directory that holds it; `--repeat=N` runs each program N times as the jobs `file#1`..`file#N` that share one compile, side by side in the runner's window. The flags of the spec files (`--record-passed`, `--skip-passed`, `--require-passed`, `--save-results=`, `--replay-results=`, `--no-shared-library`, `--only-errors`, `--only=`, `--filter=` and `--shard=`) are refused |
 | `maxon spec-test [dir\|file.md] [--only=FILE.md]... [--filter=PATTERN]... [--shard=K/N] [--network] [--verbose] [--interpret] [--require-passed\|--skip-passed] [--record-passed] [--no-shared-library] [--only-errors] [--executables=N]` | run maxon's spec tests (see "Tests" in COMPILER.md), by default those of the nearest `specs` directory from the executable upward; `--only=FILE.md` (repeatable) runs only the spec files of the directory it names, by file name (`--only=strings.md`), and a name the directory does not hold is refused, except with `--record-passed`, where it names a deleted file whose rows the record drops; `--filter=PATTERN` (repeatable) runs only the tests whose label `<spec>/<test>` (the spec file's name without `.md`) holds a pattern, and a pattern that selects no test of the named files refuses the run; `--shard=K/N` runs the K-th of N parts of the spec files, a file being in part (H mod N) + 1 for H the first 64 bits, big-endian, of the SHA-256 of its name without `.md`, so every host cuts the same parts (the filters are judged before the cut), as maxon's `spec-test` does. A run that `--only=`, `--filter=` or `--shard=` selects is held, with `--require-passed`, to the rows of `specs/passed.txt` of the tests it selects that are unscoped or name the host; with `--record-passed` it rewrites the row of each test it ran, drops the rows of its tests that their files no longer hold, and writes every other row back as it was, scope included; it takes neither `--save-results=` nor `--replay-results=`, which keep the results of every test |
 | `maxon lsp` | serve the Language Server Protocol to an editor on standard input and standard output: JSON-RPC under `Content-Length` framing, full text synchronisation, and every diagnostic `maxon check` reports for the open documents' texts, each document checked in its project, with the compiler's quick fixes, hover, definition, completion, rename, semantic tokens, outline, folding, linked editing and formatting; exit 0 after `shutdown` then `exit`, 1 otherwise. An editor starts it; see [The language server](#the-language-server) |
+| `maxon mcp` | serve the Model Context Protocol to an agent on standard input and standard output: one JSON-RPC message per line, protocol revision 2025-11-25, and the tools `build`, `execute`, `test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version`, each but `lookup_error_code` running a child `maxon <command>` chosen by the call's path; exit 0 when standard input ends, 1 when a read of it fails. An agent starts it; see [The MCP server](#the-mcp-server) |
 | `maxon run [<task> [args...]] [--output=<path>]` | run a task of the `.maxtasks` file of the working directory, or with no task list them, as maxon's `maxon run` does (see "Project files" in COMPILER.md); a task that describes a build has it built with the options of `build`, `--output=` among them |
 | `maxon test [target] [dir\|file.maxtest] [--filter=P]... [--list [--build]] [--json] [--no-timing] [--isolate] [--bail[=N]] [--timeout=MS] [--color=auto\|always\|never] [--debug-info] [--compile-only] [--manual] [--target=<arch>-<os>]` | maxon's `test`: run the tests of the modules under the directory (the working directory when none is named), or under the source root of the target of its `.maxproj` file, or of one file of tests (see "Project files" in COMPILER.md): the `test` declarations of their files of tests (`.maxtest`), staged with a dispatcher into one executable, which is run once for each file of tests (once for each test with `--isolate`), the files' processes at once, and reported test by test as PASS, FAIL, CRASHED, TIMED OUT, DID NOT RUN or LEAKED (see "Tests" in COMPILER.md); exit 0 when every selected test passed, 1 when one did not or nothing was selected, 2 for a command line it refuses. `--filter=P` (repeatable, comma-separated, case-insensitive) selects the tests whose name or file holds a pattern, and a pattern that selects nothing refuses the run; `--list` prints the selected tests and runs nothing (`--build` builds the executable too); `--json` prints the report as one JSON document; `--bail[=N]` claims no new process after N failures; `--timeout=MS` kills a process that runs longer (default 120000); `--compile-only` builds the executable for the target and runs nothing, and without it a target other than the host's is refused, as the executable runs only on the host |
 | `maxon selftest [--compile-only] [--manual]` | run the compiler's own tests: `test maxon-bin`, from the root of the repository; the files of tests named `*.manual.maxtest` are left out, and named under the summary, unless `--manual` |
@@ -269,6 +270,77 @@ started is reported once, and started again when the binary's size or modificati
 its standard error, up to a cap, is reported in a `window/logMessage` with the next message either side sends. Messages of the relay
 itself start `maxon lsp: `.
 
+### The MCP server
+
+`maxon mcp` speaks the Model Context Protocol to an agent over standard input and standard output, and takes no option. An agent
+starts it (Claude Code does through the repository's `.mcp.json`, whose command is `maxon` with the argument `mcp`, so that no
+session holds a checkout's compiler open). Its tools run the compiler's own commands and answer what they print.
+
+**Framing.** A message is one JSON object on one line, ended by a line feed, in both directions; a message holds no line feed
+(JSON escapes one inside a string), and a blank line is ignored. A line over 64 MiB ends the session. What the server writes to
+standard error is a line that starts `maxon mcp: `. The server exits 0 when standard input ends and 1 when a read of it fails or
+a line passes the cap.
+
+**Lifecycle.** `initialize` answers protocol revision `2025-11-25` for any revision the client asks for, the capability `tools`
+(`listChanged` is false), `serverInfo` (`name` is `maxon`, `version` is the compiler's version) and `instructions`: the
+preamble of [Writing Maxon Code](WRITING_MAXON_CODE.md), the text between its title and its first section. `notifications/initialized` is accepted and
+ignored, `ping` answers an empty object, and any other method is answered with error `-32601`. When standard input ends, the
+server ends the process tree of every call still running, answers none of them and exits.
+
+**Tools.** `tools/list` lists them, each with its input schema, and `tools/call` runs one. Every tool takes `timeoutSeconds`, a
+whole number from 1 to 3600 (default 600). A call whose arguments the tool does not take (an undeclared name, a value of
+another kind, an empty text, a required argument that is absent) is answered, before anything runs, as an error result that
+names the argument; a name that is no tool is error `-32602`.
+
+| Tool | Runs | Arguments |
+|---|---|---|
+| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` (true or false) |
+| `execute` | `maxon execute <path> [<arguments>...]` | `path` or `source` (one of them), `arguments` (a list of text, each handed to the program untouched) |
+| `test` | `maxon test --json [<path>] [--filter=<filter>]` | `path` (a project directory or one `.maxtest` file; the working directory when absent), `filter` |
+| `fmt` | `maxon fmt <path>` | `path` or `source` (one of them): formats the path in place, or answers the source formatted |
+| `check` | `maxon check <path>` | `path` (required) |
+| `dump_ir` | `maxon build <path> --emit-ir --output=<scratch>` | `path` (required): answers the IR the build wrote, and removes the build |
+| `lookup_error_code` | no child: the server answers the description of a diagnostic from the table of the compiler's codes (`maxon-bin/diag/codes.tsv`) that is compiled into it | `code` (required): `E3014` or `3014` |
+| `version` | `maxon version` | `path` (the compiler that answers for it is the one that runs; the working directory when absent) |
+
+**Which compiler runs.** The compiler of a call of any other tool is chosen from its `path`, made absolute against the server's working directory. The
+first directory at or above it that is a checkout of the compiler (it holds `stdlib/`, `runtime/` and `maxon-bin/`) decides: the
+compiler built into that checkout (`maxon-bin/.maxon/maxon`) runs the call, or the server itself when it is that compiler. A path in no
+checkout is run by the server's own compiler. The call is answered with an error that says so when the checkout has no compiler
+built into it yet, or when the compiler is still being written; the agent asks again once it is built. The choice is made for each call, so one
+session serves a checkout whose compiler is rebuilt, and several checkouts.
+
+**Calls.** Each call but `lookup_error_code`'s is a child process `maxon <command>` that inherits the server's working directory and environment, and
+calls run at once: the server reads the next message while a call runs, and a call is answered when its child ends, not in the
+order the calls were made. A child that panics or crashes answers its output and exit code as any other exit does, and the
+server goes on. A call whose child runs past `timeoutSeconds` has the child's whole process tree ended, and is answered as an
+error. `notifications/cancelled` with the `requestId` of a call that is running ends its child's whole process tree and
+answers nothing.
+
+**Answers.** A tool's answer has `structuredContent` and, in its one text content block, the same JSON as text. `isError` is
+true when the child's exit code is not 0, when its deadline ended it, or when the call was refused before a child ran. The
+structured content holds:
+
+| Field | Value |
+|---|---|
+| `tool` | the tool's name |
+| `compiler` | the path of the compiler that ran the call (absent when the call was refused before one was chosen) |
+| `exitCode` | the child's exit code (absent when it was refused, or when the child's status could not be read) |
+| `stdout`, `stderr` | what the child wrote to each, up to its end |
+| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, or `the call ran past its deadline of <n> ms, and its process tree was ended` |
+| `report` | for `test`, the document `test --json` printed, when its output is one |
+| `ir` | for `dump_ir` whose child exited 0, the IR it wrote |
+| `formatted` | for `fmt` of a `source` whose child exited 0, the source formatted |
+
+**Inline source and scratch.** `source` is Maxon source given in place of a `path` (a call naming both is refused). The server
+stages it in a scratch directory of the call's own, inside the server's (`maxon-mcp-<process id>` in the system's directory of
+temporary files), runs the call on it with the server's own compiler, and removes the call's directory, with what the call
+wrote there (a `build` of a `source` that names no `output` writes there too, as `dump_ir` always does), before it answers.
+The server removes its own directory when its input ends, and at its start the directories of servers whose process has ended.
+
+`lookup_error_code` runs no child: its structured content is `tool`, `code` and `description`, and a code the table does not
+hold is an error answer whose `error` names the text given.
+
 ### Exit Codes
 
 | Code | Meaning |
@@ -299,7 +371,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | `MAXON_RUN_CACHE_ROOT` | every `build`, `check`, `run`, `test` and `cache` | The build cache lives under `<value>/maxon`. Consulted first; the value `off` turns the cache off |
 | `USERPROFILE` (Windows), `HOME` (elsewhere) | the same | The cache lives under `<value>/.maxon/cache` when `MAXON_RUN_CACHE_ROOT` is unset or names no directory the compiler can make |
 | `LOCALAPPDATA` | the same, on Windows | Then `<value>\maxon` |
-| `TEMP` (Windows), `TMPDIR` (elsewhere) | the same | Last resort for the cache, `<value>/maxon`; also the directory the compiler's own subdirectory of temporary files (the runner of a project file, `execute`'s executables, the test runners') is made in |
+| `TEMP` (Windows), `TMPDIR` (elsewhere) | the same | Last resort for the cache, `<value>/maxon`; on Windows a `TEMP` that is unset or empty, and anywhere a value that is not a path, ends a command that needs the directory with an error that names the variable (exit 1); also the directory the compiler's own subdirectory of temporary files (the runner of a project file, `execute`'s executables, the test runners') is made in |
 | `NO_COLOR`, `TERM` | `test --color=auto` | Set `NO_COLOR`, or `TERM=dumb`, to turn colour off |
 | `MAXON_IMAGE` | `upgrade` | Marks the container image; `upgrade` refuses and names `docker pull` |
 | `MAXON_INSTALL` | `upgrade` (written, not read) | `upgrade` sets it for the install script to the install the running compiler sits in |
@@ -684,7 +756,7 @@ flag is refused or absent.
 
 - `maxon lint` (#414) and `maxon check-scriptlib`, and scriptlib (`.maxon` scripts that import the compiler's script library) (#423).
 - The VS Code extension's features that need the language server (#406); `vscode-extension.yml` stays off until the extension starts `maxon lsp`.
-- The MCP server (`maxon mcp`), and the agent instructions it served (#407).
+- The MCP server's `spec_test` and `debug_*` tools and its HTTP transport (#407), its `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
 - The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409), and `dap-server` (#411).
 - WebAssembly output (#425), the sanitizer (#424), and coverage (#412).
 - `scale-test` and the scale-rows workflow (#415).

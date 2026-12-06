@@ -1,0 +1,59 @@
+// The CLI reference's MCP section names every tool the server advertises and every argument each tool declares.
+//
+// The tools and arguments are read off `tools/list`, so a tool or argument added to the server is demanded of the document
+// without this file naming it. The section runs from its heading to the next heading of its level or above, and a name is
+// documented when the section writes it as a code span.
+
+let CliReferenceDocument = "docs/CLI_REFERENCE.md"
+
+let McpSectionHeading = "### The MCP server"
+
+let SectionHeadingPrefixes = ["## ", "### "]
+
+let CodeSpanQuote = "`"
+
+test 'the CLI reference MCP section names every tool and every argument'
+	let listed = listTools()
+	let names = toolNames(listed)
+	var required = StringArray.create(0)
+	var roster = StringArray.create(0)
+	for tool in names 'tools'
+		pushOnce(required, name: tool)
+		let properties = toolPropertyKeys(listed, toolName: tool)
+		for property in properties 'properties'
+			pushOnce(required, name: property)
+		end 'properties'
+		roster.push("{tool}({harness.joined(properties, separator: harness.Space)})")
+	end 'tools'
+	let section = sectionOf(harness.checkoutDocumentText(CliReferenceDocument), heading: McpSectionHeading)
+	try Expect.isFalse(section.isEmpty(), message: "{CliReferenceDocument} has no `{McpSectionHeading}` section. It must exist and name every tool and argument the server declares: {harness.joined(roster, separator: harness.Space)}")
+	var missing = StringArray.create(0)
+	for name in required 'names'
+		if not section.contains("{CodeSpanQuote}{name}{CodeSpanQuote}") then missing.push(name.clone())
+	end 'names'
+	try Expect.isEmpty(harness.joined(missing, separator: harness.Space), message: "{CliReferenceDocument}'s `{McpSectionHeading}` section does not name these tools or arguments: {harness.joined(missing, separator: harness.Space)}")
+end 'the CLI reference MCP section names every tool and every argument'
+
+function pushOnce(mutates names StringArray, name String)
+	if not names.contains(name) then names.push(name.clone())
+end 'pushOnce'
+
+// sectionOf is the text of `document` from the line `heading` to the next line that opens a heading of any level above or
+// beside it, and empty when the document has no such line.
+function sectionOf(document String, heading String) returns String
+	var kept = StringArray.create(0)
+	var inside = false
+	for line in document.split(harness.LineFeed) 'lines'
+		if inside and opensHeading(line) then break 'lines'
+		if line == heading then inside = true
+		if inside then kept.push(line.clone())
+	end 'lines'
+	return harness.joined(kept, separator: harness.LineFeed)
+end 'sectionOf'
+
+function opensHeading(line String) returns bool
+	for prefix in SectionHeadingPrefixes 'prefixes'
+		if line.startsWith(prefix) then return true
+	end 'prefixes'
+	return false
+end 'opensHeading'

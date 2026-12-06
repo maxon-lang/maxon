@@ -1,0 +1,164 @@
+let testToolName = "test"
+
+let PathArgument = "path"
+
+let SourceArgument = "source"
+
+let TimeoutArgument = "timeoutSeconds"
+
+let OutputArgument = "output"
+
+let TargetArgument = "target"
+
+let EmitIrArgument = "emitIr"
+
+let ArgumentsArgument = "arguments"
+
+let FilterArgument = "filter"
+
+let FewestTimeoutSeconds = 1 as JsonInt
+
+let MostTimeoutSeconds = 3600 as JsonInt
+
+let DefaultTimeoutSeconds = 600 as JsonInt
+
+let MillisecondsPerSecond = 1000 as JsonInt
+
+let DescriptionKey = "description"
+
+let ObjectType = "object"
+
+// SchemaKey is a keyword of the JSON Schema a tool's input schema is written in.
+enum SchemaKey
+	valueType = "type"
+	properties = "properties"
+	required = "required"
+	description = "description"
+	items = "items"
+	minimum = "minimum"
+	maximum = "maximum"
+	additionalProperties = "additionalProperties"
+end 'SchemaKey'
+
+export enum ToolKind
+	build
+	execute
+	test
+	fmt
+	check
+	dumpIr
+	lookupErrorCode
+	version
+end 'ToolKind'
+
+// ArgumentKind is what an argument's value is, and its raw value the JSON Schema type that says so.
+enum ArgumentKind
+	text = "string"
+	flag = "boolean"
+	textList = "array"
+	seconds = "integer"
+end 'ArgumentKind'
+
+type Argument
+	export var name as String
+	export var kind as ArgumentKind
+	export var description as String
+	export var required as bool
+
+	static function make(consumes name String, kind ArgumentKind, consumes description String, required bool) returns Argument
+		return Self{name: name, kind: kind, description: description, required: required}
+	end 'make'
+end 'Argument'
+
+typealias Arguments = Array with Argument
+
+export type Tool
+	export var kind as ToolKind
+	export var name as String
+	export var description as String
+	var arguments as Arguments
+
+	static function make(kind ToolKind, consumes name String, consumes description String, consumes arguments Arguments) returns Tool
+		var all = arguments
+		all.push(Argument.make(TimeoutArgument, kind: ArgumentKind.seconds, description: "Seconds the compiler this call runs may take before its whole process tree is ended and the call answers an error (default {DefaultTimeoutSeconds}, {FewestTimeoutSeconds}-{MostTimeoutSeconds}).", required: false))
+		return Self{kind: kind, name: name, description: description, arguments: all}
+	end 'make'
+end 'Tool'
+
+export typealias Tools = Array with Tool
+
+function text(consumes name String, consumes description String, required bool = false) returns Argument
+	return Argument.make(name, kind: ArgumentKind.text, description: description, required: required)
+end 'text'
+
+function flag(consumes name String, consumes description String) returns Argument
+	return Argument.make(name, kind: ArgumentKind.flag, description: description, required: false)
+end 'flag'
+
+// toolRoster is the one table of the tools: what `tools/list` lists and what `tools/call` runs are both read from it.
+export function toolRoster() returns Tools
+	var tools = Tools.create(0)
+	tools.push(Tool.make(ToolKind.build, name: "build", description: "Build a Maxon project, source file or inline snippet with `maxon build`.", arguments: [text(PathArgument, description: "Source file or project directory to build; the working directory of the server when neither it nor `source` is given."), text(SourceArgument, description: "Inline Maxon source to build instead of a path, staged outside every project and removed with what the build wrote when the call ends unless `output` names a place."), text(OutputArgument, description: "Output executable path (--output=<path>)."), text(TargetArgument, description: "Target to compile for (--target=<cpu>-<os>)."), flag(EmitIrArgument, description: "Also write the IR (--emit-ir).")]))
+	tools.push(Tool.make(ToolKind.execute, name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), Argument.make(ArgumentsArgument, kind: ArgumentKind.textList, description: "The program's command line, each argument passed untouched.", required: false)]))
+	tools.push(Tool.make(ToolKind.test, name: testToolName, description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), text(FilterArgument, description: "Substring selecting tests by name or file (--filter=<pattern>).")]))
+	tools.push(Tool.make(ToolKind.fmt, name: "fmt", description: "Format Maxon source in place with `maxon fmt`, or format an inline snippet and answer it as `formatted`.", arguments: [text(PathArgument, description: "File or directory to format in place."), text(SourceArgument, description: "Inline Maxon source to format and answer rather than write.")]))
+	tools.push(Tool.make(ToolKind.check, name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
+	tools.push(Tool.make(ToolKind.dumpIr, name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
+	tools.push(Tool.make(ToolKind.lookupErrorCode, name: LookupToolName, description: LookupToolDescription, arguments: [text(CodeArgument, description: CodeArgumentDescription, required: true)]))
+	tools.push(Tool.make(ToolKind.version, name: "version", description: "Answer the version, commit and host target of the compiler that answers for a path.", arguments: [text(PathArgument, description: "A path whose compiler answers: a checkout's own compiler inside it, the server's elsewhere; the working directory of the server when absent.")]))
+	return tools
+end 'toolRoster'
+
+// toolsListResult is the answer of `tools/list`: every tool of the roster with its input schema.
+export function toolsListResult(tools Tools, mutates doc JsonDoc) returns JsonNodeId
+	var listed = JsonNodeIdArray.create(0)
+	for tool in tools 'tools'
+		var entry = jsonrpc.ObjectBuilder.create()
+		entry.putText(doc, key: "name", text: tool.name)
+		entry.putText(doc, key: DescriptionKey, text: tool.description)
+		entry.putNode("inputSchema", node: inputSchema(tool, doc: doc))
+		listed.push(entry.finish(doc))
+	end 'tools'
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode("tools", node: doc.add(JsonNode.arrayNode(listed)))
+	return result.finish(doc)
+end 'toolsListResult'
+
+function inputSchema(tool Tool, mutates doc JsonDoc) returns JsonNodeId
+	var properties = jsonrpc.ObjectBuilder.create()
+	var required = JsonNodeIdArray.create(0)
+	for argument in tool.arguments 'arguments'
+		properties.putNode(argument.name, node: propertySchema(argument, doc: doc))
+		if argument.required then required.push(doc.add(JsonNode.stringNode(argument.name.clone())))
+	end 'arguments'
+	var schema = jsonrpc.ObjectBuilder.create()
+	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: ObjectType)
+	schema.putNode(SchemaKey.properties.rawValue, node: properties.finish(doc))
+	schema.putNode(SchemaKey.required.rawValue, node: doc.add(JsonNode.arrayNode(required)))
+	schema.putBool(doc, key: SchemaKey.additionalProperties.rawValue, flag: false)
+	return schema.finish(doc)
+end 'inputSchema'
+
+function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNodeId
+	var schema = jsonrpc.ObjectBuilder.create()
+	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: argument.kind.rawValue)
+	match argument.kind 'kind'
+		textList then schema.putNode(SchemaKey.items.rawValue, node: textItemsSchema(doc))
+		seconds then putSecondsBounds(schema, doc: doc)
+		text or
+		flag then break
+	end 'kind'
+	schema.putText(doc, key: SchemaKey.description.rawValue, text: argument.description)
+	return schema.finish(doc)
+end 'propertySchema'
+
+function textItemsSchema(mutates doc JsonDoc) returns JsonNodeId
+	var items = jsonrpc.ObjectBuilder.create()
+	items.putText(doc, key: SchemaKey.valueType.rawValue, text: ArgumentKind.text.rawValue)
+	return items.finish(doc)
+end 'textItemsSchema'
+
+function putSecondsBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
+	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: FewestTimeoutSeconds)
+	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: MostTimeoutSeconds)
+end 'putSecondsBounds'

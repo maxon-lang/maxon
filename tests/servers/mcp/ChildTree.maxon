@@ -1,0 +1,57 @@
+public let PidFileName = "pid.txt"
+
+let PidFileWaitMs = 60000
+
+let TreeEndWaitMs = 10000
+
+let PollPauseMs = 50
+
+// SleeperSource writes its own id to the file its first argument names, then sleeps far past any bound a case sets, so only
+// the end of its tree stops it.
+public let SleeperSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+
+// PidWriterSource writes its own id to the file its first argument names, and ends.
+public let PidWriterSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\treturn 0\nend 'main'\n"
+
+// sleeperArguments is `execute`'s arguments for the sleeper at `program`, writing its id to `pidFile`.
+public function sleeperArguments(program FilePath, pidFile FilePath, extra StringArray) returns String
+	var members = [pathMember(program), "\"arguments\":[{Json.quote("{pidFile}")}]"]
+	for member in extra 'extra'
+		members.push(member.clone())
+	end 'extra'
+	return argumentsOf(members)
+end 'sleeperArguments'
+
+// recordedPid is the id the sleeper wrote, waiting for it to be written.
+public function recordedPid(pidFile FilePath) returns Pid
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < PidFileWaitMs 'wait'
+		let text = try File.readText(pidFile) otherwise ""
+		if not text.isEmpty() 'written'
+			let number = try int.fromString(text) otherwise panic("the sleeper wrote no process id: {text}")
+			return try number as Pid otherwise panic("the sleeper wrote no process id: {text}")
+		end 'written'
+		sleep(PollPauseMs)
+	end 'wait'
+	panic("the sleeper wrote no process id to {pidFile} within {PidFileWaitMs} ms")
+end 'recordedPid'
+
+// treeEnded is whether the process `pid` has ended, waiting a little for an end that is on its way.
+public function treeEnded(pid Pid) returns bool
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < TreeEndWaitMs 'wait'
+		if not Process.isAlive(pid) then return true
+		sleep(PollPauseMs)
+	end 'wait'
+	return false
+end 'treeEnded'
+
+// stagedCheckout is a checkout whose slot holds a copy of the tested compiler: the directory a checkout is recognised by, and
+// the slot's path.
+public function stagedCheckout(caseDirName String) returns (FilePath, FilePath)
+	let caseDir = harness.stagingDir("{harness.testScratchDir().join(caseDirName)}")
+	harness.clearStagedTree(caseDir)
+	let checkout = harness.stagedCheckoutIn(caseDir)
+	let slot = harness.installTestedCompiler(checkout)
+	return (checkout, slot)
+end 'stagedCheckout'

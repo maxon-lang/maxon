@@ -33,7 +33,33 @@ export union RequestId
 	number(value JsonInt)
 	text(value String)
 	unaddressed
+
+	// sameAs is whether other names the request this id names; a message of no id names none.
+	export function sameAs(other RequestId) returns bool
+		return match self 'id'
+			number(value) gives match other 'other'
+				number(given) gives given == value
+				text or
+				unaddressed gives false
+			end 'other'
+			text(value) gives match other 'other'
+				text(given) gives given == value
+				number or
+				unaddressed gives false
+			end 'other'
+			unaddressed gives false
+		end 'id'
+	end 'sameAs'
 end 'RequestId'
+
+// requestIdAt is the request id the node holds, where it holds a number or a string.
+export function requestIdAt(doc JsonDoc, node JsonNodeId) returns Option with RequestId
+	return match idReadAt(doc, node: node) 'read'
+		valid(id) gives Option.some(id.clone())
+		absent or
+		unusable gives Option.none
+	end 'read'
+end 'requestIdAt'
 
 export type Failure
 	export var code as JsonInt
@@ -168,16 +194,20 @@ end 'versionIs'
 
 function idOf(doc JsonDoc) returns IdRead
 	let idNode = try doc.getChild(doc.root, key: IdMember) otherwise return IdRead.absent
-	let node = doc.get(idNode)
-	return match node.kind 'kind'
-		jsonNumber gives IdRead.valid(RequestId.number(trunc(node.numberValue) as JsonInt))
-		jsonString gives IdRead.valid(RequestId.text(node.stringValue.clone()))
+	return idReadAt(doc, node: idNode)
+end 'idOf'
+
+function idReadAt(doc JsonDoc, node JsonNodeId) returns IdRead
+	let held = doc.get(node)
+	return match held.kind 'kind'
+		jsonNumber gives IdRead.valid(RequestId.number(trunc(held.numberValue) as JsonInt))
+		jsonString gives IdRead.valid(RequestId.text(held.stringValue.clone()))
 		jsonNull or
 		jsonBool or
 		jsonArray or
 		jsonObject gives IdRead.unusable
 	end 'kind'
-end 'idOf'
+end 'idReadAt'
 
 function bodyOf(mutates doc JsonDoc, id RequestId, addressed bool) returns Message throws Refusal
 	let root = doc.root

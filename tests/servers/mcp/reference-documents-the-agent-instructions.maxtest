@@ -1,0 +1,47 @@
+// The `instructions` the `initialize` result carries are `docs/WRITING_MAXON_CODE.md`'s preamble, the text between its title
+// and its first section, trimmed and without its closing `---`.
+//
+// The rule is restated here rather than read from the generated text, so the generator and this case drifting apart fails it.
+
+let AgentRulesDocument = "docs/WRITING_MAXON_CODE.md"
+
+let TitleHeadingPrefix = "# "
+
+let FirstSectionPrefix = "## "
+
+let ClosingBreak = "---"
+
+let PreambleResultKey = "instructions"
+
+test 'the initialize instructions are the agent rules preamble'
+	let doc = answerOf(initializeRequest(1))
+	let result = resultNode(doc)
+	try Expect.isTrue(doc.hasChild(result, key: PreambleResultKey), message: "the initialize result has no `{PreambleResultKey}`: {Json.stringify(doc)}")
+	let instructions = try doc.getString(result, key: PreambleResultKey) otherwise panic("the initialize result's `{PreambleResultKey}` is not a string: {Json.stringify(doc)}")
+	let preamble = preambleOf(harness.checkoutDocumentText(AgentRulesDocument))
+	try Expect.isFalse(preamble.isEmpty(), message: "{AgentRulesDocument} has no preamble between its `{TitleHeadingPrefix}` title line and its first `{FirstSectionPrefix}` heading")
+	try Expect.equal(instructions.trim(), expected: preamble, message: "the initialize instructions are not {AgentRulesDocument}'s preamble; run `.\\tools\\gate.ps1 generate` and rebuild the compiler")
+end 'the initialize instructions are the agent rules preamble'
+
+// preambleOf is the lines after the title line and before the first section, trimmed, without a closing `---` line.
+function preambleOf(document String) returns String
+	var kept = StringArray.create(0)
+	var inside = false
+	for line in document.split(harness.LineFeed) 'lines'
+		if inside and line.startsWith(FirstSectionPrefix) then break 'lines'
+		if inside then kept.push(line.clone())
+		if not inside and line.startsWith(TitleHeadingPrefix) then inside = true
+	end 'lines'
+	let joinedLines = harness.joined(kept, separator: harness.LineFeed)
+	let text = joinedLines.trim().clone()
+	let lines = text.split(harness.LineFeed)
+	let lastAt = try lines.count() - 1 otherwise return text
+	let last = try lines.get(lastAt) otherwise return text
+	if last != ClosingBreak then return text
+	var withoutBreak = StringArray.create(0)
+	for at in 0 upto lastAt 'before'
+		withoutBreak.push((try lines.get(at) otherwise panic("preambleOf: a line inside the document's lines")).clone())
+	end 'before'
+	let rejoined = harness.joined(withoutBreak, separator: harness.LineFeed)
+	return rejoined.trim().clone()
+end 'preambleOf'

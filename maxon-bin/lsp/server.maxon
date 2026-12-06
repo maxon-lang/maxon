@@ -75,24 +75,24 @@ let OutcomeUnloadable = "unloadable"
 export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	let methods = sessionMethods()
 	var session = Session.make(compiler, capabilities: capabilitiesText(methods))
-	let input = spawn ClientInput.create()
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
-	endInput(input)
+	jsonrpc.endInput(input)
 	return code
 end 'serve'
 
 // served answers the client that input reads until it ends the session, and is the exit code the session ended with.
-function served(mutates session Session, methods SessionMethods, input ClientInput.handle, relayed bool) returns ExitCode
+function served(mutates session Session, methods SessionMethods, input jsonrpc.ClientInput.handle, relayed bool) returns ExitCode
 	if not relayed 'routed'
 		var first = ""
-		match consumes nextFrame(input) 'first'
-			framed(body) then first = body
+		match consumes await jsonrpc.askNext(input) 'first'
+			message(body) then first = body
 			ended then return AbnormalExitCode
-			broken(detail) then return brokenBy(detail)
+			broken(detail) then return jsonrpc.brokenSession(commandLead(), detail: detail)
 		end 'first'
 		match relayRouteOfFrame(first) 'route'
 			slot(path) then return relayedSession(input, slot: path, initializeBody: first, inProcessAnswer: answerFrame(session, methods: methods, body: first))
-			running then receiveFrame(session, methods: methods, body: first)
+			running then methods.receive(session, text: first, framing: jsonrpc.Framing.contentLength)
 		end 'route'
 	end 'routed'
 	session.listen(input)
@@ -115,14 +115,11 @@ end 'served'
 
 // readArrived handles what a read of the client gave: a frame, after which the next is asked for unless the frame ended the
 // session, or the end of the client's stream, which ends the session with its exit code.
-function readArrived(mutates session Session, consumes read FrameRead, methods SessionMethods, input ClientInput.handle) returns Option with ExitCode
-	match consumes read 'read'
-		framed(body) then receiveFrame(session, methods: methods, body: body)
-		ended then return Option.some(exitCodeOf(session.shutdownRequested))
-		broken(detail) then return Option.some(brokenBy(detail))
-	end 'read'
-	if not session.exited then session.listen(input)
-	return Option.none
+function readArrived(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
+	let endedCode = exitCodeOf(session.shutdownRequested)
+	let ending = methods.take(session, read: read, framing: jsonrpc.Framing.contentLength, endedCode: endedCode, lead: commandLead())
+	if not ending.isSome() and not session.exited then session.listen(input)
+	return ending
 end 'readArrived'
 
 function exitCodeOf(shutdownRequested bool) returns ExitCode
@@ -130,10 +127,9 @@ function exitCodeOf(shutdownRequested bool) returns ExitCode
 	return AbnormalExitCode
 end 'exitCodeOf'
 
-function brokenBy(detail String) returns ExitCode
-	printError("{commandline.programName} {commandline.lspCommandName}: {detail}\n")
-	return AbnormalExitCode
-end 'brokenBy'
+function commandLead() returns String
+	return "{commandline.programName} {commandline.lspCommandName}"
+end 'commandLead'
 
 // relayRouteOfFrame is where the session whose first frame is body is answered: in this process, unless it is an `initialize`
 // whose client's checkout builds another compiler.
@@ -146,20 +142,19 @@ end 'relayRouteOfFrame'
 
 function routeOfFirst(doc JsonDoc, consumes message jsonrpc.Message) returns checkout.Answerer
 	match consumes message 'message'
-		request(_, method, _) then return relayRouteOf(doc) if method == MethodInitialize else checkout.Answerer.running
+		request(_, method, _) then return relayRouteOf(doc) if method == jsonrpc.InitializeMethod else checkout.Answerer.running
 		notification or
 		result or
 		failure then return checkout.Answerer.running
 	end 'message'
 end 'routeOfFirst'
 
-function relayedSession(input ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String) returns ExitCode
+function relayedSession(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String) returns ExitCode
 	let childArguments = [commandline.lspCommandName, commandline.relayedFlag]
-	match consumes relaySession(input, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
-		ended(shutdownRequested) then return exitCodeOf(shutdownRequested)
-		broken(detail) then printError("{commandline.programName} {commandline.lspCommandName}: {detail}\n")
+	return match consumes relaySession(input, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
+		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
+		broken(detail) gives jsonrpc.brokenSession(commandLead(), detail: detail)
 	end 'end'
-	return AbnormalExitCode
 end 'relayedSession'
 
 typealias SessionMethods = jsonrpc.Registry with Session
@@ -169,20 +164,18 @@ typealias SessionMethod = jsonrpc.Method with Session
 // sessionMethods is the one roster of the methods the session serves: what `initialize` advertises and what the dispatch
 // answers are both read from it.
 function sessionMethods() returns SessionMethods
-	var methods = SessionMethods.create()
-	methods.add(SessionMethod.request(MethodInitialize, capability: jsonrpc.Capability.unadvertised, handler: answerInitialize))
-	methods.add(SessionMethod.notification(MethodInitialized, capability: jsonrpc.Capability.unadvertised, handler: noticeIgnored))
-	methods.add(SessionMethod.request(MethodShutdown, capability: jsonrpc.Capability.unadvertised, handler: answerShutdown))
-	methods.add(SessionMethod.notification(MethodExit, capability: jsonrpc.Capability.unadvertised, handler: noticeExit))
+	var methods = SessionMethods.handshake(answerInitialize, initialized: MethodInitialized)
+	methods.request(MethodShutdown, handler: answerShutdown)
+	methods.notification(MethodExit, handler: noticeExit)
 	methods.add(SessionMethod.notification(MethodDidOpen, capability: jsonrpc.Capability.options(TextDocumentSyncKey, json: FullTextDocumentSync), handler: noticeOpened))
-	methods.add(SessionMethod.notification(MethodDidChange, capability: jsonrpc.Capability.unadvertised, handler: noticeChanged))
-	methods.add(SessionMethod.notification(MethodDidClose, capability: jsonrpc.Capability.unadvertised, handler: noticeClosed))
-	methods.add(SessionMethod.notification(MethodDidSave, capability: jsonrpc.Capability.unadvertised, handler: noticeIgnored))
+	methods.notification(MethodDidChange, handler: noticeChanged)
+	methods.notification(MethodDidClose, handler: noticeClosed)
+	methods.ignore(MethodDidSave)
 	methods.add(SessionMethod.notification(MethodDidChangeWorkspaceFolders, capability: jsonrpc.Capability.options(WorkspaceKey, json: WorkspaceCapability), handler: noticeFoldersChanged))
-	methods.add(SessionMethod.notification(MethodWatchedFilesChanged, capability: jsonrpc.Capability.unadvertised, handler: noticeFilesChanged))
-	methods.add(SessionMethod.notification(MethodWorkspaceTrust, capability: jsonrpc.Capability.unadvertised, handler: noticeTrust))
-	methods.add(SessionMethod.request(MethodListProjects, capability: jsonrpc.Capability.unadvertised, handler: answerListProjects))
-	methods.add(SessionMethod.request(MethodGenerateIr, capability: jsonrpc.Capability.unadvertised, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr)))
+	methods.notification(MethodWatchedFilesChanged, handler: noticeFilesChanged)
+	methods.notification(MethodWorkspaceTrust, handler: noticeTrust)
+	methods.request(MethodListProjects, handler: answerListProjects)
+	methods.request(MethodGenerateIr, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr))
 	methods.add(SessionMethod.request(MethodFormatting, capability: jsonrpc.Capability.flag("documentFormattingProvider"), handler: answerFormatting))
 	addLanguageMethods(methods)
 	return methods
@@ -339,7 +332,7 @@ end 'CheckEnd'
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
 // of the run ident of a project file, with what each target it ran gave and whether it was stopped.
 union SessionEvent
-	client(read FrameRead)
+	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
 	resolved(ident ProjectIdent, projectFile String, outcomes TargetOutcomes, stopped bool)
 end 'SessionEvent'
@@ -377,7 +370,7 @@ typealias SessionEvents = Array with Promise with SessionEvent
 
 typealias EventSources = Array with EventSource
 
-function clientEvent(consumes reply Promise with FrameRead) returns SessionEvent
+function clientEvent(consumes reply Promise with jsonrpc.ClientRead) returns SessionEvent
 	return SessionEvent.client(await reply)
 end 'clientEvent'
 
@@ -728,8 +721,8 @@ export type Session
 	end 'dropProjectFiles'
 
 	// listen asks input for the client's next frame.
-	function listen(mutates self, input ClientInput.handle)
-		events.push(async clientEvent(try input.next() otherwise panic("Session.listen: the service that reads the client ended before the session")))
+	function listen(mutates self, input jsonrpc.ClientInput.handle)
+		events.push(async clientEvent(jsonrpc.askNext(input)))
 		sources.push(EventSource.client)
 	end 'listen'
 
@@ -1184,15 +1177,6 @@ function publishFindings(uri String, findings Findings, lines LineIndex)
 	writeContentLengthFrame(jsonrpc.notificationText(MethodPublishDiagnostics, doc: doc, params: node))
 end 'publishFindings'
 
-// receiveFrame handles one frame of the client's, writing what it answers.
-function receiveFrame(mutates session Session, methods SessionMethods, body String)
-	match consumes methods.handle(session, text: body) 'handled'
-		reply(text) then writeContentLengthFrame(text)
-		silent or
-		peerResponse then return
-	end 'handled'
-end 'receiveFrame'
-
 // answerFrame is what the session answers the frame body with, which is a request.
 function answerFrame(mutates session Session, methods SessionMethods, body String) returns String
 	match consumes methods.handle(session, text: body) 'handled'
@@ -1250,10 +1234,6 @@ end 'notifyLoading'
 function publishCleared(uri String)
 	publishFindings(uri, findings: Findings.create(0), lines: LineIndex.of(""))
 end 'publishCleared'
-
-function noticeIgnored(mutates session Session, call jsonrpc.Call)
-	return
-end 'noticeIgnored'
 
 function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	session.folders = foldersOf(clientRootUris(call.doc, params: call.params))

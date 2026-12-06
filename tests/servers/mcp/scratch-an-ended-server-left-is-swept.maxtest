@@ -1,0 +1,52 @@
+let SweepCaseDirName = "mcp-scratch-sweep"
+
+let PidProgramDirName = "mcp-scratch-sweep-pid"
+
+let ServerScratchPrefix = "maxon-mcp-"
+
+let OtherScratchPrefix = "maxon-test-"
+
+let LeftCallDirName = "1"
+
+let LeftFileName = "snippet.maxon"
+
+let LeftText = "left by a server"
+
+// endedProcessId is the id of a program that has run to its end.
+function endedProcessId() returns Pid
+	let program = stagedProgram(PidProgramDirName, source: PidWriterSource)
+	let pidFile = harness.testScratchDir().join(PidProgramDirName).join(PidFileName)
+	let ran = callTool(ExecuteTool, argumentsJson: argumentsOf([pathMember(program), "\"arguments\":[{Json.quote("{pidFile}")}]"]))
+	if toolCallIsError(ran) then panic("the program that names an ended process failed: {toolCallText(ran)}")
+	let pid = recordedPid(pidFile)
+	harness.discardStagedDir(harness.testScratchDir().join(PidProgramDirName))
+	if not treeEnded(pid) then panic("the program {pid} is still alive after its call was answered")
+	return pid
+end 'endedProcessId'
+
+function plantedScratch(temp FilePath, name String) returns FilePath
+	let dir = temp.join(name)
+	_ = harness.stagingDir("{dir.join(LeftCallDirName)}")
+	harness.writeStagedFile(dir.join(LeftCallDirName).join(LeftFileName), content: LeftText)
+	return dir
+end 'plantedScratch'
+
+test 'a server removes the scratch directories of servers that have ended, and keeps a live servers and another commands'
+	let ended = endedProcessId()
+	let temp = harness.stagingDir("{harness.testScratchDir().join(SweepCaseDirName)}")
+	harness.clearStagedTree(temp)
+	let endedDir = plantedScratch(temp, name: "{ServerScratchPrefix}{ended}")
+	let liveDir = plantedScratch(temp, name: "{ServerScratchPrefix}{Process.id()}")
+	let otherDir = plantedScratch(temp, name: "{OtherScratchPrefix}{ended}")
+	var session = McpSession.start(environment: tempAreaAt(temp))
+	session.handshake()
+	let code = session.close()
+	let endedLeft = File.exists(endedDir)
+	let liveKept = File.exists(liveDir.join(LeftCallDirName).join(LeftFileName))
+	let otherKept = File.exists(otherDir.join(LeftCallDirName).join(LeftFileName))
+	harness.discardStagedDir(temp)
+	try Expect.isFalse(endedLeft, message: "{endedDir} names a server that has ended, and the next server must remove it")
+	try Expect.isTrue(liveKept, message: "{liveDir} names a process that is alive, and the sweep removed what it holds")
+	try Expect.isTrue(otherKept, message: "{otherDir} is not a server's, and the sweep removed what it holds")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a server removes the scratch directories of servers that have ended, and keeps a live servers and another commands'

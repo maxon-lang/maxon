@@ -355,6 +355,7 @@ below write the same framing.
 |----------|---------|-------------|
 | `contentLengthFrame(body String)` | `String` | `Content-Length: <the byte length of body>`, a CR LF, an empty line, and `body`. |
 | `writeContentLengthFrame(body String)` | — | Writes `contentLengthFrame(body)` to standard output. |
+| `writeLineFrame(body String)` | — | Writes `body` and a line feed to standard output in one write: the framing of a protocol that sends one message per line, as the Model Context Protocol does on standard input and output. Panics when `body` holds a line feed. |
 
 `readContentLengthFrame()` throws a `FrameError`:
 

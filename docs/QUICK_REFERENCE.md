@@ -1691,8 +1691,8 @@ maxon init [dir]             # Scaffold a new project
 maxon spec-test              # Run spec fragment tests (the COMPILER's own suite)
 ```
 
-`maxon lsp` serves the Language Server Protocol on standard input and output.
-`lint`, `dap-server`, `mcp-server`, `coverage`, `profile` and the wasm target return in a later release.
+`maxon lsp` serves the Language Server Protocol on standard input and output, and `maxon mcp` the Model Context Protocol.
+`lint`, `dap-server`, `coverage`, `profile` and the wasm target return in a later release.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
 ### Unit tests

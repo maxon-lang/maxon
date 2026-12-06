@@ -59,10 +59,6 @@ let someSelectedTestFailedExit = 3 as ExitCode
 // defaultTestTimeoutMs is how long one process of tests may run when --timeout= says nothing, maxon's DefaultTestTimeoutMs.
 let defaultTestTimeoutMs = 120000 as Count
 
-// stagingBusyWaitMs is how long emptying the staged tree asks a file the system holds busy again, maxon's
-// JustRunFileBusyWaitMs: a file an executable that just ended still holds, on Windows.
-let stagingBusyWaitMs = 2000 as Count
-
 let killedByDeadlineText = "still running when the process hit its deadline, and was killed"
 
 let nothingStartedText = "the process died before this test began, and re-running the remainder made no progress"
@@ -82,14 +78,6 @@ let leftTogetherText = "these tests passed, but the process that ran them left e
 let outsideScratchDirPrefix = "maxon-test-"
 
 let projectScratchDirPrefix = "scratch-"
-
-#if os(Windows)
-	let hostTempVariable = "TEMP"
-#else
-	let hostTempVariable = "TMPDIR"
-
-	let posixLastResortTempArea = "/tmp"
-#endif
 
 let leftoverEntryPrefix = "left "
 
@@ -649,7 +637,7 @@ end 'writeStagedFile'
 function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
 	if not Directory.create(stagedPath) then return Option.some("could not create the staging directory {staged}")
-	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
+	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(scratch.busyWaitMs))
 	if stuck.count() > 0 'stuck'
 		var names = ast.StringList.create(0)
 		for entry in stuck 'each'
@@ -891,21 +879,14 @@ type RunScratch
 	static function prepare(buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
 		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix)
-		var spelled as String
-		let areaProblem = hostTempArea(spelled)
-		if areaProblem.isSome() then return RunScratch{outside: "", inside: "", problem: areaProblem.unwrap()}
-		let area = FilePath.init(spelled)
+		let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
+			return RunScratch{outside: "", inside: "", problem: refusal.problem()}
+		end 'refused'
 		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix)
 		var outside as String
-		let outsideProblem = freshScratchDirectory(area.join(runnerScratchName(outsideScratchDirPrefix)), made: outside)
-		if outsideProblem.isSome() then return RunScratch{outside: "", inside: "", problem: outsideProblem.unwrap()}
 		var inside as String
-		let insideProblem = freshScratchDirectory(inProject.join(runnerScratchName(projectScratchDirPrefix)), made: inside)
-		if insideProblem.isSome() 'noProjectScratch'
-			var ignored = ast.StringList.create(0)
-			discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
-			return RunScratch{outside: "", inside: "", problem: insideProblem.unwrap()}
-		end 'noProjectScratch'
+		let problem = freshPair(area.join(scratch.ownName(outsideScratchDirPrefix)), insideDir: inProject.join(scratch.ownName(projectScratchDirPrefix)), outside: outside, inside: inside)
+		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap()}
 		return RunScratch{outside: outside, inside: inside, problem: ""}
 	end 'prepare'
 
@@ -918,56 +899,28 @@ type RunScratch
 	end 'end'
 end 'RunScratch'
 
-function runnerScratchName(prefix String) returns String
-	return "{prefix}{Process.id()}"
-end 'runnerScratchName'
-
-// hostTempArea sets area to the system's temporary area, maxon's: TEMP on Windows, and TMPDIR or /tmp elsewhere, and is none,
-// or is the problem where the variable names none.
-function hostTempArea(sets area String) returns Option with String
-	area = ""
-	#if os(Windows)
-		let spelled = try Process.environmentVariable(hostTempVariable) otherwise return Option.some("{hostTempVariable} is not set, and it names the system temp area a test's scratch directory is made in")
-	#else
-		let spelled = try Process.environmentVariable(hostTempVariable) otherwise posixLastResortTempArea
-	#endif
-	if spelled == "" then return Option.some("{hostTempVariable} is empty, and it names the system temp area a test's scratch directory is made in")
-	let path = try FilePath.from(spelled) otherwise return Option.some("{hostTempVariable} names '{spelled}', which is not a path")
-	area = path.toString()
-	return Option.none
-end 'hostTempArea'
-
-// freshScratchDirectory makes the directory empty, sets made to its physical path and is none, or is the problem, maxon's.
-function freshScratchDirectory(directory FilePath, sets made String) returns Option with String
-	made = ""
-	let stale = Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
-	if stale.count() > 0 then return Option.some("could not clear the scratch directory {directory.toString()} an earlier process left: {joinWith(spelledOut(stale), separator: ", ")}")
-	if not Directory.create(directory) then return Option.some("could not create the scratch directory {directory.toString()}")
-	let resolved = try directory.resolvedPhysically() otherwise return Option.some(refusalAfterRemoving(directory, reason: "could not resolve the scratch directory {directory.toString()} to its physical path"))
-	made = resolved.toString()
-	return Option.none
-end 'freshScratchDirectory'
-
-function refusalAfterRemoving(directory FilePath, reason String) returns String
-	let stuck = Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
-	if stuck.count() == 0 then return reason.clone()
-	return "{reason}; {directory.toString()} could not be removed either: {joinWith(spelledOut(stuck), separator: ", ")}"
-end 'refusalAfterRemoving'
-
-function spelledOut(paths FilePathArray) returns ast.StringList
-	var names = ast.StringList.create(0)
-	for path in paths 'paths'
-		names.push(path.toString())
-	end 'paths'
-	return names
-end 'spelledOut'
+// freshPair makes a pair of scratch directories empty, the one outside the project and the one in it, setting each made, and
+// is none, or the problem that left the pair unmade: the outside one is removed again where the inside one cannot be made.
+function freshPair(outsideDir FilePath, insideDir FilePath, sets outside String, sets inside String) returns Option with String
+	let outsideProblem = scratch.fresh(outsideDir, made: outside)
+	if outsideProblem.isSome() 'noOutsideScratch'
+		inside = ""
+		return outsideProblem
+	end 'noOutsideScratch'
+	let insideProblem = scratch.fresh(insideDir, made: inside)
+	if insideProblem.isSome() 'noProjectScratch'
+		var ignored = ast.StringList.create(0)
+		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
+	end 'noProjectScratch'
+	return insideProblem
+end 'freshPair'
 
 // discardScratchDirectory adds what is left in the directory to left, a line each, and removes it, saying what it could not.
 function discardScratchDirectory(directory FilePath, label String, mutates left ast.StringList)
 	for leftover in leftoversIn(directory, label: label) 'leftovers'
 		left.push(leftover.clone())
 	end 'leftovers'
-	for stuck in Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs)) 'stuck'
+	for stuck in scratch.removeTree(directory) 'stuck'
 		printError("{commandline.testCommandName}: could not remove {stuck.toString()}, in a test's scratch directory\n")
 	end 'stuck'
 end 'discardScratchDirectory'
@@ -995,31 +948,12 @@ function leftoversIn(directory FilePath, label String) returns ast.StringList
 	return lines
 end 'leftoversIn'
 
-// removeEndedScratchIn removes the scratch directories in parent that runs which have ended left, by the runner's process id
-// each is named with, maxon's removeEndedScratchIn and endedRunDirectories.
+// removeEndedScratchIn removes the scratch directories of prefix in parent that runs which have ended left, saying what it
+// could not.
 function removeEndedScratchIn(parent FilePath, prefix String)
-	let own = runnerScratchName(prefix)
-	let entries = try Directory.list(parent) otherwise (e) 'unlistable'
-		match e 'why'
-			notFound then return
-			accessDenied then printError("{commandline.testCommandName}: could not list {parent.toString()} to find the scratch directories that test runs which have ended left there\n")
-			listFailed then printError("{commandline.testCommandName}: could not list {parent.toString()} to find the scratch directories that test runs which have ended left there\n")
-		end 'why'
-		return
-	end 'unlistable'
-	for entry in entries 'entries'
-		let name = entry.filename()
-		if name == own or not name.startsWith(prefix) then continue 'entries'
-		let owner = match consumes parseCount(name.sliceBytes(prefix.byteLength(), endPos: name.byteLength()).clone()) 'owner'
-			some(n) gives n
-			none gives 0
-		end 'owner'
-		if owner == 0 or owner > i32.max as Count then continue 'entries'
-		if Process.isAlive(owner as Pid) then continue 'entries'
-		for stuck in Directory.removeTree(entry, waitForBusy: WaitDeadline.within(stagingBusyWaitMs)) 'stuck'
-			printError("{commandline.testCommandName}: could not remove {stuck.toString()}, which a test run that has ended left in its scratch directory\n")
-		end 'stuck'
-	end 'entries'
+	for problem in scratch.removeEndedIn(parent, prefix: prefix) 'problems'
+		printError("{commandline.testCommandName}: {problem}\n")
+	end 'problems'
 end 'removeEndedScratchIn'
 
 function scratchLeftoverReport(headline String, leftovers ast.StringList) returns String
@@ -1070,15 +1004,9 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 	let token = "{trackingTokenOwner()}{serial}"
 	if plan.scratch.problem != "" then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{plan.scratch.problem}")
 	var outside as String
-	let outsideProblem = freshScratchDirectory(FilePath.init(plan.scratch.outside).join("{serial}"), made: outside)
-	if outsideProblem.isSome() then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{outsideProblem.unwrap()}")
 	var inside as String
-	let insideProblem = freshScratchDirectory(FilePath.init(plan.scratch.inside).join("{serial}"), made: inside)
-	if insideProblem.isSome() 'noProjectScratch'
-		var ignored = ast.StringList.create(0)
-		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
-		return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{insideProblem.unwrap()}")
-	end 'noProjectScratch'
+	let problem = freshPair(FilePath.init(plan.scratch.outside).join("{serial}"), insideDir: FilePath.init(plan.scratch.inside).join("{serial}"), outside: outside, inside: inside)
+	if problem.isSome() then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{problem.unwrap()}")
 	var launch = runLaunch(plan, select: select, token: token, outside: outside, inside: inside)
 	discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: launch.leftovers)
 	discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, left: launch.leftovers)

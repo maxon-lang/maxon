@@ -1,0 +1,23 @@
+let CancelCaseDirName = "mcp-a-cancelled-call"
+
+let CancelledCallId = 2
+
+let PingId = 3
+
+test 'a cancelled call ends its child tree and is not answered'
+	let program = stagedProgram(CancelCaseDirName, source: SleeperSource)
+	let pidFile = harness.testScratchDir().join(CancelCaseDirName).join(PidFileName)
+	var session = McpSession.start()
+	session.handshake()
+	session.send(toolCallRequest(CancelledCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0))))
+	let pid = recordedPid(pidFile)
+	session.send(cancelledNotification(CancelledCallId))
+	session.send(methodRequest(PingId, method: PingMethod))
+	let answered = responseId(session.response())
+	let ended = treeEnded(pid)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(CancelCaseDirName))
+	try Expect.equal(answered, expected: PingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
+	try Expect.isTrue(ended, message: "the program {pid} a cancelled call ran is still alive")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a cancelled call ends its child tree and is not answered'

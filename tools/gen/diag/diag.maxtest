@@ -7,6 +7,10 @@ function codesProblem(src String) returns String
 	return ""
 end 'codesProblem'
 
+function goodCodes(src String) returns CodeRows
+	return try parseCodes(src) otherwise panic("a table of the test is refused")
+end 'goodCodes'
+
 function messagesProblem(src String) returns String
 	_ = try parseMessages(src, codes: oneCode()) otherwise (error) 'refused'
 		return error.text()
@@ -62,10 +66,17 @@ test 'the code table refuses a bad row and reads a good one'
 end 'the code table refuses a bad row and reads a good one'
 
 test 'a row of the code table that goes on is left out of codeHalts'
-	let text = emitCodes(try parseCodes("ErrA\tE2001\t-\thalts\tm\nErrB\tE2002\tparserX\tgoes-on\tn\nErrC\tE2003\t-\tgoes-on\to\n") otherwise panic("a table of the test is refused"))
+	let text = emitCodes(goodCodes("ErrA\tE2001\t-\thalts\tm\nErrB\tE2002\tparserX\tgoes-on\tn\nErrC\tE2003\t-\tgoes-on\to\n"))
 	if not text.contains("\n// n\nexport let errB = \"E2002\"\n") then panic("the constant of ErrB:\n{text}")
 	if not text.contains("\treturn code != errB and code != errC\nend 'codeHalts'\n") then panic("codeHalts:\n{text}")
 end 'a row of the code table that goes on is left out of codeHalts'
+
+test 'the description table has a line for each code, with its meaning as a literal'
+	let text = emitDescriptions(goodCodes("ErrA\tE2001\t-\thalts\tsays \"x\" and \{y\}\nErrB\tE2002\tparserX\tgoes-on\tn\n"))
+	if not text.startsWith("// {codesNote}\n") then panic("the header:\n{text}")
+	let want = "export let codeDescriptions = \"E2001\\tsays \\\"x\\\" and \\\{y\\\}\\nE2002\\tn\\n\"\n"
+	if not text.contains(want) then panic("the table:\n{text}")
+end 'the description table has a line for each code, with its meaning as a literal'
 
 test 'the message table refuses a bad row and reads a good one'
 	expectProblem(messagesProblem("f\tErrA\n"), want: "3 tab-separated columns", what: "columns")

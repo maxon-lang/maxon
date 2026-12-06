@@ -1,5 +1,3 @@
-let MethodInitialize = "initialize"
-
 let MethodInitialized = "initialized"
 
 let MethodShutdown = "shutdown"
@@ -122,19 +120,6 @@ union SessionEnd
 	broken(detail String)
 end 'SessionEnd'
 
-union FrameRead
-	framed(body String)
-	ended
-	broken(detail String)
-
-	static function of(consumes failure FrameError) returns FrameRead
-		return match consumes failure 'failure'
-			ended gives FrameRead.ended
-			malformed(detail) gives FrameRead.broken(detail)
-		end 'failure'
-	end 'of'
-end 'FrameRead'
-
 union ChildRead
 	framed(body String)
 	outputEnded
@@ -152,7 +137,7 @@ union ChildRead
 end 'ChildRead'
 
 union RelayArrival
-	client(read FrameRead)
+	client(read jsonrpc.ClientRead)
 	child(generation Generation, reader ChildOutputReader, read ChildRead)
 	recheck
 	reapDeadline
@@ -176,7 +161,7 @@ enum WatchSupport
 	relative
 end 'WatchSupport'
 
-function clientArrival(consumes reply Promise with FrameRead) returns RelayArrival
+function clientArrival(consumes reply Promise with jsonrpc.ClientRead) returns RelayArrival
 	return RelayArrival.client(await reply)
 end 'clientArrival'
 
@@ -374,7 +359,7 @@ type RelayChild
 end 'RelayChild'
 
 type Relay
-	let input as ClientInput.handle
+	let input as jsonrpc.ClientInput.handle
 	let slot as FilePath
 	let childArguments as StringArray
 	let initializeBody as String
@@ -397,7 +382,7 @@ type Relay
 	var shutdownRequested as bool
 	var arrivals as RelayArrivals
 
-	static function make(input ClientInput.handle, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
+	static function make(input jsonrpc.ClientInput.handle, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
 		return Self{input: input.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
 	end 'make'
 
@@ -461,9 +446,9 @@ type Relay
 		return PumpTurn.goesOn
 	end 'arrived'
 
-	function clientArrived(mutates self, consumes read FrameRead) returns PumpTurn
+	function clientArrived(mutates self, consumes read jsonrpc.ClientRead) returns PumpTurn
 		match consumes read 'read'
-			framed(body) then return self.clientFramed(body)
+			message(body) then return self.clientFramed(body)
 			ended then return self.ends(SessionEnd.ended(self.shutdownRequested))
 			broken(detail) then return self.ends(SessionEnd.broken(detail))
 		end 'read'
@@ -472,7 +457,7 @@ type Relay
 	// listen asks for the client's next frame. One is asked for only once the last has been taken in and the session goes
 	// on, so none is asked for when the relay ends.
 	function listen(mutates self)
-		self.arrivals.push(async clientArrival(try self.input.next() otherwise panic("Relay.listen: the service that reads the client ended before the relay")))
+		self.arrivals.push(async clientArrival(jsonrpc.askNext(self.input)))
 	end 'listen'
 
 	function clientFramed(mutates self, body String) returns PumpTurn
@@ -784,7 +769,7 @@ type Relay
 			self.swallow(generation, key: self.initializeKey())
 		end 'swallowed' else 'forwarded'
 			_ = self.removeKeyed(KeyedList.inFlight, key: self.initializeKey())
-			self.inFlight.push(InFlightRequest.make(self.initializeId, method: MethodInitialize))
+			self.inFlight.push(InFlightRequest.make(self.initializeId, method: jsonrpc.InitializeMethod))
 		end 'forwarded'
 		self.sendTo(generation, body: self.initializeBody)
 		match self.initializedBody 'initialized'
@@ -1069,7 +1054,7 @@ type Relay
 	end 'releaseChildren'
 end 'Relay'
 
-function relaySession(input ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+function relaySession(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String, childArguments StringArray) returns SessionEnd
 	let parsed = jsonrpc.parse(initializeBody)
 	match consumes parsed 'parsed'
 		accepted(doc, message) then return relayAccepted(input, slot: slot, initializeBody: initializeBody, doc: doc, message: message, inProcessAnswer: inProcessAnswer, childArguments: childArguments)
@@ -1077,7 +1062,7 @@ function relaySession(input ClientInput.handle, slot FilePath, initializeBody St
 	end 'parsed'
 end 'relaySession'
 
-function relayAccepted(input ClientInput.handle, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+function relayAccepted(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
 	var relay = Relay.make(input, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc))
 	relay.begin()
 	return relay.run()

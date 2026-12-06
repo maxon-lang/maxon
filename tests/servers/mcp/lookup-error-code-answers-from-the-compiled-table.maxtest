@@ -1,0 +1,54 @@
+let KnownCode = "E3014"
+
+let KnownCodeDigits = "3014"
+
+let UnknownCode = "E0000"
+
+let CodeKey = "code"
+
+let DescriptionKey = "description"
+
+test 'lookup_error_code answers a known code with its description, by its digits too'
+	let named = callTool(LookupTool, argumentsJson: "\{\"code\":\"{KnownCode}\"\}")
+	let digits = callTool(LookupTool, argumentsJson: "\{\"code\":\"{KnownCodeDigits}\"\}")
+	try Expect.isFalse(toolCallIsError(named), message: "`{LookupTool}` of {KnownCode} failed: {toolCallText(named)}")
+	try Expect.equal(structuredText(named, key: CodeKey), expected: KnownCode, message: "`{LookupTool}` must answer the code it describes")
+	try Expect.isFalse(structuredText(named, key: DescriptionKey).isEmpty(), message: "`{LookupTool}` of {KnownCode} answered no description")
+	try Expect.isFalse(toolCallIsError(digits), message: "`{LookupTool}` of {KnownCodeDigits} failed: {toolCallText(digits)}")
+	try Expect.equal(structuredText(digits, key: CodeKey), expected: KnownCode, message: "`{LookupTool}` of the digits alone must answer the code with its E")
+end 'lookup_error_code answers a known code with its description, by its digits too'
+
+test 'lookup_error_code answers an unknown code as an error that names it'
+	let answer = callTool(LookupTool, argumentsJson: "\{\"code\":\"{UnknownCode}\"\}")
+	try Expect.isTrue(toolCallIsError(answer), message: "`{LookupTool}` of an unknown code was answered as a success: {toolCallText(answer)}")
+	try Expect.contains(toolCallText(answer), needle: UnknownCode, message: "the refusal must name the code it was given: {toolCallText(answer)}")
+end 'lookup_error_code answers an unknown code as an error that names it'
+
+test 'lookup_error_code answers the description its row of the table holds, in the server, with no child'
+	let answer = callTool(LookupTool, argumentsJson: "\{\"code\":\"{KnownCode}\"\}")
+	try Expect.equal(structuredText(answer, key: DescriptionKey), expected: tableDescriptionOf(KnownCode), message: "the description is not the one in {CodesTable}")
+	try Expect.contains(toolCallText(answer), needle: tableDescriptionOf(KnownCode), message: "the text copy does not carry the description: {toolCallText(answer)}")
+	try Expect.isFalse(structuredHas(answer, key: ExitCodeKey), message: "`{LookupTool}` ran a child: {toolCallText(answer)}")
+end 'lookup_error_code answers the description its row of the table holds, in the server, with no child'
+
+test 'lookup_error_code without its code is refused by name'
+	let answer = callTool(LookupTool)
+	try Expect.isTrue(toolCallIsError(answer), message: "`{LookupTool}` with no `{CodeKey}` was answered as a success: {toolCallText(answer)}")
+	try Expect.contains(toolRefusal(answer), needle: CodeKey, message: "the refusal must name the argument that is missing; it said: {toolRefusal(answer)}")
+end 'lookup_error_code without its code is refused by name'
+
+let CodesTable = "maxon-bin/diag/codes.tsv"
+
+let TableColumnSeparator = "\t"
+
+// tableDescriptionOf is the description column of the row of `code` in codes.tsv, which the compiler's table is written from.
+function tableDescriptionOf(code String) returns String
+	for line in harness.checkoutDocumentText(CodesTable).split(harness.LineFeed) 'rows'
+		let columns = line.split(TableColumnSeparator)
+		if columns.contains(code) 'found'
+			let lastAt = try columns.count() - 1 otherwise panic("a row of {CodesTable} has no column")
+			return (try columns.get(lastAt) otherwise panic("a row of {CodesTable} has no column {lastAt}")).clone()
+		end 'found'
+	end 'rows'
+	panic("{CodesTable} has no row for {code}")
+end 'tableDescriptionOf'

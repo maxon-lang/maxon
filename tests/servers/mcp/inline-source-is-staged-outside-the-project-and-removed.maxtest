@@ -1,0 +1,34 @@
+let InlineSourceDirName = "mcp-inline-source"
+
+let StagedMarker = "staged"
+
+let PrintingSnippet = "function main() returns ExitCode\n\tprint(\"staged\\n\")\n\treturn 0\nend 'main'\n"
+
+let MainHeader = "function main() returns ExitCode"
+
+let BothSubjectsMarker = "give one"
+
+test 'inline source is run, built and formatted from the servers scratch directory, which holds nothing once a call is answered'
+	let temp = harness.stagingDir("{harness.testScratchDir().join(InlineSourceDirName)}")
+	harness.clearStagedTree(temp)
+	var session = McpSession.start(environment: tempAreaAt(temp))
+	session.handshake()
+	let executed = session.call(2, tool: ExecuteTool, argumentsJson: sourceArgument(PrintingSnippet))
+	let built = session.call(3, tool: BuildTool, argumentsJson: sourceArgument(PrintingSnippet))
+	let formatted = session.call(4, tool: FmtTool, argumentsJson: sourceArgument(PrintingSnippet))
+	let both = session.call(5, tool: BuildTool, argumentsJson: argumentsOf([pathMember(temp.join(harness.StagedProgramFileName)), sourceMember(PrintingSnippet)]))
+	let leftWhileServing = harness.filesUnder(temp).count()
+	let code = session.close()
+	let leftAfter = entryNamesIn(temp)
+	harness.discardStagedDir(temp)
+	try Expect.isFalse(toolCallIsError(executed), message: "`{ExecuteTool}` of inline source failed: {toolCallText(executed)}")
+	try Expect.contains(structuredText(executed, key: "stdout"), needle: StagedMarker, message: "`{ExecuteTool}` of inline source did not run it: {toolCallText(executed)}")
+	try Expect.isFalse(toolCallIsError(built), message: "`{BuildTool}` of inline source failed: {toolCallText(built)}")
+	try Expect.isFalse(toolCallIsError(formatted), message: "`{FmtTool}` of inline source failed: {toolCallText(formatted)}")
+	try Expect.contains(structuredText(formatted, key: "formatted"), needle: MainHeader, message: "`{FmtTool}` of inline source did not answer the formatted source: {toolCallText(formatted)}")
+	try Expect.isTrue(toolCallIsError(both), message: "a call naming both a path and a source was not refused: {toolCallText(both)}")
+	try Expect.contains(toolCallText(both), needle: BothSubjectsMarker, message: "the refusal must say to give one of `path` and `source`: {toolCallText(both)}")
+	try Expect.equal(leftWhileServing, expected: 0, message: "a staged source, or what a call built from it, outlived the call's answer")
+	try Expect.isFalse(leftAfter.contains(ServerScratchPrefix), message: "the server's scratch directory outlived the server: {leftAfter}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'inline source is run, built and formatted from the servers scratch directory, which holds nothing once a call is answered'

@@ -1,0 +1,16 @@
+let PanicCaseDirName = "mcp-a-child-that-panics"
+
+let PanickingSource = "function main() returns ExitCode\n\tif CommandLine.args().count() > 0 then panic(\"the program gave up\")\n\treturn 0\nend 'main'\n"
+
+test 'a child that panics is answered as an error and the server answers the next call'
+	let program = stagedProgram(PanicCaseDirName, source: PanickingSource)
+	var session = McpSession.start()
+	session.handshake()
+	let panicked = session.call(2, tool: ExecuteTool, argumentsJson: pathArgument(program))
+	let next = session.call(3, tool: VersionTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(PanicCaseDirName))
+	try Expect.isTrue(toolCallIsError(panicked), message: "a program that panics was answered as a success: {toolCallText(panicked)}")
+	try Expect.isFalse(toolCallIsError(next), message: "the call after a panicking child was not answered as a success: {toolCallText(next)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input after a child panicked")
+end 'a child that panics is answered as an error and the server answers the next call'

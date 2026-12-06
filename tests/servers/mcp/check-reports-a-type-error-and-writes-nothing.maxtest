@@ -1,0 +1,32 @@
+// `check` type-checks a file and answers its diagnostics, and writes nothing: no executable, no IR, no sidecar beside the
+// source. A well-formed file is answered as a success, writing nothing either: the half that tells a checker from a build that
+// happened to fail.
+
+let TypeErrorDirName = "mcp-check-reports-a-type-error"
+
+let WellFormedDirName = "mcp-check-well-formed"
+
+let TypeErrorSource = "typealias Byte = int(0 to u8.max)\n\nfunction main() returns ExitCode\n\tlet x = 256 as Byte\n\treturn 0\nend 'main'\n"
+
+let TypeErrorCode = "E3005"
+
+test 'check answers a type error with its code, and writes nothing'
+	let broken = stagedProgram(TypeErrorDirName, source: TypeErrorSource)
+	let brokenAnswer = callTool(CheckTool, argumentsJson: pathArgument(broken))
+	let brokenText = toolCallText(brokenAnswer)
+	let brokenWrites = filesWrittenBeside(broken)
+	try Expect.isTrue(toolCallIsError(brokenAnswer), message: "`{CheckTool}` over a type error was answered as a success: {brokenText}")
+	try Expect.contains(brokenText, needle: TypeErrorCode, message: "`{CheckTool}` over a type error did not carry its diagnostic code {TypeErrorCode}: {brokenText}")
+	try Expect.isEmpty(brokenWrites, message: "`{CheckTool}` over a type error wrote files: {brokenWrites}")
+	let wellFormed = stagedProgram(WellFormedDirName, source: WellFormedSource)
+	let wellFormedAnswer = callTool(CheckTool, argumentsJson: pathArgument(wellFormed))
+	let wellFormedText = toolCallText(wellFormedAnswer)
+	let wellFormedWrites = filesWrittenBeside(wellFormed)
+	try Expect.isFalse(toolCallIsError(wellFormedAnswer), message: "`{CheckTool}` over a well-formed program was answered as an error: {wellFormedText}")
+	try Expect.isEmpty(wellFormedWrites, message: "`{CheckTool}` over a well-formed program wrote files: {wellFormedWrites}")
+	// Both answers name the compiler that ran them: a verdict read in a worktree cannot be attributed to a tree otherwise.
+	try Expect.equal(structuredText(wellFormedAnswer, key: CompilerKey), expected: "{harness.testedCompilerPath()}")
+	try Expect.equal(structuredText(brokenAnswer, key: CompilerKey), expected: "{harness.testedCompilerPath()}")
+	harness.discardStagedDir(harness.testScratchDir().join(TypeErrorDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(WellFormedDirName))
+end 'check answers a type error with its code, and writes nothing'

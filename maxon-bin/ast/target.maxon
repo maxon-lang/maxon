@@ -72,28 +72,43 @@ end 'hostSeparator'
 
 // temporaryDirectory is the directory of temporary files of the system the compiler runs on, as maxon finds it: the one the
 // system's variable names, or, when that is unset or empty, the system's default (/tmp on Linux and macOS, as a GitHub
-// runner leaves TMPDIR unset). Windows has no default, and a TEMP that names nothing is an environment it cannot run in. It
-// is the one place the compiler decides this.
-export function temporaryDirectory() returns String
+// runner leaves TMPDIR unset). Windows has no default: a TEMP that names nothing is the user's environment to fix, which
+// every caller reports (TemporaryRefusal). It is the one place the compiler decides this.
+export function temporaryDirectory() returns FilePath throws TemporaryRefusal
 	let system = hostSystem()
 	let variable = temporaryVariable(system)
-	let named = try Process.environmentVariable(variable) otherwise ""
-	if named != "" then return named
-	let fallback = temporaryDefault(system)
-	if fallback == "" then panic("{variable} is not set, which names the directory of temporary files")
-	return fallback
+	var spelled = try Process.environmentVariable(variable) otherwise ""
+	if spelled == "" then spelled = temporaryDefault(system)
+	if spelled == "" then throw TemporaryRefusal.unset(variable)
+	let path = try FilePath.from(spelled) otherwise 'unnamed'
+		throw TemporaryRefusal.notAPath(variable, spelled: spelled)
+	end 'unnamed'
+	return path
 end 'temporaryDirectory'
+
+// TemporaryRefusal is why the environment names no directory of temporary files the compiler can use.
+export union TemporaryRefusal implements Error
+	unset(variable String)
+	notAPath(variable String, spelled String)
+
+	// problem says what is wrong and how to fix it.
+	export function problem() returns String
+		return match self 'refusal'
+			unset(variable) gives "{variable} is not set, and it names the directory of temporary files: set it to a directory the compiler can write in"
+			notAPath(variable, spelled) gives "{variable} names '{spelled}', which is not a path: set it to a directory the compiler can write in"
+		end 'refusal'
+	end 'problem'
+end 'TemporaryRefusal'
 
 // temporaryPath is the path of a file called name in the compiler's own directory, temporaryFolder, of the directory of
 // temporary files of the system the compiler runs on (temporaryDirectory). Everything the compiler writes there is in one
 // directory of its own, so that a scanner that holds the executables a test run builds to be threats can be told to leave
 // that directory alone, and not every program's temporary files.
 export function temporaryPath(name String) returns String
-	let system = temporaryDirectory()
-	let base = try FilePath.from(system) otherwise 'unnamed'
-		unwritablePath(system)
-		panic("unwritablePath ends the compiler")
-	end 'unnamed'
+	let base = try temporaryDirectory() otherwise (refusal) 'refused'
+		unusableEnvironment(refusal.problem())
+		panic("unusableEnvironment ends the compiler")
+	end 'refused'
 	let made = base.join(temporaryFolder)
 	if not Directory.create(made) 'unmade'
 		unwritableOutput(made.toString(), reason: "the system cannot make the directory of temporary files")

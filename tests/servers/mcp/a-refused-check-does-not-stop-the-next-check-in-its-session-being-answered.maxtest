@@ -1,0 +1,37 @@
+// A refused check is a finished call like any other: the check after it in the same session is answered, and a `dump_ir` after
+// both still carries the program's IR.
+
+let RefusedThenAnsweredDirName = "mcp-a-refused-check-then-the-next"
+
+let AnsweredDirName = "mcp-the-check-after-a-refusal"
+
+let DumpedDirName = "mcp-the-dump-after-a-refusal"
+
+let RefusedSource = "typealias Byte = int(0 to u8.max)\n\nfunction main() returns ExitCode\n\tlet x = 256 as Byte\n\treturn 0\nend 'main'\n"
+
+let RefusedCode = "E3005"
+
+let IrOfMainNeedle = "main"
+
+let IrKey = "ir"
+
+test 'a refused check, a well-formed check and a dump_ir in one session are each answered'
+	let refused = stagedProgram(RefusedThenAnsweredDirName, source: RefusedSource)
+	let answered = stagedProgram(AnsweredDirName, source: WellFormedSource)
+	let dumped = stagedProgram(DumpedDirName, source: WellFormedSource)
+	var session = McpSession.start()
+	session.handshake()
+	let refusedAnswer = session.call(2, tool: CheckTool, argumentsJson: pathArgument(refused))
+	let answeredAnswer = session.call(3, tool: CheckTool, argumentsJson: pathArgument(answered))
+	let dumpedAnswer = session.call(4, tool: DumpIrTool, argumentsJson: pathArgument(dumped))
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(RefusedThenAnsweredDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(AnsweredDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(DumpedDirName))
+	try Expect.isTrue(toolCallIsError(refusedAnswer), message: "`{CheckTool}` over a type error was answered as a success: {toolCallText(refusedAnswer)}")
+	try Expect.contains(toolCallText(refusedAnswer), needle: RefusedCode, message: "`{CheckTool}` over a type error did not carry its diagnostic code {RefusedCode}: {toolCallText(refusedAnswer)}")
+	try Expect.isFalse(toolCallIsError(answeredAnswer), message: "the `{CheckTool}` after a refused one was answered as an error: {toolCallText(answeredAnswer)}")
+	try Expect.isFalse(toolCallIsError(dumpedAnswer), message: "the `{DumpIrTool}` after them was answered as an error: {toolCallText(dumpedAnswer)}")
+	try Expect.contains(structuredText(dumpedAnswer, key: IrKey), needle: IrOfMainNeedle, message: "the `{DumpIrTool}` after a refused `{CheckTool}` did not answer the IR of `main`: {toolCallText(dumpedAnswer)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a refused check, a well-formed check and a dump_ir in one session are each answered'

@@ -1,0 +1,28 @@
+let LookupToolName = "lookup_error_code"
+
+let CodeArgument = "code"
+
+let LookupToolDescription = "Answer what the compiler refuses by a diagnostic code, from the table of the codes compiled into it; an unknown code is an error."
+
+let CodeArgumentDescription = "The diagnostic code, E3014 or 3014."
+
+let CodePrefix = "E"
+
+// canonicalCode is the code the table is asked for: `3014` is `E3014`, and a text that names no code stays as it is, to be refused by name.
+function canonicalCode(given String) returns String
+	if given.startsWith(CodePrefix) then return given.clone()
+	return "{CodePrefix}{given}"
+end 'canonicalCode'
+
+// lookupErrorCode is the answer of a `lookup_error_code` call whose `code` argument is given: the code and its description from
+// the table `diag` holds, with no child process, or an error answer that names the text it was given.
+export function lookupErrorCode(given String) returns jsonrpc.Reply
+	let code = canonicalCode(given)
+	let described = diag.describeCode(code)
+	if not described.isSome() then return toolFailure(LookupToolName, problem: "'{given}' is no diagnostic code of this compiler: write E and four digits, as E3014 or 3014, of a code in the table of codes")
+	var doc = JsonDoc.create()
+	var structured = answerOf(LookupToolName, doc: doc)
+	structured.putText(doc, key: CodeArgument, text: code)
+	structured.putText(doc, key: DescriptionKey, text: described.unwrap())
+	return toolReply(structured, doc: doc, isError: false)
+end 'lookupErrorCode'

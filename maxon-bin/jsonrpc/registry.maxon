@@ -1,3 +1,6 @@
+// InitializeMethod is the request a client opens its session with, in each protocol the compiler serves over JSON-RPC.
+export let InitializeMethod = "initialize"
+
 export enum MethodKind
 	request
 	notification
@@ -20,9 +23,12 @@ export type Call
 	end 'make'
 end 'Call'
 
+// Reply is a request's answer; `deferred` is a request whose handler answers it later, through `resultResponseText` or
+// `errorResponseText` of the call's id.
 export union Reply
 	answered(doc JsonDoc, result JsonNodeId)
 	failed(failure Failure)
+	deferred
 
 	export static function nothing() returns Reply
 		var doc = JsonDoc.create()
@@ -63,15 +69,20 @@ export type Method uses S
 		return Self{name: name, capability: capability, onRequest: RequestSlot.none, onNotification: NotificationSlot.some(handler)}
 	end 'notification'
 
+	// ignored is a notification the session takes and does nothing with.
+	static function ignored(consumes name String) returns Self
+		return Self{name: name, capability: Capability.unadvertised, onRequest: RequestSlot.none, onNotification: NotificationSlot.none}
+	end 'ignored'
+
 	export function kind() returns MethodKind
 		if self.onRequest.isSome() then return MethodKind.request
 		return MethodKind.notification
 	end 'kind'
 
-	function respond(mutates state S, call Call) returns String
+	function respond(mutates state S, call Call) returns Handled
 		match self.onRequest 'slot'
-			some(handler) then return replyText(call.id, reply: handler(state, call))
-			none then return notFoundText(call)
+			some(handler) then return handledOf(call.id, reply: handler(state, call))
+			none then return Handled.reply(notFoundText(call))
 		end 'slot'
 	end 'respond'
 
@@ -86,16 +97,43 @@ end 'Method'
 export type Registry uses S
 	export typealias Entry = Method with S
 	export typealias Entries = Array with Entry
+	// A generic type's typealiases are at its own type parameters, so the registry spells its entries' handlers again.
+	export typealias RequestHandler = function(mutates S, Call) returns Reply
+	export typealias NotificationHandler = function(mutates S, Call)
 	export var methods as Entries
 
 	export static function create() returns Self
 		return Self{methods: Entries.create(0)}
 	end 'create'
 
+	// handshake is a registry of a session's opening: the client's InitializeMethod, which initialize answers, and the
+	// notification initialized that the client sends once it has the answer, which the session takes and does nothing with.
+	export static function handshake(consumes initialize RequestHandler, consumes initialized String) returns Self
+		var registry = Self{methods: Entries.create(0)}
+		registry.request(InitializeMethod, handler: initialize)
+		registry.ignore(initialized)
+		return registry
+	end 'handshake'
+
 	export function add(mutates self, consumes method Entry)
 		if self.has(method.name) then panic("jsonrpc: the method '{method.name}' is registered twice")
 		self.methods.push(method)
 	end 'add'
+
+	// request adds a request that advertises no capability.
+	export function request(mutates self, consumes name String, consumes handler RequestHandler)
+		self.add(Entry.request(name, capability: Capability.unadvertised, handler: handler))
+	end 'request'
+
+	// notification adds a notification that advertises no capability.
+	export function notification(mutates self, consumes name String, consumes handler NotificationHandler)
+		self.add(Entry.notification(name, capability: Capability.unadvertised, handler: handler))
+	end 'notification'
+
+	// ignore adds a notification the session takes and does nothing with.
+	export function ignore(mutates self, consumes name String)
+		self.add(Entry.ignored(name))
+	end 'ignore'
 
 	export function has(name String) returns bool
 		for method in self.methods 'methods'
@@ -131,6 +169,26 @@ export type Registry uses S
 		end 'parsed'
 	end 'handle'
 
+	// receive answers text, a message of the client's, writing the answer, where there is one, in framing.
+	export function receive(mutates state S, text String, framing Framing)
+		match consumes self.handle(state, text: text) 'handled'
+			reply(answer) then writeMessage(answer, framing: framing)
+			silent or
+			peerResponse then return
+		end 'handled'
+	end 'receive'
+
+	// take receives the message a read of the client gave, and is none then: it is the session's exit code when the read gave
+	// the end of the client's stream (endedCode) or failed (brokenSession, printed after lead).
+	export function take(mutates state S, consumes read ClientRead, framing Framing, endedCode ExitCode, lead String) returns Option with ExitCode
+		match consumes read 'read'
+			message(text) then self.receive(state, text: text, framing: framing)
+			ended then return Option.some(endedCode)
+			broken(detail) then return Option.some(brokenSession(lead, detail: detail))
+		end 'read'
+		return Option.none
+	end 'take'
+
 	export function dispatch(mutates state S, consumes doc JsonDoc, consumes message Message) returns Handled
 		match consumes message 'message'
 			request(id, method, params) then return self.answer(state, call: Call.make(method, id: id, doc: doc, params: params))
@@ -142,7 +200,7 @@ export type Registry uses S
 
 	function answer(mutates state S, call Call) returns Handled
 		for method in self.methods 'methods'
-			if method.name == call.method then return Handled.reply(method.respond(state, call: call))
+			if method.name == call.method then return method.respond(state, call: call)
 		end 'methods'
 		return Handled.reply(notFoundText(call))
 	end 'answer'
@@ -162,12 +220,13 @@ function notFoundText(call Call) returns String
 	return errorResponseText(call.id, failure: Failure.of(ErrorCode.methodNotFound, text: "Method not found - {call.method}"))
 end 'notFoundText'
 
-function replyText(id RequestId, consumes reply Reply) returns String
+function handledOf(id RequestId, consumes reply Reply) returns Handled
 	match consumes reply 'reply'
-		answered(doc, result) then return resultResponseText(id, doc: doc, result: result)
-		failed(failure) then return errorResponseText(id, failure: failure)
+		answered(doc, result) then return Handled.reply(resultResponseText(id, doc: doc, result: result))
+		failed(failure) then return Handled.reply(errorResponseText(id, failure: failure))
+		deferred then return Handled.silent
 	end 'reply'
-end 'replyText'
+end 'handledOf'
 
 function optionsNode(json String, mutates into JsonDoc) returns JsonNodeId
 	let parsed = try Json.parse(json) otherwise panic("jsonrpc: a capability's options are not JSON: {json}")

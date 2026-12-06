@@ -76,8 +76,10 @@ statically-typed, compiled language:
   external runtime — see [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for the current list.
 - **Language Server (LSP)** — `maxon lsp` (`maxon-bin/lsp/`), which the Claude Code plugin starts; see
   [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md), "The language server".
-- **Model Context Protocol (MCP)** server and **Debug Adapter (DAP)** — return in a later release of the compiler
-  (`docs/CLI_REFERENCE.md`, "Not yet in this compiler"); the debugger runs on x64 Windows meanwhile.
+- **Model Context Protocol (MCP)** server — `maxon mcp` (`maxon-bin/mcp/`), which the repository's `.mcp.json` starts; see
+  [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md), "The MCP server".
+- **Debug Adapter (DAP)** — returns in a later release of the compiler (`docs/CLI_REFERENCE.md`, "Not yet in this compiler");
+  the debugger runs on x64 Windows meanwhile.
 - **VS Code extension** (`vscode-extension/`) and **Claude Code plugin** — the plugin gives Claude Code the language
   server; the extension gives syntax highlighting, and its language-server features come back when it starts `maxon lsp`.
 

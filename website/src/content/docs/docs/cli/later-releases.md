@@ -11,7 +11,7 @@ later release, and a command or option that is not here is refused, never ignore
 | What | Returns as | Until then |
 |------|-----------|------------|
 | Debug adapter | `maxon dap-server` | the command-line debugger of [Debugging and Profiling](/docs/cli/debugging/) |
-| MCP server | `maxon mcp-server` | [MCP Server](/docs/cli/mcp-server/): the same commands run directly |
+| The MCP server's other tools and its HTTP transport | the `spec_test`, `debug_*`, `breaking_changes`, `rebuild` and `run_scale_test` tools, and the loopback HTTP transport | [MCP Server](/docs/cli/mcp-server/): `maxon mcp` on standard input and output, and the same commands run directly |
 | Debugger on Linux and macOS | `maxon debug` | the debugger on x64 Windows; `--symbolize` and `--dump-info` everywhere |
 | WebAssembly output | `--target=wasm32-wasi` | native targets: x64 and arm64 on Linux, x64 on Windows, arm64 on macOS |
 | Coverage | `maxon coverage run`, `coverage report`, `build --coverage` | none |

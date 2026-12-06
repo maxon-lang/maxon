@@ -5,7 +5,8 @@ The generators of the repository's `*_gen.maxon` files. One program, a module pe
 | Module | Holds |
 |---|---|
 | `main.maxon` | `gen` runs every generator; `gen <name> [arguments]` runs one |
-| `diag/` | `maxon-bin/diag/codes.tsv`, `messages.tsv` and `maxon-bin/driver/skips.tsv` to `codes_gen.maxon`, `messages_gen.maxon` and `skips_gen.maxon`; `gen diag --maxon=<maxon repository>` checks the code table against maxon's `ErrorCodeRegistry.maxon` instead |
+| `diag/` | `maxon-bin/diag/codes.tsv`, `messages.tsv` and `maxon-bin/driver/skips.tsv` to `codes_gen.maxon`, `descriptions_gen.maxon` (a line a code with its description, which `describeCode` reads), `messages_gen.maxon` and `skips_gen.maxon`; `gen diag --maxon=<maxon repository>` checks the code table against maxon's `ErrorCodeRegistry.maxon` instead |
+| `instructions/` | the preamble of `docs/WRITING_MAXON_CODE.md` (its text between the title and the first `##` heading, without the closing `---`) to `maxon-bin/mcp/instructions_gen.maxon`, the constant `AgentInstructions` that `maxon mcp` answers `initialize` with |
 | `grammar/` | `maxon-bin/syntax/Maxon.g4` to `maxon-bin/ast/nodes_gen.maxon`, `maxon-bin/syntax/tokens_gen.maxon` (with the lexer's DFA), `maxon-bin/syntax/parser_gen.maxon` and `tools/convert/reserved_gen.maxon` |
 | `ir/` | the table of IR operations, `maxon-bin/ir/ops.tsv`, to `maxon-bin/ir/ir_gen.maxon` (the records, constructors, accessors, printer, visitors and the queries of passes) and `maxon-bin/ir/evaluate_gen.maxon` (what each operation computes) |
 | `library/` | `stdlib/files.txt` to `maxon-bin/driver/librarydirs_gen.maxon`, the module of the library that the files of each directory of maxon's library go to, where they all go to one |
