@@ -12,8 +12,6 @@ let EditedEditCount = 13
 
 let EditedEditPauseMs = 1000
 
-let EditedSettleMs = 2000
-
 let EditedOpeningVersion = 1
 
 function editedMainSource(edit ElementIndex) returns String
@@ -32,7 +30,7 @@ test 'project diagnostics: a settled project file is not run again while a sourc
 	end 'failed'
 	let runs = markerRuns(root.join(EditedMarkerFileName))
 	harness.discardStagedDir(root)
-	Expect.equal(runs, expected: 1, message: "`{EditedManifestFileName}` states a project that did not change, so the server runs it once while a source of the project is opened and edited for longer than the retry interval of a project that failed to load. It ran {runs} times.")
+	Expect.equal(runs, expected: 1, message: "`{EditedManifestFileName}` states a project that did not change, so the server runs it once while a source of the project is opened and then edited, a second apart, after its first run settled. It ran {runs} times.")
 end 'project diagnostics: a settled project file is not run again while a source of the project is edited'
 
 function markerRuns(marker FilePath) returns ElementIndex
@@ -50,12 +48,15 @@ function editTheSource(mutates client LspClient, root FilePath) returns Document
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
 	try client.openDocument(uri, content: editedMainSource(0))
+	// A run's length is the machine's: the edits begin once the first run has settled, and the count is read once the check
+	// of the last edit has ended, which a run that edit began holds until the run settles.
+	_ = try client.awaitProjectCheckReports(uri, through: EditedOpeningVersion)
 	for edit in 1 to EditedEditCount 'eachEdit'
 		sleep(EditedEditPauseMs)
 		try client.changeDocument(uri, content: editedMainSource(edit as ElementIndex), version: (EditedOpeningVersion + edit) as DocumentVersion)
 		_ = try client.documentSymbols(uri)
 	end 'eachEdit'
-	sleep(EditedSettleMs)
+	_ = try client.awaitProjectCheckReports(uri, through: (EditedOpeningVersion + EditedEditCount) as DocumentVersion)
 	let outline = try client.documentSymbols(uri)
 	return outline.symbols
 end 'editTheSource'
