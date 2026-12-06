@@ -636,6 +636,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 3b9741ad | The backend's tests build their MIR through one emitter set for both targets, and share their harness and object-file checks | 213606 | 3825 | 3733 | 3645 | 9122741 | 826.1 | 857.4 | eric-pc x64-windows |  | 2490 |
 | 2026-12-05 | 888241f1 | A landing gates on the build, the chain and the change's own cases, chosen by one table of its paths | 213752 | 3781 | 3721 | 3648 | 9131061 | 832.1 | 863.4 | eric-pc x64-windows |  | 2466 |
 | 2026-12-05 | 2119fb60 | The back end and the optimizer share their routine, allocation, selection, encoding, link and pass helpers | 213488 | 3724 | 3686 | 3668 | 9086389 | 813.5 | 844.9 | eric-pc x64-windows |  | 2487 |
+| 2026-12-05 | fea0296d | maxon lsp returns on the rewritten compiler, with its checked-state cache | 220331 | 2776 | 2737 | 2680 | 9371829 | 864.7 | 899.9 | desky x64-windows |  | 1883 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
