@@ -381,8 +381,7 @@ end 'entryOsReadBinary'
 // entryOsRead reads the file at the path the call names whole and gives it as a String, or as its bytes where binary: a String is
 // its bytes, which no read checks.
 function entryOsRead(mutates vm Vm, f ir.IrFunction, x ir.Instr, binary bool) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	var value = ""
 	try 'read'
@@ -427,8 +426,7 @@ end 'writeMode'
 
 // writeTextEntry is the write of a string, which gives the file the mode.
 function writeTextEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr, mode FilePermission) throws Halt
-	let pathAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(pathAt).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	let contentAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a file's content")
 	let content = vm.h.textAt(contentAt).toByteArray()
 	let word = writeBytes(path, content: content, mode: mode)
@@ -441,24 +439,33 @@ function bytesOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what S
 	return vm.h.bufferAt(vm.h.oDataAt(bytes)).clone()
 end 'bytesOf'
 
+// textPath is the program path that the string of the call's argument at index names.
+function textPath(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns FilePath throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: index), what: "a path")
+	return programPath(vm, text: vm.h.textAt(at).clone())
+end 'textPath'
+
+// bytesPath is the program path that the bytes of the call's argument at index name.
+function bytesPath(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns FilePath throws Halt
+	let name = try bytesOf(vm, f: f, x: x, index: index, what: "a path")
+	return programPath(vm, text: String.from(name))
+end 'bytesPath'
+
 function entryOsWriteTextMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try writeTextEntry(vm, f: f, x: x, mode: writeMode(vm, f: f, x: x, i: 2))
 end 'entryOsWriteTextMode'
 
 // entryOsWriteBinaryModeSpan writes a file of a span of the content, its array, start and count, in the mode its last argument names.
 function entryOsWriteBinaryModeSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let pathAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(pathAt).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	let content = try spanBytes(vm, f: f, x: x, index: 1, what: "a file's content")
 	let word = writeBytes(path, content: content, mode: writeMode(vm, f: f, x: x, i: 4))
 	try errorWord(vm, f: f, x: x, word: word)
 end 'entryOsWriteBinaryModeSpan'
 
 function entryOsRename(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let fromAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let source = programPath(vm, text: vm.h.textAt(fromAt).clone())
-	let toAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a path")
-	let dest = programPath(vm, text: vm.h.textAt(toAt).clone())
+	let source = try textPath(vm, f: f, x: x, index: 0)
+	let dest = try textPath(vm, f: f, x: x, index: 1)
 	var word = 0 as ir.Word
 	try 'rename'
 		File.rename(source, to: dest)
@@ -479,10 +486,8 @@ end 'entryOsRename'
 // the check that nothing is at the destination and the rename. (A process outside the program that makes the destination between
 // the two is not excluded, as it is by the compiled entry.)
 function entryOsRenameNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let fromAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let source = programPath(vm, text: try vm.h.texts.get(fromAt) otherwise panic("interp: a text that textIndex gave"))
-	let toAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a path")
-	let dest = programPath(vm, text: try vm.h.texts.get(toAt) otherwise panic("interp: a text that textIndex gave"))
+	let source = try textPath(vm, f: f, x: x, index: 0)
+	let dest = try textPath(vm, f: f, x: x, index: 1)
 	var word = 0 as ir.Word
 	if File.exists(dest) 'taken'
 		word = caseWord(ast.errorRenameAlreadyExists)
@@ -503,8 +508,7 @@ function entryOsRenameNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 end 'entryOsRenameNew'
 
 function entryOsDelete(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	try 'delete'
 		File.delete(path)
@@ -555,8 +559,7 @@ end 'wordOf'
 
 // entryOsFileStat gives the times of a file as the seconds and the nanoseconds past them, which the host's File.info reads.
 function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	var size = 0 as ir.Word
 	var modified = 0 as ir.Word
@@ -606,8 +609,7 @@ end 'entryOsFileStat'
 // entryOsFileMode is the word of a file's kind and permission bits, of the link itself where its second argument says not
 // to follow links, which the host's File.modeWord reads.
 function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	let follow = argNum(vm, f: f, x: x, i: 1) != 0
 	var word = 0 as ir.Word
 	var mode = 0 as ir.Word
@@ -627,8 +629,7 @@ end 'entryOsFileMode'
 
 // entryOsReadLink is the text a symbolic link holds, which the host's File.readLink reads.
 function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	var text = ""
 	try 'link'
@@ -660,8 +661,7 @@ end 'timestampArg'
 
 // entryOsSetTimes sets the times a file was last read and written, in the interpreter's own file layer: the host's File.setTimes.
 function entryOsSetTimes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	let accessed = timestampArg(vm, f: f, x: x, index: setTimesAccessedArg)
 	let modified = timestampArg(vm, f: f, x: x, index: setTimesModifiedArg)
 	var word = 0 as ir.Word
@@ -680,10 +680,10 @@ end 'entryOsSetTimes'
 
 // entryOsExists is whether a file or a directory is at a path, which the host can give the information of.
 function entryOsExists(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var there = true
 	try 'info'
-		_ = File.info(programPath(vm, text: vm.h.textAt(at).clone()))
+		_ = File.info(path)
 	end 'info' otherwise 'missing'
 		there = false
 	end 'missing'
@@ -691,13 +691,13 @@ function entryOsExists(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryOsExists'
 
 function entryOsIsDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	giveFlag(vm, x: x, b: Directory.isDirectory(programPath(vm, text: vm.h.textAt(at).clone())))
+	let path = try textPath(vm, f: f, x: x, index: 0)
+	giveFlag(vm, x: x, b: Directory.isDirectory(path))
 end 'entryOsIsDirectory'
 
 function entryOsCreateDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	giveFlag(vm, x: x, b: Directory.create(programPath(vm, text: vm.h.textAt(at).clone())))
+	let path = try textPath(vm, f: f, x: x, index: 0)
+	giveFlag(vm, x: x, b: Directory.create(path))
 end 'entryOsCreateDirectory'
 
 // entryOsDeleteDirectory halts: the interpreter removes no directory, so a program that does says `// native-only`.
@@ -706,8 +706,7 @@ function entryOsDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 end 'entryOsDeleteDirectory'
 
 function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
-	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let path = try textPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	var texts = ast.StringList.create(0)
 	try 'list'

@@ -287,29 +287,24 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if ownsOperands(op) then return intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: noReg, args: RegList.create(0))
 	if op == ast.Intrinsic.intrArrayAppend 'append'
 		let slice = fusableSlice(l, p: p, ms: ms, c: c)
-		if slice != 0 'fused'
-			let mark = l.pending.count()
-			let target = lowerRead(l, p: p, ms: ms, e: c.receiver)
-			let sliceSite = callSite(l, p: p, node: slice)
-			let box = arrayOfCall(l, p: p, ms: ms, c: c)
-			appendThrough(l, p: p, ms: ms, t: c.orderedAt(0), source: FusedAppend.slice(sliceSite), box: box, arr: target)
-			popPending(l, n: mark)
-			return konst(l, value: 0 as Word)
-		end 'fused'
-		let copied = fusableViewCopy(l, p: p, ms: ms, c: c)
-		if copied != 0 'viewCopy'
+		var copied = 0 as ast.NodeID
+		if slice == 0 then copied = fusableViewCopy(l, p: p, ms: ms, c: c)
+		if slice != 0 or copied != 0 'fused'
 			let mark = l.pending.count()
 			let target = lowerRead(l, p: p, ms: ms, e: c.receiver)
 			let box = arrayOfCall(l, p: p, ms: ms, c: c)
-			// An argument that is not a try is the copy itself.
-			if c.orderedAt(0) == copied 'plain'
+			if slice != 0 'slice'
+				let sliceSite = callSite(l, p: p, node: slice)
+				appendThrough(l, p: p, ms: ms, t: c.orderedAt(0), source: FusedAppend.slice(sliceSite), box: box, arr: target)
+			end 'slice' else if c.orderedAt(0) == copied 'plain'
+				// An argument that is not a try is the copy itself.
 				appendViewOf(l, p: p, ms: ms, copied: copied, box: box, arr: target)
 			end 'plain' else 'through'
 				appendThrough(l, p: p, ms: ms, t: c.orderedAt(0), source: FusedAppend.viewCopy(copied), box: box, arr: target)
 			end 'through'
 			popPending(l, n: mark)
 			return konst(l, value: 0 as Word)
-		end 'viewCopy'
+		end 'fused'
 	end 'append'
 	let mark = l.pending.count()
 	var recv = noReg

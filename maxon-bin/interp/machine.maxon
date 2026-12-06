@@ -600,6 +600,16 @@ function execThrow(mutates vm Vm, f ir.IrFunction, t ir.Term) throws Halt
 	leaveFrame(vm, n: 0, r: 0, err: err, errRef: errRef)
 end 'execThrow'
 
+// keepPosition keeps where the frame that runs is in its row of the frames, for whoever resumes it: a callee's return or the
+// thread's next turn.
+function keepPosition(mutates vm Vm)
+	if vm.top == 0 then return
+	try vm.fr.block.set(vm.top, value: vm.curBlock) otherwise panic("Frames.block: an index past the end")
+	try vm.fr.pc.set(vm.top, value: vm.curPc) otherwise panic("Frames.pc: an index past the end")
+	try vm.fr.idx.set(vm.top, value: vm.curIdx) otherwise panic("Frames.idx: an index past the end")
+	try vm.fr.post.set(vm.top, value: vm.post) otherwise panic("Frames.post: an index past the end")
+end 'keepPosition'
+
 // enterFrame makes a call of a function with the arguments in argN and argR; its result goes to the register dst of the caller
 // and its error to the register err, unless they are -1.
 function enterFrame(mutates vm Vm, fn Count, dst ir.Word, err ir.Word) throws Halt
@@ -607,12 +617,7 @@ function enterFrame(mutates vm Vm, fn Count, dst ir.Word, err ir.Word) throws Ha
 		vm.stderr.append("stack overflow\n".toByteArray())
 		throw exitWith(vm, code: stackOverflowExitCode)
 	end 'deep'
-	if vm.top != 0 'caller'
-		try vm.fr.block.set(vm.top, value: vm.curBlock) otherwise panic("Frames.block: an index past the end")
-		try vm.fr.pc.set(vm.top, value: vm.curPc) otherwise panic("Frames.pc: an index past the end")
-		try vm.fr.idx.set(vm.top, value: vm.curIdx) otherwise panic("Frames.idx: an index past the end")
-		try vm.fr.post.set(vm.top, value: vm.post) otherwise panic("Frames.post: an index past the end")
-	end 'caller'
+	keepPosition(vm)
 	let params = vm.argN.count()
 	let regs = vm.prog.fnRegAt(fn)
 	let base = vm.stackTop

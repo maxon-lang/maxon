@@ -434,24 +434,30 @@ end 'argumentObject'
 
 function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let callee = try vm.prog.fnByFunc.get(ir.callCallee(f, x: x) as Count) otherwise panic("interp: a callee has no IR")
-	let start = ir.callArgsStart(x)
-	let count = ir.callArgsCount(x)
 	clearArguments(vm)
-	for i in 0 upto count 'args'
-		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
-		let at = vm.regAt(r)
-		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
-		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
-		try checkArgument(vm, f: f, callee: callee, i: i, r: r)
-	end 'args'
-	try requireDisjoint(vm, callee: callee, count: count)
-	let call = vm.curIdx
-	closeWindows(vm, call: call)
 	var err = -1 as ir.Word
 	if ir.callHasErrReg(x) then err = x.imm
-	vm.post = true
-	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: err)
+	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: x.dst as ir.Word, err: err)
 end 'execCall'
+
+// enterCall passes the arguments of the pool from start + from up to start + count after the arguments already passed, each
+// at its index among them, and enters the callee's frame.
+function enterCall(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count, dst ir.Word, err ir.Word) throws Halt
+	for i in from upto count 'args'
+		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
+		let at = vm.regAt(r)
+		let index = vm.argN.count()
+		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
+		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
+		try checkArgument(vm, f: f, callee: callee, i: index, r: r)
+	end 'args'
+	let given = vm.argN.count()
+	try requireDisjoint(vm, callee: callee, count: given)
+	let call = vm.curIdx
+	closeWindows(vm, call: call)
+	vm.post = true
+	try enterFrame(vm, fn: callee, dst: dst, err: err)
+end 'enterCall'
 
 // execCallValue calls the function a closure holds. The body of a closure takes the closure first, to read what it captured;
 // a named function takes only the arguments after it.
@@ -466,20 +472,7 @@ function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	var first = 1 as Count
 	if vm.prog.fnTakesClosureAt(callee) then first = 0
 	clearArguments(vm)
-	for i in first upto count 'args'
-		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
-		let at = vm.regAt(r)
-		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
-		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
-		let index = i - first
-		try checkArgument(vm, f: f, callee: callee, i: index, r: r)
-	end 'args'
-	let given = try count - first otherwise panic("interp: a call through a function value without the value")
-	try requireDisjoint(vm, callee: callee, count: given)
-	let call = vm.curIdx
-	closeWindows(vm, call: call)
-	vm.post = true
-	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: -1)
+	try enterCall(vm, f: f, callee: callee, start: start, from: first, count: count, dst: x.dst as ir.Word, err: -1)
 end 'execCallValue'
 
 // execClosure makes a closure of a body of the function that runs: it owns each capture that the body says it owns, which
@@ -610,20 +603,9 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
 		try drop(vm, o: o)
 	end 'moved'
-	for i in 1 upto count 'args'
-		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
-		let at = vm.regAt(r)
-		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
-		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
-		try checkArgument(vm, f: f, callee: callee, i: i, r: r)
-	end 'args'
-	try requireDisjoint(vm, callee: callee, count: count)
-	let call = vm.curIdx
-	closeWindows(vm, call: call)
 	var err = -1 as ir.Word
 	if ir.callWitnessHasErrReg(x) then err = x.imm
-	vm.post = true
-	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: err)
+	try enterCall(vm, f: f, callee: callee, start: start, from: 1, count: count, dst: x.dst as ir.Word, err: err)
 end 'execCallWitness'
 
 // execIsType tests the type of the value an interface value holds, which its table names.
