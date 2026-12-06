@@ -82,8 +82,9 @@ compiler, a script or a workflow does now, read the code that does it, cite it a
 return, and list separately what you assumed without reading. A ruling built on an unchecked claim is not
 finished.
 
-**Say where added work goes.** A ruling that adds work to a task in flight names it as a new task, unless
-that task's red set cannot go green without it.
+**Say where added work goes.** A defect found during a task is fixed in that task (in files another open
+task owns, in that one), so a ruling never sends one to a new issue. New work that is not a defect is
+named as a new task, unless the task's red set cannot go green without it.
 
 Your final message is all the orchestrator sees. It holds one or both of these, as the work needs, or a
 question for the user.

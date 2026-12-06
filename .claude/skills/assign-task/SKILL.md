@@ -80,8 +80,10 @@ the panel and `fleet.mjs` find the owner. The body holds:
 5. every Roadmap ruling it touches, quoted with its issue number;
 6. what it must not touch, naming the tasks that own neighbouring areas;
 7. `Waits on: #<task>, …` as the first line, if it is parked behind other tasks;
-8. `Scope: fixed.` Work a ruling or a finding adds is a new task, unless this task's red set cannot go
-   green without it;
+8. `Scope:` the goal as written, plus every defect the worker finds while doing it: a finding is fixed
+   in this task (AGENTS.md's first rule), since a task that leaves one works around it anyway. The one
+   exception is a fix in files another open task owns. New work a ruling adds that is not a defect is
+   a new task, unless this task's red set cannot go green without it;
 9. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`, and, for a task that changes
    `maxon-bin/` or `runtime/`, the self-compile row the worker took on its machine before its first edit;
 10. for a worker that pushes a branch the orchestrator lands: `Landing:` rebase the one commit onto main's
@@ -97,8 +99,10 @@ ASSIGN <task> /land maxon-lang/maxon#<n> — <one-line goal>
 
 <the task body>
 
-Your scope is this task as written. If a ruling or a finding adds work your red set does not need,
-send it as FOUND or QUESTION and do not do it.
+Your scope is this task as written, plus every defect you find while doing it: fix it in this task and
+never work around it. Say so first in a PROGRESS naming the defect and the files; a fix in files another
+open task owns is a FOUND instead, and you wait for the answer. New work that is not a defect is a
+QUESTION.
 A design question goes to a planner you dispatch yourself: carry on with its ruling and report it as
 PROGRESS <task> RULED. Land as few times as the task allows.
 Split the /land into pieces and pick each piece's model (AGENTS.md). Heartbeat with --task <task>.

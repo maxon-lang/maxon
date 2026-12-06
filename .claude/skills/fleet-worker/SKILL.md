@@ -65,9 +65,16 @@ skill and never this one.
   sees an idle session as alive, not gone.
 - **Stay in the assigned area.** Needing a file outside it is a `PROGRESS` naming the file before you
   edit it; one that another task owns is a `BLOCKED`.
-- **Your scope is fixed at `ASSIGN`.** Work that a `RULING` or your own finding adds is a `FOUND` (or a
-  `QUESTION`), not part of your task, unless your red set cannot go green without it; say which in the
-  message. You hold one task: while it is held you wait, and you take no second one.
+- **A defect you find during your task is fixed in your task**, wherever it lies and however old it is
+  (AGENTS.md's first rule): a task that leaves one works around it anyway. Send a `PROGRESS` naming the
+  defect and the files before you edit outside your area; fix the class, not the instance; the fix goes
+  in the task's commit, or a landing of its own inside the task when it is large, and the `DONE` names
+  it. **The one exception:** a fix in files another open task owns is a `FOUND`, and you wait for the
+  `RULING` that says which task takes it. You never work around a defect, switch a cache or a check off
+  to get past it, or leave it for an issue.
+- **New work that is not a defect** (a feature a `RULING` adds, a wider design) is a `QUESTION`, not part
+  of your task, unless your red set cannot go green without it. You hold one task: while it is held you
+  wait, and you take no second one.
 - **A second landing inside your task is made in your own checkout.** When part of the task lands first
   (a converter fix, a fix the orchestrator says cannot wait), commit the work in progress to a `wip/<task>` branch,
   make the landing from `main`, then rebase the branch over it and carry on. No second worktree: a
@@ -96,8 +103,8 @@ skill and never this one.
   work into a few large landings, each still one coherent change that its self-compile row can name.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
-  An unrelated defect is a `FOUND` carrying the issue's fields (`ci-red.md`, beside this file); you fix
-  none of them unasked, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
+  A defect whose fix another open task's files hold is a `FOUND` carrying the issue's fields
+  (`ci-red.md`, beside this file); every other one you fix in your task, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
   hands you the next issue. A finding that a `RULING` joins to your task, yours or another worker's, has
   no issue: its fix goes in your task's main commit, not a landing of its own, and the commit message
   says what it fixed. Your fix's
