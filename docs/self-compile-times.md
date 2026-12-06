@@ -647,6 +647,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 0fdaeaa2 | fix of a directory finds every module below its root however the root is spelled | 221241 | 2789 | 2712 | 2679 | 9406389 | 861.8 | 897.1 | desky x64-windows |  | 1852 |
 | 2026-12-05 | a3164f65 | A path's project is the first root its project file's targets build that holds it | 221393 | 2865 | 2881 | 2904 | 9413365 | 883.4 | 919.1 | desky x64-windows | C2 +6.6%, ms per 1000 lines +6.1%, Cached +4.6% | 1937 |
 | 2026-12-06 | fba2f074 | SampleTimer.wait parks on the runtime's timers, so a strand's coroutines run between samples | 221524 | 2791 | 2802 | 2680 | 9425077 | 864.6 | 899.1 | desky x64-windows |  | 1871 |
+| 2026-12-06 | 17ff3379 | The compiler's tests load the library the build uses, and a compiler change runs them | 221785 | 2762 | 2768 | 2763 | 9443381 | 859.8 | 894.1 | desky x64-windows |  | 1871 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
