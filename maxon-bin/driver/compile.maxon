@@ -33,50 +33,141 @@ type PathBuild
 	end 'settled'
 end 'PathBuild'
 
-// buildPath is compilePath for the compiler's build and check commands, whose compile runs as messages of services
-// (startCompile), on every core: the last of them settles the diagnostics (PathBuild.settled) and answers, or exits there
-// where nothing is left to do.
-function buildPath(path String, output String, options Options) returns PathBuild
-	let trace = Trace.start(options.trace)
-	var errs = diag.ErrorList.create(0)
-	var p = projectFor(options)
-	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
-	if errs.count() > 0 then return PathBuild.settled(errs, options: options)
-	let first = p.modules.count()
-	match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: options, errs: errs) 'found'
-		some(memory) then return startDiscovered(p, memory: memory, first: first, output: output, options: options, ready: ready, errs: errs, trace: trace)
-		none then return PathBuild.settled(errs, options: options)
-	end 'found'
+// buildGateSuffix ends the name of the gate file that holds a build (WorkGates): the last element of the built path, then this.
+let buildGateSuffix = ".build"
+
+// BuildHold is what holds a build of the language server: the gates of its tests, and the stop of the run it builds the
+// runner of. A build of the command line has none.
+type BuildHold
+	var gates as WorkGates
+	var stop as projectfile.StopRequest.handle
+
+	static function make(consumes gates WorkGates, consumes stop projectfile.StopRequest.handle) returns BuildHold
+		return BuildHold{gates: gates, stop: stop}
+	end 'make'
+end 'BuildHold'
+
+// gateHolds is whether the gate of hold holds the build of path; a build with no hold has no gate.
+function gateHolds(hold Option with BuildHold, path String) returns bool
+	return match hold 'hold'
+		some(held) gives held.gates.holds("{project.lastComponent(path)}{buildGateSuffix}")
+		none gives false
+	end 'hold'
+end 'gateHolds'
+
+// stopAsked is whether the stop of hold was asked for; a build with no hold has no stop.
+function stopAsked(hold Option with BuildHold) returns bool
+	return match hold 'hold'
+		some(held) gives projectfile.isRequested(held.stop)
+		none gives false
+	end 'hold'
+end 'stopAsked'
+
+// BuildEnd is how a build of a path ended: built, or stopped by its hold while its gate held it.
+union BuildEnd
+	built(build PathBuild)
+	stopped
+
+	// unstopped is how a build of the command line, which has no hold and so is never stopped, ended.
+	function unstopped() returns PathBuild
+		return match self 'end'
+			built(build) gives build.clone()
+			stopped panic("driver: a command-line build is never stopped")
+		end 'end'
+	end 'unstopped'
+end 'BuildEnd'
+
+// BuildStep is what the preparation of a build gives: held by its gate, having done nothing; ended before a compile, with
+// the errors found; ended with no file of tests to compile; or the compile, prepared with the options that took the build
+// cache (withCache).
+union BuildStep
+	held
+	refused(errs diag.ErrorList)
+	untested
+	prepared(compile PreparedCompile)
+end 'BuildStep'
+
+// untestedBuild is how a compile of tests ends that found no file of tests under where options say.
+function untestedBuild(options Options) returns PathBuild
+	printError("test: no module under {options.testsUnder} has a file of tests (.maxtest)\n")
+	return PathBuild.ended(diagnosticsExitCode)
+end 'untestedBuild'
+
+// BuildWork does the blocking work of a build, whose coordinator (buildWith) only waits for it and starts the compile it
+// prepares. It keeps nothing from one message to the next.
+service BuildWork
+	var unused as bool
+
+	static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+
+	// prepare is, where the gate of hold does not hold the build, the build cache's setup, the runtime, discovery, the files of
+	// tests of a compile of tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon),
+	// and the compile, prepared.
+	export function prepare(path String, output String, options Options, hold Option with BuildHold) returns BuildStep
+		if gateHolds(hold, path: path) then return BuildStep.held
+		let cached = withCache(options)
+		var traced = Trace.start(cached.trace)
+		var errs = diag.ErrorList.create(0)
+		var p = projectFor(cached)
+		let ready = runtimeFor(p, path: path, output: output, options: cached, errs: errs)
+		if errs.count() > 0 then return BuildStep.refused(errs)
+		let first = p.modules.count()
+		var memory as project.SourceFiles
+		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, errs: errs) 'found'
+			some(found) then memory = found
+			none then return BuildStep.refused(errs)
+		end 'found'
+		if cached.runsTests and project.addTestFiles(p, first: first, under: cached.testsUnder, files: memory, includesManual: cached.includesManual or cached.compilesTestsOnly) == 0 then return BuildStep.untested
+		traced.prepare()
+		let compiled = ast.CompiledSet.from(first, count: p.modules.count())
+		return BuildStep.prepared(prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf(output, options: cached), makesProgram: output != "", output: output, options: cached, ready: ready, errs: errs, trace: traced, recheck: Option.none))
+	end 'prepare'
+end 'BuildWork'
+
+// buildPath is compilePath for the compiler's build, check and test commands and the runner of a project file's run, whose
+// compile runs as messages of services, on every core: the last of them settles the diagnostics (PathBuild.settled) and
+// answers, or exits there where nothing is left to do. Its blocking work is done by a service of its own (BuildWork), so
+// that a build that hold's gate holds stalls no strand.
+function buildPath(path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+	let work = spawn BuildWork.create()
+	let ended = buildWith(work.handle, path: path, output: output, options: options, hold: hold)
+	work.handle.shutdown()
+	work.wait()
+	return ended
 end 'buildPath'
 
-// startDiscovered compiles the modules of p that buildPath discovered, from first on, as messages of services; a compile of
-// tests first reads the files of tests of the modules it tests, and its program starts in the entry that a run of `test`
-// staged beside them (testrun.maxon). A compile that mispredicted is done again, taking no summary before it
-// is made.
-function startDiscovered(consumes p ast.Project, consumes memory project.SourceFiles, first Count, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace) returns PathBuild
-	var held = p
-	if options.runsTests and project.addTestFiles(held, first: first, under: options.testsUnder, files: memory, includesManual: options.includesManual or options.compilesTestsOnly) == 0 'noTests'
-		printError("test: no module under {options.testsUnder} has a file of tests (.maxtest)\n")
-		return PathBuild.ended(diagnosticsExitCode)
-	end 'noTests'
-	let root = held.root.clone()
-	var traced = trace
-	traced.prepare()
-	let compiled = ast.CompiledSet.from(first, count: held.modules.count())
-	let finished = startCompile(held, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs, trace: traced, recheck: Option.none)
-	if not finished.reachesAlso.isEmpty() 'retry'
-		// The compile failed on names that modules it did not reach hide: it is done again with them, once (hiddenModules).
-		var retried = options.clone()
-		retried.reachesAlso = finished.reachesAlso.clone()
-		return buildPath(root, output: output, options: retried)
-	end 'retry'
-	if finished.again 'again'
-		var again = options.clone()
-		again.speculates = false
-		return buildPath(root, output: output, options: again)
-	end 'again'
-	return finished.built.clone()
-end 'startDiscovered'
+// buildWith is the build that work prepares, as its coordinator: it tests hold's stop before each message, and starts the
+// compile prepared. A compile that failed on names that modules it did not reach hide is done again with them, once
+// (hiddenModules), and one that mispredicted is done again, taking no summary before it is made.
+function buildWith(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+	var at = path.clone()
+	var built = options.clone()
+	while true 'builds'
+		if stopAsked(hold) then return BuildEnd.stopped
+		var compile as PreparedCompile
+		match consumes await (try work.prepare(at.clone(), output: output.clone(), options: built.clone(), hold: hold.clone()) otherwise panic("driver: the build's service ended before its build")) 'step'
+			held then continue 'builds'
+			refused(errs) then return BuildEnd.built(PathBuild.settled(errs, options: built))
+			untested then return BuildEnd.built(untestedBuild(built))
+			prepared(prepared) then compile = prepared
+		end 'step'
+		at = compile.root()
+		built = compile.options()
+		let finished = compile.start()
+		if not finished.reachesAlso.isEmpty() 'retry'
+			built.reachesAlso = finished.reachesAlso.clone()
+			continue 'builds'
+		end 'retry'
+		if finished.again 'again'
+			built.speculates = false
+			continue 'builds'
+		end 'again'
+		return BuildEnd.built(finished.built.clone())
+	end 'builds'
+	panic("driver: a build ended without its end")
+end 'buildWith'
 
 // compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.
 function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
@@ -476,7 +567,7 @@ end 'compileLoaded'
 // compileFrom is the compile of compileDiscovered and compileLoaded: with an output, to the executable there, and without one
 // as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
 // A compile that mispredicted a summary linked nothing, and is done again from the project as it was, taking no summary
-// before it is made, as startDiscovered does a build.
+// before it is made, as buildPath does a build.
 function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
 	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).

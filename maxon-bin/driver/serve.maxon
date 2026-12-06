@@ -2,10 +2,10 @@
 // project it checks, with the options of the command line, and the IR of a program as `build --emit-ir` writes it.
 type LspCompiler implements lsp.Compiler
 	var options as Options
-	var gates as CheckGates
+	var gates as WorkGates
 
 	static function make(consumes options Options) returns LspCompiler
-		return LspCompiler{options: options, gates: CheckGates.ofEnvironment()}
+		return LspCompiler{options: options, gates: WorkGates.ofEnvironment()}
 	end 'make'
 
 	function checkerOf(root lsp.ProjectRoot) returns lsp.Checker
@@ -31,25 +31,29 @@ type LspCompiler implements lsp.Compiler
 	end 'generateIr'
 
 	function resolver() returns lsp.Resolver
-		return LspResolver.make(options.home.clone())
+		return LspResolver.make(options.home.clone(), gates: gates.clone())
 	end 'resolver'
 end 'LspCompiler'
 
-// LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees.
+// LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees; the
+// gates hold the build of each runner (BuildHold).
 type LspResolver implements lsp.Resolver
 	var home as ast.Home
+	var gates as WorkGates
 
-	static function make(consumes home ast.Home) returns LspResolver
-		return LspResolver{home: home}
+	static function make(consumes home ast.Home, consumes gates WorkGates) returns LspResolver
+		return LspResolver{home: home, gates: gates}
 	end 'make'
 
 	// resolve gives the described root as an absolute path with no `.` or `..` part, as the session holds a document's path: a
 	// check of the root reads a document's buffer only at the path the document has.
-	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns lsp.Resolution
+	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns lsp.ResolveEnd
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
-		return match consumes describedThroughSteps(step, home: home, streams: projectfile.ProgramStreams.captured(stop.clone())) 'end'
-			resolved(described) gives lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), basis: projectfile.basisOf(described))
-			refused(refusal, basis) gives lsp.Resolution.refused(refusal, basis: basis)
+		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
+		return match consumes describedThroughSteps(step, home: home, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
+			resolved(described) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), basis: projectfile.basisOf(described)))
+			refused(refusal, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.refused(refusal, basis: basis))
+			stopped gives lsp.ResolveEnd.stopped
 			ended panic("LspResolver.resolve: a run for a build's sources ends only in a build or a refusal")
 		end 'end'
 	end 'resolve'

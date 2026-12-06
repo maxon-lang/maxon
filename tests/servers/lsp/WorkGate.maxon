@@ -1,0 +1,59 @@
+// The variable the server reads its work gates from: while a gate file exists in the directory it names, the work it gates
+// is held. A project's check is gated by a file named as the last element of the project's root, a build of a path by one
+// named as the path's last element followed by WorkGateBuildSuffix.
+let WorkGatesVariable = "MAXON_LSP_GATES"
+
+let WorkGateBuildSuffix = ".build"
+
+let WorkGateFileContent = "held"
+
+// WorkGate holds one piece of the server's work, in a directory of gates of its own that the server is started with, until
+// the case opens it. Every path out of a case opens it, so that nothing of the session waits on it.
+type WorkGate
+	var gates as FilePath
+	var file as FilePath
+
+	// closedOnCheckOf is the gate of the checks of the project at root, closed: its file is written.
+	static function closedOnCheckOf(root FilePath, gatesDirName String) returns WorkGate
+		return WorkGate.closedNamed(root.filename(), gatesDirName: gatesDirName)
+	end 'closedOnCheckOf'
+
+	// closedOnBuildOf is the gate of the builds of the path built, closed: its file is written.
+	static function closedOnBuildOf(built FilePath, gatesDirName String) returns WorkGate
+		return WorkGate.closedNamed("{built.filename()}{WorkGateBuildSuffix}", gatesDirName: gatesDirName)
+	end 'closedOnBuildOf'
+
+	static function closedNamed(gate String, gatesDirName String) returns WorkGate
+		let gates = harness.freshOutsideCheckoutDir(gatesDirName)
+		harness.writeCorpusFile(gates, fileName: gate, content: WorkGateFileContent)
+		return WorkGate{gates: gates.clone(), file: gates.join(gate)}
+	end 'closedNamed'
+
+	// environment is the environment of a server whose work this gate holds.
+	function environment() returns Environment
+		return Environment.inheritUpdating([WorkGatesVariable: "{gates}"])
+	end 'environment'
+
+	// open lets the held work go on; a gate already open stays so.
+	function open()
+		if not File.exists(file.clone()) then return
+		try File.delete(file.clone()) otherwise panic("the test could not run: could not delete the gate {file}")
+	end 'open'
+
+	// discard opens the gate and removes its directory.
+	function discard()
+		self.open()
+		harness.discardStagedDir(gates)
+	end 'discard'
+end 'WorkGate'
+
+// heldPublished is whether anything of the project check of uri was published by the time a request about the document at
+// settled was answered: a diagnostic of it, or its report.
+function heldPublished(mutates client LspClient, uri String, settled String) returns bool throws LspClientError
+	let reported = try client.projectCheckHasPublished(uri, settled: settled)
+	let published = match try client.takeStashedPublish(uri) 'published'
+		found gives true
+		none gives false
+	end 'published'
+	return reported or published
+end 'heldPublished'

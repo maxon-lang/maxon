@@ -36,8 +36,8 @@ export type Finding
 		return Finding{begin: begin, until: until, severity: ErrorSeverity, code: error.code.clone(), message: error.message.clone(), fix: error.fix.clone()}
 	end 'make'
 
-	static function uncoded(at Count, text String, message String, severity JsonInt) returns Finding
-		return Finding{begin: at, until: tokenEndAt(text, at: at), severity: severity, code: "", message: message.clone(), fix: diag.Fix.none()}
+	static function uncoded(at Count, until Count, message String, severity JsonInt) returns Finding
+		return Finding{begin: at, until: until, severity: severity, code: "", message: message.clone(), fix: diag.Fix.none()}
 	end 'uncoded'
 
 	function sameAs(other Finding) returns bool
@@ -61,16 +61,17 @@ end 'addFinding'
 // findings unless the check of the file found it already.
 export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, document Document)
 	let lines = document.lines()
+	let lexed = lexedTokens(document.text)
 	for placed in refusals 'refusals'
-		if not placed.refusal.text.isEmpty() then addFinding(findings, finding: Finding.uncoded(placed.at, text: document.text, message: placed.refusal.text, severity: ErrorSeverity))
+		if not placed.refusal.text.isEmpty() then addFinding(findings, finding: Finding.uncoded(placed.at, until: tokenEndAt(document.text, lexed: lexed, at: placed.at), message: placed.refusal.text, severity: ErrorSeverity))
 		for error in placed.refusal.diagnostics 'diagnostics'
-			match shownAt(error, document: document, lines: lines) 'placed'
-				some(begin) then addFinding(findings, finding: Finding.make(begin, until: tokenEndAt(document.text, at: begin), error: error))
+			match consumes shownFinding(error, document: document, lines: lines, lexed: lexed) 'shown'
+				some(finding) then addFinding(findings, finding: finding)
 				none then continue 'diagnostics'
-			end 'placed'
+			end 'shown'
 		end 'diagnostics'
 	end 'refusals'
-	if untrustedRunner then addFinding(findings, finding: Finding.uncoded(0, text: document.text, message: UntrustedNote, severity: InformationSeverity))
+	if untrustedRunner then addFinding(findings, finding: Finding.uncoded(0, until: tokenEndAt(document.text, lexed: lexed, at: 0), message: UntrustedNote, severity: InformationSeverity))
 end 'addProjectFileFindings'
 
 // outsideFilesOf are the files, none of them open, that the snapshot's diagnostics lie in, each once, in the snapshot's order.
@@ -96,14 +97,23 @@ end 'isOpenPath'
 export function findingsOf(snapshot Snapshot, document Document) returns Findings
 	var findings = Findings.create(0)
 	let lines = document.lines()
+	let lexed = lexedTokens(document.text)
 	for error in snapshot.errors 'errors'
-		match shownAt(error, document: document, lines: lines) 'placed'
-			some(begin) then findings.push(Finding.make(begin, until: tokenEndAt(document.text, at: begin), error: error))
+		match consumes shownFinding(error, document: document, lines: lines, lexed: lexed) 'shown'
+			some(finding) then findings.push(finding)
 			none then continue 'errors'
-		end 'placed'
+		end 'shown'
 	end 'errors'
 	return findings
 end 'findingsOf'
+
+// shownFinding is the finding of error on the document, where it is shown there (shownAt): lines and lexed are the document's.
+function shownFinding(error diag.CompileError, document Document, lines LineIndex, lexed LexedTokens) returns Option with Finding
+	return match shownAt(error, document: document, lines: lines) 'placed'
+		some(begin) gives Option.some(Finding.make(begin, until: tokenEndAt(document.text, lexed: lexed, at: begin), error: error))
+		none gives Option.none
+	end 'placed'
+end 'shownFinding'
 
 // shownAt is the byte of the document's text the error is shown at, where it is shown on the document. A source that cannot be
 // read is no document's text, so every document of the project shows it at its start; a finding of a directory, as a module's
@@ -133,12 +143,16 @@ export function isUnloadable(snapshot Snapshot) returns bool
 	return false
 end 'isUnloadable'
 
-// tokenEndAt is where the token that begins at the byte at ends: the line feed itself at the end of a line, and the end of
-// the word or the one character there otherwise.
-export function tokenEndAt(text String, at Count) returns Count
+// tokenEndAt is where the token of text that begins at the byte at ends: the line feed itself at the end of a line, and the
+// end of the word or the one character there otherwise. lexed are text's tokens, lexed once for every finding in it.
+function tokenEndAt(text String, lexed LexedTokens, at Count) returns Count
 	if at >= text.byteLength() then return text.byteLength()
 	if text.byteAt(at) == LineFeedByte then return at + 1
-	match lexedTokenAt(text, at: at) 'token'
+	let covering = match lexed 'lexed'
+		some(tokens) gives coveringToken(tokens, at: at)
+		none gives Option.none as Option with syntax.Token
+	end 'lexed'
+	match covering 'token'
 		some(token) then return token.endOffset()
 		none then break 'token'
 	end 'token'
@@ -153,15 +167,22 @@ function documentTokens(text String) returns syntax.Tokens throws syntax.SyntaxE
 	return try syntax.lexSource(syntax.sourceOf(text.clone(), path: ""), errs: errs, lenient: true)
 end 'documentTokens'
 
-// lexedTokenAt is the token of text that covers the byte at, where the text lexes.
-export function lexedTokenAt(text String, at Count) returns Option with syntax.Token
+// LexedTokens are the tokens of a document's text, or none where the text does not lex.
+typealias LexedTokens = Option with syntax.Tokens
+
+function lexedTokens(text String) returns LexedTokens
 	let tokens = try documentTokens(text) otherwise return Option.none
+	return Option.some(tokens)
+end 'lexedTokens'
+
+// coveringToken is the token of tokens that covers the byte at.
+function coveringToken(tokens syntax.Tokens, at Count) returns Option with syntax.Token
 	for token in tokens 'tokens'
 		if token.length == 0 then continue 'tokens'
 		if (token.start as Count) <= at and at < token.endOffset() then return Option.some(token.clone())
 	end 'tokens'
 	return Option.none
-end 'lexedTokenAt'
+end 'coveringToken'
 
 // diagnosticsNode is the protocol's array of the findings in the document of lines.
 export function diagnosticsNode(findings Findings, lines LineIndex, mutates doc JsonDoc) returns JsonNodeId

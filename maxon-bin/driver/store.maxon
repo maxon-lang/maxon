@@ -264,55 +264,56 @@ function reachPart(p ast.Project, m Count, sources ModuleSources) returns table.
 	return h.digest()
 end 'reachPart'
 
-// checkGatesVariable names the directory of the check gates (CheckGates).
-let checkGatesVariable = "MAXON_LSP_CHECK_GATES"
+// workGatesVariable names the directory of the work gates (WorkGates).
+let workGatesVariable = "MAXON_LSP_GATES"
 
-// gateStatsPerStep is how many times a held step of a load finds its gate file before it answers held: a held step lasts a
-// while, and the check's stop is still tested often.
+// gateStatsPerStep is how many times a held step finds its gate file before it answers held: a held step lasts a while, and
+// the stop is still tested often.
 let gateStatsPerStep = 100 as Count
 
-// CheckGates is where a test of the language server holds the checks of a project at their load: the directory that
-// MAXON_LSP_CHECK_GATES names, read once for a session, in which a file named as the last element of a project's root holds
-// every check of that project while it exists; or none.
-type CheckGates
+// WorkGates is where a test of the language server holds its blocking work: the directory that MAXON_LSP_GATES names, read
+// once for a session, in which a gate file holds every step of that work while it exists; or none. A check's gate is named
+// as the last element of its project's root, a build's as the last element of the built path then buildGateSuffix.
+type WorkGates
 	var directory as Option with String
 
-	static function none() returns CheckGates
-		return CheckGates{directory: Option.none}
+	static function none() returns WorkGates
+		return WorkGates{directory: Option.none}
 	end 'none'
 
-	static function ofEnvironment() returns CheckGates
-		let named = try Process.environmentVariable(checkGatesVariable) otherwise return CheckGates.none()
-		if named.isEmpty() then return CheckGates.none()
-		return CheckGates{directory: Option.some(named)}
+	static function ofEnvironment() returns WorkGates
+		let named = try Process.environmentVariable(workGatesVariable) otherwise return WorkGates.none()
+		if named.isEmpty() then return WorkGates.none()
+		return WorkGates{directory: Option.some(named)}
 	end 'ofEnvironment'
 
-	// holds is whether the gate of the project at root holds its check: the gates' directory holds the project's gate file,
-	// which every stat of a bounded run finds there. The run blocks, and never sleeps or parks.
-	function holds(root String) returns bool
+	// holds is whether the gate file named gate holds its work: the gates' directory holds it, and every stat of a bounded run
+	// finds it there. The run blocks, and never sleeps or parks.
+	function holds(gate String) returns bool
 		var gates as String
 		match directory 'directory'
 			some(named) then gates = named.clone()
 			none then return false
 		end 'directory'
 		if not project.isDirectoryPath(gates) then return false
-		let gate = try FilePath.from(project.joinPath(gates, name: project.lastComponent(root))) otherwise return false
+		let file = try FilePath.from(project.joinPath(gates, name: gate)) otherwise return false
 		for _ in 0 upto gateStatsPerStep 'stats'
-			if not File.exists(gate.clone()) then return false
+			if not File.exists(file.clone()) then return false
 		end 'stats'
 		return true
 	end 'holds'
-end 'CheckGates'
+end 'WorkGates'
 
-// LoadLap is one lap of a check's load: what the lap starts from (the root, the options, the gates, the texts, the basis and
-// the modules added), and what its steps have found so far.
+// LoadLap is one lap of a check's load: what the lap starts from (the root, the options, the gates, the texts, the basis, the
+// modules added and the kept modules whose order part the lap before found changed), and what its steps have found so far.
 type LoadLap
 	var root as String
 	var options as Options
-	var gates as CheckGates
+	var gates as WorkGates
 	var files as project.SourceFiles
 	var basis as Basis
 	var added as project.CountList
+	var stale as project.CountList
 	var discovered as bool
 	var p as ast.Project
 	var errs as diag.ErrorList
@@ -323,14 +324,16 @@ type LoadLap
 	var marks as Placed
 	var keeps as KeptChecks
 
-	static function make(consumes root String, consumes options Options, consumes gates CheckGates, consumes files project.SourceFiles, consumes basis Basis, consumes added project.CountList) returns LoadLap
-		return LoadLap{root: root, options: options, gates: gates, files: files, basis: basis, added: added, discovered: false, p: ast.Project.new("", home: ast.Home.none()), errs: diag.ErrorList.create(0), listed: project.ListedDirectories.create(0), paths: ast.StringList.create(0), sources: ModuleSources.create(0), stamps: ModuleStamps.create(0), marks: Placed.create(0), keeps: KeptChecks.none()}
+	static function make(consumes root String, consumes options Options, consumes gates WorkGates, consumes files project.SourceFiles, consumes basis Basis, consumes added project.CountList, consumes stale project.CountList) returns LoadLap
+		return LoadLap{root: root, options: options, gates: gates, files: files, basis: basis, added: added, stale: stale, discovered: false, p: ast.Project.new("", home: ast.Home.none()), errs: diag.ErrorList.create(0), listed: project.ListedDirectories.create(0), paths: ast.StringList.create(0), sources: ModuleSources.create(0), stamps: ModuleStamps.create(0), marks: Placed.create(0), keeps: KeptChecks.none()}
 	end 'make'
 
-	// stepped takes the lap's next step, and is whether the lap is loaded: the first step discovers the project, each later one
-	// reads one module, and the one that reads the last decides which modules the compile keeps.
+	// stepped takes the lap's next step, and is whether the lap is loaded: the first step adds the reachers of the stale modules
+	// and discovers the project, each later one reads one module, and the one that reads the last decides which modules the
+	// compile keeps.
 	function stepped(mutates self) returns bool
 		if not discovered 'discover'
+			addReachers(basis.held, stale: stale, added: added)
 			self.discover()
 			return p.modules.isEmpty()
 		end 'discover'
@@ -369,8 +372,9 @@ union LoadStep
 	loaded(lap LoadLap)
 end 'LoadStep'
 
-// StoreWork does the file work of a check of the store, whose coordinator, on the session's strand, only waits for it: a
-// function of the store that touches the file system is reached only from its messages. A check spawns one and ends it once
+// StoreWork does the file work of a check of the store and prepares its compile, whose coordinator, on the session's strand,
+// only waits for it and starts the compile: a function of the store that touches the file system is reached only from its
+// messages. A check spawns one and ends it once
 // it holds its state again; it holds the lap of the check's load from the lap's start until the step that loads it, or until
 // the check takes the lap back.
 service StoreWork
@@ -386,10 +390,10 @@ service StoreWork
 		lap = Option.some(started)
 	end 'begin'
 
-	// loadStep takes the lap's next step where its gate does not hold it (CheckGates.holds), and gives the lap back loaded.
+	// loadStep takes the lap's next step where its gate does not hold it (WorkGates.holds), and gives the lap back loaded.
 	export function loadStep(mutates self) returns LoadStep
 		var held = self.takeLap()
-		if held.gates.holds(held.root) 'gated'
+		if held.gates.holds(project.lastComponent(held.root)) 'gated'
 			lap = Option.some(held)
 			return LoadStep.held
 		end 'gated'
@@ -413,6 +417,11 @@ service StoreWork
 		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), read: read, reaches: reaches, kept: kept)
 	end 'conclude'
 
+	// prepareCheck is the compile of the modules of p that compiled holds, of a lap's load, prepared (prepareCompile).
+	export function prepareCheck(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, options Options, consumes errs diag.ErrorList, consumes recheck Recheck) returns PreparedCompile
+		return prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf("", options: options), makesProgram: false, output: "", options: options, ready: noReadyUnits(), errs: errs, trace: Trace.off(), recheck: Option.some(recheck))
+	end 'prepareCheck'
+
 	// readFilesMoved is whether a file of read has moved or gone since (ReadFiles.moved).
 	export function readFilesMoved(read frozen with ReadFiles) returns bool
 		return read.moved()
@@ -433,12 +442,12 @@ end 'StoreWork'
 type CheckStore implements lsp.Checker
 	var root as lsp.ProjectRoot
 	var options as Options
-	var gates as CheckGates
+	var gates as WorkGates
 	var stored as Option with StoredCheck
 
 	// make is the store of the project at root, which holds nothing yet. It uses no build cache: its compiles lower nothing, and
 	// a compile that can be stopped has none (compileOf). A selection with tests checks as `check --tests` does.
-	static function make(consumes root lsp.ProjectRoot, consumes options Options, consumes gates CheckGates) returns CheckStore
+	static function make(consumes root lsp.ProjectRoot, consumes options Options, consumes gates WorkGates) returns CheckStore
 		var held = options
 		held.cacheDir = ""
 		held.keepsRunning = true
@@ -462,9 +471,10 @@ type CheckStore implements lsp.Checker
 	function checkWith(mutates self, work StoreWork.handle, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
 		var basis = Basis.of(exchange(stored, value: HeldCheck.none))
 		var added = project.CountList.create(0)
+		var stale = project.CountList.create(0)
 		var reaches = ast.StringList.create(0)
 		while true 'runs'
-			let lap = LoadLap.make(root.path(), options: options.clone(), gates: gates.clone(), files: files.clone(), basis: exchange(basis, value: Basis.of(HeldCheck.none)), added: added.clone())
+			let lap = LoadLap.make(root.path(), options: options.clone(), gates: gates.clone(), files: files.clone(), basis: exchange(basis, value: Basis.of(HeldCheck.none)), added: exchange(added, value: project.CountList.create(0)), stale: exchange(stale, value: project.CountList.create(0)))
 			try work.begin(lap) otherwise panic("driver: the store's service ended before its check")
 			var load as LoadLap
 			match consumes self.loaded(work, stop: stop) 'load'
@@ -472,6 +482,7 @@ type CheckStore implements lsp.Checker
 				none then return lsp.CheckAnswer.stopped
 			end 'load'
 			basis = exchange(load.basis, value: Basis.of(HeldCheck.none))
+			added = exchange(load.added, value: project.CountList.create(0))
 			options.entry = load.options.entry.clone()
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none()))
 			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
@@ -482,7 +493,8 @@ type CheckStore implements lsp.Checker
 			var runOptions = options.clone()
 			runOptions.reachesAlso = reaches.clone()
 			let keeps = exchange(load.keeps, value: KeptChecks.none())
-			var ended = startCompile(p, memory: files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), goal: goalOf("", options: runOptions), makesProgram: false, output: "", options: runOptions, ready: noReadyUnits(), errs: errs, trace: Trace.off(), recheck: Option.some(Recheck.make(version, kept: keeps, stop: stop)))
+			let prepared = try work.prepareCheck(p, memory: files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, kept: keeps, stop: stop)) otherwise panic("driver: the store's service ended before its check")
+			var ended = (await prepared).start()
 			if ended.wasStopped 'stoppedCompile'
 				stored = exchange(basis.held, value: HeldCheck.none)
 				return lsp.CheckAnswer.stopped
@@ -499,7 +511,7 @@ type CheckStore implements lsp.Checker
 				none panic("driver: a check of the store ended with no checked state")
 			end 'checked'
 			if not run.stale.isEmpty() 'again'
-				addReachers(basis.held, stale: run.stale, added: added)
+				stale = exchange(run.stale, value: project.CountList.create(0))
 				continue 'runs'
 			end 'again'
 			let snapshotProject = freeze(exchange(run.project, value: ast.Project.new("", home: ast.Home.none())))
@@ -648,6 +660,7 @@ end 'reachesOf'
 // addReachers adds to added the modules stale, whose order part changed, and every module that reaches one of them, in the
 // stored project, whose modules' resolutions are those of each kept module.
 function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
+	if stale.isEmpty() then return
 	let p = match stored 's'
 		some(held) gives share(held.project)
 		none panic("driver: a kept module's order part changed in a check that kept none")

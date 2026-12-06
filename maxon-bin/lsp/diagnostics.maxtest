@@ -1,0 +1,46 @@
+let FindingsText = "let alpha = beta\nfoo(\"str\")\n\n"
+
+// FindingEnd is an error placed at line and col of FindingsText, and the byte its finding ends at.
+type FindingEnd
+	var what as String
+	var line as Count
+	var col as Count
+	var until as Count
+
+	static function make(what String, line Count, col Count, until Count) returns FindingEnd
+		return FindingEnd{what: what.clone(), line: line, col: col, until: until}
+	end 'make'
+end 'FindingEnd'
+
+function expectEnd(findings Findings, at Count, until Count, what String)
+	let finding = try findings.get(at) otherwise panic("{what}: no finding at {at}")
+	if finding.until != until then panic("{what}: expected the finding to end at {until}, got {finding.until}")
+end 'expectEnd'
+
+function findingsDocument() returns Document
+	return Document.opened("file:///findings/main.maxon", text: FindingsText, version: 0)
+end 'findingsDocument'
+
+test 'every finding of one document ends where its token does'
+	let document = findingsDocument()
+	let ends = [FindingEnd.make("a name", line: 1, col: 5, until: 9), FindingEnd.make("a word at the end of its line", line: 1, col: 13, until: 16), FindingEnd.make("a punctuation", line: 2, col: 4, until: 21), FindingEnd.make("a string", line: 2, col: 5, until: 26), FindingEnd.make("a line feed", line: 3, col: 1, until: 29)]
+	var errs = diag.ErrorList.create(0)
+	for placed in ends 'errors'
+		diag.pushLocatedError(errs, code: "E0001", message: placed.what.clone(), file: document.path.clone(), line: placed.line, col: placed.col)
+	end 'errors'
+	let snapshot = Snapshot.make(0, project: freeze(ast.Project.new("", home: ast.Home.none())), errors: errs, rechecked: ast.SlotList.create(0))
+	let findings = findingsOf(snapshot, document: document)
+	if findings.count() != ends.count() then panic("expected {ends.count()} findings, got {findings.count()}")
+	for at in 0 upto ends.count() 'ends'
+		let expected = ends.get(at)
+		expectEnd(findings, at: at, until: expected.until, what: expected.what)
+	end 'ends'
+end 'every finding of one document ends where its token does'
+
+test 'a project file finding of no code ends where its token does'
+	let document = findingsDocument()
+	var findings = Findings.create(0)
+	addProjectFileFindings(findings, refusals: PlacedRefusals.create(0), untrustedRunner: true, document: document)
+	if findings.count() != 1 then panic("expected the untrusted note alone, got {findings.count()} findings")
+	expectEnd(findings, at: 0, until: 3, what: "the note at the first keyword")
+end 'a project file finding of no code ends where its token does'

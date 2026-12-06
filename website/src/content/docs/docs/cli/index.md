@@ -394,7 +394,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](/docs/stdlib/testing/#testscratch) |
 | `MAXON_TEST_COMPILER` | `test` (written, not read) | Set for each test process to the executable of the `maxon` that runs the tests, read through [`TestCompiler`](/docs/stdlib/testing/#testcompiler): a test that starts the compiler starts the one under test |
 | `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
-| `MAXON_LSP_CHECK_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory in which a file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module, until the file is removed. Unset or empty, nothing is held |
+| `MAXON_LSP_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory of gate files, each holding its work until the file is removed. A file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module; a file named as a project file's last element followed by `.build` (`app.maxproj.build`) holds the build of each runner of that project file before it starts. Unset or empty, nothing is held |
 
 **Read by a compiled program at run time:**
 

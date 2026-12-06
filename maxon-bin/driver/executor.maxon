@@ -183,7 +183,7 @@ service ProjectStation
 		if receive(ctx, task: task, arrival: arrival) then runProject(ctx, task: task)
 	end 'arrive'
 
-	// stop is what the runtime posts once the compile's stop request has ended (startCompile): the project records it and tells
+	// stop is what the runtime posts once the compile's stop request has ended (PreparedCompile.start): the project records it and tells
 	// each module's service, which skips every task not yet started. A compile that has answered has nothing left to stop, and
 	// its modules' services may have ended.
 	export function stop(mutates self, consumes stations Array with Station.handle)
@@ -507,12 +507,75 @@ type CompileRoot
 	end 'ended'
 end 'CompileRoot'
 
-// startCompile compiles the modules of p that compiled holds, from their parse, as far as goal, as messages of services, and
-// gives what the last task (finishCompile) answered, once the services have ended. memory holds the files that the parse reads
-// from memory rather than disk; ready are the units the program is linked with, errs the errors found before, trace the
-// timeline that --trace writes when the compile ends, and recheck, for a check of the store, what the kept modules' tasks
-// found when they last ran, which the compile's end answers with the checked state.
-function startCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns CompileEnd
+// PreparedCompile is a compile that prepareCompile made and that has not started: its project, from which the work of each
+// module it compiles is taken out, its tasks, and what it starts with. Its preparation blocks and never waits, so a message of
+// a service can make it; its start waits, so only a coordinator starts it.
+type PreparedCompile
+	var p as ast.Project
+	var c as Compile
+	var graph as TaskGraph
+	var works as Array with ModuleWork
+	var known as Known
+	var memory as project.SourceFiles
+	var ready as frozen with backend.UnitList
+	var errs as diag.ErrorList
+	var trace as Trace
+	var makesProgram as bool
+	var stop as Option with projectfile.StopRequest.handle
+
+	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with ModuleWork, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
+		return PreparedCompile{p: p, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop}
+	end 'make'
+
+	// root is the root of the project the compile compiles.
+	function root() returns String
+		return p.root.clone()
+	end 'root'
+
+	// options are the options the compile was prepared with.
+	function options() returns Options
+		return c.options.clone()
+	end 'options'
+
+	// start runs the compile as messages of services, and gives what the last task (finishCompile) answered, once the services
+	// have ended.
+	function start(destructs self) returns CompileEnd
+		var owners as Array with Station.owner
+		owners = Array.create(0)
+		var handles as Array with Station.handle
+		handles = Array.create(0)
+		for work in works.drain() 'modules'
+			let station = spawn Station.create(work)
+			handles.push(station.handle)
+			owners.push(station)
+		end 'modules'
+		let started = Outcome.start(known, earlier: errs)
+		var timings = Timings.off()
+		if c.options.timings then timings = Timings.start(Stage.allCaseNames, modules: p.modules.count())
+		let modules = c.compiled.count()
+		let station = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, timings: timings, trace: trace)
+		let signal = spawn Signal.create()
+		match stop 'stop'
+			some(request) then request.notifyStopped(station.handle.post(ProjectStation.Message.stop(handles.clone())))
+			none then break 'stop'
+		end 'stop'
+		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: station.handle, signal: signal.handle))
+		let root = CompileRoot.of(owners, project: station, signal: signal)
+		for t in 0 upto ctx.graph.tasks.count() 'tasks'
+			if ctx.graph.tasks.get(t).inputCount == 0 'first'
+				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none))
+			end 'first'
+		end 'tasks'
+		return root.ended()
+	end 'start'
+end 'PreparedCompile'
+
+// prepareCompile prepares the compile of the modules of p that compiled holds, from their parse, as far as goal, as messages
+// of services (PreparedCompile.start). memory holds the files that the parse reads from memory rather than disk; ready are the
+// units the program is linked with, errs the errors found before, trace the timeline that --trace writes when the compile ends,
+// and recheck, for a check of the store, what the kept modules' tasks found when they last ran, which the compile's end
+// answers with the checked state.
+function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns PreparedCompile
 	if goal != Goal.instances and goal != Goal.units and goal != Goal.executable 'goal'
 		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
 	end 'goal'
@@ -521,36 +584,16 @@ function startCompile(consumes p ast.Project, consumes memory project.SourceFile
 	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: recheck)
 	var graph = TaskGraph.new(held.modules.count())
 	startGraph(graph, c: c, from: Stage.parse)
-	var owners as Array with Station.owner
-	owners = Array.create(0)
-	var handles as Array with Station.handle
-	handles = Array.create(0)
+	var works as Array with ModuleWork
+	works = Array.create(0)
 	var known = Known.create(0)
 	for slot in 0 upto c.compiled.count() 'modules'
 		let work = ModuleWork.make(ast.takeHome(held, module: c.compiled.idAt(slot)))
 		known.push(work.product(c.begun))
-		let station = spawn Station.create(work)
-		handles.push(station.handle)
-		owners.push(station)
+		works.push(work)
 	end 'modules'
-	let started = Outcome.start(known, earlier: errs)
-	var timings = Timings.off()
-	if options.timings then timings = Timings.start(Stage.allCaseNames, modules: held.modules.count())
-	let station = spawn ProjectStation.create(held, ready: ready, errs: errs, makesProgram: makesProgram, modules: c.compiled.count(), timings: timings, trace: trace)
-	let signal = spawn Signal.create()
-	match stop 'stop'
-		some(request) then request.notifyStopped(station.handle.post(ProjectStation.Message.stop(handles.clone())))
-		none then break 'stop'
-	end 'stop'
-	let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: station.handle, signal: signal.handle))
-	let root = CompileRoot.of(owners, project: station, signal: signal)
-	for t in 0 upto ctx.graph.tasks.count() 'tasks'
-		if ctx.graph.tasks.get(t).inputCount == 0 'first'
-			sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none))
-		end 'first'
-	end 'tasks'
-	return root.ended()
-end 'startCompile'
+	return PreparedCompile.make(held, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
+end 'prepareCompile'
 
 // stopOf is the request that stops a compile, which only a check of the store has (Recheck).
 function stopOf(recheck Option with Recheck) returns Option with projectfile.StopRequest.handle

@@ -1,0 +1,56 @@
+let HeldRunnerDirName = "diagnostics-project-held-runner"
+
+let HeldRunnerQuickDirName = "diagnostics-project-held-runner-quick"
+
+let HeldRunnerGatesDirName = "diagnostics-project-held-runner-gates"
+
+// Named apart from the quick project's `app.maxproj`, so that the gate of this file's runner build holds no build of the other.
+let HeldRunnerManifestFileName = "held.maxproj"
+
+let HeldRunnerMainFileName = "main.maxon"
+
+// Where the hover asks: the name of `main` in BusyCheckBufferSource.
+let HeldRunnerHoverLine = 0 as LspCoordinate
+
+let HeldRunnerHoverCharacter = 9 as LspCoordinate
+
+test 'project diagnostics: a runner build held at its gate does not stall a request on another project'
+	let held = harness.freshOutsideCheckoutDir(HeldRunnerDirName)
+	harness.writeCorpusFile(held, fileName: HeldRunnerManifestFileName, content: UngatedManifestSource)
+	harness.writeCorpusFile(held, fileName: HeldRunnerMainFileName, content: BusyCheckBufferSource)
+	let quick = stagedProjectDiagnosticsRoot(HeldRunnerQuickDirName)
+	harness.writeCorpusFile(quick, fileName: HeldRunnerMainFileName, content: BusyCheckBufferSource)
+	let gate = WorkGate.closedOnBuildOf(held.join(HeldRunnerManifestFileName), gatesDirName: HeldRunnerGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let answered = try hoverWhileRunnerIsHeld(client, held: held, quick: quick, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(held)
+		harness.discardStagedDir(quick)
+		let (hover, heldPublishedWhileGated) = answered
+		try Expect.isTrue(hover.isPresent, message: "a hover on `main` in the other project's document was answered with nothing")
+		Expect.isFalse(heldPublishedWhileGated, message: "the project whose project file's runner build its gate held had published by the time the hover on the other project was answered, so the gate did not hold the build.")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		harness.discardStagedDir(quick)
+		abandonedStagedSession(client, staged: held, failure: e, doing: "the session did not answer a request on one project while the runner build of another's project file was held")
+	end 'failed'
+end 'project diagnostics: a runner build held at its gate does not stall a request on another project'
+
+// hoverWhileRunnerIsHeld asks for a hover on quick's document, which waits for quick's check, while the gate holds the build of
+// the runner of held's project file, takes quick's diagnostics, then opens the gate and awaits held's publish. It gives the
+// hover and whether held had published while its build was held.
+function hoverWhileRunnerIsHeld(mutates client LspClient, held FilePath, quick FilePath, gate WorkGate) returns (HoverResult, bool) throws LspClientError
+	let heldUri = fileUriOf(held.join(HeldRunnerMainFileName))
+	let quickUri = fileUriOf(quick.join(HeldRunnerMainFileName))
+	_ = try client.initializeAtRoot(held)
+	try client.initialized()
+	try client.openDocument(heldUri, content: BusyCheckBufferSource)
+	try client.openDocument(quickUri, content: BusyCheckBufferSource)
+	let hover = try client.hover(quickUri, line: HeldRunnerHoverLine, character: HeldRunnerHoverCharacter)
+	_ = try client.awaitSettledProjectCheckSet(quickUri)
+	let publishedWhileGated = try heldPublished(client, uri: heldUri, settled: quickUri)
+	gate.open()
+	_ = try client.awaitSettledProjectCheckSet(heldUri)
+	return (hover, publishedWhileGated)
+end 'hoverWhileRunnerIsHeld'

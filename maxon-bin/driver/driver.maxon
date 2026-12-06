@@ -83,6 +83,8 @@ type Options
 	// cacheDir is the build cache's directory, or nothing for a compile that uses none; compiler is the digest of the compiler
 	// that every key holds; verifiesCache compiles every module and holds what it makes to the entries the cache has.
 	var cacheDir as String
+	// usesCache makes a build take the build cache that the environment names as it is prepared (withCache).
+	var usesCache as bool
 	var compiler as table.Digest
 	var verifiesCache as bool
 	// speculates lets the compile take a module's summary from before it is lowered (CacheSetup.speculates).
@@ -128,8 +130,15 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
 	end 'new'
+
+	// cached is these options for a build that uses the build cache (usesCache).
+	function cached() returns Options
+		var taking = self.clone()
+		taking.usesCache = true
+		return taking
+	end 'cached'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
 	function timesTasks() returns bool
@@ -330,19 +339,21 @@ end 'buildCommand'
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
-	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams()) 'step'
+	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams(), hold: Option.none) 'step'
 		resolved(described) gives buildDescribed(described, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
+		stopped panic("buildThroughSteps: a command-line build is never stopped")
 	end 'step'
 end 'buildThroughSteps'
 
-// StepsEnd is where the steps of a project file end: the build one described, an end that is no refusal, or the refusal
-// with what the resolution rested on.
+// StepsEnd is where the steps of a project file end: the build one described, an end that is no refusal, the refusal with
+// what the resolution rested on, or the stop of a runner's build that its hold held (BuildEnd.stopped).
 union StepsEnd
 	resolved(described projectfile.DescribedBuild)
 	ended(code ExitCode)
 	refused(refusal projectfile.Refusal, basis projectfile.Basis)
+	stopped
 end 'StepsEnd'
 
 // forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own three.
@@ -351,28 +362,34 @@ function forwardedStreams() returns projectfile.ProgramStreams
 end 'forwardedStreams'
 
 // describedThroughSteps compiles and runs the program of each run of a project file, with its standard streams where streams
-// says, until one describes a build or the runs end.
-function describedThroughSteps(consumes step projectfile.Step, home ast.Home, streams projectfile.ProgramStreams) returns StepsEnd
+// says, until one describes a build or the runs end; hold holds each runner's build (buildPath).
+function describedThroughSteps(consumes step projectfile.Step, home ast.Home, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	return match consumes step 'step'
-		run(request) gives describedThroughSteps(stepAfterRunner(request, home: home, streams: streams), home: home, streams: streams)
+		run(request) gives describedAfterRunner(request, home: home, streams: streams, hold: hold)
 		resolved(described) gives StepsEnd.resolved(described)
 		ended(code) gives StepsEnd.ended(code)
 		refused(refusal, basis) gives StepsEnd.refused(refusal, basis: basis)
 	end 'step'
 end 'describedThroughSteps'
 
-// stepAfterRunner compiles the program of the run, with its target as the function it starts in, and runs it. The compile
-// gives its errors back, as the refusal of a program that could not be built.
-function stepAfterRunner(request projectfile.RunRequest, home ast.Home, streams projectfile.ProgramStreams) returns projectfile.Step
+// describedAfterRunner compiles the program of the run, with its target as the function it starts in, runs it, and goes on
+// through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
+// refusal of a program that could not be built.
+function describedAfterRunner(request projectfile.RunRequest, home ast.Home, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
 	var options = Options.new(home.clone())
 	options.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
 	options.keepsRunning = true
 	options.answersErrors = true
-	var built = buildPath(request.manifest, output: runner, options: withCache(options))
-	if built.code != 0 then return projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0)))
-	return projectfile.stepAfterRun(request, runner: runner, streams: streams)
-end 'stepAfterRunner'
+	options.usesCache = true
+	var built as PathBuild
+	match consumes buildPath(request.manifest, output: runner, options: options, hold: hold) 'built'
+		built(ended) then built = ended
+		stopped then return StepsEnd.stopped
+	end 'built'
+	if built.code != 0 then return describedThroughSteps(projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0))), home: home, streams: streams, hold: hold)
+	return describedThroughSteps(projectfile.stepAfterRun(request, runner: runner, streams: streams), home: home, streams: streams, hold: hold)
+end 'describedAfterRunner'
 
 // buildDescribed compiles the build a project file described. Either side can turn the debug info off and neither can force it
 // on: a project file that says false never wants it.
@@ -392,7 +409,8 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.defines.append(options.defines.clone())
 	built.debugInfo = built.debugInfo and debugInfo
 	built.keepsRunning = rebuild
-	let code = buildPath(source, output: output, options: withCache(built)).code
+	built.usesCache = true
+	let code = buildPath(source, output: output, options: built, hold: Option.none).unstopped().code
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target))
 end 'builtAndRepeated'
@@ -425,7 +443,7 @@ function checkPath(path String, options Options) returns ExitCode
 		found(root) then checked.testsRoot = root
 		refused(refusal) then return printRefusal(refusal)
 	end 'tests'
-	return buildPath(path, output: "", options: checked).code
+	return buildPath(path, output: "", options: checked, hold: Option.none).unstopped().code
 end 'checkPath'
 
 function buildPaths(words ast.StringList, output String, options Options) returns ExitCode
@@ -435,7 +453,7 @@ function buildPaths(words ast.StringList, output String, options Options) return
 		return commandline.refusedExitCode
 	end 'several'
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
-		named(exe) gives buildPath(path, output: exe, options: withCache(options)).code
+		named(exe) gives buildPath(path, output: exe, options: options.cached(), hold: Option.none).unstopped().code
 		refused(refusal) gives printRefusal(refusal)
 	end 'output'
 end 'buildPaths'
