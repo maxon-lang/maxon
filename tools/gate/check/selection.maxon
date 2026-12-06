@@ -2,9 +2,8 @@
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). Nothing is
 // inferred from a source file to the tests that mention it: the build and the chain hold a change of the compiler, its runtime or
 // its library on the host, and the step `other targets` compiles the unit of the table of every target (suites.targetUnits) that
-// holds a changed path for each other target.
-
-let benchDirectory = "tests/bench/"
+// holds a changed path for each other target. A selected unit's corpus tier (suites.TargetUnit.tier), whose programs are compiled
+// inside its module, is a case of the corpus.
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -56,7 +55,7 @@ export function classify(path String) returns PathKind
 		if present(path) then return PathKind.testFile
 		return PathKind.noCase
 	end 'testFile'
-	if path.startsWith(benchDirectory) and path.endsWith(programExtension) 'benchmark'
+	if path.startsWith(suites.corpusBenchDirectory) and path.endsWith(programExtension) 'benchmark'
 		if present(path) then return PathKind.benchmark
 		return PathKind.noCase
 	end 'benchmark'
@@ -94,7 +93,8 @@ end 'programCase'
 
 // Selection is the cases of a change, each list in the order of the changed paths, each case once.
 export type Selection
-	// corpus are the programs and projects run on the host, each run again under each worker count when the runner finds it schedules.
+	// corpus are the programs, projects and tiers of selected units run on the host, each run again under each worker count when the
+	// runner finds it schedules.
 	export var corpus as StringArray
 	// hostSkipped are the programs and projects that name the host among the targets they do not run on, which only the other
 	// targets' compiles take.
@@ -151,10 +151,30 @@ export type Selection
 		end 'unit'
 	end 'addUnitOf'
 
+	// addUnit adds the unit and its tier, which is pushed as a directory and never read as one program (unitText): the runner skips a
+	// program that names the host in `// unsupported-targets:` file by file, and a case below the tier is dropped as run by it.
 	function addUnit(mutates self, u suites.TargetUnit)
 		if self.unitRoots().contains(u.root) then return
 		units.push(u.clone())
+		match u.tier() 'tier'
+			some(dir) then self.addTier(dir, owner: u)
+			none then return
+		end 'tier'
 	end 'addUnit'
+
+	function addTier(mutates self, dir String, owner suites.TargetUnit)
+		corpus = outsideTier(corpus, owner: owner)
+		hostSkipped = outsideTier(hostSkipped, owner: owner)
+		once(corpus, path: dir)
+	end 'addTier'
+
+	// inSelectedTier is whether the tier of a selected unit holds the case.
+	function inSelectedTier(unit String) returns bool
+		for u in units 'units'
+			if u.tierHolds(unit) then return true
+		end 'units'
+		return false
+	end 'inSelectedTier'
 
 	// addDebugInfo adds a program of the debug info step as a case of the corpus too, since the corpus holds it to compiling clean.
 	function addDebugInfo(mutates self, path String) throws sys.Failure
@@ -162,8 +182,9 @@ export type Selection
 	end 'addDebugInfo'
 
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
-	// does not run on.
+	// does not run on. A case below a selected tier is run and compiled as part of it.
 	function addProgram(mutates self, unit String) throws sys.Failure
+		if self.inSelectedTier(unit) then return
 		let text = try unitText(unit)
 		if suites.unsupportedOn(text, target: host) 'elsewhere'
 			once(hostSkipped, path: unit)
@@ -203,6 +224,15 @@ end 'addLines'
 function once(mutates list StringArray, path String)
 	if not list.contains(path) then list.push(path.clone())
 end 'once'
+
+// outsideTier are the paths of the list that the unit's tier does not hold.
+function outsideTier(list StringArray, owner suites.TargetUnit) returns StringArray
+	var out = StringArray.create(0)
+	for path in list 'paths'
+		if not owner.tierHolds(path) then out.push(path.clone())
+	end 'paths'
+	return out
+end 'outsideTier'
 
 // unitText is the text of a program, or of every source file of a project, which says where it runs.
 function unitText(unit String) returns String throws sys.Failure

@@ -35,6 +35,72 @@ test 'the projects of tests of their own are found and the corpus projects are n
 	if testProjectOf("tests/modules/a-file-of-tests-is-no-part-of-a-program/main.maxon").isSome() or testProjectOf("tests/run/a-function-with-no-statement-is-allowed.maxon").isSome() then panic("a case of the corpus is in a project of tests of its own")
 end 'the projects of tests of their own are found and the corpus projects are not'
 
+let runnerSource = "maxon-bin/driver/test.maxon"
+
+// runnerTierDirectories are the directories of the corpus that the runner gives a tier of its own, each a `<x>TierDir` of its source and
+// checkOnlyDir, whose name breaks the pattern, from the repository's root.
+function runnerTierDirectories(source String) returns StringArray
+	var out = StringArray.create(0)
+	var checkOnly = false
+	var tiers = false
+	for line in sys.lines(source) 'lines'
+		let fields = line.trim().split(" ")
+		if fields.count() != 4 or fields.get(0) != "let" or fields.get(2) != "=" then continue 'lines'
+		let name = fields.get(1)
+		if name == "checkOnlyDir" 'checkOnly'
+			checkOnly = true
+		end 'checkOnly' else if name.endsWith("TierDir") 'tier'
+			tiers = true
+		end 'tier' else 'other'
+			continue 'lines'
+		end 'other'
+		let quoted = fields.get(3)
+		if not quoted.startsWith("\"") or not quoted.endsWith("\"") or quoted.byteLength() < 2 then panic("{runnerSource}: {name} is no string: {line}")
+		out.push("{corpusDirectory}{quoted.sliceBytes(1, endPos: quoted.byteLength() - 1)}")
+	end 'lines'
+	if not checkOnly then panic("{runnerSource} names no checkOnlyDir: name its directory of programs that are only compiled here")
+	if not tiers then panic("{runnerSource} names no <x>TierDir: the pin reads its tiers by that name")
+	return out
+end 'runnerTierDirectories'
+
+// ownedTiers are the tiers of the corpus that a row of targetUnits compiles inside its unit's module.
+function ownedTiers() returns StringArray
+	var out = StringArray.create(0)
+	for u in try targetUnits() otherwise panic("the units cannot be found") 'units'
+		match u.tier() 'tier'
+			some(dir) then out.push(dir.clone())
+			none then continue 'units'
+		end 'tier'
+	end 'units'
+	return out
+end 'ownedTiers'
+
+// A tier of the runner that no row owns is compiled inside a module that a change of it does not select, and its cases would meet the
+// change first on main.
+test 'every tier of the corpus runner is owned by a unit or is of the public surface'
+	let source = try sys.readText(runnerSource) otherwise panic("cannot read {runnerSource}")
+	let owned = ownedTiers()
+	let publicSurface = publicSurfaceDirectories()
+	for dir in runnerTierDirectories(source) 'tiers'
+		if not owned.contains(dir) and not publicSurface.contains(dir) then panic("{dir}, a tier of {runnerSource}, is owned by no row of targetUnits and is not in publicSurfaceDirectories: give the unit whose module its programs join that tier (TargetUnit.tier), or name it there if its programs see only what any program sees")
+	end 'tiers'
+end 'every tier of the corpus runner is owned by a unit or is of the public surface'
+
+// A directory of the corpus that is classified nowhere is a tier a change could reach unseen.
+test 'every directory of the corpus is classified'
+	let owned = ownedTiers()
+	let publicSurface = publicSurfaceDirectories()
+	let roots = unitRoots()
+	for dir in try subdirectories(corpusDirectory) otherwise panic("cannot list {corpusDirectory}") 'dirs'
+		if owned.contains(dir) or publicSurface.contains(dir) or "{dir}/" == corpusProjectsDirectory or "{dir}/" == corpusBenchDirectory then continue 'dirs'
+		var project = false
+		for root in roots 'roots'
+			if root == dir or isBelow(root, dir: dir) then project = true
+		end 'roots'
+		if not project then panic("{dir} is not classified by targetUnits: give the unit whose module its programs join that tier (TargetUnit.tier), name it in publicSurfaceDirectories if its programs see only what any program sees, or make it a project of tests of its own")
+	end 'dirs'
+end 'every directory of the corpus is classified'
+
 // A directory of tools or tests is compiled with its tests when it holds a file of them, and as a program when it holds none.
 test 'a unit is compiled as its tests or as its program'
 	var commands = StringArray.create(0)

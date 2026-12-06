@@ -61,12 +61,12 @@ test 'the focused gate always runs the build, the chain, the layout and the case
 end 'the focused gate always runs the build, the chain, the layout and the case steps'
 
 // A source of the compiler is held by the build and the chain on the host, and by its unit's compile for the other targets: no test
-// is inferred from it.
-test 'a change of the compiler alone selects its units and no case'
-	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "unit maxon-bin; unit runtime; unit stdlib")
+// is inferred from it, and only the tiers of the corpus that join a unit's module come with it.
+test 'a change of the compiler alone selects its units and their tiers'
+	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "corpus tests/runtime; corpus tests/library; unit maxon-bin; unit runtime; unit stdlib")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
 	if got != "compiler from the seed, envrun, layout, single-line ifs, duplication ledger, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
-end 'a change of the compiler alone selects its units and no case'
+end 'a change of the compiler alone selects its units and their tiers'
 
 // Any path of a unit selects it, a file of a project of tests of its own that is no case among them; a project of the corpus is a case
 // and no unit, and a path of no unit selects none.
@@ -74,11 +74,34 @@ test 'a changed path selects the unit that holds it'
 	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "unit tests/servers")
 	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/servers")
 	expectCases("maxon-bin/backend/targets.tsv", host: "x64-windows", want: "unit maxon-bin")
-	expectCases("runtime/sched.maxon runtime/no-such-file.maxon", host: "x64-windows", want: "unit runtime")
+	expectCases("runtime/sched.maxon runtime/no-such-file.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
 	expectCases("tools/envrun/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "unit tools/envrun; unit tools/gen")
 	expectCases("tests/modules/a-borrowed-place-returned-across-modules/main.maxon", host: "x64-windows", want: "corpus tests/modules/a-borrowed-place-returned-across-modules")
 	expectCases("docs/COMPILER.md README.md tests/run/no-such-program.maxon", host: "x64-windows", want: "")
 end 'a changed path selects the unit that holds it'
+
+// The programs of tests/runtime and tests/library are compiled inside the runtime's and the library's modules, so a change of either
+// can break them while every public consumer compiles: the tier is run on the host and compiled for every other target.
+test 'a change of a unit selects the tier of the corpus its module includes'
+	let host = "arm64-macos"
+	expectCases("runtime/subprocess.maxon", host: host, want: "corpus tests/runtime; unit runtime")
+	let selection = try Selection.of(changedOf("runtime/subprocess.maxon"), host: host, passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	let others = CaseStep.otherTargets.cases(selection)
+	if not others.contains("tests/runtime") then panic("other targets compile \"{others.joined(separator: ", ")}\", without tests/runtime")
+	expectCases("stdlib/text/json/Json.maxon", host: host, want: "corpus tests/library; unit stdlib")
+	expectCases("maxon-bin/check/access.maxon docs/COMPILER.md", host: host, want: "unit maxon-bin")
+end 'a change of a unit selects the tier of the corpus its module includes'
+
+// A case below a selected tier is run and compiled once, as part of it, whichever path comes first; the tier is never read as one
+// program, whose cases the runner skips on the host file by file.
+test 'a case of a selected tier is dropped, and the tier is not skipped on the host'
+	let quoting = "tests/runtime/command-line-quoting-matches-maxons.maxon"
+	expectCases("{quoting} runtime/subprocess.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+	expectCases("runtime/subprocess.maxon {quoting}", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+	let notOnWindows = "tests/runtime/a-fault-beside-the-stack-pointer-of-a-stack-far-from-its-guard-is-no-stack-overflow.maxon"
+	expectCases(notOnWindows, host: "x64-windows", want: "corpus but the host {notOnWindows}")
+	expectCases("{notOnWindows} runtime/sched.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+end 'a case of a selected tier is dropped, and the tier is not skipped on the host'
 
 test 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
 	expectCases("tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", host: "x64-windows", want: "corpus tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon")

@@ -7,6 +7,14 @@ export let corpusDirectory = "tests/"
 // corpusProjectsDirectory holds the corpus's projects, which are its cases and no unit.
 export let corpusProjectsDirectory = "tests/modules/"
 
+export let corpusBenchDirectory = "tests/bench/"
+
+// runtimeTier and libraryTier are the corpus's directories whose programs the runner compiles inside a unit's own module, so that
+// they reach declarations no other program sees, and a change of the unit can break them while every public consumer compiles.
+let runtimeTier = "tests/runtime"
+
+let libraryTier = "tests/library"
+
 export let testFileExtension = ".maxtest"
 
 let projectFileExtension = ".maxproj"
@@ -31,7 +39,7 @@ export type TargetUnit
 
 	// holds is whether the path, from the repository's root with slashes, is below the unit's directory.
 	export function holds(path String) returns bool
-		return path.startsWith("{root}/")
+		return isBelow(path, dir: root)
 	end 'holds'
 
 	// command is the compiler's arguments that compile the unit, but the target.
@@ -47,9 +55,31 @@ export type TargetUnit
 	export function args(t String) returns StringArray throws sys.Failure
 		return withTarget(try self.command(), t: t)
 	end 'args'
+
+	// tier is the corpus's directory compiled inside the unit's module, which a change of the unit selects as one case.
+	export function tier() returns Option with String
+		return match compile 'compile'
+			runtime gives Option.some(runtimeTier.clone())
+			library gives Option.some(libraryTier.clone())
+			selftest or
+			project gives Option.none
+		end 'compile'
+	end 'tier'
+
+	// tierHolds is whether the path, from the repository's root with slashes, is below the unit's tier.
+	export function tierHolds(path String) returns bool
+		return match self.tier() 'tier'
+			some(dir) gives isBelow(path, dir: dir)
+			none gives false
+		end 'tier'
+	end 'tierHolds'
 end 'TargetUnit'
 
 export typealias TargetUnits = Array with TargetUnit
+
+function isBelow(path String, dir String) returns bool
+	return path.startsWith("{dir}/")
+end 'isBelow'
 
 function withTarget(command StringArray, t String) returns StringArray
 	var out = command.clone()
@@ -103,6 +133,14 @@ export function targetUnits() returns TargetUnits throws sys.Failure
 	end 'projects'
 	return all
 end 'targetUnits'
+
+// publicSurfaceDirectories are the corpus's directories whose programs join no unit's module and see only what any program sees: a
+// change of a unit reaches them as it reaches any consumer, and they are CI's for the other targets.
+function publicSurfaceDirectories() returns StringArray
+	var all = StringArray.create(0)
+	all.append(["tests/check", "tests/errors", "tests/fix", "tests/ir", "tests/run"])
+	return all
+end 'publicSurfaceDirectories'
 
 // unitHolding is the row whose directory holds the path, a path that is gone included.
 export function unitHolding(path String) returns Option with TargetUnit

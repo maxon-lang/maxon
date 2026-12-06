@@ -249,10 +249,18 @@ runtime`), `stdlib` (`check stdlib --codegen --verify-ir`), the tools by the nam
 `tools/convert`, `tools/envrun`, `tools/fuzzshards`, `tools/benchrun`, `tools/sampler`), and every project of tests of its own below
 `tests/` (a directory that holds a project file, `tests/servers` among them, outside `tests/modules/`, whose projects are cases of the
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
---compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
-`compiles for <target>` compiles every unit for each target whose executables the host does not run, and the landing's step `other
-targets` the units that hold a changed path for every target but the host, so no unit is compiled twice for one target and none
-meets another target first on main. A gate test holds every tracked `.maxtest` file to a unit or to a case of `tests/modules/`.
+--compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. A row also names the
+tier of the corpus that the runner compiles inside its unit's module (`TargetUnit.tier`): `runtime` owns `tests/runtime`, whose programs
+are files of the runtime's module, and `stdlib` owns `tests/library`, whose programs are staged in the library tier. Those programs reach
+declarations no other program sees, so a change of the unit can break them while every public consumer still compiles. The full gate's
+`compiles for <target>` compiles the corpus and every unit for each target whose executables the host does not run, and the landing's
+step `other targets` the units that hold a changed path, with their tiers, for every target but the host, so no unit is compiled twice
+for one target and none meets another target first on main. Three gate tests hold the table: every tracked `.maxtest` file belongs to a
+unit or to a case of `tests/modules/`; every tier the corpus runner names (`maxon-bin/driver/test.maxon`'s `<x>TierDir` and
+`checkOnlyDir`) is owned by a row or is a directory of the public surface (`publicSurfaceDirectories`: `tests/check`, `tests/errors`,
+`tests/fix`, `tests/ir` and `tests/run`, whose programs join no unit's module); and every top-level directory of `tests/` is a tier a
+row owns, a project of tests of its own, `tests/modules`, `tests/bench` or a directory of the public surface, so a new tier is classified
+before it can be missed.
 
 **The samples of the documents** (the step `samples`, `tools/gate/suites/samples.maxon`) hold every Maxon code block of `docs/*.md` to
 the compiler, so that a page of the website, which is made from these documents, never teaches what the compiler refuses. Each block
@@ -313,7 +321,10 @@ row that holds it, and nothing is inferred from a source file to the tests that 
 
 Besides its row, a path that a unit of the table of every target holds (above), whatever its kind and whether or not it is still
 there, selects that unit: `tests/servers/lsp/NOTES.md`, which is no case, selects `tests/servers`, and a path of `tests/modules/`
-selects none.
+selects none. A selected unit's tier is a corpus case, the directory as a whole: a change of `runtime/` runs `tests/runtime` on the
+host and compiles it for every other target, a change of `stdlib/` does the same with `tests/library`, and a change of `maxon-bin/` or of
+documents selects neither. A changed program below a selected tier is run as part of it, not again, and the tier is never moved to
+`other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the
@@ -346,7 +357,7 @@ to no page or to no heading of its page, printing the file, the line and the lin
 that `npm ci` installs in `website/`, and fails naming the missing one and the command that installs it. A changed `docs/*.md` adds
 `samples`, of the changed documents alone.
 
-Left to CI and named in one line: `selftest`, the corpus, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
+Left to CI and named in one line: `selftest`, the corpus but the tier of a changed unit, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
 the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests`, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,

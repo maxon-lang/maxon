@@ -149,14 +149,17 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 Besides its row, any path held by a unit of the table of every target (`targetUnits`, `tools/gate/suites/targetunits.maxon`:
 `maxon-bin`, `runtime`, `stdlib`, the tools of `tools/`, and every project of tests of its own below `tests/` such as `tests/servers`,
 found by its project file) selects that unit, a file that is no case (`tests/servers/lsp/NOTES.md`) and a deleted one included;
-a path of `tests/modules/` selects none.
+a path of `tests/modules/` selects none. A selected unit brings the tier of the corpus its module includes (`TargetUnit.tier`) as one
+corpus case: `runtime/` selects `tests/runtime` and `stdlib/` selects `tests/library`, whose programs reach what no other program sees;
+`maxon-bin/` and documents select neither. A changed case below a selected tier is dropped, as the tier runs it.
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host and one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
 runner takes those that schedule), a program that names the host in `// unsupported-targets:` left to `other targets`. `other
 targets` compiles, for each target but the host, every corpus case the change selects (`corpus <cases> --compile-only
 --target=<t> --verify-ir`) and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
 `check stdlib --codegen --verify-ir`, `test <dir> --compile-only`, `check <dir> --codegen --verify-ir`), so a `#if os` branch
-meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of documents alone nothing. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of `runtime/` about 75 s and one of
+`stdlib/` about 50 s with their tiers, a change of documents alone nothing. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory
@@ -173,7 +176,7 @@ prints `ran no case` and why.
 scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs
 `node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
 
-**Left to CI**, named in one line: `selftest`, the corpus, both spec steps, the behaviours, `benchmarks compile`, the debug
+**Left to CI**, named in one line: `selftest`, the corpus but the tier of a changed unit, both spec steps, the behaviours, `benchmarks compile`, the debug
 info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `server tests`, the converter, the fuzz, bench and nightly
 runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for <target>`, and every
 cross and other-target lane. A change whose break only those show is fixed forward. The run prints which steps it chose and the
