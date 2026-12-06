@@ -1,5 +1,5 @@
 // Repeats: the stretches of one block that repeat with a period, found from the pairs of its statements that seeds join,
-// and the groups of the runs a callable verified with itself.
+// the families of small callables written alike, and which of the groups' place sets another holds.
 
 // Periodic is the stretches of the blocks that repeat alike, in the order of their statements, each callable's a slice of
 // them, and the cuts to verify as any candidate is: the overlapping chains' ordinary cuts, every two tiles of each
@@ -398,29 +398,6 @@ end 'tileOf'
 
 typealias PlaceSets = Array with Regions
 
-// addRepeats adds the place sets of the units that repeat themselves, each unit's of the pairs it verified with itself.
-function addRepeats(verified Verifieds, mutates placeSets PlaceSets)
-	var inside = Verifieds.create(0)
-	for v in verified 'verified'
-		if v.unitA == v.unitB then inside.push(v.clone())
-	end 'verified'
-	inside.sortBy(function(x Verified, y Verified) gives table.countOrder(x.unitA, b: y.unitA))
-	var from = 0 as Count
-	while from < inside.count() 'units'
-		let unit = inside.get(from).unitA
-		var pairs = RegionPairs.create(0)
-		var until = from
-		while until < inside.count() and inside.get(until).unitA == unit 'same'
-			pairs.push(RegionPair.make(inside.get(until).a.clone(), b: inside.get(until).b.clone()))
-			until = forward(until, by: 1)
-		end 'same'
-		for places in repeatPlaces(pairs) 'sets'
-			placeSets.push(places.clone())
-		end 'sets'
-		from = until
-	end 'units'
-end 'addRepeats'
-
 // familiesOf is the place sets of the families: each class of two or more callables under the size of a copy whose bodies
 // hold seedLength tokens that are not layout, and whose such tokens, header to end, are alike one for one; each place a
 // member's whole declaration, in the order of the corpus. The floor is on the body, so that callables alike only in their
@@ -488,70 +465,9 @@ function callableHashOrder(x CallableHash, y CallableHash) returns Ordering
 	return table.countOrder(x.callable, b: y.callable)
 end 'callableHashOrder'
 
-// repeatPlaces is the groups of one unit's verified pairs of runs, each its places in order: the maximal sets of two or
-// more runs every two of which verified. Adding a pair never parts one already added: some group still has its two runs
-// in two of its places.
-function repeatPlaces(pairs RegionPairs) returns PlaceSets
-	var runs = Regions.create(0)
-	for p in pairs 'runs'
-		runs.push(p.a.clone())
-		runs.push(p.b.clone())
-	end 'runs'
-	runs.sortBy(function(x Region, y Region) gives regionOrder(x, y: y))
-	var distinct = Regions.create(0)
-	for r in runs 'distinct'
-		let n = distinct.count()
-		if n > 0 and regionOrder(distinct.get(n - 1), y: r) == Ordering.equalTo then continue 'distinct'
-		distinct.push(r.clone())
-	end 'distinct'
-	var arcs = Pairs.create(0)
-	for p in pairs 'arcs'
-		let a = regionIndex(distinct, region: p.a)
-		let b = regionIndex(distinct, region: p.b)
-		arcs.push(Pair.make(a, head: b))
-		arcs.push(Pair.make(b, head: a))
-	end 'arcs'
-	arcs.sortBy(pairOrder)
-	var once = Pairs.create(0)
-	for arc in arcs 'once'
-		let n = once.count()
-		if n > 0 and pairOrder(once.get(n - 1), y: arc) == Ordering.equalTo then continue 'once'
-		once.push(arc.clone())
-	end 'once'
-	var search = CliqueSearch.of(Arcs.of(distinct.count(), pairs: once))
-	search.run()
-	var found = PlaceSets.create(0)
-	for clique in search.cliques 'cliques'
-		if clique.count() < 2 then continue 'cliques'
-		var members = clique.clone()
-		members.sortBy(function(x Count, y Count) gives table.countOrder(x, b: y))
-		var places = Regions.create(0)
-		for m in members 'members'
-			places.push(regionAt(distinct, at: m))
-		end 'members'
-		found.push(places)
-	end 'cliques'
-	return found
-end 'repeatPlaces'
-
-function regionIndex(regions Regions, region Region) returns Count
-	var low = 0 as Count
-	var high = regions.count()
-	while low < high 'search'
-		let middle = low + (high - low) / 2
-		if regionOrder(regionAt(regions, at: middle), y: region) == Ordering.lessThan 'before'
-			low = forward(middle, by: 1)
-		end 'before' else 'atOrAfter'
-			high = middle
-		end 'atOrAfter'
-	end 'search'
-	if low == regions.count() or regionOrder(regionAt(regions, at: low), y: region) != Ordering.equalTo then panic("dupescan: a run of no place")
-	return low
-end 'regionIndex'
-
-// undominatedSets is the indexes, in order, of the sets no other holds place by place, each of its places in a different
-// place of the other's; of equal sets, the first is kept. One rule for groups across units and inside one. Only a set with a place holding a
-// set's first place can hold it, and such a place starts no later in its file.
+// undominatedSets is the indexes, in order, of the distinct sets no other holds place by place, each of its places in a
+// different place of the other's. Only a set with a place holding a set's first place can hold it, and such a place starts
+// no later in its file.
 function undominatedSets(c Corpus, placeSets PlaceSets) returns Links
 	var starts = Pairs.create(0)
 	for i in 0 upto placeSets.count() 'sets'
@@ -584,10 +500,8 @@ function undominatedSets(c Corpus, placeSets PlaceSets) returns Links
 			setLink(checkedFor, at: e.head, value: forward(i, by: 1))
 			let theirs = setAt(placeSets, at: e.head)
 			if not holdsEach(theirs, small: mine) then continue 'before'
-			if e.head < i or not holdsEach(mine, small: theirs) 'held'
-				setFlag(dominated, at: i, value: true)
-				break 'before'
-			end 'held'
+			setFlag(dominated, at: i, value: true)
+			break 'before'
 		end 'before'
 	end 'sets'
 	var kept = Links.create(0)

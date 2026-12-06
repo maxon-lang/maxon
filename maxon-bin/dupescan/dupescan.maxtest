@@ -597,7 +597,7 @@ test 'four functions every two of which share a part are the groups whose parts 
 	let c = "function c(prefix String, words StringArray) returns Count\n{beta}{gamma}\treturn 2\nend 'c'\n"
 	let d = "function d(values Array with Count, limit Count, words StringArray) returns Count\n{alpha}{gamma}\treturn 1\nend 'd'\n"
 	let found = fileSets(scanned([a, b, c, d]))
-	if found != "0+1+2 0+1+3 2+3" then panic("dupescan: the groups are {found}")
+	if found != "0+1 0+1+2 0+1+3 2+3" then panic("dupescan: the groups are {found}")
 end 'four functions every two of which share a part are the groups whose parts meet in each member'
 
 test 'copies of one function one after another in a file are one group of all of them'
@@ -749,51 +749,28 @@ test 'a near copy of a table of alike rows counts one row, and a verbatim copy a
 	requireScopes(groups, scopes: ["first", "third"])
 end 'a near copy of a table of alike rows counts one row, and a verbatim copy all of them'
 
-function runPair(a Count, aLimit Count, b Count, bLimit Count) returns RegionPair
-	return RegionPair.make(Region.make(a, limit: aLimit), b: Region.make(b, limit: bLimit))
-end 'runPair'
-
-// requireEveryPairApart holds the groups of the pairs, but those another holds place by place, to having, for each pair, a
-// group with its two runs in two of its places, and is how many groups there are.
-function requireEveryPairApart(pairs RegionPairs) returns Count
-	var c = corpusOf(["file0.maxon"], texts: [original])
-	c.lay()
-	let found = repeatPlaces(pairs)
-	var placeSets = PlaceSets.create(0)
-	for i in undominatedSets(c, placeSets: found) 'kept'
-		placeSets.push(setAt(found, at: i))
-	end 'kept'
-	for p in pairs 'pairs'
-		var found = false
-		for places in placeSets 'sets'
-			for i in 0 upto places.count() 'first'
-				for j in 0 upto places.count() 'second'
-					if i != j and regionWithin(p.a, of: places.get(i)) and regionWithin(p.b, of: places.get(j)) then found = true
-				end 'second'
-			end 'first'
-		end 'sets'
-		if not found then panic("dupescan: the runs {p.a.start}-{p.a.limit} and {p.b.start}-{p.b.limit} are in no group apart")
-	end 'pairs'
-	return placeSets.count()
-end 'requireEveryPairApart'
-
-test 'a pair added to the runs one callable verified with itself parts no pair already there'
-	var pairs = RegionPairs.create(0)
-	pairs.push(runPair(0, aLimit: 10, b: 10, bLimit: 20))
-	pairs.push(runPair(5, aLimit: 15, b: 15, bLimit: 25))
-	if requireEveryPairApart(pairs) != 2 then panic("dupescan: two shifted pairs are not two groups")
-	pairs.push(runPair(0, aLimit: 10, b: 15, bLimit: 25))
-	if requireEveryPairApart(pairs) != 3 then panic("dupescan: a bridging pair does not make three groups")
-	pairs.push(runPair(10, aLimit: 20, b: 30, bLimit: 40))
-	pairs.push(runPair(0, aLimit: 10, b: 30, bLimit: 40))
-	if requireEveryPairApart(pairs) != 3 then panic("dupescan: a third run alike both of a pair does not make it a group of three")
-end 'a pair added to the runs one callable verified with itself parts no pair already there'
+function regionsOf(bounds Links) returns Regions
+	var regions = Regions.create(0)
+	var k = 0 as Count
+	while k < bounds.count() 'regions'
+		regions.push(Region.make(linkAt(bounds, at: k), limit: linkAt(bounds, at: forward(k, by: 1))))
+		k = forward(k, by: 2)
+	end 'regions'
+	return regions
+end 'regionsOf'
 
 test 'a group whose every place lies in a different place of another is not reported'
-	var pairs = RegionPairs.create(0)
-	pairs.push(runPair(0, aLimit: 10, b: 20, bLimit: 30))
-	pairs.push(runPair(2, aLimit: 8, b: 22, bLimit: 28))
-	if requireEveryPairApart(pairs) != 1 then panic("dupescan: a pair inside another is a group of its own")
+	var c = corpusOf(["file0.maxon"], texts: [original])
+	c.lay()
+	var placeSets = PlaceSets.create(0)
+	placeSets.push(regionsOf([2, 8, 22, 28]))
+	placeSets.push(regionsOf([0, 10, 20, 30]))
+	placeSets.push(regionsOf([2, 8, 31, 35]))
+	var kept = ""
+	for i in undominatedSets(c, placeSets: placeSets) 'kept'
+		kept = "{kept} {i}"
+	end 'kept'
+	if kept != " 1 2" then panic("dupescan: the sets kept are{kept}")
 end 'a group whose every place lies in a different place of another is not reported'
 
 test 'a statement copied right after itself in a loop and another after the loop are a group each'
@@ -935,7 +912,7 @@ test 'a callable that copies another at its two ends and a third between them is
 	let v = "function v({parts}) returns Count\n{alpha}{mixedBody(0)}{beta}end 'v'\n"
 	let w = "function w({parts}) returns Count\n{beta}{mixedBody(1)}{alpha}end 'w'\n"
 	let groups = scanned([v, w, mixed(neitherParity)])
-	if fileSets(groups) != "0+1 0+2 1+2" then panic("dupescan: the groups are{shownGroups(groups)}")
+	if fileSets(groups) != "0+1 0+1 0+2 1+2" then panic("dupescan: the groups are{shownGroups(groups)}")
 end 'a callable that copies another at its two ends and a third between them is a group with each, not with both'
 
 test 'three callables every two of which share a part, the three sharing a statement under the size, are three groups of two'
@@ -984,7 +961,7 @@ end 'a group of three shows in each member only the statements all three share'
 
 let idiom = "\tlet owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).ownerTy\n"
 
-test 'a line written six times in one callable and once in five others is one group, at its first'
+test 'a line written six times in one callable and once in five others is one group of all eleven'
 	var text = "function v(p Project, ms State, kind Count) returns Count\n{idiom}"
 	for line in ["\tprint(kind)\n", "\tkind = kind + 1\n", "\treport(p, ms: ms)\n", "\tif kind > 3 then return kind\n", "\t_ = ms.funcs.pop()\n"] 'lines'
 		text = "{text}{line}{idiom}"
@@ -995,14 +972,8 @@ test 'a line written six times in one callable and once in five others is one gr
 		texts.push("function w{i}(p Project, ms State, kind Count) returns Count\n\tlet a = {i}\n{idiom}\treturn a\nend 'w{i}'\n")
 	end 'others'
 	let groups = scanned(texts)
-	var across = Groups.create(0)
-	for group in groups 'groups'
-		if group.places.get(group.places.count() - 1).file != 0 then across.push(group.clone())
-	end 'groups'
-	let only = onlyGroup(across)
-	if only.places.count() != 6 then panic("dupescan: the groups are{shownGroups(groups)}")
-	requirePlace(only, at: 0, file: 0, firstLine: 2, lastLine: 2)
-end 'a line written six times in one callable and once in five others is one group, at its first'
+	if shownGroups(groups) != " 0:2-2 0:4-4 0:6-6 0:8-8 0:10-10 0:12-12 1:3-3 2:3-3 3:3-3 4:3-3 5:3-3;" then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'a line written six times in one callable and once in five others is one group of all eleven'
 
 test 'branches of one if alike one after another from its first are a group'
 	let text = "function f(values Array with Count, scale Count) returns Count\n\tvar total = 0 as Count\n\tif scale > 20 'huge'\n\t\tlet first = try values.get(0) otherwise panic(\"first\")\n\t\treport(first, scale: scale, label: \"huge\", width: 14)\n\tend 'huge' else if scale > 10 'big'\n\t\tlet second = try values.get(1) otherwise panic(\"second\")\n\t\treport(second, scale: scale, label: \"big\", width: 12)\n\tend 'big' else if scale > 5 'mid'\n\t\tlet third = try values.get(2) otherwise panic(\"third\")\n\t\treport(third, scale: scale, label: \"mid\", width: 10)\n\tend 'mid'\n\treturn total\nend 'f'\n"
@@ -1427,3 +1398,527 @@ test 'the stretches by alignment of a hand corpus are those a brute-force enumer
 	let oracle = oracleStretches(c, options: options)
 	if scanned != oracle or periodic.stretches.count() < 5 then panic("dupescan: the scan finds the stretches{scanned} and the oracle{oracle}")
 end 'the stretches by alignment of a hand corpus are those a brute-force enumeration of its sibling statements finds'
+
+let handStatements = 30 as Count
+
+// handCorpus is count functions of one file, each statement of a body of a shape of its own, so that no stretch repeats
+// and a place's size is every token it holds.
+function handCorpus(count Count) returns Corpus
+	var line = "\tlet v = a"
+	var body = ""
+	for _ in 0 upto handStatements 'statements'
+		body = "{body}{line}\n"
+		line = "{line} + a"
+	end 'statements'
+	var text = ""
+	for k in 0 upto count 'functions'
+		if k > 0 then text = "{text}\n"
+		text = "{text}function f{k}(a Count) returns Count\n{body}\treturn a\nend 'f{k}'\n"
+	end 'functions'
+	requireParses("file0.maxon", text: text)
+	var c = corpusOf(["file0.maxon"], texts: [text])
+	c.lay()
+	if c.scopes.callables.count() != count then panic("dupescan: the hand corpus has {c.scopes.callables.count()} callables")
+	for k in 0 upto count 'stretches'
+		if c.scopes.callableAt(k).firstStretch != c.scopes.callableAt(k).stretchLimit then panic("dupescan: a hand function repeats a shape")
+	end 'stretches'
+	return c
+end 'handCorpus'
+
+// handRegion is the tokens of the callable's body from its from-th token that is not layout up to its until-th.
+function handRegion(c Corpus, callable Count, from Count, until Count) returns Region
+	let body = c.scopes.callableAt(callable).body()
+	var seen = 0 as Count
+	var start = body.start
+	for at in body.start upto body.limit 'tokens'
+		if c.isLayout(at) then continue 'tokens'
+		if seen == from then start = at
+		seen = forward(seen, by: 1)
+		if seen == until then return Region.make(start, limit: forward(at, by: 1))
+	end 'tokens'
+	panic("dupescan: a hand region past its body")
+end 'handRegion'
+
+// handCopies is the copies the specs name, six numbers each: a unit and the from and until of handRegion, of each end.
+function handCopies(c Corpus, specs Links) returns Verifieds
+	var copies = Verifieds.create(0)
+	var k = 0 as Count
+	while k < specs.count() 'copies'
+		let a = handRegion(c, callable: linkAt(specs, at: k), from: linkAt(specs, at: k + 1), until: linkAt(specs, at: k + 2))
+		let b = handRegion(c, callable: linkAt(specs, at: k + 3), from: linkAt(specs, at: k + 4), until: linkAt(specs, at: k + 5))
+		copies.push(Verified.make(a, b: b, unitA: linkAt(specs, at: k), unitB: linkAt(specs, at: k + 3)))
+		k = k + 6
+	end 'copies'
+	return copies
+end 'handCopies'
+
+function emptyPeriodic() returns Periodic
+	return Periodic.make(Stretches.create(0), callables: Links.create(0), cuts: Cuts.create(0), apart: RegionPairs.create(0))
+end 'emptyPeriodic'
+
+function handGroups(c Corpus, copies Verifieds, least Count) returns Groups
+	return groupsOf(c, periodic: emptyPeriodic(), verified: copies, families: PlaceSets.create(0), options: Options.make(least, similarity: alikeEnough))
+end 'handGroups'
+
+// handShown is each set's places as unit:from-until, in order, the sets apart and in order.
+function handShown(c Corpus, placeSets PlaceSets) returns String
+	var shown = StringArray.create(0)
+	for set in placeSets 'sets'
+		shown.push(placesLine(c, places: set))
+	end 'sets'
+	shown.sortBy(function(x String, y String) gives x.compare(y))
+	var text = ""
+	for line in shown 'lines'
+		text = "{text}{line};"
+	end 'lines'
+	return text
+end 'handShown'
+
+// placesLine is the places as unit:from-until, in order, a run of whole callables as its first and last callable.
+function placesLine(c Corpus, places Regions) returns String
+	var ordered = places.clone()
+	ordered.sortBy(function(x Region, y Region) gives regionOrder(x, y: y))
+	var line = ""
+	for r in ordered 'places'
+		let first = c.callableFrom(r.start)
+		if c.scopes.callableAt(first).header == r.start 'run'
+			line = "{line} u{first}..u{c.callableFrom(backward(r.limit, by: 1))}"
+			continue 'places'
+		end 'run'
+		let callable = c.callableHolding(r.start)
+		let from = c.significant(Region.make(c.scopes.callableAt(callable).body().start, limit: r.start))
+		line = "{line} u{callable}:{from}-{forward(from, by: c.significant(r))}"
+	end 'places'
+	return line
+end 'placesLine'
+
+function placeSetsOf(groups Groups) returns PlaceSets
+	var found = PlaceSets.create(0)
+	for g in groups 'groups'
+		var regions = Regions.create(0)
+		for p in g.places 'places'
+			regions.push(p.region.clone())
+		end 'places'
+		found.push(regions)
+	end 'groups'
+	return found
+end 'placeSetsOf'
+
+// bruteGroups is the places of the copies' groups by their definition, every subset tried: a copy another copy holds is
+// dropped; a unit's sites are its maximal sets of ends every two of which share least tokens, and two whole callables in
+// a sequence; the groups are the maximal sets of two or more sites every two of which a copy joins, a member's place the
+// part shared by its ends of the copies with both ends in members; groups of the same places are one; a group another's
+// places hold one for one is dropped.
+function bruteGroups(c Corpus, copies Verifieds, least Count) returns PlaceSets
+	var ends = Regions.create(0)
+	var units = Links.create(0)
+	for v in bruteMaximal(copies) 'ends'
+		ends.push(v.a.clone())
+		units.push(v.unitA)
+		ends.push(v.b.clone())
+		units.push(v.unitB)
+	end 'ends'
+	var sites = Vertices.create(0)
+	var done = Links.create(0)
+	for u in units 'units'
+		if done.contains(u) then continue 'units'
+		done.push(u)
+		var mine = Links.create(0)
+		for e in 0 upto ends.count() 'mine'
+			if linkAt(units, at: e) == u then mine.push(e)
+		end 'mine'
+		var valid = Vertices.create(0)
+		for mask in 1 upto powerOfTwo(mine.count()) 'subsets'
+			let set = subsetOf(mine, mask: mask)
+			if bruteShare(c, ends: ends, set: set, sequence: u >= c.scopes.callables.count(), least: least) then valid.push(set)
+		end 'subsets'
+		for set in valid 'valid'
+			if not inLarger(set, among: valid) then sites.push(set.clone())
+		end 'valid'
+	end 'units'
+	var label = Links.create(0)
+	for s in 0 upto sites.count() 'labels'
+		label.push(s)
+	end 'labels'
+	var changed = true
+	while changed 'components'
+		changed = false
+		for s in 0 upto sites.count() 'sites'
+			for t in 0 upto sites.count() 'others'
+				if linkAt(label, at: s) == linkAt(label, at: t) or not bruteJoined(listAt(sites, at: s), t: listAt(sites, at: t)) then continue 'others'
+				let low = linkAt(label, at: s) if linkAt(label, at: s) < linkAt(label, at: t) else linkAt(label, at: t)
+				setLink(label, at: s, value: low)
+				setLink(label, at: t, value: low)
+				changed = true
+			end 'others'
+		end 'sites'
+	end 'components'
+	var groups = PlaceSets.create(0)
+	for root in 0 upto sites.count() 'roots'
+		if linkAt(label, at: root) != root then continue 'roots'
+		var component = Links.create(0)
+		for s in 0 upto sites.count() 'members'
+			if linkAt(label, at: s) == root then component.push(s)
+		end 'members'
+		for mask in 1 upto powerOfTwo(component.count()) 'cliques'
+			let clique = subsetOf(component, mask: mask)
+			if clique.count() < 2 or not bruteClique(sites, set: clique) then continue 'cliques'
+			var maximal = true
+			for s in component 'grow'
+				if clique.contains(s) then continue 'grow'
+				var bigger = clique.clone()
+				bigger.push(s)
+				if bruteClique(sites, set: bigger) then maximal = false
+			end 'grow'
+			if maximal then groups.push(brutePlaces(sites, set: clique, ends: ends))
+		end 'cliques'
+	end 'roots'
+	var distinct = PlaceSets.create(0)
+	for g in groups 'distinct'
+		var seen = false
+		for d in distinct 'seen'
+			if placesLine(c, places: d) == placesLine(c, places: g) then seen = true
+		end 'seen'
+		if not seen then distinct.push(g.clone())
+	end 'distinct'
+	var kept = PlaceSets.create(0)
+	for g in distinct 'kept'
+		var held = false
+		for other in distinct 'others'
+			if placesLine(c, places: other) != placesLine(c, places: g) and bruteHolds(other, small: g, at: 0, used: Flags.create(other.count())) then held = true
+		end 'others'
+		if not held then kept.push(g.clone())
+	end 'kept'
+	return kept
+end 'bruteGroups'
+
+function powerOfTwo(n Count) returns Count
+	var p = 1 as Count
+	for _ in 0 upto n 'doubling'
+		p = try p * 2 otherwise panic("dupescan: a power of two past a count")
+	end 'doubling'
+	return p
+end 'powerOfTwo'
+
+function subsetOf(list Links, mask Count) returns Links
+	var set = Links.create(0)
+	var m = mask
+	for v in list 'members'
+		if m mod 2 == 1 then set.push(v)
+		m = m / 2
+	end 'members'
+	return set
+end 'subsetOf'
+
+function bruteShare(c Corpus, ends Regions, set Links, sequence bool, least Count) returns bool
+	for x in set 'first'
+		for y in set 'second'
+			let a = regionAt(ends, at: x)
+			let b = regionAt(ends, at: y)
+			if sharedSize(c, x: a, y: b) < least or (sequence and sharedCallables(c, x: a, y: b) < 2) then return false
+		end 'second'
+	end 'first'
+	return true
+end 'bruteShare'
+
+// sharedSize is how many tokens, not layout, of the callables' bodies both regions hold.
+function sharedSize(c Corpus, x Region, y Region) returns Count
+	let start = x.start if x.start > y.start else y.start
+	let limit = x.limit if x.limit < y.limit else y.limit
+	if limit <= start then return 0
+	return c.bodySignificant(Region.make(start, limit: limit))
+end 'sharedSize'
+
+// sharedCallables is how many whole callables, header to end, both regions hold.
+function sharedCallables(c Corpus, x Region, y Region) returns Count
+	var count = 0 as Count
+	for k in 0 upto c.scopes.callables.count() 'callables'
+		let whole = Region.make(c.scopes.callableAt(k).header, limit: c.scopes.callableAt(k).endLimit)
+		if regionWithin(whole, of: x) and regionWithin(whole, of: y) then count = forward(count, by: 1)
+	end 'callables'
+	return count
+end 'sharedCallables'
+
+// bruteMaximal is the copies but each that another holds: each of its ends inside the other's end in the same unit, the
+// earlier end with the earlier in one unit.
+function bruteMaximal(copies Verifieds) returns Verifieds
+	var kept = Verifieds.create(0)
+	for x in copies 'copies'
+		var held = false
+		for y in copies 'holders'
+			if bruteInside(x, y: y) and not bruteInside(y, y: x) then held = true
+		end 'holders'
+		if not held then kept.push(x.clone())
+	end 'copies'
+	return kept
+end 'bruteMaximal'
+
+function bruteInside(x Verified, y Verified) returns bool
+	if x.unitA == x.unitB 'inUnit'
+		if y.unitA != x.unitA or y.unitB != x.unitA then return false
+		return regionWithin(copyEnd(x, earlier: true), of: copyEnd(y, earlier: true)) and regionWithin(copyEnd(x, earlier: false), of: copyEnd(y, earlier: false))
+	end 'inUnit'
+	if x.unitA == y.unitA and x.unitB == y.unitB then return regionWithin(x.a, of: y.a) and regionWithin(x.b, of: y.b)
+	return x.unitA == y.unitB and x.unitB == y.unitA and regionWithin(x.a, of: y.b) and regionWithin(x.b, of: y.a)
+end 'bruteInside'
+
+function copyEnd(v Verified, earlier bool) returns Region
+	if (v.a.start < v.b.start) == earlier then return v.a.clone()
+	return v.b.clone()
+end 'copyEnd'
+
+// uncoveredCopies is each copy no other holds whose ends do not each share least tokens with a distinct place of one of
+// the place sets, as its two places.
+function uncoveredCopies(c Corpus, copies Verifieds, placeSets PlaceSets, least Count) returns String
+	var uncovered = ""
+	for v in bruteMaximal(copies) 'copies'
+		var covered = false
+		for set in placeSets 'sets'
+			for i in 0 upto set.count() 'first'
+				for j in 0 upto set.count() 'second'
+					if i != j and sharedSize(c, x: v.a, y: regionAt(set, at: i)) >= least and sharedSize(c, x: v.b, y: regionAt(set, at: j)) >= least then covered = true
+				end 'second'
+			end 'first'
+		end 'sets'
+		if covered then continue 'copies'
+		var ends = Regions.create(0)
+		ends.push(v.a.clone())
+		ends.push(v.b.clone())
+		uncovered = "{uncovered}{placesLine(c, places: ends)};"
+	end 'copies'
+	return uncovered
+end 'uncoveredCopies'
+
+// oracleShown is the places of the search's groups of the copies, held to those bruteGroups finds and to each copy no other
+// holds sharing the size with two places of one of them: no stretch counts one period here.
+function oracleShown(c Corpus, copies Verifieds, least Count) returns String
+	let placeSets = placeSetsOf(handGroups(c, copies: copies, least: least))
+	let found = handShown(c, placeSets: placeSets)
+	let brute = handShown(c, placeSets: bruteGroups(c, copies: copies, least: least))
+	if found != brute then panic("dupescan: the search finds{found} and the enumeration{brute}")
+	let uncovered = uncoveredCopies(c, copies: copies, placeSets: placeSets, least: least)
+	if uncovered != "" then panic("dupescan: copies in no group of the size:{uncovered}")
+	return found
+end 'oracleShown'
+
+function inLarger(set Links, among Vertices) returns bool
+	for other in among 'among'
+		if other.count() > set.count() and isSubset(set, of: other) then return true
+	end 'among'
+	return false
+end 'inLarger'
+
+// partnerEnd is the other end of the end's copy: a copy's ends are numbered two apart from the first.
+function partnerEnd(e Count) returns Count
+	if e mod 2 == 0 then return forward(e, by: 1)
+	return backward(e, by: 1)
+end 'partnerEnd'
+
+function bruteJoined(s Links, t Links) returns bool
+	for e in s 'ends'
+		if t.contains(partnerEnd(e)) then return true
+	end 'ends'
+	return false
+end 'bruteJoined'
+
+function bruteClique(sites Vertices, set Links) returns bool
+	for s in set 'first'
+		for t in set 'second'
+			if s != t and not bruteJoined(listAt(sites, at: s), t: listAt(sites, at: t)) then return false
+		end 'second'
+	end 'first'
+	return true
+end 'bruteClique'
+
+function brutePlaces(sites Vertices, set Links, ends Regions) returns Regions
+	var places = Regions.create(0)
+	for s in set 'members'
+		var start = 0 as Count
+		var limit = 0 as Count
+		var any = false
+		for e in listAt(sites, at: s) 'ends'
+			var within = false
+			for t in set 'others'
+				if listAt(sites, at: t).contains(partnerEnd(e)) then within = true
+			end 'others'
+			if not within then continue 'ends'
+			let r = regionAt(ends, at: e)
+			if not any or r.start > start then start = r.start
+			if not any or r.limit < limit then limit = r.limit
+			any = true
+		end 'ends'
+		if not any or limit <= start then panic("dupescan: a brute-force place with no part shared")
+		places.push(Region.make(start, limit: limit))
+	end 'members'
+	return places
+end 'brutePlaces'
+
+// bruteHolds is whether each place of small from at on lies in a different place of big not used, every assignment tried.
+function bruteHolds(big Regions, small Regions, at Count, used Flags) returns bool
+	if at == small.count() then return true
+	for j in 0 upto big.count() 'big'
+		if flagAt(used, at: j) or not regionWithin(regionAt(small, at: at), of: regionAt(big, at: j)) then continue 'big'
+		var rest = used.clone()
+		setFlag(rest, at: j, value: true)
+		if bruteHolds(big, small: small, at: forward(at, by: 1), used: rest) then return true
+	end 'big'
+	return false
+end 'bruteHolds'
+
+// The hand copies: a pair of units with two separate copies (0, 1); two copies that only touch (2, 3); three copies whose
+// ends in unit 4 overlap in a chain, toward three units; the same toward one unit (8, 9); a third unit sharing part of a
+// pair's copy (10, 11, 12); a group with two places in one unit (13, 14); three runs of one unit every two alike (15); a
+// copy inside another on its diagonal (16, 17) and on another (18, 19); two copies of one pair that overlap without either
+// holding the other, sharing the size (20, 21) and less (22, 23); a copy inside another that a third unit shares another
+// part of (24, 25, 26).
+let handSpecs = [0, 0, 30, 1, 0, 30, 0, 100, 130, 1, 100, 130, 2, 0, 30, 3, 0, 30, 2, 30, 60, 3, 100, 130, 4, 0, 40, 5, 0, 40, 4, 20, 60, 6, 0, 40, 4, 40, 80, 7, 0, 40, 8, 0, 40, 9, 0, 40, 8, 20, 60, 9, 100, 140, 8, 40, 80, 9, 200, 240, 10, 0, 100, 11, 0, 100, 12, 0, 40, 10, 30, 70, 12, 0, 40, 11, 30, 70, 13, 0, 40, 13, 200, 240, 14, 0, 40, 13, 0, 40, 14, 0, 40, 13, 200, 240, 15, 0, 30, 15, 100, 130, 15, 0, 30, 15, 200, 230, 15, 100, 130, 15, 200, 230, 16, 0, 60, 17, 0, 60, 16, 10, 50, 17, 10, 50, 18, 0, 80, 19, 0, 80, 18, 10, 40, 19, 40, 70, 20, 0, 50, 21, 0, 50, 20, 20, 70, 21, 20, 70, 22, 0, 40, 23, 0, 40, 22, 30, 70, 23, 30, 70, 24, 0, 100, 25, 0, 100, 24, 0, 40, 25, 0, 40, 26, 0, 40, 24, 50, 90, 26, 0, 40, 25, 50, 90]
+
+let handUnits = 27 as Count
+
+test 'the groups of a hand corpus of copies are those a brute-force enumeration of their sites and cliques finds'
+	let c = handCorpus(handUnits)
+	let found = oracleShown(c, copies: handCopies(c, specs: handSpecs), least: fewTokens)
+	let expected = " u0:0-30 u1:0-30; u0:100-130 u1:100-130; u10:30-70 u11:30-70 u12:0-40; u13:0-40 u13:200-240 u14:0-40; u15:0-30 u15:100-130 u15:200-230; u16:0-60 u17:0-60; u18:0-80 u19:0-80; u20:20-50 u21:20-50; u22:0-40 u23:0-40; u22:30-70 u23:30-70; u24:50-90 u25:50-90 u26:0-40; u2:0-30 u3:0-30; u2:30-60 u3:100-130; u4:0-40 u5:0-40; u4:20-60 u6:0-40; u4:40-80 u7:0-40; u8:0-40 u9:0-40; u8:20-60 u9:100-140; u8:40-80 u9:200-240;"
+	if found != expected then panic("dupescan: the groups are{found}")
+end 'the groups of a hand corpus of copies are those a brute-force enumeration of their sites and cliques finds'
+
+test 'three copies whose ends overlap in a chain by less than the size are three groups, not one site'
+	let c = handCorpus(2)
+	let copies = handCopies(c, specs: [0, 0, 50, 1, 0, 50, 0, 40, 100, 1, 100, 160, 0, 90, 150, 1, 200, 260])
+	let found = handShown(c, placeSets: placeSetsOf(handGroups(c, copies: copies, least: defaultTokens)))
+	if found != " u0:0-50 u1:0-50; u0:40-100 u1:100-160; u0:90-150 u1:200-260;" then panic("dupescan: the groups are{found}")
+end 'three copies whose ends overlap in a chain by less than the size are three groups, not one site'
+
+// reversedCopies is the copies in the other order, each with its ends swapped.
+function reversedCopies(copies Verifieds) returns Verifieds
+	var reversed = Verifieds.create(0)
+	for k in 0 upto copies.count() 'reversed'
+		let v = try copies.get(backward(copies.count(), by: forward(k, by: 1))).clone() otherwise panic("dupescan: a copy past its list")
+		reversed.push(Verified.make(v.b.clone(), b: v.a.clone(), unitA: v.unitB, unitB: v.unitA))
+	end 'reversed'
+	return reversed
+end 'reversedCopies'
+
+// A guard: the copies' order is their positions', whatever order the search is handed them in, a copy another holds too.
+test 'copies handed over in the other order make the same groups'
+	let c = handCorpus(handUnits)
+	var copies = handCopies(c, specs: handSpecs)
+	copies.append(handCopies(c, specs: [0, 5, 25, 1, 5, 25]))
+	let forwardShown = shownGroups(handGroups(c, copies: copies, least: fewTokens))
+	let backwardShown = shownGroups(handGroups(c, copies: reversedCopies(copies), least: fewTokens))
+	if forwardShown != backwardShown or forwardShown == "" then panic("dupescan: the groups are{forwardShown} in one order and{backwardShown} in the other")
+end 'copies handed over in the other order make the same groups'
+
+// shownCopies is each copy as its two ends, unit:start-limit in tokens, in order.
+function shownCopies(copies Verifieds) returns String
+	var shown = ""
+	for v in copies 'copies'
+		shown = "{shown} {v.unitA}:{v.a.start}-{v.a.limit}~{v.unitB}:{v.b.start}-{v.b.limit};"
+	end 'copies'
+	return shown
+end 'shownCopies'
+
+test 'a copy that another copy of the same two units holds on both sides is dropped, and no other copy'
+	let c = handCorpus(9)
+	let sequence = c.scopes.callables.count()
+	let held = handCopies(c, specs: [0, 0, 60, 1, 10, 50, 7, 10, 80, 8, 10, 80, 7, 20, 70, 8, 20, 70])
+	var kept = handCopies(c, specs: [0, 0, 60, 1, 0, 60, 2, 0, 60, 3, 0, 60, 2, 10, 50, 3, 70, 100, 4, 0, 100, 4, 150, 250, 4, 0, 40, 4, 50, 90, 5, 0, 40, 6, 0, 40, 7, 0, 90, 8, 0, 90])
+	kept.push(Verified.make(runOf(c, first: 5, count: 1), b: runOf(c, first: 6, count: 1), unitA: sequence, unitB: sequence))
+	var copies = kept.clone()
+	copies.append(held)
+	let expected = shownCopies(copiesOf(kept))
+	let found = shownCopies(maximalCopies(copiesOf(copies)))
+	if found != expected then panic("dupescan: the copies kept are{found}, not{expected}")
+	let reversed = shownCopies(maximalCopies(copiesOf(reversedCopies(copies))))
+	if reversed != found then panic("dupescan: the copies kept are{found} in one order and{reversed} in the other")
+end 'a copy that another copy of the same two units holds on both sides is dropped, and no other copy'
+
+// runsCorpus is two files of count small functions in a row, each body under defaultTokens and two of them under it too.
+function runsCorpus(count Count) returns Corpus
+	var texts = StringArray.create(0)
+	for f in 0 upto 2 'files'
+		var text = ""
+		for k in 0 upto count 'functions'
+			if k > 0 then text = "{text}\n"
+			text = "{text}function f{f}x{k}(a Count) returns Count\n\tlet v = a\n\tlet w = a + a\n\tlet x = a + a + a\n\treturn a\nend 'f{f}x{k}'\n"
+		end 'functions'
+		texts.push(text)
+	end 'files'
+	let paths = numberedPaths(texts)
+	for i in 0 upto texts.count() 'parses'
+		requireParses(stringAt(paths, at: i), text: texts.get(i))
+	end 'parses'
+	var c = corpusOf(paths, texts: texts)
+	c.lay()
+	return c
+end 'runsCorpus'
+
+test 'two runs copied across each other on shifted diagonals that share two callables under the size are two groups of the copies whole'
+	let c = runsCorpus(6)
+	let sequence = c.scopes.callables.count()
+	var copies = Verifieds.create(0)
+	copies.push(Verified.make(runOf(c, first: 0, count: 4), b: runOf(c, first: 8, count: 4), unitA: sequence, unitB: forward(sequence, by: 1)))
+	copies.push(Verified.make(runOf(c, first: 2, count: 4), b: runOf(c, first: 6, count: 4), unitA: sequence, unitB: forward(sequence, by: 1)))
+	let found = oracleShown(c, copies: copies, least: defaultTokens)
+	if found != " u0..u3 u8..u11; u2..u5 u6..u9;" then panic("dupescan: the groups are{found}")
+end 'two runs copied across each other on shifted diagonals that share two callables under the size are two groups of the copies whole'
+
+// A guard: a callable of the size is a shared part of the size, but one callable.
+test 'two runs copied across each other on shifted diagonals that share one callable of the size are two groups of the copies whole'
+	let c = runsCorpus(6)
+	let sequence = c.scopes.callables.count()
+	var copies = Verifieds.create(0)
+	copies.push(Verified.make(runOf(c, first: 0, count: 3), b: runOf(c, first: 8, count: 3), unitA: sequence, unitB: forward(sequence, by: 1)))
+	copies.push(Verified.make(runOf(c, first: 2, count: 3), b: runOf(c, first: 6, count: 3), unitA: sequence, unitB: forward(sequence, by: 1)))
+	let found = oracleShown(c, copies: copies, least: fewTokens)
+	if found != " u0..u2 u8..u10; u2..u4 u6..u8;" then panic("dupescan: the groups are{found}")
+end 'two runs copied across each other on shifted diagonals that share one callable of the size are two groups of the copies whole'
+
+// A guard: no copy holds another, so only the size of their shared part decides.
+test 'two copies of one pair that overlap without either holding the other are a group at their shared part of the size, else two groups whole'
+	let c = handCorpus(2)
+	let along = handCopies(c, specs: [0, 0, 60, 1, 0, 60, 0, 20, 80, 1, 20, 80])
+	let across = handCopies(c, specs: [0, 0, 60, 1, 20, 80, 0, 20, 80, 1, 0, 60])
+	let shared = "{oracleShown(c, copies: along, least: 30)}{oracleShown(c, copies: across, least: 30)}"
+	if shared != " u0:20-60 u1:20-60; u0:20-60 u1:20-60;" then panic("dupescan: the groups are{shared}")
+	let apart = "{oracleShown(c, copies: along, least: defaultTokens)}{oracleShown(c, copies: across, least: defaultTokens)}"
+	if apart != " u0:0-60 u1:0-60; u0:20-80 u1:20-80; u0:0-60 u1:20-80; u0:20-80 u1:0-60;" then panic("dupescan: the groups are{apart}")
+end 'two copies of one pair that overlap without either holding the other are a group at their shared part of the size, else two groups whole'
+
+// inRuns is the copies the specs name, three numbers each: the first callable of each run and how many it holds, every
+// run in the first file's sequence.
+function inRuns(c Corpus, specs Links) returns Verifieds
+	let sequence = c.scopes.callables.count()
+	var copies = Verifieds.create(0)
+	var k = 0 as Count
+	while k < specs.count() 'copies'
+		let count = linkAt(specs, at: k + 2)
+		copies.push(Verified.make(runOf(c, first: linkAt(specs, at: k), count: count), b: runOf(c, first: linkAt(specs, at: k + 1), count: count), unitA: sequence, unitB: sequence))
+		k = k + 3
+	end 'copies'
+	return copies
+end 'inRuns'
+
+test 'runs of one sequence copied within it, shifted, bridged and held, are the groups of their sites'
+	let c = runsCorpus(40)
+	let shifted = oracleShown(c, copies: inRuns(c, specs: [0, 10, 10, 5, 15, 10]), least: defaultTokens)
+	let bridged = oracleShown(c, copies: inRuns(c, specs: [0, 10, 10, 5, 15, 10, 0, 15, 10]), least: defaultTokens)
+	let third = oracleShown(c, copies: inRuns(c, specs: [0, 10, 10, 5, 15, 10, 0, 15, 10, 10, 30, 10, 0, 30, 10]), least: defaultTokens)
+	let held = oracleShown(c, copies: inRuns(c, specs: [0, 20, 10, 2, 22, 6]), least: defaultTokens)
+	let shown = "{shifted} |{bridged} |{third} |{held}"
+	if shown != " u5..u9 u10..u14 u15..u19; | u5..u9 u10..u14 u15..u19; | u5..u9 u10..u14 u15..u19 u30..u39; | u0..u9 u20..u29;" then panic("dupescan: the groups are{shown}")
+end 'runs of one sequence copied within it, shifted, bridged and held, are the groups of their sites'
+
+// A guard: a copy held on one side only is kept.
+test 'a copy inside another on one side only is a group of its own'
+	let c = handCorpus(2)
+	let found = oracleShown(c, copies: handCopies(c, specs: [0, 0, 100, 1, 0, 100, 0, 30, 80, 1, 200, 250]), least: fewTokens)
+	if found != " u0:0-100 u1:0-100; u0:30-80 u1:200-250;" then panic("dupescan: the groups are{found}")
+end 'a copy inside another on one side only is a group of its own'
+
+test 'a copy inside another that a third member shares another part of is reported only through the part all three share'
+	let c = handCorpus(3)
+	let copies = handCopies(c, specs: [0, 0, 100, 1, 0, 100, 0, 0, 40, 1, 0, 40, 2, 0, 40, 0, 50, 90, 2, 0, 40, 1, 50, 90])
+	let found = handShown(c, placeSets: placeSetsOf(handGroups(c, copies: copies, least: fewTokens)))
+	if found != " u0:50-90 u1:50-90 u2:0-40;" then panic("dupescan: the groups are{found}")
+end 'a copy inside another that a third member shares another part of is reported only through the part all three share'

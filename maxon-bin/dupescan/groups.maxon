@@ -1,7 +1,7 @@
-// Groups: the region pairs cut into runs of whole statements that each lie in one callable and verify again, the edges
-// those runs make between callables, and the groups: each a maximal set of callables every two of which an edge joins and
-// whose edges' covers in each of them share a stretch of the size, the first such stretch its place there. A callable that
-// repeats itself is the groups of its runs every two of which verified.
+// Groups: the region pairs cut into runs of whole statements that each lie in one callable and verify again, the copies,
+// the sites where their ends meet in each unit, and the groups: each a maximal set of sites every two of which a copy
+// joins, a site's place the part its ends of the group's copies share. A unit that repeats itself holds several sites of
+// one group.
 
 // Options are what a scan reports: copies of at least minTokens tokens that are at least similarity percent alike.
 export type Options
@@ -701,24 +701,6 @@ function firstMatchFrom(matches Matches, at Count, second bool) returns Count
 	return low
 end 'firstMatchFrom'
 
-// Edge is two callables, from before to in the corpus, that runs verified between, and the cover of those runs in each.
-type Edge
-	var from as Count
-	var to as Count
-	var coverFrom as Regions
-	var coverTo as Regions
-
-	static function make(from Count, to Count, consumes coverFrom Regions, consumes coverTo Regions) returns Edge
-		return Edge{from: from, to: to, coverFrom: coverFrom, coverTo: coverTo}
-	end 'make'
-end 'Edge'
-
-typealias Edges = Array with Edge
-
-// Covers is the cover of each arc in its tail: the tokens of the runs verified toward its head, as sorted intervals no two
-// of which share or touch a token.
-typealias Covers = Array with Regions
-
 // Pair is an arc's tail and head.
 type Pair
 	var tail as Count
@@ -743,7 +725,7 @@ type Arcs
 	var first as Links
 	var heads as Links
 
-	// of is the arcs of the pairs, in the order of their tails and then of their heads.
+	// of is the arcs of the pairs, each once, in the order of their tails and then of their heads.
 	static function of(vertices Count, pairs Pairs) returns Arcs
 		var ordered = pairs.clone()
 		ordered.sortBy(pairOrder)
@@ -751,13 +733,14 @@ type Arcs
 		var heads = Links.create(0)
 		var at = 0 as Count
 		for v in 0 upto vertices 'vertices'
-			first.push(at)
+			first.push(heads.count())
 			while at < ordered.count() and ordered.get(at).tail == v 'arcs'
-				heads.push(ordered.get(at).head)
+				let n = heads.count()
+				if n == linkAt(first, at: v) or linkAt(heads, at: backward(n, by: 1)) != ordered.get(at).head then heads.push(ordered.get(at).head)
 				at = forward(at, by: 1)
 			end 'arcs'
 		end 'vertices'
-		first.push(at)
+		first.push(heads.count())
 		if at != ordered.count() then panic("dupescan: an arc of no vertex")
 		return Arcs{first: first, heads: heads}
 	end 'of'
@@ -796,68 +779,74 @@ type Arcs
 	end 'arcOf'
 end 'Arcs'
 
-// Graph is the callables and the edges between them, an arc each way, each arc with the cover in its tail of the edge.
-type Graph
-	var arcs as Arcs
-	var covers as Covers
-
-	// of is the graph of the edges, one for each two callables.
-	static function of(vertices Count, edges Edges) returns Graph
-		var both = Edges.create(0)
-		for e in edges 'edges'
-			both.push(e.clone())
-			both.push(Edge.make(e.to, to: e.from, coverFrom: e.coverTo.clone(), coverTo: e.coverFrom.clone()))
-		end 'edges'
-		both.sortBy(function(x Edge, y Edge) gives edgeOrder(x, y: y))
-		var pairs = Pairs.create(0)
-		var covers = Covers.create(0)
-		for e in both 'arcs'
-			pairs.push(Pair.make(e.from, head: e.to))
-			covers.push(e.coverFrom.clone())
-		end 'arcs'
-		return Graph{arcs: Arcs.of(vertices, pairs: pairs), covers: covers}
-	end 'of'
-
-	function coverAt(arc Count) returns Regions
-		return try covers.get(arc).clone() otherwise panic("dupescan: a cover past the graph")
-	end 'coverAt'
-
-	// cover is the cover in v of the edge from v to w, which the graph holds.
-	function cover(v Count, w Count) returns Regions
-		return self.coverAt(arcs.arcOf(v, w: w))
-	end 'cover'
-end 'Graph'
-
 // groupsOf is the groups of the verified runs and the families of whole callables, the largest saving first, then by the
-// files and lines of their places: the groups across units, those of each unit with itself and the families, each one
-// isReported passes, but a group another such holds place by place.
+// files and lines of their places: the groups of the copies' sites, and the families, each one isReported passes, one of
+// those with the same places, but a group another such holds place by place.
 function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options) returns Groups
-	var units = c.scopes.callables.count()
-	for v in verified 'units'
-		if v.unitA >= units then units = forward(v.unitA, by: 1)
-		if v.unitB >= units then units = forward(v.unitB, by: 1)
-	end 'units'
-	var placeSets = sizedPlaceSets(c, periodic: periodic, g: Graph.of(units, edges: edgesOf(verified)), options: options)
-	addRepeats(verified, placeSets: placeSets)
+	let copies = maximalCopies(copiesOf(verified))
+	let sites = sitesOf(c, copies: copies, least: options.minTokens)
+	var search = CliqueSearch.of(sites.joined(copies.count()))
+	search.run()
+	var placeSets = sizedPlaceSets(c, periodic: periodic, sites: sites, copies: copies, cliques: search.cliques, options: options)
 	let firstFamily = placeSets.count()
 	placeSets.append(families)
 	// A group is measured before dominance: one under the size must not hide the smaller groups it holds.
 	var reported = PlaceSets.create(0)
 	var made = Groups.create(0)
+	var ofFamily = Flags.create(0)
 	for i in 0 upto placeSets.count() 'measured'
 		let family = i >= firstFamily
 		let group = groupOf(c, periodic: periodic, regions: placeSets.get(i), family: family)
 		if not isReported(group, family: family, options: options) then continue 'measured'
 		reported.push(placeSets.get(i).clone())
 		made.push(group)
+		ofFamily.push(family)
 	end 'measured'
+	let distinct = distinctSets(reported, ofFamily: ofFamily)
+	var kept = PlaceSets.create(0)
+	for i in distinct 'distinct'
+		kept.push(setAt(reported, at: i))
+	end 'distinct'
 	var groups = Groups.create(0)
-	for i in undominatedSets(c, placeSets: reported) 'groups'
-		groups.push(try made.get(i).clone() otherwise panic("dupescan: a group past the measured ones"))
+	for k in undominatedSets(c, placeSets: kept) 'groups'
+		groups.push(try made.get(linkAt(distinct, at: k)).clone() otherwise panic("dupescan: a group past the measured ones"))
 	end 'groups'
 	groups.sortBy(groupOrder)
 	return groups
 end 'groupsOf'
+
+// distinctSets is the indexes of the place sets in the canonical order of their places, one of those with the same places:
+// such sets make the same group, since a family's places count under the size and a copy's reach it.
+function distinctSets(placeSets PlaceSets, ofFamily Flags) returns Links
+	var order = Links.create(0)
+	for i in 0 upto placeSets.count() 'sets'
+		order.push(i)
+	end 'sets'
+	order.sortBy(function(x Count, y Count) gives placeSetOrder(setAt(placeSets, at: x), y: setAt(placeSets, at: y)))
+	var distinct = Links.create(0)
+	for i in order 'order'
+		let n = distinct.count()
+		if n > 0 'same'
+			let last = linkAt(distinct, at: backward(n, by: 1))
+			if placeSetOrder(setAt(placeSets, at: last), y: setAt(placeSets, at: i)) == Ordering.equalTo 'equal'
+				if flagAt(ofFamily, at: last) != flagAt(ofFamily, at: i) then panic("dupescan: a family and a group of copies with the same places")
+				continue 'order'
+			end 'equal'
+		end 'same'
+		distinct.push(i)
+	end 'order'
+	return distinct
+end 'distinctSets'
+
+// placeSetOrder orders place sets by their places in order, file and then start, a set before the longer sets it begins.
+function placeSetOrder(x Regions, y Regions) returns Ordering
+	for k in 0 upto x.count() 'places'
+		if k >= y.count() then return Ordering.greaterThan
+		let byPlace = regionOrder(regionAt(x, at: k), y: regionAt(y, at: k))
+		if byPlace != Ordering.equalTo then return byPlace
+	end 'places'
+	return table.countOrder(x.count(), b: y.count())
+end 'placeSetOrder'
 
 // isReported is the one test of every group: its copies together save the size, and each copy reaches it, but a family's
 // whole callables.
@@ -866,11 +855,18 @@ function isReported(group Group, family bool, options Options) returns bool
 	return family or group.tokens >= options.minTokens
 end 'isReported'
 
-// sizedPlaceSets is the places of the maximal sets of callables whose places are a group isReported passes. The classes
-// measure the covers' shared stretch by every token, so where a stretch in it counts one period the set's places can
-// count under the size: each of its sets of one member fewer, whose places are larger, is tried in its stead.
-function sizedPlaceSets(c Corpus, periodic Periodic, g Graph, options Options) returns PlaceSets
-	var pending = groupSets(c, g: g, least: options.minTokens)
+// sizedPlaceSets is the places of the maximal sets of two or more sites, every two of them joined, whose places are a
+// group isReported passes. The sites hold their ends' shared part by every token, so where a stretch in it counts one
+// period a clique's places can count under the size: each of its sets of one member fewer, whose places are larger, is
+// tried in its stead.
+function sizedPlaceSets(c Corpus, periodic Periodic, sites Sites, copies Verifieds, cliques Vertices, options Options) returns PlaceSets
+	var pending = Vertices.create(0)
+	for clique in cliques 'cliques'
+		if clique.count() < 2 then continue 'cliques'
+		var set = clique.clone()
+		set.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
+		pending.push(set)
+	end 'cliques'
 	var tried = Seen.new()
 	var sized = Vertices.create(0)
 	while pending.count() > 0 'sets'
@@ -878,7 +874,7 @@ function sizedPlaceSets(c Corpus, periodic Periodic, g Graph, options Options) r
 		let key = setKey(set)
 		if tried.has(key) then continue 'sets'
 		tried.insert(key, value: true)
-		let group = groupOf(c, periodic: periodic, regions: placesOf(c, g: g, set: set, least: options.minTokens), family: false)
+		let group = groupOf(c, periodic: periodic, regions: sites.placesOf(set, copies: copies), family: false)
 		if isReported(group, family: false, options: options) 'reported'
 			sized.push(set)
 			continue 'sets'
@@ -889,19 +885,11 @@ function sizedPlaceSets(c Corpus, periodic Periodic, g Graph, options Options) r
 		end 'members'
 	end 'sets'
 	var placeSets = PlaceSets.create(0)
-	for set in maximalSets(sized, vertices: g.arcs.vertices(), least: 2) 'kept'
-		placeSets.push(placesOf(c, g: g, set: set, least: options.minTokens))
+	for set in maximalSets(sized, vertices: sites.count(), least: 2) 'kept'
+		placeSets.push(sites.placesOf(set, copies: copies))
 	end 'kept'
 	return placeSets
 end 'sizedPlaceSets'
-
-function placesOf(c Corpus, g Graph, set Links, least Count) returns Regions
-	var regions = Regions.create(0)
-	for v in set 'members'
-		regions.push(sharedPlace(c, g: g, set: set, v: v, least: least))
-	end 'members'
-	return regions
-end 'placesOf'
 
 function setKey(set Links) returns String
 	var members = StringArray.create(0)
@@ -919,105 +907,217 @@ function withoutOne(set Links, v Count) returns Links
 	return out
 end 'withoutOne'
 
-// edgesOf is one edge for each two callables that runs verified between, in order.
-function edgesOf(verified Verifieds) returns Edges
-	var oriented = Verifieds.create(0)
+// copiesOf is the verified copies, each with its ends in the order of their positions, in the order of the positions of
+// both ends, each once: a copy's number is its place in that order, and the numbers of its ends twice that and one more,
+// so that neither the order the runs verified in nor the order of the roots reaches a group.
+function copiesOf(verified Verifieds) returns Verifieds
+	var ordered = Verifieds.create(0)
 	for v in verified 'verified'
-		if v.unitA == v.unitB then continue 'verified'
-		if v.unitA < v.unitB 'forward'
-			oriented.push(v.clone())
-		end 'forward' else 'backward'
-			oriented.push(Verified.make(v.b.clone(), b: v.a.clone(), unitA: v.unitB, unitB: v.unitA))
-		end 'backward'
+		if regionOrder(v.a, y: v.b) == Ordering.greaterThan 'swapped'
+			ordered.push(Verified.make(v.b.clone(), b: v.a.clone(), unitA: v.unitB, unitB: v.unitA))
+		end 'swapped' else 'kept'
+			ordered.push(v.clone())
+		end 'kept'
 	end 'verified'
-	oriented.sortBy(function(x Verified, y Verified) gives unitsOrder(x, y: y))
-	var edges = Edges.create(0)
+	ordered.sortBy(copyOrder)
+	var copies = Verifieds.create(0)
+	for v in ordered 'copies'
+		let n = copies.count()
+		if n > 0 and copyOrder(copies.get(n - 1), y: v) == Ordering.equalTo then continue 'copies'
+		copies.push(v.clone())
+	end 'copies'
+	return copies
+end 'copiesOf'
+
+// maximalCopies is the copies, in their order, but each that another copy of the same two units holds on both sides, each
+// end inside that copy's end in its unit: a held copy is reported through its holder. Holding is a partial order, so the
+// copies kept are its maximal ones whatever order the copies come in.
+function maximalCopies(copies Verifieds) returns Verifieds
+	var order = Links.create(0)
+	for i in 0 upto copies.count() 'order'
+		order.push(i)
+	end 'order'
+	order.sortBy(function(x Count, y Count) gives unitsOrder(try copies.get(x) otherwise panic("dupescan: a copy past its list"), y: try copies.get(y) otherwise panic("dupescan: a copy past its list")))
+	var held = Flags.create(copies.count())
 	var from = 0 as Count
-	while from < oriented.count() 'edges'
-		let first = oriented.get(from).clone()
-		var coverFrom = Regions.create(0)
-		var coverTo = Regions.create(0)
-		var until = from
-		while until < oriented.count() and unitsOrder(oriented.get(until), y: first) == Ordering.equalTo 'same'
-			coverFrom.push(oriented.get(until).a.clone())
-			coverTo.push(oriented.get(until).b.clone())
+	while from < order.count() 'units'
+		var until = forward(from, by: 1)
+		while until < order.count() and unitsOrder(try copies.get(linkAt(order, at: from)) otherwise panic("dupescan: a copy past its list"), y: try copies.get(linkAt(order, at: until)) otherwise panic("dupescan: a copy past its list")) == Ordering.equalTo 'same'
 			until = forward(until, by: 1)
 		end 'same'
-		edges.push(Edge.make(first.unitA, to: first.unitB, coverFrom: coverOf(coverFrom), coverTo: coverOf(coverTo)))
+		for i in from upto until 'copies'
+			for j in from upto until 'holders'
+				if i != j and holdsCopy(try copies.get(linkAt(order, at: j)) otherwise panic("dupescan: a copy past its list"), copy: try copies.get(linkAt(order, at: i)) otherwise panic("dupescan: a copy past its list")) 'held'
+					setFlag(held, at: linkAt(order, at: i), value: true)
+					break 'holders'
+				end 'held'
+			end 'holders'
+		end 'copies'
 		from = until
-	end 'edges'
-	return edges
-end 'edgesOf'
+	end 'units'
+	var kept = Verifieds.create(0)
+	for i in 0 upto copies.count() 'kept'
+		if not flagAt(held, at: i) then kept.push(copies.get(i).clone())
+	end 'kept'
+	return kept
+end 'maximalCopies'
 
 function unitsOrder(x Verified, y Verified) returns Ordering
-	let byA = table.countOrder(x.unitA, b: y.unitA)
-	if byA != Ordering.equalTo then return byA
+	let byUnitA = table.countOrder(x.unitA, b: y.unitA)
+	if byUnitA != Ordering.equalTo then return byUnitA
 	return table.countOrder(x.unitB, b: y.unitB)
 end 'unitsOrder'
 
-function edgeOrder(x Edge, y Edge) returns Ordering
-	let byFrom = table.countOrder(x.from, b: y.from)
-	if byFrom != Ordering.equalTo then return byFrom
-	return table.countOrder(x.to, b: y.to)
-end 'edgeOrder'
+// holdsCopy is whether each end of the copy lies inside the holder's end of the same side: the copies' ends are in the
+// order of their positions, so in one unit the earlier end is held by the earlier, and a copy with both ends inside one
+// end of the holder is not held.
+function holdsCopy(holder Verified, copy Verified) returns bool
+	return regionWithin(copy.a, of: holder.a) and regionWithin(copy.b, of: holder.b)
+end 'holdsCopy'
 
-// coverOf is the tokens of the regions as sorted intervals, those that share or touch a token merged.
-function coverOf(regions Regions) returns Regions
-	var ordered = regions.clone()
-	ordered.sortBy(function(x Region, y Region) gives regionOrder(x, y: y))
-	var cover = Regions.create(0)
-	for r in ordered 'regions'
-		let n = cover.count()
-		if n > 0 and r.start <= cover.get(n - 1).limit 'merge'
-			var last = cover.get(n - 1).clone()
-			if r.limit > last.limit then last.limit = r.limit
-			cover.set(n - 1, value: last)
-			continue 'regions'
-		end 'merge'
-		cover.push(r.clone())
-	end 'regions'
-	return cover
-end 'coverOf'
+function copyOrder(x Verified, y Verified) returns Ordering
+	let byA = regionOrder(x.a, y: y.a)
+	if byA != Ordering.equalTo then return byA
+	let byB = regionOrder(x.b, y: y.b)
+	if byB != Ordering.equalTo then return byB
+	return unitsOrder(x, y: y)
+end 'copyOrder'
 
-// sharedPlace is the first stretch of v's tokens, by position, that its covers toward the set's other callables all hold
-// and that holds least tokens that are not layout: the set is a group only where there is one.
-function sharedPlace(c Corpus, g Graph, set Links, v Count, least Count) returns Region
-	var other = linkAt(set, at: 0)
-	if other == v then other = linkAt(set, at: 1)
-	var shared = g.cover(v, w: other)
-	for w in set 'others'
-		if w != v and w != other then shared = intersectionOf(shared, y: g.cover(v, w: w))
-	end 'others'
-	for stretch in shared 'stretches'
-		if c.bodySignificant(stretch) >= least then return stretch.clone()
-	end 'stretches'
-	panic("dupescan: a group whose covers in a member share no stretch of its size")
-end 'sharedPlace'
+function endRegion(copies Verifieds, number Count) returns Region
+	let v = try copies.get(number / 2) otherwise panic("dupescan: an end past the copies")
+	if number mod 2 == 0 then return v.a.clone()
+	return v.b.clone()
+end 'endRegion'
 
-// intersectionOf is the tokens both sorted interval lists hold, as sorted intervals.
-function intersectionOf(x Regions, y Regions) returns Regions
-	var both = Regions.create(0)
-	var i = 0 as Count
-	var j = 0 as Count
-	while i < x.count() and j < y.count() 'intervals'
-		let a = regionAt(x, at: i)
-		let b = regionAt(y, at: j)
-		let start = a.start if a.start > b.start else b.start
-		let limit = a.limit if a.limit < b.limit else b.limit
-		if start < limit then both.push(Region.make(start, limit: limit))
-		if a.limit < b.limit 'nextA'
-			i = forward(i, by: 1)
-		end 'nextA' else 'nextB'
-			j = forward(j, by: 1)
-		end 'nextB'
-	end 'intervals'
-	return both
-end 'intersectionOf'
+function partnerOf(number Count) returns Count
+	if number mod 2 == 0 then return forward(number, by: 1)
+	return backward(number, by: 1)
+end 'partnerOf'
 
-// shrunkOf is the component's tokens from each of which least tokens that are not layout still lie before its limit: the
-// covers' components share a stretch of least such tokens exactly when their shrunk components share a token.
+// Sites is each unit's sites: the maximal sets of its copies' ends that share a part of the size, each in order.
+type Sites
+	// ends is each site's ends; holding is each end's sites.
+	var ends as Arcs
+	var holding as Arcs
+
+	static function make(consumes ends Arcs, consumes holding Arcs) returns Sites
+		return Sites{ends: ends, holding: holding}
+	end 'make'
+
+	function count() returns Count
+		return ends.vertices()
+	end 'count'
+
+	// joined is the graph of the sites: two are joined when a copy has an end in each. Both ends of a copy never lie in one
+	// site: a copy inside one unit has ends apart.
+	function joined(copies Count) returns Arcs
+		var pairs = Pairs.create(0)
+		for k in 0 upto copies 'copies'
+			let a = try k * 2 otherwise panic("dupescan: an end past a count")
+			let b = forward(a, by: 1)
+			for i in holding.firstOf(a) upto holding.limitOf(a) 'first'
+				for j in holding.firstOf(b) upto holding.limitOf(b) 'second'
+					let s = holding.headAt(i)
+					let t = holding.headAt(j)
+					if s == t then panic("dupescan: a site holding both ends of a copy")
+					pairs.push(Pair.make(s, head: t))
+					pairs.push(Pair.make(t, head: s))
+				end 'second'
+			end 'first'
+		end 'copies'
+		return Arcs.of(self.count(), pairs: pairs)
+	end 'joined'
+
+	// placesOf is the place of each site of the set, in order: the part shared by its ends of the copies whose other end
+	// lies in a site of the set. Two places of one unit never share a token: the copy that joins their sites has its ends
+	// apart, one in each.
+	function placesOf(set Links, copies Verifieds) returns Regions
+		var places = Regions.create(0)
+		for s in set 'members'
+			var start = 0 as Count
+			var limit = 0 as Count
+			var any = false
+			for i in ends.firstOf(s) upto ends.limitOf(s) 'ends'
+				let e = ends.headAt(i)
+				if not self.anyIn(partnerOf(e), set: set) then continue 'ends'
+				let r = endRegion(copies, number: e)
+				if not any or r.start > start then start = r.start
+				if not any or r.limit < limit then limit = r.limit
+				any = true
+			end 'ends'
+			if not any or limit <= start then panic("dupescan: a site of a group that shares no part with the others")
+			places.push(Region.make(start, limit: limit))
+		end 'members'
+		places.sortBy(function(x Region, y Region) gives regionOrder(x, y: y))
+		return places
+	end 'placesOf'
+
+	function anyIn(number Count, set Links) returns bool
+		for i in holding.firstOf(number) upto holding.limitOf(number) 'sites'
+			if holds(set, v: holding.headAt(i)) then return true
+		end 'sites'
+		return false
+	end 'anyIn'
+end 'Sites'
+
+// sitesOf is the sites of the copies, the maximal cliques of each unit's ends once shrunk, in one sweep of the shrunk ends
+// of every unit, unit by unit: each set of ends open when one closes after another opened. Ends that pairwise share a
+// part of the size all share one, so a site is never a chain of ends that overlap.
+function sitesOf(c Corpus, copies Verifieds, least Count) returns Sites
+	var events = Endpoints.create(0)
+	var number = 0 as Count
+	for v in copies 'copies'
+		addEnd(c, region: v.a, unit: v.unitA, number: number, least: least, events: events)
+		addEnd(c, region: v.b, unit: v.unitB, number: forward(number, by: 1), least: least, events: events)
+		number = forward(number, by: 2)
+	end 'copies'
+	events.sortBy(endpointOrder)
+	var siteEnds = Pairs.create(0)
+	var endSites = Pairs.create(0)
+	var active = Links.create(0)
+	var sites = 0 as Count
+	var grown = false
+	for e in events 'events'
+		if e.opens 'opens'
+			active.push(e.number)
+			grown = true
+			continue 'events'
+		end 'opens'
+		if grown 'site'
+			for held in active 'held'
+				siteEnds.push(Pair.make(sites, head: held))
+				endSites.push(Pair.make(held, head: sites))
+			end 'held'
+			sites = forward(sites, by: 1)
+			grown = false
+		end 'site'
+		removeLink(active, value: e.number)
+	end 'events'
+	if active.count() != 0 then panic("dupescan: a copy's end that does not close")
+	return Sites.make(Arcs.of(sites, pairs: siteEnds), holding: Arcs.of(number, pairs: endSites))
+end 'sitesOf'
+
+function addEnd(c Corpus, region Region, unit Count, number Count, least Count, mutates events Endpoints)
+	let shrunk = shrunkEnd(c, region: region, unit: unit, least: least)
+	events.push(Endpoint.make(unit, at: shrunk.start, opens: true, number: number))
+	events.push(Endpoint.make(unit, at: shrunk.limit, opens: false, number: number))
+end 'addEnd'
+
+// shrunkEnd is the end's tokens from each of which a part of the size still lies before its limit: least tokens that are
+// not layout, and in a sequence two whole callables as well, so up to the start of its second-to-last callable. Two ends
+// share such a part exactly when their shrunk ends share a token, so every place of a site reaches the size.
+function shrunkEnd(c Corpus, region Region, unit Count, least Count) returns Region
+	let sized = shrunkOf(c, component: region, least: least)
+	if unit < c.scopes.callables.count() then return sized
+	let last = c.callableFrom(backward(region.limit, by: 1))
+	if last <= c.callableFrom(region.start) then panic("dupescan: a run of whole callables with one callable")
+	let paired = forward(c.scopes.callableAt(backward(last, by: 1)).header, by: 1)
+	return Region.make(region.start, limit: paired if paired < sized.limit else sized.limit)
+end 'shrunkEnd'
+
+// shrunkOf is the component's tokens from each of which least tokens that are not layout still lie before its limit.
 function shrunkOf(c Corpus, component Region, least Count) returns Region
-	if c.bodySignificant(component) < least then panic("dupescan: a cover's component under the size of a run that verified")
+	if c.bodySignificant(component) < least then panic("dupescan: a copy's end under the size of a copy")
 	var low = component.start
 	var high = component.limit
 	while forward(low, by: 1) < high 'search'
@@ -1031,109 +1131,32 @@ function shrunkOf(c Corpus, component Region, least Count) returns Region
 	return Region.make(component.start, limit: forward(low, by: 1))
 end 'shrunkOf'
 
-// Endpoint is where a shrunk component of the cover of one of a callable's arcs starts or ends.
+// Endpoint is where a shrunk end of a copy starts or ends in its unit.
 type Endpoint
+	var unit as Count
 	var at as Count
 	var opens as bool
-	var arc as Count
+	var number as Count
 
-	static function make(at Count, opens bool, arc Count) returns Endpoint
-		return Endpoint{at: at, opens: opens, arc: arc}
+	static function make(unit Count, at Count, opens bool, number Count) returns Endpoint
+		return Endpoint{unit: unit, at: at, opens: opens, number: number}
 	end 'make'
 end 'Endpoint'
 
 typealias Endpoints = Array with Endpoint
 
-// endpointOrder sorts a limit before a start at the same token: components that only touch share no token.
+// endpointOrder sorts a limit before a start at the same token: ends that only touch share no token.
 function endpointOrder(x Endpoint, y Endpoint) returns Ordering
+	let byUnit = table.countOrder(x.unit, b: y.unit)
+	if byUnit != Ordering.equalTo then return byUnit
 	let byAt = table.countOrder(x.at, b: y.at)
 	if byAt != Ordering.equalTo then return byAt
 	if x.opens != y.opens 'kind'
 		if x.opens then return Ordering.greaterThan
 		return Ordering.lessThan
 	end 'kind'
-	return table.countOrder(x.arc, b: y.arc)
+	return table.countOrder(x.number, b: y.number)
 end 'endpointOrder'
-
-// Classes is the stab classes of each callable: the maximal sets of its neighbours whose covers in it share a stretch of
-// the size, a class numbered across the graph. A set of callables is a group exactly when, in each member, the others are
-// all in one of its classes, so the groups are the callable sets of the cliques of the classes, a class of v joined to a
-// class of w when each holds the other's callable.
-type Classes
-	// owner is each class's callable; members are its arcs, those from memberFirst[k] up to memberFirst[k + 1].
-	var owner as Links
-	var memberFirst as Links
-	var members as Links
-	// arcClasses is the classes of each arc's tail that hold its head.
-	var arcClasses as Arcs
-
-	// of is the classes of every callable of the graph, each callable's in one sweep of its covers' shrunk components. A
-	// class that another of its callable holds is dropped: a line repeated in one callable stabs one set again and again.
-	static function of(c Corpus, g Graph, least Count) returns Classes
-		var owner = Links.create(0)
-		var memberFirst = Links.create(0)
-		var members = Links.create(0)
-		var classArcs = Pairs.create(0)
-		var active = Links.create(0)
-		for v in 0 upto g.arcs.vertices() 'callables'
-			let first = g.arcs.firstOf(v)
-			var events = Endpoints.create(0)
-			for arc in first upto g.arcs.limitOf(v) 'arcs'
-				for component in g.coverAt(arc) 'components'
-					let shrunk = shrunkOf(c, component: component, least: least)
-					events.push(Endpoint.make(shrunk.start, opens: true, arc: arc))
-					events.push(Endpoint.make(shrunk.limit, opens: false, arc: arc))
-				end 'components'
-			end 'arcs'
-			events.sortBy(endpointOrder)
-			var found = Vertices.create(0)
-			var grown = false
-			for e in events 'events'
-				if e.opens 'opens'
-					active.push(backward(e.arc, by: first))
-					grown = true
-					continue 'events'
-				end 'opens'
-				if grown 'class'
-					var stabbed = active.clone()
-					stabbed.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
-					found.push(stabbed)
-					grown = false
-				end 'class'
-				removeLink(active, value: backward(e.arc, by: first))
-			end 'events'
-			if active.count() != 0 then panic("dupescan: a cover's component that does not end")
-			for stabbed in maximalSets(found, vertices: backward(g.arcs.limitOf(v), by: first), least: 1) 'classes'
-				let k = owner.count()
-				owner.push(v)
-				memberFirst.push(members.count())
-				for offset in stabbed 'members'
-					let arc = forward(first, by: offset)
-					members.push(arc)
-					classArcs.push(Pair.make(arc, head: k))
-				end 'members'
-			end 'classes'
-		end 'callables'
-		memberFirst.push(members.count())
-		return Classes{owner: owner, memberFirst: memberFirst, members: members, arcClasses: Arcs.of(g.arcs.heads.count(), pairs: classArcs)}
-	end 'of'
-
-	// joined is the graph of the classes: k of v and j of w are joined when w is in k and v in j.
-	function joined(g Graph) returns Arcs
-		var pairs = Pairs.create(0)
-		for k in 0 upto owner.count() 'classes'
-			let v = linkAt(owner, at: k)
-			for m in linkAt(memberFirst, at: k) upto linkAt(memberFirst, at: forward(k, by: 1)) 'members'
-				let w = g.arcs.headAt(linkAt(members, at: m))
-				let back = g.arcs.arcOf(w, w: v)
-				for at in arcClasses.firstOf(back) upto arcClasses.limitOf(back) 'theirs'
-					pairs.push(Pair.make(k, head: arcClasses.headAt(at)))
-				end 'theirs'
-			end 'members'
-		end 'classes'
-		return Arcs.of(owner.count(), pairs: pairs)
-	end 'joined'
-end 'Classes'
 
 function removeLink(mutates links Links, value Count)
 	for i in 0 upto links.count() 'links'
@@ -1144,25 +1167,6 @@ function removeLink(mutates links Links, value Count)
 	end 'links'
 	panic("dupescan: a link removed that its list does not hold")
 end 'removeLink'
-
-// groupSets is every maximal set of callables, every two of which an edge joins, whose covers in each member share a
-// stretch of least tokens that are not layout, each in order, once: the callable sets of the maximal cliques of the
-// classes, but those another set holds.
-function groupSets(c Corpus, g Graph, least Count) returns Vertices
-	let classes = Classes.of(c, g: g, least: least)
-	var search = CliqueSearch.of(classes.joined(g))
-	search.run()
-	var found = Vertices.create(0)
-	for clique in search.cliques 'cliques'
-		var set = Links.create(0)
-		for k in clique 'classes'
-			set.push(linkAt(classes.owner, at: k))
-		end 'classes'
-		set.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
-		found.push(set)
-	end 'cliques'
-	return maximalSets(found, vertices: g.arcs.vertices(), least: 2)
-end 'groupSets'
 
 // CliqueSearch finds the maximal cliques of a graph: Bron–Kerbosch with Tomita's pivot, its top level in a degeneracy
 // order (Eppstein, Löffler and Strash). The excluded and the candidates of each level are a slice of one stack, the
