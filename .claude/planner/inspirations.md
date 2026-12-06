@@ -36,6 +36,9 @@ reading. Cite them as references, never as decisions already made.
 | Build tooling | Go | `--define` as `-ldflags -X`; `lint` apart from `build`, as `go vet` from `go build` | `docs/RELEASING.md`; `docs/optimization-log.md` |
 | Deterministic output, the environment gate | Go `reproduciblebuilds_test`, `reflectdata`, `-trimpath` | fixed inputs compiled under varied environments and compared byte for byte, with more axes than Go has; lists sorted by name before they are written; a file identified by its path inside its tier, not its disk path | `plans/determinism.md`; `tests/cli/EnvironmentGateHarness.maxon` |
 | Profiler | Go | per-thread `SIGPROF` CPU periods | `Profile/ProfileSampler.maxon` |
+| Duplication scanner | CCFinder and CCFinderX; NiCad; `dupl`; Benson's Tandem Repeats Finder; Kolpakov–Kucherov runs; Bron–Kerbosch with Tomita's pivot and the Eppstein–Löffler–Strash ordering; MOSS (departed from) | clone classes; repeated tokens measured from the fragment alone (RNR), taken as a measurement and not as a filter; a repeat is at least two periods at its least period; maximal cliques for groups; winnowing refused | #491 |
+| Debugger front ends | Delve; gdb/MI; LLDB | the terminal, the batch and the tool front ends are clients of one debugger service (Delve); every answer ends with a prompt line and the program's output arrives as records in the same stream (gdb/MI, as `ready` and `output`) | #407 |
+| MCP server | the MCP specification; gopls `mcp`; the Go MCP SDK | the protocol and its transports; tools as a table over the compiler's own commands | #407 |
 | Context parameters (proposed) | Dagger | compile-time wiring as the comparison point | wiki `Design-context-parameters`; #33 |
 
 The website's slogans ("the safety of Rust, the concurrency of Go, the ease of C#, Swift's errors") are
@@ -56,6 +59,10 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Ranged integers | Ada's range types; Pascal subranges |
 | Strings, `Character` | Swift's grapheme-cluster `Character`; Go's byte strings with UTF-8 |
 | Testing | Go's `testing` package (`t.TempDir`, subtests); Rust's test harness |
+| Test discovery and reports | Go's `loadTestFuncs` and `go test -json`; Rust's libtest |
+| Project files | Zig's `build.zig` and `build.zig.zon` |
+| Landing gate | Go's `cmd/dist test`; Bors |
+| Running a child process | Go's `os/exec` (a nil `Stdin` is the null device; one handle when `Stdout` is `Stderr`); Swift's `Subprocess` |
 | Maps (open addressing) | Go's Swiss-table `map` (Go 1.24); Abseil's Swiss tables; Rust's hashbrown |
 
 ## Where the sources are
