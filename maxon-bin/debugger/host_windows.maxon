@@ -68,6 +68,8 @@ end 'HostLaunch'
 
 typealias Handles = Array with Count
 
+typealias PumpCell = Cell with ChildPump
+
 export type WindowsHost
 	var processId as Count
 	var process as Count
@@ -81,17 +83,33 @@ export type WindowsHost
 	var sawLoader as bool
 	var suspended as Handles
 	export var ended as bool
+	// The child owns the process handle, the pipe and the job; the debug port owns the stops, the end and the exit code, so
+	// nothing here waits on the child or signals it. The pump's cell is empty once the child is released.
+	var child as StreamingSubprocess
+	var pump as PumpCell
+	var output as ProgramOutput
+	var endedBySession as bool
+	export var outputFailed as bool
 
-	// launch starts the executable with the arguments as the debugger's child and takes the events up to its creation.
-	export static function launch(executable String, arguments StringArray, outputToError bool, budgetMs Count) returns HostLaunch
+	// launch starts the executable with the arguments as the debugger's traced child and takes the events up to its creation.
+	export static function launch(executable String, arguments StringArray, output ProgramOutput, budgetMs Count) returns HostLaunch
 		let path = try FilePath.from(executable) otherwise return HostLaunch.refused("'{executable}' is not a path")
-		let id = try Debuggee.launch(Executable.path(path), arguments: arguments, outputToError: outputToError) otherwise (e) 'spawn'
+		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return HostLaunch.refused("the program cannot be started: {e.name}")
 		end 'spawn'
-		var host = WindowsHost{processId: id, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), ended: false}
+		let id = try child.processId() otherwise panic("debugger: a child just spawned has no process id")
+		let made = try ChildPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
+			_ = child.endTree()
+			child.release()
+			return HostLaunch.refused("the program's output cannot be read: {e.name}")
+		end 'pumped'
+		var pump = PumpCell.create("the program's output pump")
+		pump.fill(made)
+		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), ended: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false}
 		while host.process == 0 'created'
-			let event = Debuggee.waitEvent(budgetMs)
+			let event = host.waitEvent(budgetMs)
 			if event.count() == 0 'none'
+				host.abandon()
 				return HostLaunch.refused("the program was started and never reported its creation")
 			end 'none'
 			host.note(event)
@@ -160,7 +178,7 @@ export type WindowsHost
 	export function wait(mutates self, budgetMs Count) returns HostEvent
 		while true 'pump'
 			self.release()
-			let event = Debuggee.waitEvent(budgetMs)
+			let event = self.waitEvent(budgetMs)
 			if event.count() == 0 then return HostEvent.timedOut
 			self.note(event)
 			let code = word(event, at: eventCodeAt, width: dwordBytes)
@@ -174,6 +192,8 @@ export type WindowsHost
 			end 'library' else if code == debugEventExitProcess 'exit'
 				ended = true
 				self.release()
+				if endedBySession then _ = child.endTree()
+				self.drainTail()
 				return HostEvent.exited(word(event, at: eventUnionAt, width: dwordBytes))
 			end 'exit' else if code == debugEventException 'exception'
 				let address = word(event, at: eventExceptionAddressAt, width: wordBytes)
@@ -267,9 +287,138 @@ export type WindowsHost
 	// terminate ends the program, whose end the next wait reports.
 	export function terminate(mutates self)
 		if ended then return
+		endedBySession = true
 		_ = Debuggee.terminate(process, exitCode: terminatedExitCode)
 	end 'terminate'
+
+	// waitEvent is the next debug event, empty past the budget. A debug wait blocks the strand the pump's reads need to run on,
+	// so the wait is cut into slices with a turn of the pump after each one that brings no event.
+	function waitEvent(mutates self, budgetMs Count) returns ByteArray
+		let started = Clock.nowMs()
+		while true 'slices'
+			let event = Debuggee.waitEvent(eventSliceMs)
+			if event.count() > 0 then return event
+			self.pumpOutput()
+			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return event
+		end 'slices'
+		panic("debugger: the sliced wait ended")
+	end 'waitEvent'
+
+	// pumpOutput writes what the program has written since the last turn, at most a turn's bytes, so a program that floods its
+	// output cannot hold the debugger out of its event wait.
+	export function pumpOutput(mutates self)
+		if pump.isEmpty() then return
+		let turning = pump.take()
+		let turned = self.turned(turning)
+		pump.fill(turned)
+	end 'pumpOutput'
+
+	function turned(mutates self, consumes turning ChildPump) returns ChildPump
+		var pumping = turning
+		var taken = 0 as Count
+		while taken < pumpTurnBytes 'turn'
+			let event = pumping.next(pumpReadWaitMs)
+			match event 'event'
+				said(stream, text) then taken = taken + text.byteLength()
+				broke then outputFailed = true
+				closed then continue 'turn'
+				silent or
+				exhausted then return pumping
+			end 'event'
+			var sink = OutputSink.make(output)
+			event.deliverTo(sink)
+		end 'turn'
+		return pumping
+	end 'turned'
+
+	// drainTail delivers what the program left in its pipe after its exit, then releases the child.
+	function drainTail(mutates self)
+		if pump.isFull() then self.drainAndRelease(pump.take())
+	end 'drainTail'
+
+	function drainAndRelease(mutates self, consumes draining ChildPump)
+		var sink = OutputSink.make(output)
+		_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: sink)
+		if sink.failed then outputFailed = true
+	end 'drainAndRelease'
+
+	// abandon ends what is left of a program whose exit never arrived, and releases the child exactly once.
+	export function abandon(mutates self)
+		if pump.isFull() then self.endAndRelease(pump.take())
+	end 'abandon'
+
+	function endAndRelease(mutates self, consumes stopping ChildPump)
+		_ = child.endTree()
+		stopping.release(child)
+	end 'endAndRelease'
 end 'WindowsHost'
+
+// ProgramOutput is where the program's stdout and stderr go: written as `output` events through a pipe, or left to the
+// debugger's own streams, where no pipe exists.
+export union ProgramOutput
+	events
+	inherited
+
+	function input() returns StreamingInput
+		return match self 'which'
+			events gives StreamingInput.none
+			inherited gives StreamingInput.inherit
+		end 'which'
+	end 'input'
+
+	function standardOutput() returns StreamingOutput
+		return match self 'which'
+			events gives StreamingOutput.pipe
+			inherited gives StreamingOutput.inherit
+		end 'which'
+	end 'standardOutput'
+
+	function standardError() returns StreamingErrorOutput
+		return match self 'which'
+			events gives StreamingErrorOutput.ontoOutput
+			inherited gives StreamingErrorOutput.inherit
+		end 'which'
+	end 'standardError'
+
+	function write(text String)
+		match self 'which'
+			events then print("{outputEventLine(text)}\n")
+			inherited then panic("debugger: a line of output arrived from a program whose output is inherited")
+		end 'which'
+	end 'write'
+end 'ProgramOutput'
+
+type OutputSink implements ChildLineSink
+	var output as ProgramOutput
+	var failed as bool
+
+	static function make(output ProgramOutput) returns OutputSink
+		return OutputSink{output: output.clone(), failed: false}
+	end 'make'
+
+	function heard(mutates self, stream StdioStream, text String)
+		output.write(text)
+	end 'heard'
+
+	// A broken read drops its reader, which closes the debugger's end of the pipe, so the program's further writes fail
+	// instead of blocking.
+	function broken(mutates self, stream StdioStream, reason String)
+		printError("debug: reading the program's output failed: {reason}\n")
+		failed = true
+	end 'broken'
+end 'OutputSink'
+
+let eventSliceMs = 5 as Count
+
+let pumpReadWaitMs = 1 as DurationMs
+
+let pumpTurnBytes = 65536 as Count
+
+let outputLineCap = 65536 as LineCap
+
+let tailSilenceMs = 1000 as DurationMs
+
+let tailCapMs = 10000 as DurationMs
 
 // terminatedExitCode is the code of a program the session ends.
 let terminatedExitCode = 1 as Count

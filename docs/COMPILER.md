@@ -2210,8 +2210,22 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   the session). The launch and each command's events are followed by `{"event":"ready","state":"parked|stopped|running|ended"}`,
   the state of the program, which tells a reader that the next command may be sent; `quit` writes no event and no `ready`.
   Every front end is one session driver over one command interpreter: a command line is parsed once into a `DebugCommand`
-  (`parseCommand`; `commandLine` writes it back) and `DebugSession.perform` is the only place that answers one. The program's
-  output and error both go to the debugger's error. The session exits 0
+  (`parseCommand`; `commandLine` writes it back) and `DebugSession.perform` is the only place that answers one. The program
+  is the debugger's traced child, started by `StreamingSubprocess.spawnTraceable(..., traced: true)`: the debug port
+  (`Debuggee`) owns its stops, its end and its exit code, and the `StreamingSubprocess` owns its process handle, its pipe and
+  its job (`WindowsHost.abandon` ends the tree only after the program's exit or the stop budget, and releases the child
+  exactly once). A batch session starts it with the null device as standard input, a pipe as standard output and standard
+  error a duplicate of that pipe (`StreamingErrorOutput.ontoOutput`: one handle, so the order written is the order read); a
+  conversation starts it with all three the debugger's own. `WindowsHost` holds the `ChildPump` of the pipe (lines capped at
+  64 KiB, a longer one handed out in pieces) and is its one turner: `pumpOutput` runs once after each command, before that
+  command's events are written, and between the 5 ms slices of every wait for a debug event, taking at most 64 KiB a
+  turn so that a program that floods its output cannot hold the debugger out of the wait; each line is written as an
+  `output` event (`{"event":"output","text":"..."}`, a byte that starts no well-formed UTF-8 sequence as U+FFFD). When the
+  program exits (`EXIT_PROCESS`) the host ends the child's tree if the session ended it, drains the pipe's tail
+  (`PumpTail.begin(1000, capMs: 10000)`: until the pipe has been silent for 1 s, or 10 s have passed) and releases the
+  child, so every `output` event comes before the `exit` event and the `ready` with state `ended`. A read of the pipe that
+  breaks writes `debug: reading the program's output failed: <reason>` to standard error, closes the pipe, ends the program
+  and exits 1. The session exits 0
   when it completed, the program's exit code being data of its `exit` event, and 1 when it timed out (`--stop-timeout`, 10
   seconds by default), saw a crash, or could not start. `debugger.sessionRefusal` refuses every session on a compiler that
   does not run on x64 Windows (`debug: a debug session runs on x64-windows only, and this compiler runs on <host target>`,
@@ -2229,8 +2243,8 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     its return. `backtrace` (`bt`, `where`), `locals`, `print` (`p`) of a local or a dotted path of fields, `help` (`?`,
     `commands`) and `quit` (`q`, `exit`). The other rows of maxon's table (`until`, `pause`, `detach`, `threads`,
     `gt-backtrace`, `gt`, `gt-park`, `gt-resume`, `trace`) parse and answer `error` that they are not supported yet.
-  - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its output and
-    error its own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
+  - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its input, output and
+    error the debugger's own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
     `__Builtins.readStdin`, as the compiler's modules read it), answering each through the same session driver and interpreter in maxon's text (`DebugText`, `textLines`):
     `breakpoint set at locals.maxon:32 in export::named (1 site(s))`, `stopped (breakpoint) at ...` with the source around
     the line (`->` at the current one), frames as `  #0 export::named at locals.maxon:32`, locals and values as
@@ -2258,7 +2272,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, on x64 Windows holds a batch session of that program
   to its events (a breakpoint on a line and on a function, the backtrace, a local in a register and one in a slot, a step
-  over a line, a String local, a record's fields, a step out and the run to the exit) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
+  over a line, a String local, a record's fields, a step out and the run to the exit; and, for a program that writes both streams and reads its input, an `output` event for each line in the order written, all before the `ready` of the ended program) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
   Windows, x64 Linux and arm64 Linux to its line. A second program (the holdings program, `tests/check/debug-info-holdings.maxon`, which `tools/gate/suites/debuginfo.maxon` builds)
   has one value of each way `ir.holding` keeps a value in each holder: its dump on each target holds the in-place marks, the
   offsets and the strides the table gives, and on x64 Windows the debugger reads back what a local, a field (two levels

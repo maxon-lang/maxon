@@ -29,6 +29,9 @@ let spawnOutputCollect = 2 as Count
 
 let spawnOutputFile = 3 as Count
 
+// The error stream's alone: the child's standard error is a duplicate of its standard output, so the two keep the order written.
+let spawnOutputOntoOutput = 4 as Count
+
 // The flags of the spawn: each a bit.
 let spawnFlagHideWindow = 1 as Count
 
@@ -542,7 +545,7 @@ function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit 
 		return refusedFailure(codeInvalidParameter)
 	end 'environment'
 	if stdinKind > spawnStdinHold then return refusedFailure(codeInvalidParameter)
-	if stdoutKind > spawnOutputFile or stderrKind > spawnOutputFile then return refusedFailure(codeInvalidParameter)
+	if stdoutKind > spawnOutputFile or stderrKind > spawnOutputOntoOutput then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsKnown) != flags then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsUnserved) != 0 then return refusedFailure(codeNotSupported)
 	// A detached child is never waited for, so no pipe of the caller's could be served or drained.
@@ -690,30 +693,72 @@ function spawnAnswer(request Count, held Count, mode Count) returns Count
 	__Raw.storeWord(child, offset: childInputOffset, value: held)
 	__Raw.storeWord(child, offset: childModeOffset, value: mode)
 	if mode == childStreaming 'streaming'
-		startStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
-		startStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
+		startReadStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
+		startReadStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
 	end 'streaming'
 	return handleInsert(child)
 end 'spawnAnswer'
 
+// startReadStream makes a stream that is read on demand. One with no pipe (inherited, or a duplicate of the output) is at its end
+// from the start: a read of it would otherwise wait for bytes no pipe brings.
+function startReadStream(stream Count, wait Count)
+	startStream(stream, wait: wait)
+	if wordAt(stream, offset: endEntryOffset) == noEntry then __Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
+end 'startReadStream'
+
+// The stream bits of a streaming spawn's flags, each a stream that is not a pipe. They are stripped before spawnRefusal's check of
+// the flags, so the attached spawn keeps refusing them.
+let streamingInputNone = 0x20 as Count
+
+let streamingInputInherit = 0x40 as Count
+
+let streamingOutputInherit = 0x80 as Count
+
+let streamingErrorsOntoOutput = 0x100 as Count
+
+let streamingErrorsInherit = 0x200 as Count
+
+let streamingStreamBits = 0x3e0 as Count
+
+// bothSet is whether a streaming spawn's flags choose both of a stream's two kinds.
+function bothSet(streams Count, pair Count) returns bool
+	return (streams and pair) == pair
+end 'bothSet'
+
+// streamKindOf is the kind that one of a stream's two bits chooses, or the pipe's kind where neither is set; bothSet refuses both.
+function streamKindOf(streams Count, firstBit Count, firstKind Count, secondBit Count, secondKind Count, piped Count) returns Count
+	if (streams and firstBit) != 0 then return firstKind
+	if (streams and secondBit) != 0 then return secondKind
+	return piped
+end 'streamKindOf'
+
 // subprocessSpawnStreaming starts a child as subprocessSpawn does, with the caller's environment or the block of env as all of it
-// (envInherit), whose standard input is a pipe that the caller writes (subprocessWriteStdinBytes, subprocessQueueStdin) and holds
-// open until it closes it, and whose standard output and error are pipes that the caller reads on demand
-// (subprocessReadAvailable), with no cap, and gives its handle, or -1 with the failure recorded. A detached child is refused, and
-// so is a traced one where the system does not serve it (spawnFlagsUnserved). A traced child's debug events go to the thread that
-// started it, which is the caller's, so the caller keeps to that machine from the start to the pin that its debugger takes.
+// (envInherit), and gives its handle, or -1 with the failure recorded. Its standard input is a pipe that the caller writes
+// (subprocessWriteStdinBytes, subprocessQueueStdin) and holds open until it closes it, its standard output and error pipes that the
+// caller reads on demand (subprocessReadAvailable), with no cap, except where the stream bits of flags say otherwise: the input
+// none (the null device) or inherited, the output inherited, the error inherited or a duplicate of the output. A stream with no
+// pipe reads as at its end. A detached child is refused, and so is a traced one where the system does not serve it
+// (spawnFlagsUnserved), and both of a stream's two bits. A traced child's debug events go to the thread that started it, which is
+// the caller's, so the caller keeps to that machine from the start to the pin that its debugger takes.
 function subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Count, env Count, envInherit Count) returns Count
+	let streams = flags and streamingStreamBits
+	let spawnFlags = __Raw.wrappingSub(flags, right: streams)
+	let inputKind = streamKindOf(streams, firstBit: streamingInputNone, firstKind: spawnStdinNone, secondBit: streamingInputInherit, secondKind: spawnStdinInherit, piped: spawnStdinHold)
+	let outputKind = spawnOutputInherit if (streams and streamingOutputInherit) != 0 else spawnOutputCollect
+	let errorKind = streamKindOf(streams, firstBit: streamingErrorsOntoOutput, firstKind: spawnOutputOntoOutput, secondBit: streamingErrorsInherit, secondKind: spawnOutputInherit, piped: spawnOutputCollect)
 	var refused = 0 as Count
-	if (flags and (spawnFlagDetach or spawnFlagsUnserved)) != 0 'unserved'
+	if (spawnFlags and (spawnFlagDetach or spawnFlagsUnserved)) != 0 'unserved'
 		refused = refusedFailure(codeNotSupported)
-	end 'unserved' else 'served'
-		refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: spawnStdinHold, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stderrKind: spawnOutputCollect, stderrData: "", flags: flags, stdinLength: 0)
+	end 'unserved' else if bothSet(streams, pair: streamingInputNone or streamingInputInherit) or bothSet(streams, pair: streamingErrorsOntoOutput or streamingErrorsInherit) 'both'
+		refused = refusedFailure(codeInvalidParameter)
+	end 'both' else 'served'
+		refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdoutKind: outputKind, stdoutData: "", stderrKind: errorKind, stderrData: "", flags: spawnFlags, stdinLength: 0)
 	end 'served'
 	if refused != 0 'refused'
 		setLastError(lastErrorOf(refused))
 		return noHandle
 	end 'refused'
-	let request = spawnRequest(argv, argc: argc, env: env, envInherit: envInherit, stdinKind: spawnStdinHold, stdoutKind: spawnOutputCollect, stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrLimit: 0, flags: flags, held: 0, heldLength: 0)
+	let request = spawnRequest(argv, argc: argc, env: env, envInherit: envInherit, stdinKind: inputKind, stdoutKind: outputKind, stdoutLimit: 0, stderrKind: errorKind, stderrLimit: 0, flags: spawnFlags, held: 0, heldLength: 0)
 	storePath(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(cwd), length: __Raw.stringLength(cwd))
 	return spawnAnswer(request, held: 0, mode: childStreaming)
 end 'subprocessSpawnStreaming'

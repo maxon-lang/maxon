@@ -86,7 +86,53 @@ enum SpawnFlag
 	newProcessGroup = 2
 	detach = 4
 	traced = 8
+	inputNone = 0x20
+	inputInherit = 0x40
+	outputInherit = 0x80
+	errorsOntoOutput = 0x100
+	errorsInherit = 0x200
 end 'SpawnFlag'
+
+/// What a streaming child's standard input is: a pipe the caller writes, none (the null device, whose first read sees end of
+/// input), or this process's own.
+public enum StreamingInput
+	pipe
+	none
+	inherit
+end 'StreamingInput'
+
+/// What a streaming child's standard output is: a pipe the caller reads, or this process's own.
+public enum StreamingOutput
+	pipe
+	inherit
+end 'StreamingOutput'
+
+/// What a streaming child's standard error is: a pipe the caller reads, a duplicate of its standard output (one handle, so the
+/// order the two were written in is kept), or this process's own.
+public enum StreamingErrorOutput
+	pipe
+	ontoOutput
+	inherit
+end 'StreamingErrorOutput'
+
+function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOutput, errors StreamingErrorOutput) returns SpawnFlagsValue
+	let tracedBit = SpawnFlag.traced.rawValue if traced else 0
+	let inputBit = match input 'input'
+		pipe gives 0
+		none gives SpawnFlag.inputNone.rawValue
+		inherit gives SpawnFlag.inputInherit.rawValue
+	end 'input'
+	let outputBit = match output 'output'
+		pipe gives 0
+		inherit gives SpawnFlag.outputInherit.rawValue
+	end 'output'
+	let errorsBit = match errors 'errors'
+		pipe gives 0
+		ontoOutput gives SpawnFlag.errorsOntoOutput.rawValue
+		inherit gives SpawnFlag.errorsInherit.rawValue
+	end 'errors'
+	return (tracedBit or inputBit or outputBit or errorsBit) as SpawnFlagsValue
+end 'streamingFlagsOf'
 
 // Result-struct status-kind discriminator. Matches the runtime's
 // `subprocessResultStatusKind` return values.
@@ -559,8 +605,8 @@ end 'MxSubprocess'
 // output side (`StdinKind.hold`); an output slot never produces it.
 public typealias StdioKindValue = int(0 to 4)
 
-// Spawn-flags bitfield. Bits past the documented 3 are reserved.
-typealias SpawnFlagsValue = int(0 to 15)
+// Spawn-flags bitfield: the OR of SpawnFlag's bits.
+typealias SpawnFlagsValue = int(0 to 0x3ff)
 
 /// Carries the (kind, data, limit) triple passed to subprocessSpawn for one
 /// stdio stream. The limit field is meaningful only for `collect`; for other
@@ -988,6 +1034,8 @@ public type StreamingSubprocess is noncopyable
 	public var released as bool
 	var stdoutTaken as bool
 	var stderrTaken as bool
+	var standardOutput as StreamingOutput
+	var standardError as StreamingErrorOutput
 	// The child as an open process, opened as the child starts, while nothing has reaped it and so its id is no other process's. Like
 	// `handle`, it is a word of the runtime's that release() ends, and the one release() is the only place either is ended.
 	var opened as process.OpenProcess
@@ -1016,20 +1064,21 @@ public type StreamingSubprocess is noncopyable
 		return try Self.spawnTraceable(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment, traced: false)
 	end 'spawnWithEnvironment'
 
-	/// Same as `spawnWithEnvironment`, with the child created for a debugger when `traced` is set. On
-	/// Windows and Linux this process becomes its debugger; on macOS the child is created suspended, for
-	/// a debugger to attach to by its `processId()` before its first instruction runs.
-	public static function spawnTraceable(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool) returns StreamingSubprocess throws MxSubprocessError
+	/// Same as `spawnWithEnvironment`, with the child created for a debugger when `traced` is set, and each standard stream
+	/// a pipe unless the caller says otherwise. A traced child is served on Windows only, where this process becomes its
+	/// debugger; elsewhere `traced` throws `spawnFailed`. `standardInput` `none` gives the child the null device, whose
+	/// first read sees end of input; `standardError` `ontoOutput` makes the child's stderr a duplicate of its stdout, so the
+	/// two arrive in the order written. A stream that is not a pipe cannot be taken (`takeStdout`, `takeStderr`) and a
+	/// write to an input that is not one throws `ioFailed`. The options work on every host.
+	public static function spawnTraceable(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe) returns StreamingSubprocess throws MxSubprocessError
 		let operands = try SpawnOperands.prepare(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
-		// 4th arg is the spawn-flags bitfield. Streaming spawns never detach — the parent has to keep the
-		// pipes open — and don't take platform-options today, so `traced` is the only bit they ever carry.
-		// The environment block and its source flag follow it.
-		let flags = SpawnFlag.traced.rawValue if traced else 0
+		// Streaming spawns never detach: the parent has to keep the pipes open.
+		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError)
 		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
 		if rawHandle == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
 		// rawHandle is the wide builtin return; -1 is excluded above, so the
 		// narrow StreamingHandle range is satisfied.
-		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, opened: process.OpenProcess.absent()}
+		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, standardOutput: standardOutput, standardError: standardError, opened: process.OpenProcess.absent()}
 		try child.openOwnProcess() otherwise (e) 'unopened'
 			// The one way a child is given back is release(), which ends the process word as it ends the child's.
 			_ = child.endTree()
@@ -1071,20 +1120,42 @@ public type StreamingSubprocess is noncopyable
 		return try remaining as BytePos otherwise panic("out of range")
 	end 'pushQueuedStdin'
 
-	/// Take the child's stdout out as a `ChildOutputReader`, once: a second take throws `ioFailed`. The
-	/// reader can run in a coroutine beside the child's owner because it shares no data with the child.
+	/// Take the child's stdout out as a `ChildOutputReader`, once: a second take throws `ioFailed`, and so does a take of
+	/// a stdout that is not a pipe, naming where it goes. The reader can run in a coroutine beside the child's owner because
+	/// it shares no data with the child.
 	public function takeStdout(mutates self) returns ChildOutputReader throws MxSubprocessError
-		try requireUntaken(StdioStream.stdout)
-		self.stdoutTaken = true
-		return stream.StreamReader.over(ChildOutput.over(self.handle, which: StdioStream.stdout))
+		return try self.takeStream(StdioStream.stdout)
 	end 'takeStdout'
 
-	/// Take the child's stderr out as a `ChildOutputReader`, once: a second take throws `ioFailed`.
+	/// Take the child's stderr out as a `ChildOutputReader`, once, as `takeStdout` takes its stdout.
 	public function takeStderr(mutates self) returns ChildOutputReader throws MxSubprocessError
-		try requireUntaken(StdioStream.stderr)
-		self.stderrTaken = true
-		return stream.StreamReader.over(ChildOutput.over(self.handle, which: StdioStream.stderr))
+		return try self.takeStream(StdioStream.stderr)
 	end 'takeStderr'
+
+	export function takeStream(mutates self, which StdioStream) returns ChildOutputReader throws MxSubprocessError
+		try requireUntaken(which)
+		if not self.hasPipe(which) then throw MxSubprocessError.ioFailed(self.unpipedReason(which))
+		match which 'which'
+			stdout then self.stdoutTaken = true
+			stderr then self.stderrTaken = true
+		end 'which'
+		return stream.StreamReader.over(ChildOutput.over(self.handle, which: which))
+	end 'takeStream'
+
+	export function hasPipe(which StdioStream) returns bool
+		return match which 'which'
+			stdout gives self.standardOutput == StreamingOutput.pipe
+			stderr gives self.standardError == StreamingErrorOutput.pipe
+		end 'which'
+	end 'hasPipe'
+
+	function unpipedReason(which StdioStream) returns String
+		let goes = match which 'which'
+			stdout gives "is inherited"
+			stderr gives "goes onto its stdout" if self.standardError == StreamingErrorOutput.ontoOutput else "is inherited"
+		end 'which'
+		return "the child's {streamName(which)} {goes}"
+	end 'unpipedReason'
 
 	/// Close our write end of the child's stdin pipe. After this the child
 	/// will see EOF on its stdin and (for typical line-reading workers) exit

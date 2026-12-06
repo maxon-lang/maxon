@@ -34,6 +34,12 @@ release's version as its heading when the release is cut.
   and so is `__ManagedHandle.timer()`, the Windows waitable timer the sampler waited on.
   Fix: delete the calls of `ready()` and the branch for a timer that was not ready; wait with a `SampleTimer` or `sleep`
   where a library-tier program waited on `__ManagedHandle.timer()`.
+- A `ChildPump` reads a line longer than its reader's cap in pieces: each piece, at most the cap and cut at a character
+  boundary, arrives as `said` and the stream is read on. A line past the cap used to arrive as
+  `broke(stream, reason: "a line ran past the reader's cap")`, after which the stream was not read, so a sink that treated that
+  event as the stream's end now receives the pieces through `heard`, and the end of the stream through `closed`.
+  Fix: a sink that must refuse a long line adds up the bytes of the pieces `heard` brings and refuses there; delete the
+  handling of this `broke` reason.
 
 ## 0.6.0 — 2026-12-05
 

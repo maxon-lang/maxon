@@ -33,10 +33,11 @@ public enum TailEnd
 	stillOpen
 end 'TailEnd'
 
-// What one of the pump's coroutines gives back: a read, with the reader it moved into it and the event it made, or the end
-// of a tick or of a wait for the child's stdin, which carry nothing.
+// What one of the pump's coroutines gives back: a read, with the reader it moved into it, the event it made and the bytes of a
+// character that a piece of a line past the cap cut off, which start the stream's next text; or the end of a tick or of a wait for
+// the child's stdin, which carry nothing.
 union Arrival
-	read(reader ChildOutputReader, event PumpEvent)
+	read(reader ChildOutputReader, event PumpEvent, carried ByteArray)
 	passed
 end 'Arrival'
 
@@ -48,19 +49,56 @@ let FirstSlot = 0
 
 let TickSlot = FirstSlot
 
-function readLineFrom(consumes reader ChildOutputReader, which StdioStream) returns Arrival
+let Utf8WidestCharacter = 4
+
+typealias Utf8Scanned = int(0 to 4)
+
+// A line longer than the cap is handed out in pieces of at most the cap, so the stream is read on and a child that writes one never
+// blocks on a full pipe. A piece is cut at a character boundary; the cut-off bytes are carried into the next piece or line.
+function readLineFrom(consumes reader ChildOutputReader, which StdioStream, lineCap stream.LineCap, consumes carried ByteArray) returns Arrival
 	var owned = reader
-	let read = try owned.readLineWithin(stream.StreamMessageCap) otherwise (e) 'broken'
-		let reason = e.displayReason()
-		return Arrival.read(owned, event: PumpEvent.broke(which, reason: reason))
+	let room = try lineCap - (carried.count() as stream.LineCap) otherwise panic("readLineFrom: a carried character is shorter than the cap")
+	let read = try owned.readLineWithin(room) otherwise (e) 'broken'
+		return Arrival.read(owned, event: PumpEvent.broke(which, reason: e.displayReason()), carried: ByteArray.create(0))
 	end 'broken'
-	let event = match consumes read 'read'
-		line(text) gives PumpEvent.said(which, text: text)
-		ended gives PumpEvent.closed(which)
-		pastTheCap gives PumpEvent.broke(which, reason: "a line ran past the reader's cap")
+	match consumes read 'read'
+		line(text) then return Arrival.read(owned, event: PumpEvent.said(which, text: "{String.from(carried)}{text}"), carried: ByteArray.create(0))
+		ended then return Arrival.read(owned, event: PumpEvent.closed(which) if carried.isEmpty() else PumpEvent.said(which, text: String.from(carried)), carried: ByteArray.create(0))
+		pastTheCap then return pieceFrom(owned, which: which, room: room, carried: carried)
 	end 'read'
-	return Arrival.read(owned, event: event)
 end 'readLineFrom'
+
+function pieceFrom(consumes reader ChildOutputReader, which StdioStream, room stream.LineCap, carried ByteArray) returns Arrival
+	var owned = reader
+	var piece = carried.clone()
+	let more = try owned.readBytes(room as BytePos) otherwise (e) 'broken'
+		return Arrival.read(owned, event: PumpEvent.broke(which, reason: e.displayReason()), carried: ByteArray.create(0))
+	end 'broken'
+	piece.append(more)
+	let cut = pieceEnd(piece)
+	let head = try piece.slice(0, endIndex: cut).toArray() otherwise panic("pieceFrom: the cut is inside the piece")
+	let rest = try piece.slice(cut, endIndex: piece.count()).toArray() otherwise panic("pieceFrom: the cut is inside the piece")
+	return Arrival.read(owned, event: PumpEvent.said(which, text: String.from(head)), carried: rest)
+end 'pieceFrom'
+
+// The end of the last character whose bytes are all in the piece. A piece that holds only the first bytes of one character, or
+// that ends in bytes that start none, ends where its bytes do, so a line always moves on.
+function pieceEnd(piece ByteArray) returns Count
+	let length = piece.count()
+	var start = length
+	var scanned = 0 as Utf8Scanned
+	while start > 0 and scanned < Utf8WidestCharacter 'seekingLead'
+		start = start - 1
+		scanned = scanned + 1
+		let byte = try piece.get(start) otherwise panic("pieceEnd: the position is inside the piece")
+		if json.utf8IsLead(byte) 'lead'
+			let whole = try start + (json.utf8ByteLength(byte) as Count) otherwise panic("pieceEnd: a position and a character's width fit a count")
+			if start == 0 or whole <= length then return length
+			return start
+		end 'lead'
+	end 'seekingLead'
+	return length
+end 'pieceEnd'
 
 function pumpedTick(waitMs clock.DurationMs) returns Arrival
 	sleep.sleep(waitMs as sleep.Milliseconds)
@@ -80,15 +118,21 @@ public type ChildPump
 	var arrivals as PumpPromiseArray
 	var watching as bool
 	var blockedPasses as BlockedPasses
+	var lineCap as stream.LineCap
 
-	public static function of(mutates child StreamingSubprocess) returns ChildPump throws MxSubprocessError
-		let stdout = try child.takeStdout()
-		let stderr = try child.takeStderr()
+	public static function of(mutates child StreamingSubprocess, lineCap stream.LineCap = stream.StreamMessageCap) returns ChildPump throws MxSubprocessError
 		var arrivals = PumpPromiseArray.create(0)
-		arrivals.push(async readLineFrom(stdout, which: StdioStream.stdout))
-		arrivals.push(async readLineFrom(stderr, which: StdioStream.stderr))
-		return Self{arrivals: arrivals, watching: false, blockedPasses: BlockedPassesNone}
+		try readPiped(arrivals, child: child, which: StdioStream.stdout, lineCap: lineCap)
+		try readPiped(arrivals, child: child, which: StdioStream.stderr, lineCap: lineCap)
+		return Self{arrivals: arrivals, watching: false, blockedPasses: BlockedPassesNone, lineCap: lineCap}
 	end 'of'
+
+	static function readPiped(mutates arrivals PumpPromiseArray, mutates child StreamingSubprocess, which StdioStream, lineCap stream.LineCap) throws MxSubprocessError
+		if not child.hasPipe(which) then return
+		let reader = try child.takeStream(which)
+		let nothingCarried = ByteArray.create(0)
+		arrivals.push(async readLineFrom(reader, which: which, lineCap: lineCap, carried: nothingCarried))
+	end 'readPiped'
 
 	export function watchStdin(mutates self, child StreamingSubprocess, progressed bool) throws MxSubprocessError
 		if progressed then self.blockedPasses = BlockedPassesNone
@@ -164,14 +208,14 @@ public type ChildPump
 			end 'watch'
 		end 'stdinWritable'
 		match consumes arrival 'arrival'
-			read(reader, event) then return self.settleRead(reader, event: event, rearming: rearming)
+			read(reader, event, carried) then return self.settleRead(reader, event: event, carried: carried, rearming: rearming)
 			passed panic("ChildPump.settle: a tick was settled as a stream's read")
 		end 'arrival'
 	end 'settle'
 
-	function settleRead(mutates self, consumes reader ChildOutputReader, consumes event PumpEvent, rearming bool) returns PumpEvent
+	function settleRead(mutates self, consumes reader ChildOutputReader, consumes event PumpEvent, consumes carried ByteArray, rearming bool) returns PumpEvent
 		match event 'event'
-			said(stream, _) then self.rearm(reader, stream: stream, rearming: rearming)
+			said(stream, _) then self.rearm(reader, stream: stream, carried: carried, rearming: rearming)
 			closed or
 			broke then break
 			silent or
@@ -182,9 +226,10 @@ public type ChildPump
 
 	// A stream left unread drops its reader, and with it what the reader holds: the pump only polls without rearming on its
 	// way to its release.
-	function rearm(mutates self, consumes reader ChildOutputReader, stream StdioStream, rearming bool)
+	function rearm(mutates self, consumes reader ChildOutputReader, stream StdioStream, consumes carried ByteArray, rearming bool)
 		if not rearming then return
-		self.arrivals.push(async readLineFrom(reader, which: stream))
+		let cap = self.lineCap
+		self.arrivals.push(async readLineFrom(reader, which: stream, lineCap: cap, carried: carried))
 	end 'rearm'
 
 	function dropTick(mutates self)

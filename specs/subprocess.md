@@ -4551,3 +4551,76 @@ status=141
 ```exitcode
 0
 ```
+
+<!-- test: subprocess-a-streaming-child-reads-no-input-and-writes-its-errors-onto-its-output -->
+<!-- unsupported-targets: wasm32-wasi -->
+A streaming child spawned with `standardInput: StreamingInput.none` reads end of input at once, and one with
+`standardError: StreamingErrorOutput.ontoOutput` writes its stderr into its stdout's pipe, so its lines arrive on
+stdout in the order written. Its stderr has no pipe: `takeStderr` throws `ioFailed` naming where it goes, a write
+to its input throws `ioFailed`, and `ChildPump` reads stdout alone.
+```maxon
+function stderrTake(mutates child StreamingSubprocess) returns String
+	_ = try child.takeStderr() otherwise (e) 'refused'
+		return e.displayReason()
+	end 'refused'
+	return "taken"
+end 'stderrTake'
+
+function stdinWrite(child StreamingSubprocess) returns String
+	try child.writeStdin("unread\n") otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "written"
+end 'stdinWrite'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'childMode'
+		var stdin = Console.stdin()
+		let read = try stdin.readBytes(4096) otherwise return 5
+		print("input {read.count()}\n")
+		printError("error one\n")
+		print("output two\n")
+		printError("error three\n")
+		return 0
+	end 'childMode'
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(exe, arguments: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardError: StreamingErrorOutput.ontoOutput) otherwise return 3
+	print("takeStderr: {stderrTake(child)}\n")
+	print("writeStdin: {stdinWrite(child)}\n")
+	var pump = try ChildPump.of(child) otherwise return 4
+	var heard = ""
+	var pumping = true
+	while pumping 'pumping'
+		let event = pump.next(1000)
+		match event 'event'
+			said(stream, text) then heard = "{heard}[{streamName(stream)} {text}]"
+			closed or
+			silent then continue
+			broke(_, reason) then panic("a stream of the child broke: {reason}")
+			exhausted then pumping = false
+		end 'event'
+	end 'pumping'
+	pump.stop()
+	_ = try child.wait() otherwise panic("the child ends once its input is at its end")
+	child.release()
+	print("{heard}\n")
+	return 0
+end 'main'
+
+function streamName(stream StdioStream) returns String
+	return match stream 'stream'
+		stdout gives "out"
+		stderr gives "err"
+	end 'stream'
+end 'streamName'
+```
+```stdout
+takeStderr: I/O failed: the child's stderr goes onto its stdout
+writeStdin: ioFailed
+[out input 0][out error one][out output two][out error three]
+```
+```exitcode
+0
+```

@@ -711,6 +711,50 @@ end 'main'
 0
 ```
 
+<!-- test: a-line-past-the-child-pumps-cap-arrives-in-pieces -->
+<!-- unsupported-targets: wasm32-wasi -->
+A line longer than the pump's `lineCap` arrives as `said` pieces of at most the cap, each cut at the last UTF-8
+character boundary at or below it, and the stream is read on: the lines after it arrive, and the child is never
+left blocked on a pipe nobody reads. Here the cap is 8 bytes and the eighth byte of the long line starts a
+two-byte `é`, so the first piece stops before it.
+```maxon
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'childMode'
+		print("abcdefgé12\nend\n")
+		return 0
+	end 'childMode'
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
+	argv.push("emit")
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	child.closeStdin()
+	var pump = try ChildPump.of(child, lineCap: 8) otherwise return 4
+	var heard = ""
+	var pumping = true
+	while pumping 'pumping'
+		let event = pump.next(1000)
+		match event 'event'
+			said(_, text) then heard = "{heard}[{text}]"
+			closed or
+			silent then continue
+			broke(_, reason) then panic("a stream of the child broke: {reason}")
+			exhausted then pumping = false
+		end 'event'
+	end 'pumping'
+	pump.stop()
+	_ = try child.wait() otherwise panic("the child ends once its input is closed")
+	child.release()
+	print("{heard}\n")
+	return 0
+end 'main'
+```
+```stdout
+[abcdefg][é12][end]
+```
+```exitcode
+0
+```
+
 <!-- test: a-tcp-connection-is-read-by-line-and-by-declared-length -->
 <!-- procs: 1 -->
 A reader over a `TcpClient` reads a header by line, the body it declares by count and the rest by line again, with no byte lost between them, and answers `ended` once the peer closes. The client sends its request through `reader.source`, so the source still sends while the reader buffers its reads, and the peer reads that request through a reader of its own.

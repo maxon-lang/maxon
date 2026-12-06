@@ -475,23 +475,26 @@ export type DebugEngine
 		return StopReport.make(reason.clone(), fault: faultText(faultCode) if reason == faultReason else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: frames)
 	end 'stopReport'
 
-	// terminate ends the program at the session's end, waiting for its end so that nothing is left running.
+	// terminate ends the program at the session's end, waiting for its end so that nothing is left running, and releases
+	// the child whether its exit arrived or not.
 	export function terminate(mutates self)
-		if state == ProgramState.ended then return
-		host.letOthersGo()
-		host.terminate()
-		var waiting = true
-		while waiting 'drain'
-			waiting = match consumes host.wait(budgetMs) 'event'
-				exited gives false
-				timedOut gives false
-				loader or
-				breakpoint or
-				singleStep or
-				fault gives true
-			end 'event'
-		end 'drain'
-		state = ProgramState.ended
+		if state != ProgramState.ended 'running'
+			host.letOthersGo()
+			host.terminate()
+			var waiting = true
+			while waiting 'drain'
+				waiting = match consumes host.wait(budgetMs) 'event'
+					exited or
+					timedOut gives false
+					loader or
+					breakpoint or
+					singleStep or
+					fault gives true
+				end 'event'
+			end 'drain'
+			state = ProgramState.ended
+		end 'running'
+		host.abandon()
 	end 'terminate'
 end 'DebugEngine'
 

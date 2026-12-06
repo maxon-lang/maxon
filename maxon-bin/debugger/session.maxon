@@ -125,12 +125,12 @@ enum AtEndOfInput
 	letFinish
 end 'AtEndOfInput'
 
-// FrontEnd is what tells one session from another: its commands, how its answers are written, whether the program's output
-// goes to the debugger's error, and what becomes of the program at the end of the commands.
+// FrontEnd is what tells one session from another: its commands, how its answers are written, where the program's output
+// goes, and what becomes of the program at the end of the commands.
 export type FrontEnd
 	var feed as CommandFeed
 	var rendering as Rendering
-	var outputToError as bool
+	var output as ProgramOutput
 	var atEnd as AtEndOfInput
 
 	// batch answers the commands listed, or, with none, the lines of standard input.
@@ -138,12 +138,12 @@ export type FrontEnd
 		let fromInput = not listed.isSome()
 		let commands = (listed.unwrap() if not fromInput else StringArray.create(0))
 		let feed = CommandFeed.make(commands, fromInput: fromInput)
-		return FrontEnd{feed: feed, rendering: Rendering.events, outputToError: true, atEnd: AtEndOfInput.terminate}
+		return FrontEnd{feed: feed, rendering: Rendering.events, output: ProgramOutput.events, atEnd: AtEndOfInput.terminate}
 	end 'batch'
 
 	export static function conversation() returns FrontEnd
 		let feed = CommandFeed.make(StringArray.create(0), fromInput: true)
-		return FrontEnd{feed: feed, rendering: Rendering.text, outputToError: false, atEnd: AtEndOfInput.letFinish}
+		return FrontEnd{feed: feed, rendering: Rendering.text, output: ProgramOutput.inherited, atEnd: AtEndOfInput.letFinish}
 	end 'conversation'
 
 	// prompt asks for the next command.
@@ -182,8 +182,8 @@ export function runSession(exe String, consumes reader mxdbg.MxdbgReader, argume
 		printError("debug: no machine to drive the program from\n")
 		return sessionFailed
 	end 'unpinned'
-	let toError = front.outputToError
-	let code = match consumes WindowsHost.launch(exe, arguments: arguments, outputToError: toError, budgetMs: budgetMs) 'launched'
+	let output = front.output.clone()
+	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output, budgetMs: budgetMs) 'launched'
 		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		refused(reason) gives refusedSession(exe, reason: reason)
 	end 'launched'
@@ -200,6 +200,7 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 	var engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
 	if not engine.waitLoader() 'neverStopped'
 		printError("debug: the program ended before the debugger could stop it\n")
+		engine.terminate()
 		return sessionFailed
 	end 'neverStopped'
 	var session = DebugSession.make(engine)
@@ -213,12 +214,12 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 			if face.rendering == Rendering.text then print(replPrompt)
 			continue 'commands'
 		end 'blank'
-		face.write(session.run(line))
-		if session.over then break 'commands'
+		face.write(session.answered(line))
+		if session.over or session.engine.host.outputFailed then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
 	if face.rendering == Rendering.text then print("\n")
-	if face.atEnd == AtEndOfInput.letFinish then face.write(session.letItFinish())
+	if face.atEnd == AtEndOfInput.letFinish and not session.engine.host.outputFailed then face.write(session.letItFinish())
 	session.engine.terminate()
-	return sessionFailed if session.engine.failedSession else sessionSucceeded
+	return sessionFailed if session.engine.failedSession or session.engine.host.outputFailed else sessionSucceeded
 end 'drive'

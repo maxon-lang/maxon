@@ -7,7 +7,8 @@
 // to sessionEvents, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
 // holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
 // back the values that every holder keeps in every way the layout table has. The three programs are the corpus's
-// tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them.
+// tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
+// batch sessions of a program that writes to both streams and reads its input are held to their output events.
 
 let overflowLine = "overflow.maxon:3:2  (in export::down)"
 
@@ -513,6 +514,7 @@ function debugInfoIn(suite Suite, root String) throws sys.Failure
 			events.push(s.event.clone())
 		end 'steps'
 		try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
+		try outputSessions(suite, root: root)
 	end 'session'
 	try refusals(suite, root: root)
 	for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
@@ -615,15 +617,59 @@ end 'debuggerSession'
 // batchEvents runs the batch session of the program at session with commands, and holds each event of its standard output to
 // the one expected of the command at its place.
 function batchEvents(suite Suite, session String, commands String, expected Expects) throws sys.Failure
+	let out = try batchRan(suite, session: session, commands: commands)
+	try framedEvents(out.standardOutput, session: session, expected: expected)
+end 'batchEvents'
+
+// batchRan runs the batch session of the program at session with commands, and fails when the session does.
+function batchRan(suite Suite, session String, commands String) returns sys.Ran throws sys.Failure
 	var args = StringArray.create(0)
 	args.push("debug")
 	args.push("--batch")
 	args.push(commands.clone())
 	args.push(session.clone())
 	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
-	if not out.succeeded then throw sys.fail("debug info: the batch session of {session} fails ({out.ending}): {out.standardOutput}")
-	try framedEvents(out.standardOutput, session: session, expected: expected)
-end 'batchEvents'
+	if not out.succeeded then throw sys.fail("debug info: the batch session {commands} of {session} fails ({out.ending}): {out.standardOutput}")
+	return out
+end 'batchRan'
+
+// outputProgram writes lines to stdout and stderr in turn, then one from a function the sessions stop in, then whether its
+// standard input ended.
+let outputProgram = "function said(line String)\n\tprint(\"\{line\}\\n\")\nend 'said'\n\nfunction inputEnded() returns String\n\tvar stdin = Console.stdin()\n\tlet read = try stdin.readLine() otherwise return \"input failed\"\n\treturn match read 'read'\n\t\tline(text) gives \"input line \{text\}\"\n\t\tended gives \"input ended\"\n\tend 'read'\nend 'inputEnded'\n\nfunction main() returns ExitCode\n\tprint(\"one\\n\")\n\tprintError(\"two\\n\")\n\tprint(\"three\\n\")\n\tprintError(\"four\\n\")\n\tsaid(\"before\")\n\tprint(\"\{inputEnded()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let outputLinesSaid = ["one", "two", "three", "four", "before", "input ended"]
+
+let outputEventPrefix = "\{\"event\":\"output\","
+
+let endedReady = "\{\"event\":\"ready\",\"state\":\"ended\"\}"
+
+// outputSessions run the output program under the batch to its exit, once straight through and once from a breakpoint
+// before its last lines, and hold each to an `output` event per line in written order whichever stream it went to, all
+// before the ready line of the ended program, after which nothing is written.
+function outputSessions(suite Suite, root String) throws sys.Failure
+	let source = sys.joined(root, rel: "output.maxon")
+	try sys.writeText(source, text: outputProgram)
+	var flags = StringArray.create(0)
+	flags.push("--debug-info")
+	let exe = sys.joined(root, rel: "output.exe")
+	_ = try buildOne(suite, source: source, out: exe, flags: flags)
+	var expected = StringArray.create(0)
+	for text in outputLinesSaid 'said'
+		expected.push("{outputEventPrefix}\"text\":\"{text}\"\}")
+	end 'said'
+	for commands in ["--commands=continue", "--commands=break said;run;continue"] 'sessions'
+		let out = try batchRan(suite, session: exe, commands: commands)
+		let events = outputLines(out.standardOutput)
+		if events.count() == 0 then throw sys.fail("debug info: the batch session {commands} of the output program writes nothing")
+		let last = events.get(events.count() - 1)
+		if last != endedReady then throw sys.fail("debug info: the batch session {commands} of the output program does not end with {endedReady}: {out.standardOutput}")
+		var said = StringArray.create(0)
+		for event in events 'events'
+			if event.startsWith(outputEventPrefix) then said.push(event.clone())
+		end 'events'
+		if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw sys.fail("debug info: the batch session {commands} of the output program does not write the output events {expected.joined(separator: " ")} in order: {out.standardOutput}")
+	end 'sessions'
+end 'outputSessions'
 
 let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
 
@@ -638,7 +684,11 @@ function framedEvents(output String, session String, expected Expects) throws sy
 		framed.push(want.clone())
 		framed.push(Expect.lineStarts(readyPrefix))
 	end 'events'
-	let events = outputLines(output)
+	// The program's output events have no fixed place among a command's events; outputSessions holds them.
+	var events = StringArray.create(0)
+	for line in outputLines(output) 'lines'
+		if not line.startsWith(outputEventPrefix) then events.push(line.clone())
+	end 'lines'
 	for (i, want) in framed.enumerated() 'lines'
 		let event = try events.get(i as Count) otherwise ""
 		if i as Count >= events.count() or not want.matchesLine(event) then throw sys.fail("debug info: line {i} of the batch session of {session} does not match {want.text()}: {output}")

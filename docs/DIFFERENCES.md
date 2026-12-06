@@ -2099,7 +2099,9 @@
   reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none,
   empty at the end of the stream, for a count of 0 or less and for a handle that names nothing, which `subprocessStdoutState`
   and `subprocessStderrState` tell apart (`__SubprocessStreamState`: `open`, `atEof` and `readFailed` as the reads latched them,
-  `noSuchChild`). `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
+  `noSuchChild`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
+  `errorsOntoOutput`, `errorsInherit`: minimaxon's, an addition beyond maxon), each choosing a stream that is no pipe, which
+  then reads as at its end; a stream's two bits together are refused. `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
   collect's), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
   `subprocessQueueStdin` copies one payload (a second answers 2), `subprocessPushStdin` writes what the pipe takes in one write that
   never waits (EAGAIN is blocked on Linux and macOS; Windows keeps one overlapped write in flight) and gives how many bytes are not
@@ -2150,7 +2152,11 @@
   `Process.currentEnvironmentEntries` and its helpers (`stdlib/system/process`) build the environment block of `inheritUpdating`.
   On Windows `StreamingSubprocess.spawnTraceable` with `traced` set starts a child that the calling thread debugs, its pipes and its
   tree's job as any streaming child's (`modules()` of a held one answers `moduleListUnavailable` until the program detaches it); on
-  Linux and macOS it fails as the rows refuse the flag. A status that went to another process (`statusLost`, `reapedElsewhere`) is
+  Linux and macOS it fails as the rows refuse the flag, with `spawnFailed`. Its trailing parameters `standardInput`
+  (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`) and `standardError`
+  (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
+  cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
+  unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
   declared and never given: only this program waits for its children, and maxon gives them only where its own debugger or test
   harness reaps a child, which nothing of its library or spec tests does (they name them only in arms of a match). `subprocessKill` and
   `subprocessSendSignal` stay absent as built-ins, as in maxon, whose compiler does not provide them and whose library and spec tests
@@ -2179,7 +2185,11 @@
   maxon's `stop` is an ordinary call that cancels the array's promises and shuts down the two reader services. Here, with no
   services to shut down, the pump is a droppable record with no destructor: dropping it does what `stop` does, cancelling
   the pending reads, which return at once. Neither releases the child, which the pump borrows rather than owns:
-  `release(child)` stops the pump and then releases the child.
+  `release(child)` stops the pump and then releases the child. **A line past the cap is handed out in pieces.** maxon's
+  pump answers a line longer than the reader's cap with `broke(stream, reason: "a line ran past the reader's cap")` and
+  reads that stream no more. Here `ChildPump.of(child, lineCap:)` (default `StreamMessageCap`) hands the line out as `said`
+  pieces of at most the cap, each cut at a UTF-8 character boundary, and reads the stream on, so a child that writes one
+  never blocks on a full pipe. The pump reads only the child's piped streams (see `spawnTraceable` above).
 - **An open file is a linear value, and nothing closes it but its close.** maxon closes a `__ManagedFile` in its destructor
   when the value dies, which a close before makes a no-op (maxon's `close()` is idempotent). Here the language runs nothing
   when a value dies (there is no `deinit`): `__ManagedFile` is a record of the library whose one destructor is `close`, so
