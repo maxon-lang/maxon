@@ -251,7 +251,6 @@ union Work
 	corpus
 	behaviours
 	compilesFor(target String)
-	selfTestsCompileFor(target String)
 	stdlibCompilesFor(target String)
 	selftestOn(target String)
 	corpusOn(target String)
@@ -348,11 +347,11 @@ export type Suite
 		// otherwise show only on that host.
 		for t in foreignTargets(host) 'foreign'
 			all.push(Step.make("compiles for {t}", lane: crossLane, work: Work.compilesFor(t.clone())))
-			all.push(Step.make("self tests compile for {t}", lane: crossLane, work: Work.selfTestsCompileFor(t.clone())))
 		end 'foreign'
 		// A program compiles only the library functions it reaches, so this is what carries every function of the standard
-		// library, and every instance of a generic that the library makes, through code generation, for each target.
-		for t in targets() 'library'
+		// library, and every instance of a generic that the library makes, through code generation, for each target that no
+		// step above compiles the library for.
+		for t in localTargets(host) 'library'
 			all.push(Step.make("{stdlibCompilesStep}{t}", lane: crossLane, work: Work.stdlibCompilesFor(t.clone())))
 		end 'library'
 		for t in otherRunTargets(host) 'others'
@@ -394,8 +393,8 @@ export type Suite
 			envrun then try self.buildEnvRunner()
 			realGit then try self.realGitTests()
 			selftest then try self.compile(words("selftest"))
-			checkRuntime then try self.eachCheckedTarget("check runtime")
-			checkStdlib then try self.eachCheckedTarget("check stdlib")
+			checkRuntime then try self.eachCheckedTarget(try runtimeUnit().command())
+			checkStdlib then try self.eachCheckedTarget(words("check stdlib"))
 			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
 			converter then try self.compile(words("check {programs.converterSource} --tests"))
 			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource, env: sys.noEnvironment())
@@ -423,8 +422,7 @@ export type Suite
 			corpus then try self.compile(self.withTestArgs(words("corpus {verifyIrFlag}")))
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
-			selfTestsCompileFor(t) then try self.compile(words("selftest --compile-only --target={t} --verify-ir"))
-			stdlibCompilesFor(t) then try self.compile(words("check stdlib --codegen --verify-ir --target={t}"))
+			stdlibCompilesFor(t) then try self.compile(try libraryUnit().args(t))
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
@@ -480,10 +478,11 @@ export type Suite
 		end 'runs'
 	end 'realGitTests'
 
-	// eachCheckedTarget runs the compiler's command for each target, whose branches of the runtime and the library differ.
-	function eachCheckedTarget(command String) throws sys.Failure
-		for t in targets() 'targets'
-			try self.compile(words("{command} --target={t}"))
+	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library differ, but those
+	// whose `compiles for` step compiles every unit of the table.
+	function eachCheckedTarget(command StringArray) throws sys.Failure
+		for t in localTargets(host) 'targets'
+			try self.compile(withTarget(command, t: t))
 		end 'targets'
 	end 'eachCheckedTarget'
 
@@ -498,18 +497,26 @@ export type Suite
 		try self.compile(self.withTestArgs(args))
 	end 'behaviours'
 
-	// compilesFor compiles the corpus for a target, and every spec test where specsCompiledFor names the target for the host,
-	// runs nothing, and fails at a compiler panic or a compile that does not go as it should.
+	// compilesFor compiles the corpus for a target, every unit of the table (targetUnits) and every spec test where specsCompiledFor
+	// names the target for the host, runs nothing, and fails at a compiler panic or a compile that does not go as it should.
 	function compilesFor(t String) throws sys.Failure
 		let flags = words("--compile-only --target={t} {verifyIrFlag}")
 		var corpus = words("corpus")
 		corpus.append(flags.clone())
 		try self.compile(self.withTestArgs(corpus))
+		try self.compileUnits(try targetUnits(), t: t)
 		if specsCompiledFor(host.target) != t then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
 		try self.compile(specRun)
 	end 'compilesFor'
+
+	// compileUnits compiles each unit for the target, and runs none.
+	export function compileUnits(units TargetUnits, t String) throws sys.Failure
+		for u in units 'units'
+			try self.compile(try u.args(t))
+		end 'units'
+	end 'compileUnits'
 
 	// benchmarksCompile compiles every program of tests/bench, and runs none, for every target, with the IR and the allocation of
 	// every function verified: the benchmarks are not part of the corpus, since they run long enough to time, so a change that

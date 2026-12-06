@@ -1,0 +1,46 @@
+function unitRoots() returns StringArray
+	var roots = StringArray.create(0)
+	for u in try targetUnits() otherwise panic("the units cannot be found") 'units'
+		roots.push(u.root.clone())
+	end 'units'
+	return roots
+end 'unitRoots'
+
+// A file of tests that no unit holds would be compiled for the host alone, and a `#if os` branch of it would meet another target
+// first on main.
+test 'every tracked file of tests is held by a unit of every target or is a case of the corpus'
+	let units = try targetUnits() otherwise panic("the units cannot be found")
+	let listed = try sys.capture("", env: sys.noEnvironment(), name: "git", args: words("ls-files *{testFileExtension}")) otherwise (error) 'unlisted'
+		panic("git ls-files: {error.text()}")
+	end 'unlisted'
+	let files = sys.fields(listed)
+	if files.count() == 0 then panic("git lists no file of tests")
+	for path in files 'files'
+		if path.startsWith(corpusProjectsDirectory) then continue 'files'
+		var held = false
+		for u in units 'units'
+			if u.holds(path) then held = true
+		end 'units'
+		if not held then panic("{path} is held by no unit of targetUnits: give its directory a row there, or make it a project of tests of its own below {corpusDirectory}")
+	end 'files'
+end 'every tracked file of tests is held by a unit of every target or is a case of the corpus'
+
+// A project of tests of its own is found, never named, and a project of the corpus is a case of it and no unit.
+test 'the projects of tests of their own are found and the corpus projects are not'
+	let roots = unitRoots()
+	if not roots.contains("tests/lsp") then panic("tests/lsp is not found among {roots.joined(separator: ", ")}")
+	for root in roots 'roots'
+		if root.startsWith(corpusProjectsDirectory) then panic("{root} is a case of the corpus, and found as a unit")
+	end 'roots'
+	if testProjectOf("tests/modules/a-file-of-tests-is-no-part-of-a-program/main.maxon").isSome() or testProjectOf("tests/run/a-function-with-no-statement-is-allowed.maxon").isSome() then panic("a case of the corpus is in a project of tests of its own")
+end 'the projects of tests of their own are found and the corpus projects are not'
+
+// A directory of tools or tests is compiled with its tests when it holds a file of them, and as a program when it holds none.
+test 'a unit is compiled as its tests or as its program'
+	var commands = StringArray.create(0)
+	for u in try targetUnits() otherwise panic("the units cannot be found") 'units'
+		if ["maxon-bin", "runtime", "stdlib", "tools/gate", "tools/envrun", "tests/lsp"].contains(u.root) then commands.push((try u.args("x64-linux") otherwise panic("{u.root} has no arguments")).joined(separator: " "))
+	end 'units'
+	let got = commands.joined(separator: "; ")
+	if got != "selftest --compile-only --verify-ir --target=x64-linux; check runtime --target=x64-linux; check stdlib --codegen --verify-ir --target=x64-linux; test tools/gate --compile-only --target=x64-linux; check tools/envrun --codegen --verify-ir --target=x64-linux; test tests/lsp --compile-only --target=x64-linux" then panic("the units are compiled by \"{got}\"")
+end 'a unit is compiled as its tests or as its program'

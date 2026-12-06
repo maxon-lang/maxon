@@ -1,0 +1,179 @@
+// The units of the tree that are compiled for every target: the one table that the full gate's compiles for the targets it does
+// not run and the landing's step `other targets` both read, so that a `#if os` branch of any of them meets every target before main.
+
+// corpusDirectory holds the corpus, and below it every project of tests of its own.
+export let corpusDirectory = "tests/"
+
+// corpusProjectsDirectory holds the corpus's projects, which are its cases and no unit.
+export let corpusProjectsDirectory = "tests/modules/"
+
+export let testFileExtension = ".maxtest"
+
+let projectFileExtension = ".maxproj"
+
+// UnitCompile is how a unit is compiled, and run in nothing, for a target.
+union UnitCompile
+	selftest
+	runtime
+	library
+	// project is a program of its own: its tests are compiled when it holds a file of them, and otherwise the program itself is.
+	project
+end 'UnitCompile'
+
+// TargetUnit is a row of the table: a directory from the repository's root and how it is compiled for a target.
+export type TargetUnit
+	export var root as String
+	var compile as UnitCompile
+
+	static function make(root String, consumes compile UnitCompile) returns TargetUnit
+		return TargetUnit{root: root.clone(), compile: compile}
+	end 'make'
+
+	// holds is whether the path, from the repository's root with slashes, is below the unit's directory.
+	export function holds(path String) returns bool
+		return path.startsWith("{root}/")
+	end 'holds'
+
+	// command is the compiler's arguments that compile the unit, but the target.
+	export function command() returns StringArray throws sys.Failure
+		return match compile 'compile'
+			selftest gives words("selftest --compile-only {verifyIrFlag}")
+			runtime gives words("check runtime")
+			library gives words("check stdlib --codegen {verifyIrFlag}")
+			project gives try projectArgs(root)
+		end 'compile'
+	end 'command'
+
+	export function args(t String) returns StringArray throws sys.Failure
+		return withTarget(try self.command(), t: t)
+	end 'args'
+end 'TargetUnit'
+
+export typealias TargetUnits = Array with TargetUnit
+
+function withTarget(command StringArray, t String) returns StringArray
+	var out = command.clone()
+	out.push("--target={t}")
+	return out
+end 'withTarget'
+
+function projectArgs(root String) returns StringArray throws sys.Failure
+	let tests = try holdsTestFile(root)
+	if tests then return words("test {root} --compile-only")
+	return words("check {root} --codegen {verifyIrFlag}")
+end 'projectArgs'
+
+// toolSources are the programs of tools/, by the names the host's steps build and test them by.
+function toolSources() returns StringArray
+	var all = StringArray.create(0)
+	all.append([gateSource, programs.generatorsSource, programs.converterSource, programs.envRunnerSource, programs.fuzzShardsSource, programs.benchRunnerSource, samplerSource])
+	return all
+end 'toolSources'
+
+// runtimeUnit and libraryUnit are the rows that the host's own steps compile for the targets that are not foreign to it.
+export function runtimeUnit() returns TargetUnit
+	return TargetUnit.make("runtime", compile: UnitCompile.runtime)
+end 'runtimeUnit'
+
+export function libraryUnit() returns TargetUnit
+	return TargetUnit.make("stdlib", compile: UnitCompile.library)
+end 'libraryUnit'
+
+// listedUnits are the rows that are named: the compiler, its runtime, its library and the tools.
+function listedUnits() returns TargetUnits
+	var all = TargetUnits.create(0)
+	all.push(TargetUnit.make("maxon-bin", compile: UnitCompile.selftest))
+	all.push(runtimeUnit())
+	all.push(libraryUnit())
+	for root in toolSources() 'tools'
+		all.push(TargetUnit.make(root, compile: UnitCompile.project))
+	end 'tools'
+	return all
+end 'listedUnits'
+
+// targetUnits are every row: the named ones, then each project of tests of its own that the corpus's directory holds, which is found
+// and never named, so that a new one needs no row.
+export function targetUnits() returns TargetUnits throws sys.Failure
+	var all = listedUnits()
+	var projects = StringArray.create(0)
+	try addTestProjects(corpusDirectory, projects: projects)
+	projects.sort()
+	for root in projects 'projects'
+		all.push(TargetUnit.make(root, compile: UnitCompile.project))
+	end 'projects'
+	return all
+end 'targetUnits'
+
+// unitHolding is the row whose directory holds the path, a path that is gone included.
+export function unitHolding(path String) returns Option with TargetUnit
+	for u in listedUnits() 'listed'
+		if u.holds(path) then return Option.some(u.clone())
+	end 'listed'
+	return match testProjectOf(path) 'project'
+		some(root) gives Option.some(TargetUnit.make(root, compile: UnitCompile.project))
+		none gives Option.none
+	end 'project'
+end 'unitHolding'
+
+// testProjectOf is the project of tests of its own that holds the path, as tests/lsp/ holds its files: the outermost directory below
+// the corpus's that holds a project file, a project of the corpus's own directory of projects being a case and none.
+export function testProjectOf(path String) returns Option with String
+	if not path.startsWith(corpusDirectory) or path.startsWith(corpusProjectsDirectory) then return Option.none
+	var dir = ""
+	for part in path.split("/") 'parts'
+		if dir.startsWith(corpusDirectory) and holdsProjectFile(dir) then return Option.some(dir.clone())
+		dir = "{dir}/{part}" if dir != "" else part.clone()
+	end 'parts'
+	return Option.none
+end 'testProjectOf'
+
+// addTestProjects adds the projects of tests of their own below the directory of the prefix, a project's own directories left
+// unsearched.
+function addTestProjects(prefix String, mutates projects StringArray) throws sys.Failure
+	for sub in try subdirectories(prefix) 'dirs'
+		if "{sub}/" == corpusProjectsDirectory then continue 'dirs'
+		if holdsProjectFile(sub) 'project'
+			projects.push(sub.clone())
+		end 'project' else 'deeper'
+			try addTestProjects("{sub}/", projects: projects)
+		end 'deeper'
+	end 'dirs'
+end 'addTestProjects'
+
+// subdirectories are the directories below the directory of the prefix, which ends with a slash, each as the prefix and its name, but
+// those a source walk leaves out (sys.isLeftOutDirectoryName).
+function subdirectories(prefix String) returns StringArray throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(prefix)) otherwise throw sys.fail("cannot list {prefix}")
+	var out = StringArray.create(0)
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if sys.isLeftOutDirectoryName(name) then continue 'entries'
+		let path = "{prefix}{name}"
+		if Directory.isDirectory(try sys.pathOf(path)) then out.push(path)
+	end 'entries'
+	return out
+end 'subdirectories'
+
+function holdsProjectFile(dir String) returns bool
+	return holdsFileEndingWith(dir, suffix: projectFileExtension)
+end 'holdsProjectFile'
+
+function holdsFileEndingWith(dir String, suffix String) returns bool
+	let at = try sys.pathOf(dir) otherwise panic("gate: {dir} is not a path")
+	if not Directory.isDirectory(at) then return false
+	let listed = try Directory.list(at) otherwise panic("gate: cannot list {dir}")
+	for entry in listed 'entries'
+		if entry.filename().endsWith(suffix) then return true
+	end 'entries'
+	return false
+end 'holdsFileEndingWith'
+
+// holdsTestFile is whether dir, or a directory below it, holds a file of tests.
+function holdsTestFile(dir String) returns bool throws sys.Failure
+	if holdsFileEndingWith(dir, suffix: testFileExtension) then return true
+	for sub in try subdirectories("{dir}/") 'dirs'
+		let below = try holdsTestFile(sub)
+		if below then return true
+	end 'dirs'
+	return false
+end 'holdsTestFile'

@@ -129,7 +129,7 @@ It is built from the gate's own step list (`tools/gate/check`), each step having
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
 change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward.
 
-**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the four case steps below and the chain
+**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the five case steps below and the chain
 (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor: C2 is built by
 the changed back end, linked with the changed runtime, and builds a byte-identical C3. No test is inferred from a source file.
 
@@ -146,9 +146,17 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources |
 | a deleted case of any other kind; any other path | no case |
 
-`corpus cases` is one `corpus <cases> --verify-ir` on the host, one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
-runner takes those that schedule), and, for a program that names the host in `// unsupported-targets:`, one compile for each
-other target instead of a run. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+Besides its row, any path held by a unit of the table of every target (`targetUnits`, `tools/gate/suites/targetunits.maxon`:
+`maxon-bin`, `runtime`, `stdlib`, the tools of `tools/`, and every project of tests of its own below `tests/` such as `tests/lsp`,
+found by its project file) selects that unit, a file that is no case (`tests/lsp/RelayHarness.maxon`) and a deleted one included;
+a path of `tests/modules/` selects none.
+
+`corpus cases` is one `corpus <cases> --verify-ir` on the host and one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
+runner takes those that schedule), a program that names the host in `// unsupported-targets:` left to `other targets`. `other
+targets` compiles, for each target but the host, every corpus case the change selects (`corpus <cases> --compile-only
+--target=<t> --verify-ir`) and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
+`check stdlib --codegen --verify-ir`, `test <dir> --compile-only`, `check <dir> --codegen --verify-ir`), so a `#if os` branch
+meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of documents alone nothing. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory

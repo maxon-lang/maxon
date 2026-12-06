@@ -1815,8 +1815,8 @@
 - **maxon's corpora of its driver's commands, and `ir-specs/`.** The gate runs none of them; it carries the cases of `tests/buildManifest` and of the `run` and `test` commands that apply, as `tests/modules` cases (see "Modules" in COMPILER.md) (#421).
 - **maxon-bin's own developer commands have no counterpart.** The commands maxon-bin has for working on the compiler are not
   carried; the ground each covers is covered here by the gate or by another command, or needs no cover. `check-stdlib`:
-  `check stdlib --codegen --verify-ir --target=<target>`, the gate's `stdlib compiles for <target>` for each of the four targets,
-  carries every library function through code generation (see "Tests" in COMPILER.md). `check-scriptlib` as a check: there is no scriptlib to
+  `check stdlib --codegen --verify-ir --target=<target>`, which the gate runs for each of the four targets (`stdlib compiles for
+  <target>` on the host and the targets it runs, the stdlib row of `compiles for <target>` on the others), carries every library function through code generation (see "Tests" in COMPILER.md). `check-scriptlib` as a check: there is no scriptlib to
   check ("scriptlib and `check-scriptlib`"). `stage-library-tier`: `spec-test` stages a test's library or
   runtime section in a copy of that tier of its own, and a `tier: stdlib` test in the library tier (see "Tests" in COMPILER.md).
   `verify-warm-rebuild`: the gate's build-cache step (`gate cache`) holds a cached build to an uncached one, `--verify-cache`

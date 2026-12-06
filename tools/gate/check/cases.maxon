@@ -7,6 +7,9 @@ export enum CaseStep
 	benchmarks
 	testFiles
 	specs
+	// otherTargets compiles, for each target but the host, the corpus's cases and the units of the table of every target that hold a
+	// changed path, which the host's build and chain hold for the host alone.
+	otherTargets
 
 	function name() returns String
 		return match self 'step'
@@ -14,26 +17,29 @@ export enum CaseStep
 			benchmarks gives "benchmark cases"
 			testFiles gives "test files"
 			specs gives "spec cases"
+			otherTargets gives "other targets"
 		end 'step'
 	end 'name'
 
 	// what is what the cases of the step are, for the line of a step that has none.
 	function what() returns String
 		return match self 'step'
-			corpus gives "a program or a project of tests/, or a fix case"
+			corpus gives "a program or a project of tests/ that the host runs, or a fix case"
 			benchmarks gives "a program of tests/bench/"
 			testFiles gives "a .maxtest file"
 			specs gives "a spec file or a row of specs/passed.txt"
+			otherTargets gives "a program or a project of tests/, a fix case, or a path of a unit compiled for every target"
 		end 'step'
 	end 'what'
 
 	// cases are the step's cases of the selection.
 	function cases(selection Selection) returns StringArray
 		return match self 'step'
-			corpus gives both(selection.corpus, b: selection.otherTargets)
+			corpus gives selection.corpus.clone()
 			benchmarks gives selection.benchmarks.clone()
 			testFiles gives selection.testFiles.clone()
 			specs gives selection.specFiles.clone()
+			otherTargets gives both(otherTargetsCorpus(selection), b: selection.unitRoots())
 		end 'step'
 	end 'cases'
 
@@ -62,6 +68,7 @@ export enum CaseStep
 			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suites.targets())
 			testFiles then try runTestFiles(suite, files: selection.testFiles)
 			specs then try specs.selected(suite.compiler, files: selection.specFiles)
+			otherTargets then try compileForOtherTargets(suite, selection: selection)
 		end 'step'
 	end 'run'
 end 'CaseStep'
@@ -72,17 +79,28 @@ function both(a StringArray, b StringArray) returns StringArray
 	return all
 end 'both'
 
+// otherTargetsCorpus are the corpus's cases of the selection, those the host runs and those it does not.
+function otherTargetsCorpus(selection Selection) returns StringArray
+	return both(selection.corpus, b: selection.hostSkipped)
+end 'otherTargetsCorpus'
+
 // runCorpus runs the programs and projects on the host with their IR verified, then under each worker count those the runner finds
-// schedule, and compiles for the other targets those that the host does not run.
+// schedule.
 function runCorpus(suite suites.Suite, selection Selection) throws sys.Failure
-	if selection.corpus.count() > 0 'host'
-		try suite.compile(corpusArgs(selection.corpus, flags: suites.words(suites.verifyIrFlag)))
-		var flags = suites.words("--behaviours --worker-counts={suites.behaviourWorkers}")
-		flags.push("--env-runner={try sys.absolute(suites.envRunnerPath())}")
-		try suite.compile(corpusArgs(selection.corpus, flags: flags))
-	end 'host'
-	if selection.otherTargets.count() > 0 then try compileFor(suite, units: selection.otherTargets, targets: targetsBut(suite.host.target))
+	try suite.compile(corpusArgs(selection.corpus, flags: suites.words(suites.verifyIrFlag)))
+	var flags = suites.words("--behaviours --worker-counts={suites.behaviourWorkers}")
+	flags.push("--env-runner={try sys.absolute(suites.envRunnerPath())}")
+	try suite.compile(corpusArgs(selection.corpus, flags: flags))
 end 'runCorpus'
+
+// compileForOtherTargets compiles, for each target but the host, the corpus's cases of the selection and its units, and runs none.
+function compileForOtherTargets(suite suites.Suite, selection Selection) throws sys.Failure
+	let corpus = otherTargetsCorpus(selection)
+	for t in targetsBut(suite.host.target) 'targets'
+		if corpus.count() > 0 then try compileFor(suite, units: corpus, targets: suites.words(t))
+		try suite.compileUnits(selection.units, t: t)
+	end 'targets'
+end 'compileForOtherTargets'
 
 // compileFor compiles the units for each of the targets, running none of them.
 function compileFor(suite suites.Suite, units StringArray, targets StringArray) throws sys.Failure
