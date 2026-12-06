@@ -992,14 +992,14 @@ function textOfModule(m ast.Module, virtualFile String, virtualText String) retu
 end 'textOfModule'
 
 // checkProgram compiles the program as far as it goes and notes the edits of what it resolved. virtualText, when the file is
-// the one of a case, is the source that stands in for it.
-function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool)
+// the one of a case, is the source that stands in for it; a file of tests named as path is read in the project at testsRoot.
+function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, testsRoot Option with String)
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: r.home.clone())
 	if mapped 'case'
 		project.loadSourceInto(p, path: path, text: virtualText, errs: errs)
 	end 'case' else 'program'
-		if not project.loadProjectInto(p, rootPath: path, errs: errs) then return
+		if not project.loadProjectInto(p, rootPath: path, testsRoot: testsRoot, errs: errs) then return
 	end 'program'
 	if errs.count() > 0 and p.modules.count() == 0 then return
 	_ = frontEnd(p, makesProgram: false, errs: errs)
@@ -1044,25 +1044,29 @@ function splitCases(text String) returns SpanList
 	return cases
 end 'splitCases'
 
-// renameProgram checks a program, a file or a project directory, or a file of cases each after the preludes.
-function renameProgram(mutates r Renamer, path String, preludes ast.StringList) returns bool
+// renameProgram checks a program, a file or a project directory, or a file of cases each after the preludes, and is the code
+// the command exits with where it stops there, or 0.
+function renameProgram(mutates r Renamer, path String, preludes ast.StringList) returns ExitCode
 	let isDirectory = project.isDirectoryPath(path)
 	if not isDirectory and not isReadable(path) 'missing'
 		printError("cannot read {path}\n")
-		return false
+		return diagnosticsExitCode
 	end 'missing'
 	var text = ""
 	if not isDirectory then text = readSourceText(path)
 	if isDirectory or (not text.contains(caseMarker) and preludes.count() == 0) 'whole'
-		checkProgram(r, path: path, virtualText: "", segments: Segments.create(0), mapped: false)
-		return true
+		match consumes testsRootOfPath(path, home: r.home) 'tests'
+			found(root) then checkProgram(r, path: path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: root)
+			refused(refusal) then return printRefusal(refusal)
+		end 'tests'
+		return 0
 	end 'whole'
 	var head = ""
 	var segments = Segments.create(0)
 	for i in 0 upto preludes.count() 'preludes'
 		if not isReadable(preludes.get(i)) 'unreadable'
 			printError("cannot read {preludes.get(i)}\n")
-			return false
+			return diagnosticsExitCode
 		end 'unreadable'
 		let prelude = readSourceText(preludes.get(i))
 		segments.push(Segment.make(preludes.get(i).clone(), begin: head.byteLength(), length: prelude.byteLength(), origin: 0))
@@ -1073,9 +1077,9 @@ function renameProgram(mutates r Renamer, path String, preludes ast.StringList) 
 		let source = "{head}{text.sliceBytes(cases.get(c).begin, endPos: cases.get(c).until)}"
 		var caseSegments = segments.clone()
 		caseSegments.push(Segment.make(path.clone(), begin: head.byteLength(), length: try cases.get(c).until - cases.get(c).begin otherwise panic("rename: a case that ends before it starts"), origin: cases.get(c).begin))
-		checkProgram(r, path: caseFileName, virtualText: source, segments: caseSegments, mapped: true)
+		checkProgram(r, path: caseFileName, virtualText: source, segments: caseSegments, mapped: true, testsRoot: Option.none)
 	end 'cases'
-	return true
+	return 0
 end 'renameProgram'
 
 function sortedByBegin(edits RenameEdits) returns RenameEdits
@@ -1184,7 +1188,8 @@ function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 	end 'usage'
 	var r = Renamer.new(rules, home: home.clone())
 	for i in 0 upto programs.count() 'programs'
-		if not renameProgram(r, path: programs.get(i), preludes: preludes) then return diagnosticsExitCode
+		let code = renameProgram(r, path: programs.get(i), preludes: preludes)
+		if code != 0 then return code
 	end 'programs'
 	var names = r.files.clone()
 	names.sort()

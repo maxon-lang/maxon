@@ -5,12 +5,22 @@
 let selfDirectory = project.compilerDirName
 
 // moduleTests runs the tests of the modules under the directory at path, or of the one file of tests at path, in the project
-// around it, with the flags (testrun.runSubject).
-function moduleTests(path String, options Options, flags TestFlags) returns ExitCode
+// at root, with the flags (testrun.runSubject).
+function moduleTests(path String, root String, options Options, flags TestFlags) returns ExitCode
 	let under = project.absolutePath(path)
-	if project.endsWithMaxtest(under) then return runSubject(TestSubject.make("", file: under), options: options, flags: flags)
-	return runSubject(TestSubject.make(under, file: ""), options: options, flags: flags)
+	let staged = project.absolutePath(root)
+	if project.endsWithMaxtest(under) then return runSubject(TestSubject.make("", file: under, root: staged), options: options, flags: flags)
+	return runSubject(TestSubject.make(under, file: "", root: staged), options: options, flags: flags)
 end 'moduleTests'
+
+// placedTests runs the tests at path in the project it is part of (projectOfPath), or refuses them with its project file's
+// refusal.
+function placedTests(path String, options Options, flags TestFlags) returns ExitCode
+	return match consumes projectOfPath(path, home: options.home) 'project'
+		rooted(root) gives moduleTests(path, root: root, options: options, flags: flags)
+		refused(refusal) gives refusedTests(refusal)
+	end 'project'
+end 'placedTests'
 
 // testPositionalBudget is how many words `test` takes: a target and a directory or a file of tests.
 let testPositionalBudget = 2 as Count
@@ -33,7 +43,7 @@ function projectTests(words ast.StringList, options Options, flags TestFlags) re
 	end 'tooMany'
 	return match consumes testPlaceOf(words) 'place'
 		directory(dir, target) gives directoryTests(dir, target: target, options: options, flags: flags)
-		file(path) gives moduleTests(path, options: options, flags: flags)
+		file(path) gives placedTests(path, options: options, flags: flags)
 		refused(problem) gives refuseTestRun(problem)
 		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word)
 	end 'place'
@@ -76,19 +86,21 @@ function testLocation(spelled String) returns TestPlace
 	return TestPlace.file(spelled.clone())
 end 'testLocation'
 
-// directoryTests runs the tests of the directory, or of the source root of the target of its project file that target names,
-// or of its one target where target is "" (projectfile.testPlan). A project file that gives no sources runs nothing.
+// directoryTests runs the tests of the directory, in the project it is part of, or of the source root of the target of its
+// project file that target names, or of its one target where target is "" (projectfile.testPlan). A project file that gives no
+// sources runs nothing.
 function directoryTests(dir String, target String, options Options, flags TestFlags) returns ExitCode
 	return match consumes projectfile.testPlan(dir, word: target) 'plan'
-		walk gives moduleTests(dir, options: options, flags: flags)
+		walk gives placedTests(dir, options: options, flags: flags)
 		sources(step) gives describedTests(step, options: options, flags: flags)
 		refused(refusal) gives refusedTests(refusal)
 	end 'plan'
 end 'directoryTests'
 
+// describedTests runs the tests under the source root that the step's target describes, which is their project's root.
 function describedTests(consumes step projectfile.Step, options Options, flags TestFlags) returns ExitCode
 	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams()) 'step'
-		resolved(described) gives moduleTests(projectfile.sourceOf(described), options: options, flags: flags)
+		resolved(described) gives moduleTests(projectfile.sourceOf(described), root: projectfile.sourceOf(described), options: options, flags: flags)
 		ended(_) panic("test: the runs of a build's sources describe a build or are refused, and never end as a task does")
 		refused(refusal, _) gives refusedTests(refusal)
 	end 'step'
@@ -119,5 +131,5 @@ function selftestCommand(rest StringArray, given Options) returns ExitCode
 		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
 		return usageExitCode
 	end 'elsewhere'
-	return moduleTests(selfDirectory, options: given, flags: flags)
+	return placedTests(selfDirectory, options: given, flags: flags)
 end 'selftestCommand'

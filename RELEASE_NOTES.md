@@ -20,6 +20,13 @@ release's version as its heading when the release is cut.
   and `File.writeText` or `File.delete` of one another handle is reading, appending to, locking or logging to, succeed where
   they threw `busy`.
   Fix: a program that kept other processes out of a file by holding it open takes a `FileLock.acquire` on it instead.
+- A directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`, `qualify` or `rename`, is compiled
+  from the first source root that a target of the nearest `.maxproj` file above it describes and that holds it, so its tests
+  name the project's modules as its build does. `test src/lib`, in a project whose `app.maxproj` builds `src` and whose
+  directory holds source beside `src`, was compiled from the project file's directory, where the module is `src.lib`; it is now
+  compiled from `src`, where it is `lib`. A path that no target's root holds is refused with `E1905`, which names the roots,
+  and a project file that does not compile refuses the run.
+  Fix: qualify names from the root the target builds.
 
 ## 0.6.0 — 2026-12-05
 

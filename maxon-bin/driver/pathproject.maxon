@@ -1,0 +1,73 @@
+// Which project a part of a program is in (docs/CLI_REFERENCE.md, "Which project a path is in"): a directory given to `test`, or
+// a file of tests given to `test`, `check`, `fix`, `qualify` or `rename`. A project file is a program, so the source root it names
+// is learned by running its targets, as `test <target>` does.
+
+// PathProject is the project a path is part of: the absolute root it is read from, or the refusal of the project file above it.
+union PathProject
+	rooted(root String)
+	refused(refusal projectfile.Refusal)
+end 'PathProject'
+
+// projectOfPath is the one decision of the project a path is part of. Below the nearest directory at or above it that holds a
+// project file, it is the first source root, in the order the targets are declared, that holds the path, or that directory
+// where the project file declares no target; with no project file above, it is the directories above the path that hold
+// source (project.sourceRootOf).
+function projectOfPath(path String, home ast.Home) returns PathProject
+	let full = project.absolutePath(path)
+	let start = full.clone() if project.isDirectoryPath(full) else project.parentDir(full)
+	return match consumes project.nearestProjectFile(start) 'marked'
+		some(file) gives describedProjectOf(path, dir: project.parentDir(file), home: home)
+		none gives PathProject.rooted(project.sourceRootOf(start))
+	end 'marked'
+end 'projectOfPath'
+
+// describedProjectOf is the project of path below the project file of dir.
+function describedProjectOf(path String, dir String, home ast.Home) returns PathProject
+	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension) 'roster'
+		declared(projectFile, targets) gives rootAmongTargets(path, projectFile: projectFile, targets: targets, home: home)
+		refused(refusal) gives PathProject.refused(refusal)
+		noProjectFile panic("projectOfPath: {dir} holds no project file, where the climb found one")
+	end 'roster'
+end 'describedProjectOf'
+
+// rootAmongTargets runs the sources step of each target of the project file, in their order, and is the first root they
+// describe that holds path.
+function rootAmongTargets(path String, projectFile String, targets projectfile.DeclaredTargets, home ast.Home) returns PathProject
+	let dir = project.parentDir(projectFile)
+	if targets.isEmpty() then return PathProject.rooted(dir.clone())
+	var roots = ast.StringList.create(0)
+	for target in targets 'targets'
+		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), home: home, streams: forwardedStreams()) 'step'
+			resolved(described) then roots.push(project.absolutePath(projectfile.sourceOf(described)))
+			refused(refusal, _) then return PathProject.refused(refusal)
+			ended(_) then panic("projectOfPath: the runs of a build's sources describe a build or are refused, and never end as a task does")
+		end 'step'
+	end 'targets'
+	return match consumes projectfile.firstRootHolding(roots, path: path) 'holder'
+		some(root) gives PathProject.rooted(root)
+		none gives PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots))
+	end 'holder'
+end 'rootAmongTargets'
+
+// TestsRootOfPath is where a command that loads the program at a path reads a file of tests from: the root of the project it is
+// part of (projectOfPath), none for any other path, which is its program's own root, or the refusal that stops the command.
+union TestsRootOfPath
+	found(root Option with String)
+	refused(refusal projectfile.Refusal)
+end 'TestsRootOfPath'
+
+function testsRootOfPath(path String, home ast.Home) returns TestsRootOfPath
+	if not project.endsWithMaxtest(path) then return TestsRootOfPath.found(Option.none)
+	return match consumes projectOfPath(path, home: home) 'project'
+		rooted(root) gives TestsRootOfPath.found(Option.some(root))
+		refused(refusal) gives TestsRootOfPath.refused(refusal)
+	end 'project'
+end 'testsRootOfPath'
+
+// testsRootOf is the root that a file of tests named as path is read in: the one its command decided (decided, which `check`
+// takes from projectOfPath), and where none did, as for `build`, `execute`, `interp`, `rewrite` and the language server's file of
+// tests outside any project file, the directories above it that hold source (project.sourceRootOf). It is none for any other path.
+function testsRootOf(path String, decided Option with String) returns Option with String
+	if decided.isSome() or not project.endsWithMaxtest(path) then return decided.clone()
+	return Option.some(project.sourceRootOf(project.parentDir(project.absolutePath(path))))
+end 'testsRootOf'

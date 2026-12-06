@@ -697,7 +697,9 @@ is that of its module (`app::main`), and a project with no `main` in any module 
 and reads a file of tests (`check --tests`, `fix`, a check of a `.maxtest` file): a project of tests has no program to start.
 
 - **The path given to `build`, `execute` or `check` is the project's root**, as maxon's: only what lies beneath it is compiled, and
-  no project file above it changes that. A `.maxproj` file marks a project and is a program of its own, which `build` with no
+  no project file above it changes that. A file of tests is the exception: given to `test`, `check`, `fix`, `qualify` or `rename`,
+  it is read from the root of the project it is in, as a directory given to `test` is (`driver.projectOfPath`; see "Which project
+  a path is in" in CLI_REFERENCE.md). A `.maxproj` file marks a project and is a program of its own, which `build` with no
   path runs (see "Project files"). A directory of the walk,
   the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
@@ -748,7 +750,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   and the tests under the source root it describes are run; several are listed and refused. A lone word that names a target of
   the working directory's project file is that target, any other is a path; a target word with a `.maxtest` file, a path that
   is neither a directory nor a `.maxtest` file, and a third word are refused with exit 2, and a `.maxtest` file runs its own
-  tests alone. `check <file>.maxproj` checks the project file as a build of its first target compiles it (that target
+  tests alone. A directory or a `.maxtest` file named as the path is compiled from the first source root, among those the
+  targets of the nearest project file above it describe in their order, that holds it (the project file's directory where it
+  declares no target, and the directories above it that hold source where there is no project file); a path that no root
+  holds is refused with `E1905`, which names them, and a project file that fails refuses the run with its own error. `check <file>.maxproj` checks the project file as a build of its first target compiles it (that target
   the entry, every other exported function held to the shape of one: `projectfile.checkedEntryOf`), so a project file that
   compiles as a build runs reports no `E3001` for want of a `main`; one that declares no target is checked with `main` as
   its entry. The language server reads the same roster, runs the targets of a trusted workspace's project file

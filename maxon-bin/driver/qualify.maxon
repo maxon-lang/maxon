@@ -52,14 +52,18 @@ type ProjectQualifications
 	end 'foundAt'
 end 'ProjectQualifications'
 
-// projectQualifications finds the qualifications of the project's files, by file. It leaves the errors that kept it from
-// finding them in errs.
-function projectQualifications(dir String, home ast.Home, mutates errs diag.ErrorList) returns ProjectQualifications
+// projectQualifications finds the qualifications of the project's files, its files of tests among them, by file; a file of tests
+// named as dir is read in the project at testsRoot. It leaves the errors that kept it from finding them in errs.
+function projectQualifications(dir String, testsRoot Option with String, home ast.Home, mutates errs diag.ErrorList) returns ProjectQualifications
 	var p = ast.Project.new("", home: home.clone())
-	if not project.loadProjectInto(p, rootPath: dir, errs: errs) 'loaded'
+	let found = project.discoverProjectInto(p, rootPath: dir, testsRoot: testsRoot, files: project.SourceFiles.disk(), errs: errs)
+	if not found.isSome() 'unloaded'
 		ast.locateAllErrors(p.modules, errs: errs)
 		return ProjectQualifications.new()
-	end 'loaded'
+	end 'unloaded'
+	let memory = found.unwrap()
+	project.addEveryTestFile(p, first: 0, files: memory)
+	project.parseModules(p, first: 0, memory: memory, errs: errs)
 	if not allRecovered(errs) 'broken'
 		ast.locateAllErrors(p.modules, errs: errs)
 		return ProjectQualifications.new()
@@ -145,8 +149,13 @@ function qualifyCommand(rest StringArray, home ast.Home) returns ExitCode
 	var files = 0 as Count
 	var unplaced = 0 as Count
 	for d in 1 upto rest.count() 'projects'
+		var testsRoot as Option with String
+		match consumes testsRootOfPath(rest.get(d), home: home) 'tests'
+			found(root) then testsRoot = root
+			refused(refusal) then return printRefusal(refusal)
+		end 'tests'
 		var errs = diag.ErrorList.create(0)
-		let found = projectQualifications(rest.get(d), home: home, errs: errs)
+		let found = projectQualifications(rest.get(d), testsRoot: testsRoot, home: home, errs: errs)
 		if errs.count() > 0 'skipped'
 			print("skipped  {rest.get(d)}: {errs.get(0).format()}\n")
 			continue 'projects'

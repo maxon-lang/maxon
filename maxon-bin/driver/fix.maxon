@@ -780,12 +780,14 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 end 'fixProgram'
 
 // FixTally counts what a run of fix did: the programs or tests it changed, by kind of fix, the spec tests it skipped for a
-// trap or for a code or a cause that the skip table names, and those left with a diagnostic, by its code.
+// trap or for a code or a cause that the skip table names, the programs refused before they were read, and those left with a
+// diagnostic, by its code.
 type FixTally
 	var changed as Count
 	var trapSkips as Count
 	var codeSkips as Count
 	var broken as Count
+	var refused as Count
 	var kinds as ast.StringList
 	var kindCounts as project.CountList
 	var codes as ast.StringList
@@ -794,7 +796,7 @@ type FixTally
 	var rounds as Count
 
 	static function new() returns FixTally
-		return FixTally{changed: 0, trapSkips: 0, codeSkips: 0, broken: 0, kinds: ast.StringList.create(0), kindCounts: project.CountList.create(0), codes: ast.StringList.create(0), codeCounts: project.CountList.create(0), rounds: 0}
+		return FixTally{changed: 0, trapSkips: 0, codeSkips: 0, broken: 0, refused: 0, kinds: ast.StringList.create(0), kindCounts: project.CountList.create(0), codes: ast.StringList.create(0), codeCounts: project.CountList.create(0), rounds: 0}
 	end 'new'
 
 	function count(mutates self, outcome FixOutcome)
@@ -818,6 +820,7 @@ type FixTally
 		trapSkips = maxCount(trapSkips, b: other.trapSkips)
 		codeSkips = maxCount(codeSkips, b: other.codeSkips)
 		broken = maxCount(broken, b: other.broken)
+		refused = maxCount(refused, b: other.refused)
 		rounds = offsetBy(rounds, by: other.rounds)
 		for i in 0 upto other.kinds.count() 'kinds'
 			if not holdsKind(kinds, kind: other.kinds.get(i)) then countIn(kinds, counts: kindCounts, key: other.kinds.get(i), by: other.kindCountAt(i))
@@ -834,6 +837,7 @@ type FixTally
 		trapSkips = offsetBy(trapSkips, by: other.trapSkips)
 		codeSkips = offsetBy(codeSkips, by: other.codeSkips)
 		broken = offsetBy(broken, by: other.broken)
+		refused = offsetBy(refused, by: other.refused)
 		rounds = maxCount(rounds, b: other.rounds)
 		for i in 0 upto other.kinds.count() 'kinds'
 			countIn(kinds, counts: kindCounts, key: other.kinds.get(i), by: other.kindCountAt(i))
@@ -939,8 +943,10 @@ function fixCommand(rest StringArray, home ast.Home) returns ExitCode
 	return fixExitCode(tally, checkOnly: checkOnly)
 end 'fixCommand'
 
-// fixExitCode is the code a run of fix exits with: with check, whether it would change anything.
+// fixExitCode is the code a run of fix exits with: whether a program was refused, and with check, whether it would change
+// anything.
 function fixExitCode(tally FixTally, checkOnly bool) returns ExitCode
+	if tally.refused > 0 then return projectfile.refusedExitCode
 	if checkOnly and tally.changed > 0 then return diagnosticsExitCode
 	return 0
 end 'fixExitCode'
@@ -986,9 +992,16 @@ function writeFixed(file String, text String)
 	ast.writeOutputText(file, content: text)
 end 'writeFixed'
 
-// programAt is the program at path, as its files read: a project's directory, a file of tests (testFileProgram) or a .maxon
-// file, which is a program of its own.
-function programAt(path String, home ast.Home) returns FixProgram
+// PlacedProgram is the program that fix reads at a path, or the refusal that keeps it from reading one: of the project file a
+// file of tests is placed by (projectOfPath), or of a file of the program that cannot be read.
+union PlacedProgram
+	read(prog FixProgram)
+	refused(refusal projectfile.Refusal)
+end 'PlacedProgram'
+
+// programAt is the program at path, as its files read: a project's directory, a file of tests read in the project at testsRoot
+// (testFileProgram), or a .maxon file, which is a program of its own.
+function programAt(path String, testsRoot Option with String, home ast.Home) returns PlacedProgram
 	var files = project.SourceFileList.create(0)
 	if project.isDirectoryPath(path) 'project'
 		var names = ast.StringList.create(0)
@@ -997,30 +1010,55 @@ function programAt(path String, home ast.Home) returns FixProgram
 		for i in 0 upto names.count() 'files'
 			if project.isSourceFile(names.get(i)) then files.push(project.SourceFile.make(names.get(i).clone(), text: readText(names.get(i))))
 		end 'files'
-		return FixProgram.make(path.clone(), name: path.clone(), single: false, files: files, candidates: ast.knownTargets(), home: home.clone())
+		return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: false, files: files, candidates: ast.knownTargets(), home: home.clone()))
 	end 'project'
-	if project.endsWithMaxtest(path) then return testFileProgram(path, home: home)
+	if project.endsWithMaxtest(path) 'tests'
+		return match testsRoot 'root'
+			some(root) gives testFileProgram(path, root: root, home: home)
+			none panic("fix: the file of tests {path} was named with no root of its project")
+		end 'root'
+	end 'tests'
 	files.push(project.SourceFile.make(path.clone(), text: readText(path)))
-	return FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone())
+	return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone()))
 end 'programAt'
 
-// testFileProgram is the program of the file of tests at path, as `test` compiles one: the source files of the project around
-// the directory that holds it (project.testFileProject) with that one file of tests, of which only the file is fixed.
-function testFileProgram(path String, home ast.Home) returns FixProgram
+// testFileProgram is the program of the file of tests at path, as `test` compiles one: the source files of the project at root
+// (project.testFileProject) with that one file of tests, of which only the file is fixed.
+function testFileProgram(path String, root String, home ast.Home) returns PlacedProgram
 	var errs = diag.ErrorList.create(0)
-	var held = match consumes project.testFileProject(path, errs: errs) 'held'
-		some(found) gives found
-		none panic("fix: {(try errs.get(0) otherwise panic("fix: the project around {path} was refused with no error")).format()}")
-	end 'held'
+	let found = project.testFileProject(path, root: root, errs: errs)
+	if not found.isSome() then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
+	var held = found.unwrap()
 	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: exchange(held.files.files, value: project.SourceFileList.create(0)), candidates: ast.knownTargets(), home: home.clone())
 	prog.onlyFile = Option.some(held.file.clone())
-	return prog
+	return PlacedProgram.read(prog)
 end 'testFileProgram'
 
 // fixProgramAt fixes the program at path: the files it changed are to be written, or with check named.
 function fixProgramAt(path String, libraries FixLibraries, checkOnly bool, home ast.Home, choices bool) returns FixResult
+	let placed = match consumes testsRootOfPath(path, home: home) 'tests'
+		found(root) gives programAt(path, testsRoot: root, home: home)
+		refused(refusal) gives PlacedProgram.refused(refusal)
+	end 'tests'
+	return match consumes placed 'program'
+		read(prog) gives fixReadProgram(prog, libraries: libraries, checkOnly: checkOnly, choices: choices)
+		refused(refusal) gives refusedFix(refusal)
+	end 'program'
+end 'fixProgramAt'
+
+// refusedFix is what fixing a program that was refused before it was read comes to: the refusal, printed, and the program
+// counted as refused, which fails the run.
+function refusedFix(consumes refusal projectfile.Refusal) returns FixResult
 	var result = FixResult.new()
-	let outcome = fixProgram(programAt(path, home: home), libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
+	result.tally.refused = 1
+	_ = printRefusal(refusal)
+	return result
+end 'refusedFix'
+
+// fixReadProgram fixes the program prog that fixProgramAt read: the files it changed are to be written, or with check named.
+function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, checkOnly bool, choices bool) returns FixResult
+	var result = FixResult.new()
+	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
 	if not outcome.anyChanged() then return result
@@ -1036,7 +1074,7 @@ function fixProgramAt(path String, libraries FixLibraries, checkOnly bool, home 
 		result.say("fixed  {file}\n")
 	end 'files'
 	return result
-end 'fixProgramAt'
+end 'fixReadProgram'
 
 // fixSource is the text that fix makes of one program file, path naming it in the diagnostics, and what fixing it came to.
 function fixSource(path String, text String, home ast.Home, choices bool) returns FixOutcome

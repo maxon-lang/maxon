@@ -67,6 +67,9 @@ type Options
 	var minted as ast.StringList
 	// stagedFrom is the root of the project that a compile of tests compiles a staged copy of (testrun.maxon), or empty.
 	var stagedFrom as String
+	// testsRoot is the root of the project that a file of tests named as the path is read in, where the command decided it
+	// (projectOfPath), which a compile done again reads too.
+	var testsRoot as Option with String
 	// checksTests makes a check read every module's files of tests with its source, so that they are held to the same rules.
 	var checksTests as bool
 	// generatesCode makes a check carry every function of its modules, and every instance they need, through lowering, the
@@ -121,7 +124,7 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
 	end 'new'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
@@ -385,10 +388,15 @@ end 'runCommand'
 // buildPaths builds the program at the one path, to output or else to the executable named for the path. A program is one
 // source root (docs/DIFFERENCES.md, "Where it differs from Maxon"), so a second path is refused, naming the fix, where maxon compiles every
 // path given as one program.
-// checkPath is `check` of the program at path, which holds a project file to the shape of its targets.
+// checkPath is `check` of the program at path, which holds a project file to the shape of its targets, and reads a file of tests
+// in the project it is part of.
 function checkPath(path String, options Options) returns ExitCode
 	var checked = options.clone()
 	checked.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk())
+	match consumes testsRootOfPath(path, home: options.home) 'tests'
+		found(root) then checked.testsRoot = root
+		refused(refusal) then return printRefusal(refusal)
+	end 'tests'
 	return buildPath(path, output: "", options: checked).code
 end 'checkPath'
 

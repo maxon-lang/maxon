@@ -3627,7 +3627,7 @@ a project held in memory, as a spec test's files, names its files itself and its
 `maxon test <dir>` is maxon's runner (`maxon-bin/driver/testrun.maxon`, from maxon's `maxon-bin/Testing`: `TestCommand`,
 `TestDispatcher`, `SelectedRun`, `TestExecutor`, `TestProtocolReader`, `TestRunReport` and `TestRender`). It finds the tests
 of the files of tests under the directory (a line that starts with `test '`), copies every source file of the project around the
-directory (its root is where the walk up stops finding source or reaches a directory that holds a project file, `project.projectRootOf`) into a staged tree,
+directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree,
 `<dir>/.maxon/test/staged` (`<dir>/.maxon/test/<file>/staged` for one file of tests), emptied first with
 `Directory.removeContents` and its bounded wait for a busy file, under a `.maxonignore` marker that keeps it out of any build;
 appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test

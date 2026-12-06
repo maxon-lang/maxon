@@ -800,7 +800,7 @@ function isDriveName(path String) returns bool
 end 'isDriveName'
 
 // nearestProjectFile is the project file of the nearest directory, from the absolute path dir upward, that holds one.
-function nearestProjectFile(dir String) returns Option with String
+export function nearestProjectFile(dir String) returns Option with String
 	var at = dir.clone()
 	while true 'up'
 		match consumes projectFileIn(at) 'here'
@@ -1213,16 +1213,16 @@ end 'sourceFiles'
 // loadProject is the project at rootPath, a directory of modules or a single source file, of a compiler whose home is home.
 export function loadProject(rootPath String, home ast.Home, mutates errs diag.ErrorList) returns Option with ast.Project
 	var p = ast.Project.new(rootPath.clone(), home: home.clone())
-	if not loadProjectInto(p, rootPath: rootPath, errs: errs) then return Option.none
+	if not loadProjectInto(p, rootPath: rootPath, testsRoot: Option.none, errs: errs) then return Option.none
 	return Option.some(p)
 end 'loadProject'
 
 // loadProjectInto adds the project at rootPath to p, whose modules stay as they are: the new modules come after them, so
 // that p can start as what many programs share, such as the runtime already checked. The root of the project becomes the
 // root module of p. It is false when the path names no file or directory.
-export function loadProjectInto(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList) returns bool
+export function loadProjectInto(mutates p ast.Project, rootPath String, testsRoot Option with String, mutates errs diag.ErrorList) returns bool
 	let first = p.modules.count()
-	match consumes discoverProjectInto(p, rootPath: rootPath, files: SourceFiles.disk(), errs: errs) 'found'
+	match consumes discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: SourceFiles.disk(), errs: errs) 'found'
 		some(memory) then parseModules(p, first: first, memory: memory, errs: errs)
 		none then return false
 	end 'found'
@@ -1233,15 +1233,19 @@ end 'loadProjectInto'
 // files that parseModule reads their source from, which is none but the one file of a single-file project, or the files of
 // the project around a file of tests (testFileProject), or none at all when the path names no file or directory. The files
 // given lie over the disk, as the language server's open buffers do. The root of p stays the path named, which a compile that
-// is done again loads from.
-export function discoverProjectInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList) returns Option with SourceFiles
+// is done again loads from. A file of tests is read in the project at testsRoot, which its command decides.
+export function discoverProjectInto(mutates p ast.Project, rootPath String, testsRoot Option with String, files SourceFiles, mutates errs diag.ErrorList) returns Option with SourceFiles
 	p.root = rootPath.clone()
 	if files.isDirectory(rootPath) 'dir'
 		discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs)
 		return Option.some(files.clone())
 	end 'dir'
 	if endsWithMaxtest(rootPath) 'tests'
-		let found = testFileProject(rootPath, errs: errs)
+		let root = match testsRoot 'root'
+			some(decided) gives decided.clone()
+			none panic("project: the file of tests {rootPath} was named with no root of its project")
+		end 'root'
+		let found = testFileProject(rootPath, root: root, errs: errs)
 		if not found.isSome() then return Option.none
 		var held = found.unwrap()
 		discoverFilesInto(p, rootPath: held.root, files: held.files, errs: errs)
@@ -1429,10 +1433,10 @@ function addFilesUnder(dir String, tests bool, includesManual bool, mutates foun
 	end 'listed'
 end 'addFilesUnder'
 
-// projectRootOf is the root of the project that the module at dir is part of: the directory above which no directory holds
-// source, as the modules of a project are the directories under its root that do, or the directory that holds a project
-// file, which marks the root of its project, so that the source beside the project is never part of it.
-export function projectRootOf(dir String) returns String
+// sourceRootOf is the root of the project that the module at dir is part of where no project file names it: the directory
+// above which no directory holds source, as the modules of a project are the directories under its root that do, or the
+// directory that holds a project file, so that the source beside a project is never part of it.
+export function sourceRootOf(dir String) returns String
 	var root = dir.clone()
 	var above = parentDir(root)
 	while above != root and above != "." and projectFilesIn(root).count() == 0 and holdsSource(above) 'up'
@@ -1440,11 +1444,10 @@ export function projectRootOf(dir String) returns String
 		above = parentDir(root)
 	end 'up'
 	return root
-end 'projectRootOf'
+end 'sourceRootOf'
 
-// TestFileProject is the project that a file of tests is read in, as `test` compiles it: the source files of the project around
-// the directory that holds the file, which is the root, and the file itself, whose tests may name those modules. No other file
-// of tests is part of it.
+// TestFileProject is the project that a file of tests is read in, as `test` compiles it: the source files under the root its
+// caller decided, and the file itself, whose tests may name those modules. No other file of tests is part of it.
 export type TestFileProject
 	export var root as String
 	export var file as String
@@ -1455,11 +1458,10 @@ export type TestFileProject
 	end 'make'
 end 'TestFileProject'
 
-// testFileProject is the project of the file of tests at path, with the text of each file as read, or none when a file of it
-// cannot be read, which errs then names.
-export function testFileProject(path String, mutates errs diag.ErrorList) returns Option with TestFileProject
+// testFileProject is the project of the file of tests at path in the project at root, with the text of each file as read, or
+// none when a file of it cannot be read, which errs then names.
+export function testFileProject(path String, root String, mutates errs diag.ErrorList) returns Option with TestFileProject
 	let file = absolutePath(path)
-	let root = projectRootOf(parentDir(file))
 	var files = SourceFileList.create(0)
 	for source in sourceFilesUnder(root) 'sources'
 		match consumes readTextFile(source) 'source'
@@ -1471,7 +1473,7 @@ export function testFileProject(path String, mutates errs diag.ErrorList) return
 		some(text) then files.push(SourceFile.make(file.clone(), text: text))
 		none then return refuseTestFileProject(errs, unread: file)
 	end 'tests'
-	return Option.some(TestFileProject.make(root, file: file, files: SourceFiles.whole(files)))
+	return Option.some(TestFileProject.make(root.clone(), file: file, files: SourceFiles.whole(files)))
 end 'testFileProject'
 
 // refuseTestFileProject is the absence of a test file project whose file at unread cannot be read.

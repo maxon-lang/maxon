@@ -75,6 +75,14 @@ The compiler reports it as:
 
 - `cannot read '{path}': the file must exist and be readable`
 
+### E1905 — `pathInNoRoot`
+
+A path given to `test`, or a file of tests given to `check`, `fix`, `qualify` or `rename`, lies below a project file none of whose targets builds a source root that holds it; name a path below one of the roots the message lists, or make a target build a root that holds it.
+
+The compiler reports it as:
+
+- `'{path}' lies in no source root of {projectFile}, whose targets build {roots}: name a path below one of them, or make a target build a root that holds it`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

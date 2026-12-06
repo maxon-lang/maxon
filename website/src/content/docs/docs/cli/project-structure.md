@@ -224,6 +224,30 @@ written, and the build says why:
 Not repeating this build with the program it wrote: dist/maxon is built for x64-linux, and this host is x64-windows.
 ```
 
+## Which project a path is in
+
+A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon fix`,
+`maxon qualify` or `maxon rename`, is part of a project, and is compiled from that project's root, so its tests name the
+project's modules as the project's build names them. The compiler finds the root the same way for each of them:
+
+- It climbs from the path (from the directory that holds it, for a file) to the nearest directory that holds a `.maxproj` file.
+- It runs that project file's targets, in the order they are declared, as far as each describes its sources, and the root is
+  the first source root they describe that holds the path. A project file that declares no target has its own directory as
+  the root.
+- A project file that does not compile, or a target that fails or is refused, refuses the command with its own error.
+- A path below the project file that no target's root holds is refused with `E1905`, which names the roots:
+
+  ```text
+  error E1905: /home/me/app/app.maxproj:1:1: 'tools' lies in no source root of app.maxproj, whose targets build '/home/me/app/src': name a path below one of them, or make a target build a root that holds it
+  ```
+
+- With no project file above the path, the root is the highest directory of an unbroken run of directories, from the path's
+  upward, that hold source.
+
+So in a project whose `app.maxproj` builds `src`, `maxon test src/lib` is compiled from the root `src`, where its directory is
+the module `lib`, and `maxon test tools` is refused. `maxon test <target>` tests the root that its target describes, and `build`, `check`,
+`execute`, `fix` and `qualify` of a directory compile the directory as the root.
+
 ## Ignoring directories
 
 A build, `maxon test` and `maxon check` skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory

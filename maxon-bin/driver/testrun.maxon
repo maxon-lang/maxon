@@ -275,13 +275,15 @@ end 'TestGroup'
 
 typealias TestGroups = Array with TestGroup
 
-// TestSubject is what a run tests: a directory of modules, whose source directory is dir, or one file of tests.
+// TestSubject is what a run tests: a directory of modules, whose source directory is dir, or one file of tests, in the project
+// at the absolute root, whose source the run stages.
 type TestSubject
 	var dir as String
 	var file as String
+	var root as String
 
-	static function make(consumes dir String, consumes file String) returns TestSubject
-		return TestSubject{dir: dir, file: file}
+	static function make(consumes dir String, consumes file String, consumes root String) returns TestSubject
+		return TestSubject{dir: dir, file: file, root: root}
 	end 'make'
 
 	function isFile() returns bool
@@ -568,7 +570,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 		return Option.none
 	end 'refused'
 	let exe = project.joinPath(buildRoot, name: "{testExecutableStem}{executableExtension(options.target)}")
-	let root = project.absolutePath(project.projectRootOf(base))
+	let root = subject.root.clone()
 	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
 	if subject.isFile() then under = project.joinPath(under, name: project.lastComponent(subject.file))
 	var tests = withCache(options)
@@ -629,8 +631,8 @@ function writeStagedFile(path String, text String) returns bool
 	return true
 end 'writeStagedFile'
 
-// stageTests writes the staged tree at staged, emptied first: a copy of every source file of the project around the
-// subject, at its path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
+// stageTests writes the staged tree at staged, emptied first: a copy of every source file of the subject's project, at its
+// path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
 // the entry beside the copy of the subject's own files. It is the problem that stopped it, or none.
 function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
@@ -644,7 +646,7 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		return Option.some("could not empty the staging directory {staged}: still held: {joinWith(names, separator: ", ")}")
 	end 'stuck'
 	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
-	let root = project.absolutePath(project.projectRootOf(base))
+	let root = subject.root.clone()
 	for source in project.sourceFilesUnder(root) 'sources'
 		let problem = stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
 		if problem.isSome() then return problem

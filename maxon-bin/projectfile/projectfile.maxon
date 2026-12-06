@@ -67,7 +67,7 @@ export type Refusal
 	end 'listing'
 
 	// coded is the refusal of the compiler's diagnostics, which text follows.
-	static function coded(consumes diagnostics diag.ErrorList, consumes text String) returns Refusal
+	export static function coded(consumes diagnostics diag.ErrorList, consumes text String) returns Refusal
 		return Refusal.make(text, listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diagnostics, retained: "")
 	end 'coded'
 end 'Refusal'
@@ -111,7 +111,7 @@ export union Roster
 end 'Roster'
 
 // rosterIn is the roster of the file ending in extension that dir holds, which maxon refuses when the directory holds two.
-function rosterIn(dir String, extension String) returns Roster
+export function rosterIn(dir String, extension String) returns Roster
 	return match consumes driverFileSearchIn(dir, extension: extension) 'search'
 		none gives Roster.noProjectFile
 		found(path) gives rosterOf(path)
@@ -475,6 +475,27 @@ end 'sourcesStep'
 export function sourceOf(described DescribedBuild) returns String
 	return described.source.clone()
 end 'sourceOf'
+
+// firstRootHolding is the first of the roots that a project file's targets describe, in their order, that holds path: a root
+// that is a source file holds itself alone, and a directory what lies at or below it.
+export function firstRootHolding(roots ast.StringList, path String) returns Option with String
+	for root in roots 'roots'
+		let holds = project.samePath(root, b: path) if project.endsWithMaxon(root) else project.isWithinPath(path, root: root)
+		if holds then return Option.some(root.clone())
+	end 'roots'
+	return Option.none
+end 'firstRootHolding'
+
+// outsideRoots is the refusal of a path that no root of the project file holds, naming the roots its targets describe.
+export function outsideRoots(path String, projectFile String, roots ast.StringList) returns Refusal
+	var named = ""
+	for root in roots 'roots'
+		named = "{named}, '{root}'" if named != "" else "'{root}'"
+	end 'roots'
+	var errs = diag.ErrorList.create(0)
+	diag.pushLocatedError(errs, code: diag.errPathInNoRoot, message: diag.pathInNoRoot(path, projectFile: project.lastComponent(projectFile), roots: named), file: projectFile.clone(), line: 1 as Count, col: 1 as Count)
+	return Refusal.coded(errs, text: "")
+end 'outsideRoots'
 
 // basisOf is what the resolution of the described build rested on.
 export function basisOf(described DescribedBuild) returns Basis
