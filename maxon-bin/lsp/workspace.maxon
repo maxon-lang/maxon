@@ -313,21 +313,58 @@ export function stampOf(path String) returns Option with FileStamp
 	return Option.some(stamp)
 end 'stampOf'
 
-// anyMoved is whether a file of stamps is not as it was stamped.
-export function anyMoved(stamps InputStamps) returns bool
-	for stamp in stamps 'stamps'
-		if stamp.moved() then return true
-	end 'stamps'
-	return false
+// InputStamping stamps the files a project file's resolution rests on, and tells whether one moved: each stat, read and
+// digest, as many as the resolution has inputs, is a message's, which the session's strand only waits for.
+service InputStamping
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// stamped are the stamps now of paths, in their order.
+	export function stamped(consumes paths ast.StringList) returns InputStamps
+		var stamps = InputStamps.create(0)
+		for path in paths 'paths'
+			stamps.push(InputStamp.now(path))
+		end 'paths'
+		return stamps
+	end 'stamped'
+
+	// moved is whether a file of stamps is not as it was stamped.
+	export function moved(stamps frozen with InputStamps) returns bool
+		for stamp in stamps 'stamps'
+			if stamp.moved() then return true
+		end 'stamps'
+		return false
+	end 'moved'
+end 'InputStamping'
+
+// stampsNow are the stamps now of paths, in their order, which a service of their own takes.
+export function stampsNow(consumes paths ast.StringList) returns InputStamps
+	let work = spawn InputStamping.create()
+	let asked = try work.stamped(paths) otherwise panic("stampsNow: the stamping service ended before its question")
+	let stamps = await asked
+	work.handle.shutdown()
+	work.wait()
+	return stamps
+end 'stampsNow'
+
+// anyMoved is whether a file of stamps is not as it was stamped, which a service of its own answers.
+export function anyMoved(stamps frozen with InputStamps) returns bool
+	let work = spawn InputStamping.create()
+	let asked = try work.moved(share(stamps)) otherwise panic("anyMoved: the stamping service ended before its question")
+	let moved = await asked
+	work.handle.shutdown()
+	work.wait()
+	return moved
 end 'anyMoved'
 
-// stampOfPath is the stamp of path among stamps, or, for a path none holds, its stamp now.
-export function stampOfPath(stamps InputStamps, path String) returns InputStamp
+// stampIn is the stamp of path among stamps, where they hold one.
+export function stampIn(stamps InputStamps, path String) returns Option with InputStamp
 	for stamp in stamps 'stamps'
-		if project.samePath(stamp.path, b: path) then return stamp.clone()
+		if project.samePath(stamp.path, b: path) then return Option.some(stamp.clone())
 	end 'stamps'
-	return InputStamp.now(path)
-end 'stampOfPath'
+	return Option.none
+end 'stampIn'
 
 // PlacedRefusal is a refusal of a project file's run, at the byte of the project file it is shown at: the name of the target
 // that was run, or the file's start for a refusal of the whole file.
@@ -386,28 +423,20 @@ export type RunBaseline
 	// it was modified or created since the run began. One absent throughout costs one more run, whose baseline then holds it.
 	export function learnedMoved(rested InputStamps) returns bool
 		for stamp in rested 'stamps'
-			if holdsStampOf(self.stamps, path: stamp.path) then continue 'stamps'
+			if stampIn(self.stamps, path: stamp.path).isSome() then continue 'stamps'
 			if not stamp.untouchedSince(began) then return true
 		end 'stamps'
 		return false
 	end 'learnedMoved'
 end 'RunBaseline'
 
-function holdsStampOf(stamps InputStamps, path String) returns bool
-	for stamp in stamps 'stamps'
-		if project.samePath(stamp.path, b: path) then return true
-	end 'stamps'
-	return false
-end 'holdsStampOf'
-
-// ProjectFileRun is a run of a project file's targets in progress: its ident, the request that stops it, and its baseline.
+// ProjectFileRun is a run of a project file's targets in progress: its ident, and the request that stops it.
 export type ProjectFileRun
 	export var ident as Count
 	export var stop as projectfile.StopRequest.handle
-	export var baseline as RunBaseline
 
-	export static function make(ident Count, consumes stop projectfile.StopRequest.handle, consumes baseline RunBaseline) returns ProjectFileRun
-		return ProjectFileRun{ident: ident, stop: stop, baseline: baseline}
+	export static function make(ident Count, consumes stop projectfile.StopRequest.handle) returns ProjectFileRun
+		return ProjectFileRun{ident: ident, stop: stop}
 	end 'make'
 end 'ProjectFileRun'
 

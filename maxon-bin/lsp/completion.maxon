@@ -47,8 +47,8 @@ typealias OfferedList = Array with Offered
 
 extension Session
 	// speculated is the snapshot of a check of the project of the document at i with text in place of the document's own,
-	// through the project's checker. The project is then due, so the next request that reads it checks its real texts
-	// again.
+	// started through the door every check starts through, whose end this request takes in: it is never published nor kept as
+	// the project's snapshot, and the project is then due, so its real texts are checked again.
 	function speculated(mutates self, i Count, text String) returns frozen with Snapshot
 		let at = projectOf(i)
 		self.settle(at)
@@ -58,18 +58,30 @@ extension Session
 		for file in buffersOf(projects.get(at).root) 'buffers'
 			files.push(project.SourceFile.make(path.clone(), text: text.clone()) if project.samePath(file.path, b: path) else file.clone())
 		end 'buffers'
-		match consumes checkEndOf(projects.get(at).begin(project.SourceFiles.overDisk(files))) 'ending'
-			checked(checker, snapshot) then return self.speculationEnded(at, checker: checker, snapshot: snapshot)
-			stopped panic("Session.speculated: only a change stops a check, and none is read while the speculative check runs")
-		end 'ending'
+		let ident = projects.get(at).ident
+		self.startCheck(at, buffers: files)
+		// Due only once the check began, whose start clears it: the check then ends as one a change superseded.
+		if at >= projects.count() then panic("Session.speculated: the speculative check just began on the project")
+		projects.get(at).due = true
+		match consumes self.eventOf(ident) 'event'
+			checkEnded(_, ending) then return self.speculationEnded(ident, ending: ending)
+			client or
+			resolved panic("Session.speculated: the event of a check is its end")
+		end 'event'
 	end 'speculated'
 
-	function speculationEnded(mutates self, at Count, consumes checker Checker, consumes snapshot frozen with Snapshot) returns frozen with Snapshot
-		if at >= projects.count() then panic("Session.speculationEnded: the project was just checked")
-		_ = projects.get(at).ended(checker)
-		projects.get(at).due = true
-		return snapshot
+	function speculationEnded(mutates self, ident ProjectIdent, consumes ending CheckEnd) returns frozen with Snapshot
+		match consumes ending 'ending'
+			checked(checker, snapshot) then return self.speculationTakenIn(ident, checker: checker, snapshot: snapshot)
+			stopped panic("Session.speculationEnded: only a change stops a check, and none is read while the speculative check runs")
+		end 'ending'
 	end 'speculationEnded'
+
+	// speculationTakenIn gives the project ident back the checker of its speculative check.
+	function speculationTakenIn(mutates self, ident ProjectIdent, consumes checker Checker, consumes snapshot frozen with Snapshot) returns frozen with Snapshot
+		if self.endCheck(ident, checker: checker).isSome() then panic("Session.speculationTakenIn: the project was due while its speculative check ran")
+		return snapshot
+	end 'speculationTakenIn'
 end 'Session'
 
 // answerCompletion offers the members of the receiver before the dot the cursor follows, or the member name it is in: a

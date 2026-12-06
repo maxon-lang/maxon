@@ -2064,7 +2064,10 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   last gives the coordinator the loaded project and what the compile keeps; the coordinator tests the check's stop before
   each step, and takes the load's state back (`release`) where the stop was asked for. What the store keeps of a whole check
   (`conclude`), and whether a file it read has moved since (`readFilesMoved`), are messages of such a service too. So a
-  project's check holds up neither a request on another project nor that project's check. The server's tests hold a
+  project's check holds up neither a request on another project nor that project's check. Every check starts through one door
+(`startCheck`), which takes the texts it reads; completion's check of a copy of the buffer starts there too, and the request
+that started it takes its end, which is neither published nor kept. A file no document holds has its diagnostics placed in the
+text the check read of it, never in its bytes on disk now. The server's tests hold a
   project's check at each step of its load with `MAXON_LSP_GATES` (CLI_REFERENCE.md, "Environment Variables"), which
   `loadStep` reads first.
 - **A snapshot is frozen.** What a check leaves is a `Snapshot`: the project with each module's tree, resolution and typing, the
@@ -2077,7 +2080,8 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   `lsp.Resolver` (`LspResolver` in `driver/serve.maxon`), and the source root each target describes is a project of the
   session. The roster that names the targets is read off the file's tokens, with no run (`projectfile.rosterOf`), so a refusal
   is placed at the name of its target. A project file is checked before its targets run, and no target runs if that check
-  finds errors. The build of a target's runner is `buildPath`'s, whose blocking work runs in its service (`BuildWork`) while
+  finds errors. The stamps of the files a run rests on, and whether one moved, are taken in a service (`InputStamping`) the
+session's strand waits for. The build of a target's runner is `buildPath`'s, whose blocking work runs in its service (`BuildWork`) while
   the run's coroutine waits, so a slow build holds up no other project; the run's stop ends a build its gate holds
   (`BuildHold`), which the server's tests hold with a file named as the project file's last element followed by `.build` in
   the directory `MAXON_LSP_GATES` names.

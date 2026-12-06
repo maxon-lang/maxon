@@ -1,0 +1,68 @@
+let SpeculationDirName = "completion-speculation-leaves-the-project-due"
+
+let SpeculationMainFileName = "main.maxon"
+
+let SpeculationSiblingFileName = "sibling.maxon"
+
+// A sibling no document holds, whose undeclared name every check of the project publishes on it.
+let SpeculationSiblingSource = "function sibling() returns Count\n\treturn undeclaredName\nend 'sibling'\n"
+
+// Where completion asks: just after the dot of `shelf.count` in speculationMainSource.
+let SpeculationCompletionLine = 10 as LspCoordinate
+
+let SpeculationCompletionCharacter = 19 as LspCoordinate
+
+test 'completion publishes nothing of its speculative check and leaves the project due'
+	let root = stagedProjectDiagnosticsRoot(SpeculationDirName)
+	harness.writeCorpusFile(root, fileName: SpeculationMainFileName, content: speculationMainSource())
+	harness.writeCorpusFile(root, fileName: SpeculationSiblingFileName, content: SpeculationSiblingSource)
+	var client = LspClient.start()
+	if let outcome = try completedThenChecked(client, root: root) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let (labels, mainPublished, checkedAgain) = outcome
+		try assertCompletionOffersEach(labels, wanted: ["count"], after: "`shelf.`, whose type `Shelf` the open document declares")
+		Expect.isFalse(mainPublished, message: "a publish on the open document arrived after the completion: the speculative check, whose text reads a member no type declares, was published, or the check after it found the document's text changed.")
+		Expect.isTrue(checkedAgain, message: "no check of the project published the sibling's error after the completion: the speculative check left the project as checked, so its real texts were not checked again.")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not answer a completion and check the project after it")
+	end 'failed'
+end 'completion publishes nothing of its speculative check and leaves the project due'
+
+// completedThenChecked opens the main document and takes its check's publishes, asks for a completion, then waits for the
+// next publish on the sibling, which only a check of the project after the completion makes. It gives the labels offered,
+// whether the main document was published meanwhile, and whether that check came.
+function completedThenChecked(mutates client LspClient, root FilePath) returns (StringArray, bool, bool) throws LspClientError
+	let mainUri = fileUriOf(root.join(SpeculationMainFileName))
+	let siblingUri = fileUriOf(root.join(SpeculationSiblingFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: speculationMainSource())
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	_ = try client.awaitPublishedDiagnostics(siblingUri)
+	let completion = try client.completionWithTrigger(mainUri, line: SpeculationCompletionLine, character: SpeculationCompletionCharacter, triggerCharacter: CompletionTriggerDot)
+	let checkedAgain = match try client.awaitPublishWhilePolling(siblingUri, polled: mainUri, wanted: function(published PublishedDiagnostics) gives published.items.count() == 1) 'sibling'
+		found gives true
+		none gives false
+	end 'sibling'
+	let mainPublished = match try client.takeStashedPublish(mainUri) 'main'
+		found gives true
+		none gives false
+	end 'main'
+	return (completionLabelsOf(completion), mainPublished, checkedAgain)
+end 'completedThenChecked'
+
+function speculationMainSource() returns String
+	return String.from(b"type Shelf
+	var count as Count
+
+	static function create() returns Shelf
+		return Shelf{count: 0}
+	end 'create'
+end 'Shelf'
+
+function main() returns ExitCode
+	let shelf = Shelf.create()
+	return 0 if shelf.count == 0 else 1
+end 'main'\n")
+end 'speculationMainSource'

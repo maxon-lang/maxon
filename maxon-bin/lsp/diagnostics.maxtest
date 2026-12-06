@@ -37,6 +37,23 @@ test 'every finding of one document ends where its token does'
 	end 'ends'
 end 'every finding of one document ends where its token does'
 
+// UnreadProjectFileText is a project file on disk that its check read no text of: a finding placed in these bytes would end at
+// the end of `export`.
+let UnreadProjectFileText = "export function app() returns ExitCode\n"
+
+test 'a discovery error in a file the check read no text of is shown at its start with an empty range, and the file is not read'
+	let path = try FilePath.from(ast.temporaryPath("lsp-unread-{Process.id()}.maxproj")) otherwise panic("the unread project file's path is no path")
+	try File.writeText(path, content: UnreadProjectFileText) otherwise panic("{path.toString()} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	diag.pushLocatedError(errs, code: "E2074", message: "a nested project file", file: path.toString(), line: 1, col: 1)
+	let snapshot = Snapshot.make(0, project: freeze(ast.Project.new("", home: ast.Home.none())), errors: errs, rechecked: ast.SlotList.create(0))
+	let findings = unreadFindingsOf(snapshot, path: path.toString())
+	try File.delete(path) otherwise panic("{path.toString()} cannot be deleted")
+	if findings.count() != 1 then panic("expected the discovery error alone, got {findings.count()} findings")
+	let finding = findings.get(0)
+	if finding.begin != 0 or finding.until != 0 then panic("the discovery error is shown from {finding.begin} to {finding.until}, not at the file's start with an empty range: its bytes were read")
+end 'a discovery error in a file the check read no text of is shown at its start with an empty range, and the file is not read'
+
 test 'a project file finding of no code ends where its token does'
 	let document = findingsDocument()
 	var findings = Findings.create(0)

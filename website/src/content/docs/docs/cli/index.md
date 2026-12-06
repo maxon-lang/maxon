@@ -196,7 +196,8 @@ its standard output dropped and its standard error retained for the refusal, and
 `didClose` and for a document that no project holds. Each has the error code (for example `E3005`) as `code`, `source: "maxon"`
 and severity Error, and is placed at the place `maxon check` names, to the end of the token there; the untrusted-workspace note
 above has severity Information and no code, and a refusal of a project file has none. A diagnostic that lies in a file no document
-holds is published for that file. The `version` of the publish is the document's last.
+holds is published for that file, placed in the text the check read of it; a refusal in a file the check read no text of (a
+project file below the project) is placed at the file's start with an empty range. The `version` of the publish is the document's last.
 
 Checks run beside the session, one at a time for each project and side by side for different projects: a check that reads its
 files or compiles holds up neither a request on another project nor that project's check. A change to a document

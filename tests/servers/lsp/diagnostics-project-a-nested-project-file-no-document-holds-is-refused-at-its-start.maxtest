@@ -1,0 +1,37 @@
+let UnreadNestedRootDirName = "diagnostics-unread-nested-maxproj"
+
+let UnreadNestedMainFileName = "main.maxon"
+
+let UnreadNestedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let UnreadNestedInnerDirName = "inner"
+
+let UnreadNestedInnerFileName = "inner.maxproj"
+
+// The nested project file's bytes, whose first token is `export`: no check reads them as a module's text.
+let UnreadNestedInnerSource = "export function app() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'app'\n"
+
+test 'project diagnostics: a nested project file no document holds is refused at its start with an empty range'
+	let root = stagedProjectDiagnosticsRoot(UnreadNestedRootDirName)
+	harness.writeCorpusFile(root, fileName: UnreadNestedMainFileName, content: UnreadNestedMainSource)
+	let inner = createdStagingDirectory(UnreadNestedInnerDirName, under: root)
+	harness.writeCorpusFile(inner, fileName: UnreadNestedInnerFileName, content: UnreadNestedInnerSource)
+	var client = LspClient.start()
+	if let published = try nestedRefusalPublished(client, root: root, inner: inner) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let refusal = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.items), note: "`{UnreadNestedInnerDirName}/{UnreadNestedInnerFileName}` sits below the project the open document is checked in, which refuses it, and no document holds it.")
+		Expect.equal(rangeText(refusal.range), expected: "0:0-0:0", message: "the check read no text of the nested project file, so its refusal is shown at the file's start with an empty range; a range that covers its first token was taken from its bytes on disk.")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not publish the refusal of a nested project file no document holds")
+	end 'failed'
+end 'project diagnostics: a nested project file no document holds is refused at its start with an empty range'
+
+function nestedRefusalPublished(mutates client LspClient, root FilePath, inner FilePath) returns PublishedDiagnostics throws LspClientError
+	let mainUri = fileUriOf(root.join(UnreadNestedMainFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: UnreadNestedMainSource)
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	return try client.awaitPublishedDiagnostics(fileUriOf(inner.join(UnreadNestedInnerFileName)))
+end 'nestedRefusalPublished'

@@ -1,0 +1,62 @@
+let CheckedTextDirName = "diagnostics-project-checked-text"
+
+let CheckedTextModuleDirName = "shelf"
+
+let CheckedTextMainFileName = "main.maxon"
+
+let CheckedTextShelfFileName = "broken.maxon"
+
+// The main document calls into the shelf module, so that the compile reaches the whole of it.
+let CheckedTextMainSource = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
+
+// A second version of the main document's same text, which checks the project again and keeps both its modules.
+let CheckedTextSecondVersion = 2
+
+// The shelf module's file as both checks read it: a string returned as a count, an error at the `return` of its second line.
+let CheckedTextShelfRead = "export function shelved() returns Count\n\treturn \"abcdefghijklm\"\nend 'shelved'\n"
+
+// The same file rewritten on disk at the same length, where the error's place begins a word of one letter.
+let CheckedTextShelfRewritten = "export function shelved() returns Count\n\tr eturn abcdefghijklmn\nend 'shelved'\n"
+
+test 'project diagnostics: an error in a file no document holds is placed in the text its check read'
+	let root = stagedProjectDiagnosticsRoot(CheckedTextDirName)
+	harness.writeCorpusFile(root, fileName: CheckedTextMainFileName, content: CheckedTextMainSource)
+	let shelfDir = createdStagingDirectory(CheckedTextModuleDirName, under: root)
+	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRead)
+	let shelf = shelfDir.join(CheckedTextShelfFileName)
+	pinnedModifiedTime(shelf)
+	var client = LspClient.start()
+	if let published = try publishedAcrossARewrite(client, root: root, shelfDir: shelfDir) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let (read, rewritten) = published
+		let first = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(read.items), note: "`{CheckedTextModuleDirName}/{CheckedTextShelfFileName}` returns a string as a count, and no document holds it, so the first check publishes that error on the file.")
+		let second = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(rewritten.items), note: "the second check kept the shelf module, whose file's stamp did not move, so it publishes the same error on the file.")
+		try Expect.isTrue(first.range.endCharacter > first.range.startCharacter + 1, message: "the first publish placed the error on {rangeText(first.range)}, which is no longer than the one-letter word the rewritten file holds there, so this case could not tell the two texts apart.")
+		Expect.equal(rangeText(second.range), expected: rangeText(first.range), message: "the second check kept the shelf module as the first read it, and its error is placed in that text; a range taken from the bytes now on disk, where the error's place begins a word of one letter, misplaces it.")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not publish the error of a file no document holds across a rewrite of that file")
+	end 'failed'
+end 'project diagnostics: an error in a file no document holds is placed in the text its check read'
+
+// publishedAcrossARewrite opens the main document, takes the shelf file's publish, rewrites that file on disk at its length
+// with its stamp kept, sends the main document's text again as a new version, and takes the shelf file's next publish.
+function publishedAcrossARewrite(mutates client LspClient, root FilePath, shelfDir FilePath) returns (PublishedDiagnostics, PublishedDiagnostics) throws LspClientError
+	let mainUri = fileUriOf(root.join(CheckedTextMainFileName))
+	let shelfUri = fileUriOf(shelfDir.join(CheckedTextShelfFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: CheckedTextMainSource)
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	let read = try client.awaitPublishedDiagnostics(shelfUri)
+	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRewritten)
+	pinnedModifiedTime(shelfDir.join(CheckedTextShelfFileName))
+	try client.changeDocument(mainUri, content: CheckedTextMainSource, version: CheckedTextSecondVersion)
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	let rewritten = try client.awaitPublishedDiagnostics(shelfUri)
+	return (read, rewritten)
+end 'publishedAcrossARewrite'
+
+function rangeText(range LspRange) returns String
+	return "{range.startLine}:{range.startCharacter}-{range.endLine}:{range.endCharacter}"
+end 'rangeText'

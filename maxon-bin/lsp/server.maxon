@@ -103,7 +103,7 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 		match consumes session.nextEvent() 'event'
 			client(read) then ending = readArrived(session, read: read, methods: methods, input: input)
 			checkEnded(ident, ending) then session.checkFinished(ident, ending: ending)
-			resolved(ident, projectFile, outcomes, stopped) then session.runEnded(ident, projectFile: projectFile, outcomes: outcomes, stopped: stopped)
+			resolved(ident, projectFile, ending) then session.runEnded(ident, projectFile: projectFile, ending: ending)
 		end 'event'
 		if ending.isSome() 'ending'
 			session.stopChecks()
@@ -310,17 +310,18 @@ end 'TargetOutcome'
 
 typealias TargetOutcomes = Array with TargetOutcome
 
-// PendingRun is a run of a project file's targets, begun: the targets in the roster's order, the resolver that runs them, and
-// the request that stops it.
+// PendingRun is a run of a project file's targets, begun: the targets in the roster's order, the resolver that runs them, the
+// baseline it settles against, and the request that stops it.
 type PendingRun
 	var ident as ProjectIdent
 	var path as String
 	var targets as projectfile.DeclaredTargets
 	var resolver as Resolver
+	var baseline as RunBaseline
 	var stop as projectfile.StopRequest.owner
 
-	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes stop projectfile.StopRequest.owner) returns PendingRun
-		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, stop: stop}
+	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes stop projectfile.StopRequest.owner) returns PendingRun
+		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, stop: stop}
 	end 'make'
 end 'PendingRun'
 
@@ -331,12 +332,19 @@ union CheckEnd
 	stopped(checker Checker)
 end 'CheckEnd'
 
+// RunEnd is how a run of a project file ended: with the settlement of what its targets gave and the stamps of what that rested
+// on, and whether one of them moved during the run, or stopped.
+union RunEnd
+	ran(settlement Settlement, moved bool)
+	stopped
+end 'RunEnd'
+
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
-// of the run ident of a project file, with what each target it ran gave and whether it was stopped.
+// of the run ident of a project file.
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
-	resolved(ident ProjectIdent, projectFile String, outcomes TargetOutcomes, stopped bool)
+	resolved(ident ProjectIdent, projectFile String, ending RunEnd)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events.
@@ -368,8 +376,51 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	let stopped = projectfile.isRequested(held.stop.handle)
 	held.stop.handle.shutdown()
 	held.stop.wait()
-	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), outcomes: outcomes, stopped: stopped)
+	if stopped then return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: RunEnd.stopped)
+	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: ranEnd(held.path, outcomes: outcomes, baseline: held.baseline))
 end 'resolvedEvent'
+
+// ranEnd is the end of a run of the project file at path that was not stopped: the stamps of what each outcome rested on are
+// taken as soon as it ended, a file the baseline stamped keeping the stamp taken before the run read it.
+function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline) returns RunEnd
+	var paths = ast.StringList.create(0)
+	addPath(paths, path: path)
+	for outcome in outcomes 'outcomes'
+		let basis = match outcome.resolution 'basis'
+			described(_, rested) gives rested.clone()
+			refused(_, rested) gives rested.clone()
+		end 'basis'
+		for input in basis.projectFiles 'projectFiles'
+			addPath(paths, path: input)
+		end 'projectFiles'
+		for input in basis.inputs 'inputs'
+			addPath(paths, path: input)
+		end 'inputs'
+	end 'outcomes'
+	var unstamped = ast.StringList.create(0)
+	for input in paths 'unstamped'
+		if not stampIn(baseline.stamps, path: input).isSome() then unstamped.push(input.clone())
+	end 'unstamped'
+	let stampedNow = stampsNow(unstamped)
+	var stamps = InputStamps.create(0)
+	for input in paths 'stamps'
+		let stamp = match consumes stampIn(baseline.stamps, path: input) 'before'
+			some(before) gives before
+			none gives match consumes stampIn(stampedNow, path: input) 'now'
+				some(now) gives now
+				none panic("ranEnd: every path the baseline holds no stamp of was stamped now")
+			end 'now'
+		end 'before'
+		stamps.push(stamp)
+	end 'stamps'
+	let moved = anyMoved(freeze(stamps.clone())) or baseline.learnedMoved(stamps)
+	var roots = Folders.create(0)
+	var refusals = PlacedRefusals.create(0)
+	for outcome in outcomes 'settled'
+		addOutcome(outcome, roots: roots, refusals: refusals)
+	end 'settled'
+	return RunEnd.ran(Settlement.make(roots, refusals: refusals, stamps: stamps), moved: moved)
+end 'ranEnd'
 
 typealias SessionEvents = Array with Promise with SessionEvent
 
@@ -382,21 +433,16 @@ end 'clientEvent'
 // checkedEvent runs the check beside the session, which waits for the compile's services, so that the session's other
 // coroutines run meanwhile.
 function checkedEvent(consumes pending PendingCheck) returns SessionEvent
-	let ident = pending.ident
-	return SessionEvent.checkEnded(ident, ending: checkEndOf(pending))
-end 'checkedEvent'
-
-function checkEndOf(consumes pending PendingCheck) returns CheckEnd
 	var held = pending
 	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop.handle)
 	// The compile's watches of the request hold the project's service until the request ends, so it ends with its check.
 	held.stop.handle.shutdown()
 	held.stop.wait()
-	match consumes answer 'answer'
-		checked(snapshot) then return CheckEnd.checked(held.checker, snapshot: snapshot)
-		stopped then return CheckEnd.stopped(held.checker)
+	return match consumes answer 'answer'
+		checked(snapshot) gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.checked(held.checker, snapshot: snapshot))
+		stopped gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.stopped(held.checker))
 	end 'answer'
-end 'checkEndOf'
+end 'checkedEvent'
 
 export type Session
 	var compiler as Compiler
@@ -507,16 +553,14 @@ export type Session
 		end 'refusal'
 		var stamps = InputStamps.create(0)
 		stamps.push(InputStamp.now(path))
-		projectFiles.get(at).settled = Option.some(Settlement.make(Folders.create(0), refusals: refusals, stamps: stamps))
-		self.projectFileSettled(path)
+		self.settleProjectFile(at, settled: Option.some(Settlement.make(Folders.create(0), refusals: refusals, stamps: stamps)), again: false)
 	end 'settleRefused'
 
 	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool)
 		if at >= projectFiles.count() then panic("Session.beginRun: no project file is at the place")
 		let path = projectFiles.get(at).path.clone()
 		if targets.isEmpty() 'none'
-			projectFiles.get(at).settled = Option.none
-			self.projectFileSettled(path)
+			self.settleProjectFile(at, settled: Option.none, again: false)
 			return
 		end 'none'
 		if not built 'unbuilt'
@@ -525,8 +569,8 @@ export type Session
 		end 'unbuilt'
 		let baseline = baselineOf(path, settled: projectFiles.get(at).settled)
 		let request = spawn projectfile.StopRequest.create()
-		projectFiles.get(at).run = Option.some(ProjectFileRun.make(ident as Count, stop: request.handle, baseline: baseline))
-		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), stop: request)))
+		projectFiles.get(at).run = Option.some(ProjectFileRun.make(ident as Count, stop: request.handle))
+		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, stop: request)))
 		sources.push(EventSource.run(ident))
 		self.announceLoads()
 	end 'beginRun'
@@ -534,7 +578,7 @@ export type Session
 	// runEnded settles the project file whose run ident ended, and runs it again where what it rested on moved during the run:
 	// nothing is published from that resolution, whose source list the build may no longer use. A run the session no longer
 	// awaits, or one that was stopped, settles nothing.
-	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes outcomes TargetOutcomes, stopped bool)
+	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes ending RunEnd)
 		var at = 0 as Count
 		match projectFileAt(projectFiles, path: projectFile) 'held'
 			some(found) then at = found
@@ -542,28 +586,24 @@ export type Session
 		end 'held'
 		if at >= projectFiles.count() then panic("Session.runEnded: the project file was just found")
 		if not projectFiles.get(at).runs(ident as Count) then return
-		let ran = exchange(projectFiles.get(at).run, value: Option.none as Option with ProjectFileRun)
-		if stopped then return
-		let baseline = match ran 'ran'
-			some(held) gives held.baseline.clone()
-			none panic("Session.runEnded: the project file was found by its run")
-		end 'ran'
-		let path = projectFiles.get(at).path.clone()
-		var roots = Folders.create(0)
-		var refusals = PlacedRefusals.create(0)
-		var stamps = InputStamps.create(0)
-		addStampsOf(stamps, paths: [path.clone()], baseline: baseline.stamps)
-		for outcome in outcomes 'outcomes'
-			addOutcome(outcome, roots: roots, refusals: refusals, stamps: stamps, baseline: baseline.stamps)
-		end 'outcomes'
-		let moved = anyMoved(stamps) or baseline.learnedMoved(stamps)
-		projectFiles.get(at).settled = Option.some(Settlement.make(roots, refusals: refusals, stamps: stamps))
-		if moved 'again'
+		projectFiles.get(at).run = Option.none
+		match consumes ending 'ending'
+			ran(settlement, moved) then self.settleProjectFile(at, settled: Option.some(settlement), again: moved)
+			stopped then return
+		end 'ending'
+	end 'runEnded'
+
+	// settleProjectFile settles the project file at `at` on settled, and runs it again where again asks.
+	function settleProjectFile(mutates self, at Count, consumes settled Option with Settlement, again bool)
+		if at >= projectFiles.count() then panic("Session.settleProjectFile: no project file is at the place")
+		projectFiles.get(at).settled = settled
+		if again 'again'
 			self.startRun(at)
 			return
 		end 'again'
+		let path = projectFiles.get(at).path.clone()
 		self.projectFileSettled(path)
-	end 'runEnded'
+	end 'settleProjectFile'
 
 	// projectFileSettled places again every open document under the project file, or that is it: one now in a project is checked
 	// there, and one in none has its diagnostics cleared. The project file, where it is not open, is published its refusals.
@@ -598,30 +638,53 @@ export type Session
 		documents.get(i).published = Option.none
 	end 'clearDocument'
 
-	// publishProjectFileAlone publishes, on a project file no document holds, what the server's runs of it found.
+	// publishProjectFileAlone publishes, on a project file no document holds, what the store's last check of it and the server's
+	// runs of it found, placed in the text that check read. Where no check of it ran (its roster was refused, or declares no
+	// target), only the runs' findings are published, placed in the file as it is.
 	function publishProjectFileAlone(path String)
+		match self.projectFileSnapshot(path) 'snapshot'
+			some(snapshot) then self.publishCheckedFile(snapshot, path: path)
+			none then self.publishRunsAlone(path)
+		end 'snapshot'
+	end 'publishProjectFileAlone'
+
+	// projectFileSnapshot is the snapshot of the store's last check of the project file at path, where one ran.
+	function projectFileSnapshot(path String) returns Option with frozen with Snapshot
+		let root = ProjectRoot.single(path.clone())
+		for entry in projects 'projects'
+			if not entry.root.sameAs(root) then continue 'projects'
+			return match entry.snapshot 'snapshot'
+				some(held) gives Option.some(share(held))
+				none gives Option.none
+			end 'snapshot'
+		end 'projects'
+		return Option.none
+	end 'projectFileSnapshot'
+
+	// publishRunsAlone publishes, on the project file at path, which no check ran on, what the server's runs of it found.
+	function publishRunsAlone(path String)
 		let text = match consumes project.readTextFile(path) 'read'
 			some(read) gives read
 			none gives ""
 		end 'read'
 		let document = Document.opened(uriOfPath(path), text: text, version: 0)
-		var findings = self.storeFindingsOf(document)
+		var findings = Findings.create(0)
 		self.addRunFindings(findings, document: document)
 		publishFindings(document.uri, findings: findings, lines: document.lines())
-	end 'publishProjectFileAlone'
+	end 'publishRunsAlone'
 
-	// storeFindingsOf are the findings of the store's last check of the project file document, which no document holds.
-	function storeFindingsOf(document Document) returns Findings
-		let root = ProjectRoot.single(document.path.clone())
-		for entry in projects 'projects'
-			if not entry.root.sameAs(root) then continue 'projects'
-			return match entry.snapshot 'snapshot'
-				some(held) gives findingsOf(held, document: document)
-				none gives Findings.create(0)
-			end 'snapshot'
-		end 'projects'
-		return Findings.create(0)
-	end 'storeFindingsOf'
+	// publishCheckedFile publishes the snapshot's findings on the file at path, which no document holds, placed in the text its
+	// check read, or at the file's start where it read none (unreadFindingsOf).
+	function publishCheckedFile(snapshot Snapshot, path String)
+		match consumes checkedTextIn(snapshot, path: path) 'checked'
+			some(text) then self.publishOn(snapshot, document: Document.opened(uriOfPath(path), text: text, version: 0))
+			none then publishFindings(uriOfPath(path), findings: unreadFindingsOf(snapshot, path: path), lines: LineIndex.of(""))
+		end 'checked'
+	end 'publishCheckedFile'
+
+	function publishOn(snapshot Snapshot, document Document)
+		publishFindings(document.uri, findings: self.findingsFor(snapshot, document: document), lines: document.lines())
+	end 'publishOn'
 
 	function refusalsOf(path String) returns PlacedRefusals
 		var at = 0 as Count
@@ -658,7 +721,7 @@ export type Session
 			if at >= projectFiles.count() then panic("Session.refreshProjectFiles: a run dropped a project file")
 			if projectFiles.get(at).run.isSome() then continue 'files'
 			let moved = match projectFiles.get(at).settled 'settled'
-				some(settled) gives anyMoved(settled.stamps)
+				some(settled) gives anyMoved(freeze(settled.stamps.clone()))
 				none gives false
 			end 'settled'
 			if moved then self.startRun(at)
@@ -748,17 +811,16 @@ export type Session
 		for at in 0 upto projects.count() 'projects'
 			if at >= projects.count() then panic("Session.startDue: a check's start dropped a project")
 			if not projects.get(at).due or projects.get(at).checking() then continue 'projects'
-			self.startCheck(at)
+			self.startCheck(at, buffers: buffersOf(projects.get(at).root))
 		end 'projects'
 	end 'startDue'
 
-	// startCheck begins a check of the project at `at`, of its documents' texts as they are now, beside the session, as an event
-	// it awaits.
-	function startCheck(mutates self, at Count)
+	// startCheck is the one door of a project's checks: it begins a check of the project at `at`, of buffers over the disk,
+	// beside the session, as an event it awaits.
+	function startCheck(mutates self, at Count, consumes buffers project.SourceFileList)
 		if at >= projects.count() then panic("Session.startCheck: no project is at the place")
 		let ident = projects.get(at).ident
-		let files = project.SourceFiles.overDisk(buffersOf(projects.get(at).root))
-		let pending = projects.get(at).begin(files)
+		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers))
 		self.announceLoadOf(at)
 		events.push(async checkedEvent(pending))
 		sources.push(EventSource.check(ident))
@@ -838,18 +900,13 @@ export type Session
 		self.publishOutside(at, snapshot: snapshot)
 	end 'checkEnded'
 
-	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, and clears those of
-	// the files its last publish reached that they no longer lie in.
+	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, placed in the text
+	// its check read, and clears those of the files its last publish reached that they no longer lie in.
 	function publishOutside(mutates self, at Count, snapshot Snapshot)
 		if at >= projects.count() then panic("Session.publishOutside: no project is at the place")
 		let outside = outsideFilesOf(snapshot, documents: documents)
 		for path in outside 'outside'
-			let text = match consumes project.readTextFile(path) 'read'
-				some(read) gives read
-				none gives ""
-			end 'read'
-			let document = Document.opened(uriOfPath(path), text: text, version: 0)
-			publishFindings(document.uri, findings: self.findingsFor(snapshot, document: document), lines: document.lines())
+			self.publishCheckedFile(snapshot, path: path)
 		end 'outside'
 		for path in projects.get(at).outside 'previous'
 			if not holdsPath(outside, path: path) and not self.holdsOpenPath(path) then publishCleared(uriOfPath(path))
@@ -909,7 +966,7 @@ export type Session
 		if projects.get(at).checking() then self.awaitEventOf(ident)
 		if at >= projects.count() then panic("Session.settle: no project is at the place")
 		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved() then return
-		self.startCheck(at)
+		self.startCheck(at, buffers: buffersOf(projects.get(at).root))
 		self.awaitEventOf(ident)
 	end 'settle'
 
@@ -923,19 +980,24 @@ export type Session
 
 	// awaitEventOf waits for the check or the run ident, which the session awaits, and takes in its end.
 	function awaitEventOf(mutates self, ident ProjectIdent)
+		self.takeIn(self.eventOf(ident))
+	end 'awaitEventOf'
+
+	// eventOf waits for the check or the run ident, which the session awaits, and is the event it ended with.
+	function eventOf(mutates self, ident ProjectIdent) returns SessionEvent
 		var at = 0 as Count
 		match self.placeOf(SessionKey.event(ident)) 'found'
 			some(held) then at = held
-			none panic("Session.awaitEventOf: a check or run the session does not await")
+			none panic("Session.eventOf: a check or run the session does not await")
 		end 'found'
-		self.takeIn(self.takeEvent(at))
-	end 'awaitEventOf'
+		return self.takeEvent(at)
+	end 'eventOf'
 
 	// takeIn takes in the event a check or a run ended with.
 	function takeIn(mutates self, consumes event SessionEvent)
 		match consumes event 'event'
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
-			resolved(ident, projectFile, outcomes, stopped) then self.runEnded(ident, projectFile: projectFile, outcomes: outcomes, stopped: stopped)
+			resolved(ident, projectFile, ending) then self.runEnded(ident, projectFile: projectFile, ending: ending)
 			client panic("Session.takeIn: only a check or a run is taken in")
 		end 'event'
 	end 'takeIn'
@@ -1123,14 +1185,8 @@ export type Session
 end 'Session'
 
 // addOutcome adds what the run of one target gave to its project file's settlement: the root it describes, once, or its
-// refusal, and the stamps of what it rested on.
-function addOutcome(outcome TargetOutcome, mutates roots Folders, mutates refusals PlacedRefusals, mutates stamps InputStamps, baseline InputStamps)
-	let basis = match outcome.resolution 'basis'
-		described(_, rested) gives rested.clone()
-		refused(_, rested) gives rested.clone()
-	end 'basis'
-	addStampsOf(stamps, paths: basis.projectFiles, baseline: baseline)
-	addStampsOf(stamps, paths: basis.inputs, baseline: baseline)
+// refusal.
+function addOutcome(outcome TargetOutcome, mutates roots Folders, mutates refusals PlacedRefusals)
 	match outcome.resolution 'resolution'
 		described(source, _) then addRoot(roots, root: source)
 		refused(refusal, _) then refusals.push(PlacedRefusal.make(outcome.at, refusal: refusal.clone()))
@@ -1142,17 +1198,21 @@ end 'addOutcome'
 // stamps are taken is read as moved.
 function baselineOf(path String, settled Option with Settlement) returns RunBaseline
 	let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
-	var stamps = InputStamps.create(0)
-	stamps.push(InputStamp.now(path))
-	let rested = match settled 'settled'
-		some(held) gives held.stamps.clone()
-		none gives InputStamps.create(0)
+	var paths = ast.StringList.create(0)
+	paths.push(path.clone())
+	match settled 'settled'
+		some(held) then addStampedPaths(paths, stamps: held.stamps)
+		none then break 'settled'
 	end 'settled'
-	for stamp in rested 'stamps'
-		if not project.samePath(stamp.path, b: path) then stamps.push(InputStamp.now(stamp.path))
-	end 'stamps'
-	return RunBaseline.make(began, stamps: stamps)
+	return RunBaseline.make(began, stamps: stampsNow(paths))
 end 'baselineOf'
+
+// addStampedPaths adds to paths the path of each of stamps, once.
+function addStampedPaths(mutates paths ast.StringList, stamps InputStamps)
+	for stamp in stamps 'stamps'
+		addPath(paths, path: stamp.path)
+	end 'stamps'
+end 'addStampedPaths'
 
 // askToStop asks the run to stop, and adds its ident to runs, whose ends the session then takes in.
 function askToStop(run ProjectFileRun, mutates runs Array with Count)
@@ -1165,13 +1225,13 @@ function addRoot(mutates roots Folders, root String)
 	if not holdsPath(roots, path: root) then roots.push(root.clone())
 end 'addRoot'
 
-// addStampsOf adds the stamp of each of paths that stamps does not hold: the one taken before the run where the baseline holds
-// it, and its stamp now otherwise.
-function addStampsOf(mutates stamps InputStamps, paths ast.StringList, baseline InputStamps)
-	for path in paths 'paths'
-		if not holdsStampOf(stamps, path: path) then stamps.push(stampOfPath(baseline, path: path))
+// addPath adds path to paths, once: a file several outcomes rest on is stamped once.
+function addPath(mutates paths ast.StringList, path String)
+	for held in paths 'paths'
+		if project.samePath(held, b: path) then return
 	end 'paths'
-end 'addStampsOf'
+	paths.push(path.clone())
+end 'addPath'
 
 // publishFindings sends the findings as the diagnostics of the file uri names, which no open document need hold.
 function publishFindings(uri String, findings Findings, lines LineIndex)
