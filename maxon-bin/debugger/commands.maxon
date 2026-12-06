@@ -58,6 +58,145 @@ function helpLines() returns StringArray
 	return lines
 end 'helpLines'
 
+// DebugCommand is a command line parsed once, a case for each supported row of commandRows; an unsupported row keeps its
+// name and argument, which commandLine writes back.
+export union DebugCommand
+	breakAt(target String)
+	clearAt(target String)
+	run
+	resume
+	stepInto
+	stepOver
+	finish
+	backtrace
+	printPath(path String)
+	locals
+	help
+	quit
+	unsupported(name String, argument String)
+end 'DebugCommand'
+
+export union CommandParse
+	command(parsed DebugCommand)
+	unknown(word String)
+	blank
+end 'CommandParse'
+
+// parseCommand is a command line's command: its first word, a name or alias of commandRows, and the rest its argument.
+export function parseCommand(line String) returns CommandParse
+	let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
+	let split = lengthBefore(trimmed, byte: spaceByte)
+	let word = trimmed.sliceBytes(0, endPos: split)
+	let argument = table.blankTrimmed(trimmed.sliceBytes(split, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
+	if word == "" then return CommandParse.blank
+	let named = canonicalCommand(word)
+	if not named.isSome() then return CommandParse.unknown(word.clone())
+	return CommandParse.command(commandNamed(named.unwrap(), argument: argument))
+end 'parseCommand'
+
+function commandNamed(name String, argument String) returns DebugCommand
+	return match name 'named'
+		"break" gives DebugCommand.breakAt(argument.clone())
+		"clear" gives DebugCommand.clearAt(argument.clone())
+		"print" gives DebugCommand.printPath(argument.clone())
+		default gives commandWithoutArgument(name, argument: argument)
+	end 'named'
+end 'commandNamed'
+
+// commandWithoutArgument is the command of a row that takes no argument, or an unsupported row, which keeps its argument.
+function commandWithoutArgument(name String, argument String) returns DebugCommand
+	return match name 'named'
+		"run" gives DebugCommand.run
+		"continue" gives DebugCommand.resume
+		"step" gives DebugCommand.stepInto
+		"next" gives DebugCommand.stepOver
+		"finish" gives DebugCommand.finish
+		"backtrace" gives DebugCommand.backtrace
+		"locals" gives DebugCommand.locals
+		"help" gives DebugCommand.help
+		"quit" gives DebugCommand.quit
+		default gives unsupportedCommand(name, argument: argument)
+	end 'named'
+end 'commandWithoutArgument'
+
+function unsupportedCommand(name String, argument String) returns DebugCommand
+	if not unsupportedCommands().contains(name) then panic("debugger: the command table names '{name}', which no command answers")
+	return DebugCommand.unsupported(name.clone(), argument: argument.clone())
+end 'unsupportedCommand'
+
+// lengthBefore is the length of the text before its first byte equal to byte, the whole text when it has none.
+export function lengthBefore(text String, byte Byte) returns Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) == byte then return i
+	end 'bytes'
+	return text.byteLength()
+end 'lengthBefore'
+
+// unsupportedCommands are the rows of commandRows that this debugger does not answer yet.
+function unsupportedCommands() returns StringArray
+	var names = StringArray.create(0)
+	for name in ["until", "pause", "detach", "threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'names'
+		names.push(name.clone())
+	end 'names'
+	return names
+end 'unsupportedCommands'
+
+// commandLine is the line parseCommand reads as the command: the inverse of parseCommand, which a front end that builds
+// commands sends.
+export function commandLine(command DebugCommand) returns String
+	return match command 'which'
+		breakAt(target) gives withArgument("break", argument: target)
+		clearAt(target) gives withArgument("clear", argument: target)
+		run gives "run"
+		resume gives "continue"
+		stepInto gives "step"
+		stepOver gives "next"
+		finish gives "finish"
+		backtrace gives "backtrace"
+		printPath(path) gives withArgument("print", argument: path)
+		locals gives "locals"
+		help gives "help"
+		quit gives "quit"
+		unsupported(name, argument) gives withArgument(name, argument: argument)
+	end 'which'
+end 'commandLine'
+
+function withArgument(name String, argument String) returns String
+	if argument == "" then return name.clone()
+	return "{name} {argument}"
+end 'withArgument'
+
+// Requirement is what state of the program a command needs before it is answered.
+enum Requirement
+	nothing
+	live
+	stopped
+end 'Requirement'
+
+function requirement(command DebugCommand) returns Requirement
+	return match command 'which'
+		quit or
+		help gives Requirement.nothing
+		breakAt or
+		clearAt or
+		run or
+		resume or
+		unsupported gives Requirement.live
+		stepInto or
+		stepOver or
+		finish or
+		backtrace or
+		printPath or
+		locals gives Requirement.stopped
+	end 'which'
+end 'requirement'
+
+function oneReply(consumes reply DebugReply) returns DebugReplies
+	var replies = DebugReplies.create(0)
+	replies.push(reply)
+	return replies
+end 'oneReply'
+
 let notStartedMessage = "the program is parked before its first line: `continue` starts it"
 
 let programGoneMessage = "the program is no longer running"
@@ -80,52 +219,51 @@ export type DebugSession
 
 	// run answers one command line.
 	export function run(mutates self, line String) returns DebugReplies
-		var replies = DebugReplies.create(0)
-		let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
-		var split = trimmed.byteLength()
-		for i in 0 upto trimmed.byteLength() 'word'
-			if trimmed.byteAt(i) == spaceByte and split == trimmed.byteLength() then split = i
-		end 'word'
-		let word = trimmed.sliceBytes(0, endPos: split)
-		let argument = table.blankTrimmed(trimmed.sliceBytes(split, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
-		if word == "" then return replies
-		let named = canonicalCommand(word)
-		if not named.isSome() 'unknown'
-			replies.push(DebugReply.failed("'{word}' is not a debugger command"))
-			return replies
-		end 'unknown'
-		replies.push(self.perform(named.unwrap(), argument: argument))
-		return replies
+		return match consumes parseCommand(line) 'parsed'
+			command(parsed) gives self.perform(parsed)
+			unknown(word) gives oneReply(DebugReply.failed("'{word}' is not a debugger command"))
+			blank gives DebugReplies.create(0)
+		end 'parsed'
 	end 'run'
 
-	function perform(mutates self, command String, argument String) returns DebugReply
-		if command == "quit" 'quit'
-			over = true
-			return DebugReply.quit
-		end 'quit'
-		if command == "help" then return DebugReply.spoken(helpLines())
-		if engine.state == ProgramState.ended then return DebugReply.failed(programGoneMessage)
-		if command == "break" then return self.arm(argument, clearing: false)
-		if command == "clear" then return self.arm(argument, clearing: true)
-		if command == "run" or command == "continue" then return engine.resume()
-		if command == "until" or command == "pause" or command == "detach" or command == "threads" or command == "gt-backtrace" or command == "gt" or command == "gt-park" or command == "gt-resume" or command == "trace" 'unsupported'
-			return DebugReply.failed("'{command}' is not supported by this debugger yet")
-		end 'unsupported'
-		if engine.state == ProgramState.parked then return DebugReply.failed(notStartedMessage)
-		if engine.state == ProgramState.running then return DebugReply.failed(runningMessage)
-		if command == "step" or command == "next" 'walk'
-			if engine.reason == faultReason then return DebugReply.failed("'{command}' is refused: fault-is-terminal")
-			return engine.walk(command == "step")
-		end 'walk'
-		if command == "finish" then return engine.finish()
-		if command == "backtrace" 'backtrace'
-			let report = engine.stopReport()
-			return DebugReply.walked(report.frames.clone())
-		end 'backtrace'
-		if command == "locals" then return self.locals()
-		if command == "print" then return self.printPath(argument)
-		panic("debugger: the command table names '{command}', which no command answers")
+	// perform answers a command: quit with no answer, every other with one.
+	export function perform(mutates self, command DebugCommand) returns DebugReplies
+		let refused = self.refusal(command)
+		if refused.isSome() then return oneReply(refused.unwrap())
+		var replies = DebugReplies.create(0)
+		match command 'which'
+			quit then over = true
+			help then replies.push(DebugReply.help(helpLines()))
+			breakAt(target) then replies.push(self.arm(target, clearing: false))
+			clearAt(target) then replies.push(self.arm(target, clearing: true))
+			run or
+			resume then replies.push(engine.resume())
+			unsupported(name, _) then replies.push(DebugReply.failed("'{name}' is not supported by this debugger yet"))
+			stepInto then replies.push(self.walk(commandLine(command), into: true))
+			stepOver then replies.push(self.walk(commandLine(command), into: false))
+			finish then replies.push(engine.finish())
+			backtrace then replies.push(DebugReply.walked(engine.stopReport().frames.clone()))
+			printPath(path) then replies.push(self.printPath(path))
+			locals then replies.push(self.locals())
+		end 'which'
+		return replies
 	end 'perform'
+
+	// refusal is the answer of a command that the program's state does not allow, or none.
+	function refusal(command DebugCommand) returns Option with DebugReply
+		let needs = requirement(command)
+		if needs == Requirement.nothing then return Option.none
+		if engine.state == ProgramState.ended then return Option.some(DebugReply.failed(programGoneMessage))
+		if needs == Requirement.live then return Option.none
+		if engine.state == ProgramState.parked then return Option.some(DebugReply.failed(notStartedMessage))
+		if engine.state == ProgramState.running then return Option.some(DebugReply.failed(runningMessage))
+		return Option.none
+	end 'refusal'
+
+	function walk(mutates self, name String, into bool) returns DebugReply
+		if engine.reason == faultReason then return DebugReply.failed("'{name}' is refused: fault-is-terminal")
+		return engine.walk(into)
+	end 'walk'
 
 	// stoppedFunction is the function the stopped thread stands in, its offset and what its values are read with.
 	function stoppedFunction() returns Option with Count
@@ -181,8 +319,7 @@ export type DebugSession
 				exited or
 				crashed or
 				failed or
-				spoken or
-				quit gives false
+				help gives false
 			end 'which'
 			replies.push(reply)
 			if timedOut then break 'untilItEnds'

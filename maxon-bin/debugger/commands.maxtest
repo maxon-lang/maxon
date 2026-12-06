@@ -1,0 +1,54 @@
+// A front end that builds commands sends them as commandLine writes them, so every name and alias of the command table must
+// parse to a command whose line parses back to itself.
+test 'commandLine is the inverse of parseCommand over every row of the command table'
+	let rows = commandRows()
+	for r in 0 upto rows.count() 'rows'
+		let canonical = rows.get(r).get(0).clone()
+		for a in 0 upto rows.get(r).count() 'names'
+			let line = "{rows.get(r).get(a)} x"
+			let rendered = match consumes parseCommand(line) 'parsed'
+				command(parsed) gives commandLine(parsed)
+				unknown(word) gives panic("'{line}' parses as the unknown word '{word}'")
+				blank gives panic("'{line}' parses as a blank line")
+			end 'parsed'
+			if rendered != canonical and rendered != "{canonical} x" then panic("'{line}' renders as '{rendered}', not as the row '{canonical}'")
+			let again = match consumes parseCommand(rendered) 'again'
+				command(parsed) gives commandLine(parsed)
+				unknown(word) gives panic("'{rendered}' parses as the unknown word '{word}'")
+				blank gives panic("'{rendered}' parses as a blank line")
+			end 'again'
+			if again != rendered then panic("'{rendered}' renders back as '{again}'")
+		end 'names'
+	end 'rows'
+end 'commandLine is the inverse of parseCommand over every row of the command table'
+
+test 'eventLine writes a JSON object for every reply'
+	var replies = DebugReplies.create(0)
+	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))))
+	replies.push(DebugReply.stopped(StopReport.make("breakpoint", fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
+	replies.push(DebugReply.walked(FrameList.create(0)))
+	replies.push(DebugReply.locals("main", values: ValueTree.new()))
+	var tree = ValueTree.new()
+	let root = tree.add(ValueNode.make("a", typeName: "Count", kind: "int", display: "1", unavailable: "", children: project.CountList.create(0)))
+	tree.roots.push(root)
+	replies.push(DebugReply.value(tree))
+	replies.push(DebugReply.exited(0))
+	replies.push(DebugReply.crashed(5))
+	replies.push(DebugReply.timedOut("a stop"))
+	replies.push(DebugReply.failed("no"))
+	replies.push(DebugReply.help(helpLines()))
+	for i in 0 upto replies.count() 'replies'
+		let line = eventLine(replies.get(i))
+		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
+	end 'replies'
+	if not eventLine(DebugReply.help(helpLines())).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()))}'")
+	if readyLine(ProgramState.parked) != "\{\"event\":\"ready\",\"state\":\"parked\"\}" then panic("a parked program's ready line is '{readyLine(ProgramState.parked)}'")
+end 'eventLine writes a JSON object for every reply'
+
+test 'a debug session runs on x64 Windows alone'
+	if sessionRefusal(ast.Target.windowsX64()).isSome() then panic("x64-windows is refused")
+	let linux = sessionRefusal(ast.Target.linuxX64())
+	if not linux.isSome() or linux.unwrap() != "debug: a debug session runs on x64-windows only, and this compiler runs on x64-linux" then panic("x64-linux is not refused by name")
+	let mac = sessionRefusal(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
+	if not mac.isSome() or not mac.unwrap().endsWith("runs on arm64-macos") then panic("arm64-macos is not refused by name")
+end 'a debug session runs on x64 Windows alone'

@@ -513,9 +513,8 @@ function debugInfoIn(suite Suite, root String) throws sys.Failure
 			events.push(s.event.clone())
 		end 'steps'
 		try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
-	end 'session' else 'noSession'
-		skip("debug info: the batch session of the debugger", why: "the debugger drives x64 Windows programs alone")
-	end 'noSession'
+	end 'session'
+	try refusals(suite, root: root)
 	for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
 		let exe = sys.joined(root, rel: "overflow-{t}.exe")
 		let runner = try faultRunner(suite.host, t: t, exe: exe)
@@ -539,6 +538,11 @@ function debugArgs(rest Array with String) returns StringArray
 	end 'rest'
 	return args
 end 'debugArgs'
+
+// debugRan runs the compiler's `debug` with the words and the input, and gives what it wrote and how it ended.
+function debugRan(suite Suite, rest Array with String, input String) returns sys.Ran throws sys.Failure
+	return try sys.ranWithInput("", env: suite.env, name: suite.compiler, args: debugArgs(rest), input: input)
+end 'debugRan'
 
 function firstBytes(text String, count Count) returns String
 	if text.byteLength() <= count then return text.clone()
@@ -597,6 +601,7 @@ end 'sameExecutable'
 // output alone is read.
 function debuggerSession(suite Suite, session String) throws sys.Failure
 	try batchEvents(suite, session: session, commands: sessionCommands, expected: sessionEvents())
+	try inputSession(suite, session: session)
 	var args = StringArray.create(0)
 	args.push("debug")
 	args.push(session.clone())
@@ -617,13 +622,62 @@ function batchEvents(suite Suite, session String, commands String, expected Expe
 	args.push(session.clone())
 	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
 	if not out.succeeded then throw sys.fail("debug info: the batch session of {session} fails ({out.ending}): {out.standardOutput}")
-	let events = outputLines(out.standardOutput)
-	for (i, want) in expected.enumerated() 'events'
-		let event = try events.get(i as Count) otherwise ""
-		if i as Count >= events.count() or not want.matchesLine(event) then throw sys.fail("debug info: event {i} of the batch session of {session} does not match {want.text()}: {out.standardOutput}")
-	end 'events'
-	if events.count() != expected.count() then throw sys.fail("debug info: the batch session of {session} answered {events.count()} events, not {expected.count()}: {out.standardOutput}")
+	try framedEvents(out.standardOutput, session: session, expected: expected)
 end 'batchEvents'
+
+let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
+
+let readyPrefix = "\{\"event\":\"ready\",\"state\":\""
+
+// framedEvents holds a batch session's standard output to the events expected, one for each command: a ready line of the
+// parked program after the launch, and a ready line after each command's event.
+function framedEvents(output String, session String, expected Expects) throws sys.Failure
+	var framed = Expects.create(0)
+	framed.push(Expect.lineStarts(parkedReady))
+	for want in expected 'events'
+		framed.push(want.clone())
+		framed.push(Expect.lineStarts(readyPrefix))
+	end 'events'
+	let events = outputLines(output)
+	for (i, want) in framed.enumerated() 'lines'
+		let event = try events.get(i as Count) otherwise ""
+		if i as Count >= events.count() or not want.matchesLine(event) then throw sys.fail("debug info: line {i} of the batch session of {session} does not match {want.text()}: {output}")
+	end 'lines'
+	if events.count() != framed.count() then throw sys.fail("debug info: the batch session of {session} wrote {events.count()} lines, not {framed.count()}: {output}")
+end 'framedEvents'
+
+// inputSession holds the batch session that reads its commands from standard input (--commands=-) to the events of the one
+// that lists them, and help to its event.
+function inputSession(suite Suite, session String) throws sys.Failure
+	let input = sessionCommands.sliceBytes("--commands=".byteLength(), endPos: sessionCommands.byteLength()).replace(";", with: "\n")
+	let read = try debugRan(suite, rest: ["--batch", "--commands=-", session.clone()], input: "{input}\n")
+	if not read.succeeded then throw sys.fail("debug info: the batch session of standard input fails ({read.ending}): {read.output}")
+	try framedEvents(read.standardOutput, session: session, expected: sessionEvents())
+	let help = try debugRan(suite, rest: ["--batch", "--commands=-", session.clone()], input: "help\nquit\n")
+	var helped = Expects.create(0)
+	helped.push(Expect.lineStarts("\{\"event\":\"help\",\"commands\":[\"break, b\","))
+	if not help.succeeded then throw sys.fail("debug info: help in the batch session of standard input fails ({help.ending}): {help.output}")
+	try framedEvents(help.standardOutput, session: session, expected: helped)
+end 'inputSession'
+
+// refusals holds `debug` to its refusals: a file of tests named as the program, by `build` too, and a session on a host other
+// than x64 Windows, each refused by name before any sidecar is read.
+function refusals(suite Suite, root String) throws sys.Failure
+	let tests = sys.joined(root, rel: "program.maxtest")
+	try sys.writeText(tests, text: "test 'nothing'\nend 'nothing'\n")
+	let debugged = try debugRan(suite, rest: ["--batch", "--commands=help", tests.clone()], input: "")
+	if debugged.succeeded or not debugged.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: debug of a file of tests is not refused by name: {debugged.output}")
+	var buildArgs = StringArray.create(0)
+	buildArgs.push("build")
+	buildArgs.push(tests.clone())
+	buildArgs.push("--output={sys.joined(root, rel: "tests.exe")}")
+	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
+	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
+	if suite.host.windows() then return
+	let session = try debugRan(suite, rest: ["--batch", "--commands=help", sys.joined(root, rel: "locals-{suite.host.target}.exe")], input: "")
+	let refusal = "debug: a debug session runs on x64-windows only, and this compiler runs on {suite.host.target}"
+	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name: {session.output}")
+end 'refusals'
 
 // FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
 type FaultRunner
@@ -673,14 +727,14 @@ end 'pinnedImage'
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
 // sample prints one, names what the code offset that the place of the code takes off it names, on every target.
 function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
-	let layout = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--dump-info", exe.clone(), "layout"]))
+	let layout = try debugRan(suite, rest: ["--dump-info", exe.clone(), "layout"], input: "")
 	let rva = textRva(layout.output)
 	if not layout.succeeded or not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout.output, count: 200)}")
 	let offset = 16 as Count
-	let bare = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--symbolize", exe.clone(), hexText(offset)]))
+	let bare = try debugRan(suite, rest: ["--symbolize", exe.clone(), hexText(offset)], input: "")
 	if not bare.succeeded then throw sys.fail("debug info: {hexText(offset)} of {exe} does not symbolize: {bare.output}")
 	let image = "image={hexText(try rva.unwrap() + offset otherwise 0)}"
-	let named = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--symbolize", exe.clone(), image.clone()]))
+	let named = try debugRan(suite, rest: ["--symbolize", exe.clone(), image.clone()], input: "")
 	if not named.succeeded or named.output != bare.output then throw sys.fail("debug info: {image} of {exe} symbolizes to \"{named.output}\", not \"{bare.output}\"")
 end 'imageOffsetsSymbolize'
 

@@ -446,8 +446,20 @@ function checkPath(path String, options Options) returns ExitCode
 	return buildPath(path, output: "", options: checked, hold: Option.none).unstopped().code
 end 'checkPath'
 
+// testFileRefusal is why a command that takes a program refuses the path, or none: a file of tests is no program, and
+// `test` is the build that makes its executable.
+function testFileRefusal(command String, path String) returns Option with String
+	if not project.endsWithMaxtest(path) then return Option.none
+	return Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests\n")
+end 'testFileRefusal'
+
 function buildPaths(words ast.StringList, output String, options Options) returns ExitCode
 	let path = try words.first() otherwise panic("driver: a build of paths names none")
+	let testFile = testFileRefusal(commandline.buildCommandName, path: path)
+	if testFile.isSome() 'testFile'
+		printError(testFile.unwrap())
+		return commandline.refusedExitCode
+	end 'testFile'
 	if words.count() > 1 'several'
 		printError("error: unexpected extra argument: {words.get(1)}\nA program is built from one path, the directory that holds its source, or its one file: name the directory that holds every file of the program, or build each program on its own.\n{commandline.usageOf(commandline.buildCommandName)}\n")
 		return commandline.refusedExitCode

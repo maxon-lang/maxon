@@ -75,19 +75,29 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		printError(usage(commandline.debugCommandName))
 		return usageExitCode
 	end 'usage'
-	if not batch 'conversation'
-		return match consumes loadSidecar(exe) 'loaded'
-			read(reader) gives debugger.runRepl(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs)
-			refused(reason) gives refuseDebug(exe, reason: reason)
-		end 'loaded'
-	end 'conversation'
-	let script = debugger.batchCommands(commands)
-	if not script.isSome() 'unreadable'
-		printError("debug: the commands file '{commands}' cannot be read\n")
+	let testFile = testFileRefusal(commandline.debugCommandName, path: exe)
+	if testFile.isSome() 'testFile'
+		printError(testFile.unwrap())
 		return debugFailureExit
-	end 'unreadable'
+	end 'testFile'
+	var front = debugger.FrontEnd.conversation()
+	if batch and commands == debugger.commandsFromInput 'fromInput'
+		front = debugger.FrontEnd.batch(Option.none)
+	end 'fromInput' else if batch 'listed'
+		let script = debugger.batchCommands(commands)
+		if not script.isSome() 'unreadable'
+			printError("debug: the commands file '{commands}' cannot be read\n")
+			return debugFailureExit
+		end 'unreadable'
+		front = debugger.FrontEnd.batch(script)
+	end 'listed'
+	let refusal = debugger.sessionRefusal(ast.Target.host())
+	if refusal.isSome() 'host'
+		printError("{refusal.unwrap()}\n")
+		return debugFailureExit
+	end 'host'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runBatch(exe, reader: reader, arguments: programArgs, commands: script.unwrap(), budgetMs: budgetMs)
+		read(reader) gives debugger.runSession(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs, front: front)
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
@@ -101,10 +111,7 @@ let decimalPoint = 46 as Byte
 
 // secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not.
 function secondsAsMillis(spelled String) returns Option with Count
-	var point = spelled.byteLength()
-	for i in 0 upto spelled.byteLength() 'point'
-		if spelled.byteAt(i) == decimalPoint and point == spelled.byteLength() then point = i
-	end 'point'
+	let point = debugger.lengthBefore(spelled, byte: decimalPoint)
 	let whole = spelled.sliceBytes(0, endPos: point)
 	var fraction = "" if point == spelled.byteLength() else spelled.sliceBytes(sumCounts(point, b: 1), endPos: spelled.byteLength()).clone()
 	if fraction.byteLength() > 3 then fraction = fraction.sliceBytes(0, endPos: 3).clone()

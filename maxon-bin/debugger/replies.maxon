@@ -112,28 +112,40 @@ export union DebugReply
 	crashed(status Count)
 	timedOut(waitingFor String)
 	failed(message String)
-	spoken(lines StringArray)
-	quit
+	help(commands StringArray)
 end 'DebugReply'
 
 export typealias DebugReplies = Array with DebugReply
 
-// eventLine is the JSON object of a reply, or none for a reply that has none (help's lines, quit).
-export function eventLine(reply DebugReply) returns Option with String
+export function eventLine(reply DebugReply) returns String
 	return match reply 'which'
-		breakpoint(answer) gives Option.some(breakpointObject(answer))
-		stopped(stop) gives Option.some(stopObject(stop))
-		walked(frames) gives Option.some("\{\"event\":\"backtrace\",{listOrAbsence("frames", list: frameArray(frames), present: frames.count() > 0, reason: noBacktraceReason)}\}")
-		locals(functionName, values) gives Option.some("\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}")
-		value(tree) gives Option.some("\{\"event\":\"value\",\"value\":{valueObject(tree, index: tree.rootAt(0))}\}")
-		exited(code) gives Option.some("\{\"event\":\"exit\",\"code\":{code}\}")
-		crashed(status) gives Option.some("\{\"event\":\"crash\",\"status\":{jsonString(hexWord(status))}\}")
-		timedOut(waitingFor) gives Option.some("\{\"event\":\"timeout\",\"waitingFor\":{jsonString(waitingFor)}\}")
-		failed(message) gives Option.some("\{\"event\":\"error\",\"message\":{jsonString(message)}\}")
-		spoken(lines) gives Option.none
-		quit gives Option.none
+		breakpoint(answer) gives breakpointObject(answer)
+		stopped(stop) gives stopObject(stop)
+		walked(frames) gives "\{\"event\":\"backtrace\",{listOrAbsence("frames", list: frameArray(frames), present: frames.count() > 0, reason: noBacktraceReason)}\}"
+		locals(functionName, values) gives "\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}"
+		value(tree) gives "\{\"event\":\"value\",\"value\":{valueObject(tree, index: tree.rootAt(0))}\}"
+		exited(code) gives "\{\"event\":\"exit\",\"code\":{code}\}"
+		crashed(status) gives "\{\"event\":\"crash\",\"status\":{jsonString(hexWord(status))}\}"
+		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{jsonString(waitingFor)}\}"
+		failed(message) gives "\{\"event\":\"error\",\"message\":{jsonString(message)}\}"
+		help(commands) gives "\{\"event\":\"help\",\"commands\":{stringArray(commands)}\}"
 	end 'which'
 end 'eventLine'
+
+// readyLine closes the answer of a batch session's launch and of each of its commands: a reader of the stream sends its next
+// command after it.
+export function readyLine(state ProgramState) returns String
+	return "\{\"event\":\"ready\",\"state\":{jsonString(stateName(state))}\}"
+end 'readyLine'
+
+export function stateName(state ProgramState) returns String
+	return match state 'which'
+		parked gives "parked"
+		stopped gives "stopped"
+		running gives "running"
+		ended gives "ended"
+	end 'which'
+end 'stateName'
 
 let noSourceReason = "no-source-file"
 

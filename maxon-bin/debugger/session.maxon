@@ -1,0 +1,224 @@
+// A session of the debugger, maxon's DebugBatch and DebugRepl over one driver: the program is started under the debugger,
+// parked at the loader's stop before any of its code runs, and a front end's commands are answered in order until they end
+// or the reader quits. A batch writes each answer as one JSON object per line and a ready line after the launch and after
+// each command, and ends the program with the session; a conversation writes text after a prompt and lets the program finish.
+
+let commandSeparator = ";"
+
+let scriptPrefix = "@"
+
+// commandsFromInput is the --commands= spelling of a batch whose commands are the lines of standard input.
+export let commandsFromInput = "-"
+
+let replPrompt = "(maxon debug) "
+
+// stdinChunkBytes is how much of standard input one read asks for, maxon's StreamChunkBytes.
+let stdinChunkBytes = 65536 as Count
+
+let lineFeed = 10 as Byte
+
+let carriageReturn = 13 as Byte
+
+let sessionSucceeded = 0 as ExitCode
+
+let sessionFailed = 1 as ExitCode
+
+// batchCommands are the commands a `--commands=` spelling names: separated by `;`, or the lines of the file after `@`.
+export function batchCommands(spelling String) returns Option with StringArray
+	if not spelling.startsWith(scriptPrefix) then return Option.some(splitCommands(spelling))
+	let path = try FilePath.from(spelling.sliceBytes(1, endPos: spelling.byteLength())) otherwise return Option.none
+	let body = try File.readText(path) otherwise return Option.none
+	return Option.some(splitCommands(body.replace("\r", with: "").replace("\n", with: commandSeparator)))
+end 'batchCommands'
+
+function splitCommands(spelling String) returns StringArray
+	var commands = StringArray.create(0)
+	var start = 0 as Count
+	let limit = spelling.byteLength() + 1
+	for i in 0 upto limit 'bytes'
+		if i == spelling.byteLength() or spelling.byteAt(i) == 59 'end'
+			let piece = table.blankTrimmed(spelling.sliceBytes(start, endPos: i), fromStart: true, fromEnd: true)
+			if piece != "" then commands.push(piece.clone())
+			start = i + 1
+		end 'end'
+	end 'bytes'
+	return commands
+end 'splitCommands'
+
+// sessionRefusal is why a debug session cannot run on the host, or none where it can: the debugger drives x64 Windows
+// programs alone.
+export function sessionRefusal(host ast.Target) returns Option with String
+	if host.arch == ast.TargetArch.x64 and host.system == ast.TargetSystem.windows then return Option.none
+	return Option.some("debug: a debug session runs on x64-windows only, and this compiler runs on {host.name()}")
+end 'sessionRefusal'
+
+// LineInput is standard input read one line at a time: the bytes read and not yet handed out, and whether the stream ended.
+type LineInput
+	var backlog as ByteArray
+	var ended as bool
+
+	static function new() returns LineInput
+		return LineInput{backlog: ByteArray.create(0), ended: false}
+	end 'new'
+
+	// next is the next line without its LF or a CR before it, a last line without an LF as it is, and none at the end.
+	function next(mutates self) returns Option with String
+		while true 'lines'
+			for i in 0 upto backlog.count() 'scan'
+				if (try backlog.get(i) otherwise panic("backlog: index out of range")) == lineFeed then return Option.some(self.take(i, skipping: 1))
+			end 'scan'
+			if ended 'atEnd'
+				if backlog.count() == 0 then return Option.none
+				return Option.some(self.take(backlog.count(), skipping: 0))
+			end 'atEnd'
+			let arrived = ByteArray.init(__Builtins.readStdin(stdinChunkBytes))
+			if arrived.isEmpty() then ended = true
+			backlog.append(arrived)
+		end 'lines'
+		return Option.none
+	end 'next'
+
+	// take hands out the first length bytes as a line, dropping a CR at their end, and the skipped bytes after them.
+	function take(mutates self, length Count, skipping Count) returns String
+		var textLength = length
+		if length > 0 and (try backlog.get(length - 1) otherwise panic("backlog: index out of range")) == carriageReturn then textLength = length - 1
+		let text = String.from(copiedBytes(backlog, start: 0, stop: textLength))
+		let rest = try length + skipping otherwise panic("debugger: a line past a count")
+		backlog = copiedBytes(backlog, start: rest, stop: backlog.count())
+		return text
+	end 'take'
+end 'LineInput'
+
+// copiedBytes is a copy of the bytes of source from start up to stop, a run inside it.
+function copiedBytes(source ByteArray, start Count, stop Count) returns ByteArray
+	return (try source.slice(start, endIndex: stop) otherwise panic("debugger: a line past the input read")).toArray()
+end 'copiedBytes'
+
+// CommandFeed is where a session's command lines come from: a list, or the lines of standard input.
+type CommandFeed
+	var listed as StringArray
+	var at as Count
+	var fromInput as bool
+	var input as LineInput
+
+	static function make(consumes listed StringArray, fromInput bool) returns CommandFeed
+		return CommandFeed{listed: listed, at: 0, fromInput: fromInput, input: LineInput.new()}
+	end 'make'
+
+	function next(mutates self) returns Option with String
+		if fromInput then return input.next()
+		if at >= listed.count() then return Option.none
+		at = at + 1
+		return Option.some(listed.get(at - 1).clone())
+	end 'next'
+end 'CommandFeed'
+
+// Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
+enum Rendering
+	events
+	text
+end 'Rendering'
+
+// AtEndOfInput is what becomes of a program that has not ended when the commands end.
+enum AtEndOfInput
+	terminate
+	letFinish
+end 'AtEndOfInput'
+
+// FrontEnd is what tells one session from another: its commands, how its answers are written, whether the program's output
+// goes to the debugger's error, and what becomes of the program at the end of the commands.
+export type FrontEnd
+	var feed as CommandFeed
+	var rendering as Rendering
+	var outputToError as bool
+	var atEnd as AtEndOfInput
+
+	// batch answers the commands listed, or, with none, the lines of standard input.
+	export static function batch(consumes listed Option with StringArray) returns FrontEnd
+		let fromInput = not listed.isSome()
+		let commands = (listed.unwrap() if not fromInput else StringArray.create(0))
+		let feed = CommandFeed.make(commands, fromInput: fromInput)
+		return FrontEnd{feed: feed, rendering: Rendering.events, outputToError: true, atEnd: AtEndOfInput.terminate}
+	end 'batch'
+
+	export static function conversation() returns FrontEnd
+		let feed = CommandFeed.make(StringArray.create(0), fromInput: true)
+		return FrontEnd{feed: feed, rendering: Rendering.text, outputToError: false, atEnd: AtEndOfInput.letFinish}
+	end 'conversation'
+
+	// prompt asks for the next command.
+	function prompt(state ProgramState)
+		match rendering 'which'
+			events then print("{readyLine(state)}\n")
+			text then print(replPrompt)
+		end 'which'
+	end 'prompt'
+
+	function write(replies DebugReplies)
+		for i in 0 upto replies.count() 'replies'
+			match rendering 'which'
+				events then print("{eventLine(replies.get(i))}\n")
+				text then printLines(textLines(replies.get(i)))
+			end 'which'
+		end 'replies'
+	end 'write'
+end 'FrontEnd'
+
+function printLines(lines StringArray)
+	for k in 0 upto lines.count() 'lines'
+		print("{lines.get(k)}\n")
+	end 'lines'
+end 'printLines'
+
+// runSession debugs the executable, which the reader describes, with the front end's commands, and gives the session's exit
+// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused,
+// timed out or saw the program crash.
+export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, consumes front FrontEnd) returns ExitCode
+	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
+		some(rva) gives rva
+		none gives 0
+	end 'rva'
+	if not Scheduler.pinToMachine() 'unpinned'
+		printError("debug: no machine to drive the program from\n")
+		return sessionFailed
+	end 'unpinned'
+	let toError = front.outputToError
+	let code = match consumes WindowsHost.launch(exe, arguments: arguments, outputToError: toError, budgetMs: budgetMs) 'launched'
+		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+		refused(reason) gives refusedSession(exe, reason: reason)
+	end 'launched'
+	Scheduler.unpinFromMachine()
+	return code
+end 'runSession'
+
+function refusedSession(exe String, reason String) returns ExitCode
+	printError("debug: {exe}: {reason}\n")
+	return sessionFailed
+end 'refusedSession'
+
+function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) returns ExitCode
+	var engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
+	if not engine.waitLoader() 'neverStopped'
+		printError("debug: the program ended before the debugger could stop it\n")
+		return sessionFailed
+	end 'neverStopped'
+	var session = DebugSession.make(engine)
+	var face = front
+	face.prompt(session.engine.state)
+	while true 'commands'
+		let read = face.feed.next()
+		if not read.isSome() then break 'commands'
+		let line = read.unwrap()
+		if table.blankTrimmed(line, fromStart: true, fromEnd: true) == "" 'blank'
+			if face.rendering == Rendering.text then print(replPrompt)
+			continue 'commands'
+		end 'blank'
+		face.write(session.run(line))
+		if session.over then break 'commands'
+		face.prompt(session.engine.state)
+	end 'commands'
+	if face.rendering == Rendering.text then print("\n")
+	if face.atEnd == AtEndOfInput.letFinish then face.write(session.letItFinish())
+	session.engine.terminate()
+	return sessionFailed if session.engine.failedSession else sessionSucceeded
+end 'drive'
