@@ -47,6 +47,14 @@ touches, and read how its source solved the same problem: its design documents, 
 staged at `vendor/go`) and the papers behind it. Where the part has no stated source, read the
 candidates listed there.
 
+**Two sources are read for every design, whatever the table says:**
+- **the old compiler**, the tree before the rewrite (`git show '385da0e54d^:<path>'`,
+  `git ls-tree -r --name-only '385da0e54d^'`): how it solved the same problem, and what it got wrong;
+- **Go**: its language, runtime, standard library and tools (Delve for the debugger, `gopls` for the
+  language server), from `vendor/go` and their own sources.
+
+State both next to the choice. A design that departs from both says why.
+
 What you return names what you read and what it taught: what Maxon adopts, and why it departs where it
 does. A departure needs a reason in Maxon's own terms — its rulings, its region model, "a compile error
 over silently slower code" — not novelty. A design that ignores how the source language solved the same
