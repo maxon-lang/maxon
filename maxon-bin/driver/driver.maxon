@@ -32,6 +32,10 @@ type Options
 	// honoursHashEnvironment makes the executable, or the interpreter's run, read MAXON_HASH_SEED and MAXON_HASH_TIER
 	// (--hash-env, which the runners imply); without it the program draws its hash seed and takes the processor's tier.
 	var honoursHashEnvironment as bool
+	// attachable makes the executable one whose task another process of the same user may take, as a sampler does: on macOS
+	// its signature carries the get-task-allow entitlement (backend.RuntimeOptions.attachable). Only an executable the compiler
+	// builds to run itself is (buildsToRun), never one it delivers.
+	var attachable as bool
 	// preemptsFast makes the executable's monitor stop its green threads a hundred times as often (--fast-preemption).
 	var preemptsFast as bool
 	// debugStream builds an executable that writes the events of __DebugStream to the ring of a monitor's shared segment
@@ -124,14 +128,39 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
 	end 'new'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
 	function timesTasks() returns bool
 		return timings or trace != ""
 	end 'timesTasks'
+
+	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
+	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
+	function buildsFor(mutates self, command String)
+		if isRunner(command) then buildsToRun(RunImage.runner)
+		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
+	end 'buildsFor'
+
+	// buildsToRun makes these the options of an executable the compiler builds to run itself, in its temporary directory, as
+	// image says: it is attachable, and a runner's honours MAXON_HASH_SEED and MAXON_HASH_TIER (--hash-env), so that a pin of
+	// the runner's environment holds for every program it builds.
+	function buildsToRun(mutates self, image RunImage)
+		attachable = true
+		match image 'image'
+			runner then honoursHashEnvironment = true
+			executed then break
+		end 'image'
+	end 'buildsToRun'
 end 'Options'
+
+// RunImage is who runs an executable the compiler builds to run itself: a runner, which starts many programs and waits for
+// them (isRunner), or execute, which runs the user's one program.
+enum RunImage
+	runner
+	executed
+end 'RunImage'
 
 // run is the compiler's command line; args holds the program's own name first, as CommandLine.args() gives it. As maxon's, the
 // first word that names a command is the command and the options may stand anywhere after the program's name; what follows the
@@ -239,8 +268,7 @@ export function run(args Array with String) returns ExitCode
 	var rest = StringArray.create(0)
 	rest.push(command.clone())
 	rest.append(words.clone())
-	// A runner implies --hash-env for every program it builds or interprets, so that a pin of its environment holds for them.
-	if isRunner(command) then options.honoursHashEnvironment = true
+	options.buildsFor(command)
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)

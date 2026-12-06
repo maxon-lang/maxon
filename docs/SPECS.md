@@ -379,9 +379,9 @@ A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode
 Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever they sit in the region, so
 a marker or fence quoted inside one reads as prose.
 
-On `arm64-macos`, a case whose program takes another process's task port runs from an image the harness
-re-signs in place with the `get-task-allow` entitlement, which macOS requires before one process may take
-that port. No marker asks for it; the compiler reports whether the program reaches a task port.
+On `arm64-macos`, every image the harness builds carries the `get-task-allow` entitlement in its signature,
+which macOS requires of a process before another may take its task port, so a case may sample its own
+child. No marker asks for it.
 
 The harness reads a spec strictly. A claim a spec file makes is honoured or refused, and each refusal is a
 parse failure naming the file and line. It refuses:

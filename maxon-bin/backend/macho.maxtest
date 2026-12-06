@@ -121,38 +121,49 @@ function libSystemImports(count Count) returns NameList
 	return names
 end 'libSystemImports'
 
-// machoExitImage is the signed file of the program that exits with 0.
-function machoExitImage() returns ByteArray
-	let imports = libSystemImports(1)
-	// The segments' places depend on the sizes only by whole pages, and the programs are far smaller than one, so a layout
-	// made for one byte of code is the layout the programs are made for.
-	let probe = buildMachOImage(testLayout(1, dataBytes: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
-	let code = machoExitProgram(probe)
-	var image = buildMachOImage(testLayout(code.count(), dataBytes: 0, pointers: DataPointerList.create(0)), imports: imports, stamp: ImageStamp.unnamed())
-	placeCode(image, at: 0, bytes: code)
-	let file = signedMachO(image, identifier: "minimaxon_macho_exit")
-	checkMachO(file, image: image, code: code, imports: imports, pointers: DataPointerList.create(0), identifier: "minimaxon_macho_exit")
+// testImage is the unsigned image of codeBytes of code and dataBytes of data that binds the imports, whose pointers are the
+// data's rebases. The segments' places depend on the sizes only by whole pages, and the programs are far smaller than one,
+// so the image made for one byte of code is the probe a program is written against.
+function testImage(codeBytes Count, dataBytes Count, pointers DataPointerList, imports NameList) returns Image
+	return buildMachOImage(testLayout(codeBytes, dataBytes: dataBytes, pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
+end 'testImage'
+
+// writtenImage is the file of the image as writeImage signs and writes it at the temporary file name, attachable or not,
+// read back as dyld and the kernel would (checkMachO).
+function writtenImage(image Image, code ByteArray, imports NameList, pointers DataPointerList, name String, attachable bool) returns ByteArray
+	let path = imageTempPath(name)
+	try writeImage(image, path: path.clone(), attachable: attachable) otherwise panic("cannot write {name}")
+	let file = try File.readBinary(path.clone()) otherwise panic("cannot read {name}")
+	try File.delete(path) otherwise panic("cannot delete {name}")
+	checkMachO(file, image: image, code: code, imports: imports, pointers: pointers, identifier: name, blobs: signatureBlobs(attachable))
 	return file
+end 'writtenImage'
+
+// machoExitImage is the file of the program that exits with 0, attachable or not.
+function machoExitImage(name String, attachable bool) returns ByteArray
+	let imports = libSystemImports(1)
+	let none = DataPointerList.create(0)
+	let code = machoExitProgram(testImage(1, dataBytes: 0, pointers: none, imports: imports))
+	var image = testImage(code.count(), dataBytes: 0, pointers: none, imports: imports)
+	placeCode(image, at: 0, bytes: code)
+	return writtenImage(image, code: code, imports: imports, pointers: none, name: name, attachable: attachable)
 end 'machoExitImage'
 
-// machoRebasedImage is the signed file of the program that writes the message and exits with 42.
+// machoRebasedImage is the file of the program that writes the message and exits with 42.
 function machoRebasedImage() returns ByteArray
 	let imports = libSystemImports(2)
 	var data = machoRebasedData()
 	let pointers = machoRebasedPointers()
-	let probe = buildMachOImage(testLayout(1, dataBytes: data.count(), pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
-	let code = machoRebasedProgram(probe)
-	var image = buildMachOImage(testLayout(code.count(), dataBytes: data.count(), pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
+	let code = machoRebasedProgram(testImage(1, dataBytes: data.count(), pointers: pointers, imports: imports))
+	var image = testImage(code.count(), dataBytes: data.count(), pointers: pointers, imports: imports)
 	writePointers(ast.TargetSystem.macos, image: image, data: data, pointers: pointers)
 	placeCode(image, at: 0, bytes: code)
 	placeData(image, at: 0, bytes: data)
-	let file = signedMachO(image, identifier: "minimaxon_macho_rebased")
-	checkMachO(file, image: image, code: code, imports: imports, pointers: pointers, identifier: "minimaxon_macho_rebased")
-	return file
+	return writtenImage(image, code: code, imports: imports, pointers: pointers, name: "minimaxon_macho_rebased", attachable: false)
 end 'machoRebasedImage'
 
 test 'mach o exit'
-	let file = machoExitImage()
+	let file = machoExitImage("minimaxon_macho_exit", attachable: false)
 	table.assertEqStr(machoIdentifierOf(try FilePath.from("C:\\out\\minimaxon_macho_exit") otherwise panic("not a path")), expected: "minimaxon_macho_exit", label: "identifier")
 	table.assertEqStr(machoIdentifierOf(try FilePath.from("bin/hello.v2.out") otherwise panic("not a path")), expected: "hello.v2", label: "identifier")
 	expectValue(file.count() mod machoPageBytes, expected: 0, label: "file size in pages")
@@ -163,52 +174,47 @@ test 'mach o rebased'
 	expectValue(file.count() mod machoPageBytes, expected: 0, label: "file size in pages")
 end 'mach o rebased'
 
-// A re-signed image keeps every byte before its signature, whose size LC_CODE_SIGNATURE and __LINKEDIT now name; the
-// signature is plain ad-hoc, its CodeDirectory hashes the same pages and vouches for the plist and the DER entitlement
-// blobs in special slots 5 and 7, and a re-sign of a re-signed image makes it again. A file this writer did not make is
-// refused.
-test 'mach o re-signed with get-task-allow'
-	let file = machoExitImage()
-	var resigned = ByteArray.create(0)
-	match consumes resignedWithGetTaskAllow(file) 'resign'
-		signed(bytes) then resigned = bytes
-		refused(reason) then panic("the image was refused: {reason}")
-	end 'resign'
-	let commands = machoCommandsOf(resigned)
+// An image that is not attachable is linker-signed, with the CodeDirectory alone and no special slot. An attachable one
+// differs from it only in its signature, whose size LC_CODE_SIGNATURE and __LINKEDIT name: the signature is plain ad-hoc,
+// since macOS takes no entitlement from a linker-signed one, and its CodeDirectory hashes the same pages and vouches for the
+// plist and the DER get-task-allow blobs in special slots 5 and 7, which follow it.
+test 'mach o attachable'
+	let plain = machoExitImage("minimaxon_macho_plain", attachable: false)
+	expectSignatureKind(plain, flags: csAdhoc or csLinkerSigned, specialSlots: 0)
+	let file = machoExitImage("minimaxon_macho_attachable", attachable: true)
+	expectSignatureKind(file, flags: csAdhoc, specialSlots: csSlotDerEntitlements)
+	let commands = machoCommandsOf(file)
 	let command = machoCommandOfKind(commands, kind: lcCodeSignature)
-	let at = readLittle(resigned, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
-	let size = readLittle(resigned, at: sum(command.start, b: lcDataSizeField), width: machoU32Bytes)
-	let blobs = getTaskAllowBlobs()
-	expectValue(size, expected: codeSignatureSizeWith("minimaxon_macho_exit", codeLimit: at, blobs: blobs), label: "signature size")
-	expectValue(resigned.count() mod machoPageBytes, expected: 0, label: "file size in pages")
-	let linkedit = machoSegmentNamed(resigned, commands: commands, name: machoLinkeditSegment)
-	expectValue(sum(readLittle(resigned, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes), b: readLittle(resigned, at: sum(linkedit.start, b: segFilesizeField), width: machoU64Bytes)), expected: resigned.count(), label: "__LINKEDIT's end")
+	let at = signatureOffsetOf(file)
+	expectValue(at, expected: signatureOffsetOf(plain), label: "signature offset")
+	let linkedit = machoSegmentNamed(file, commands: commands, name: machoLinkeditSegment)
 	for i in 0 upto at 'kept'
-		if i < sum(command.start, b: lcDataSizeField) or i >= sum(command.start, b: 16) 'outsideTheCommand'
-			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(readU8(resigned, at: i), expected: readU8(file, at: i), label: "byte {i}")
+		if i < sum(command.start, b: lcDataSizeField) or i >= sum(command.start, b: codeSignatureCommandSize) 'outsideTheCommand'
+			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(readU8(file, at: i), expected: readU8(plain, at: i), label: "byte {i}")
 		end 'outsideTheCommand'
 	end 'kept'
-	expectValue(readU32BE(resigned, at: sum(at, b: 8)), expected: 3, label: "blobs")
-	let cd = sum(at, b: readU32BE(resigned, at: sum(at, b: 16)))
-	expectValue(readU32BE(resigned, at: sum(cd, b: 12)), expected: csAdhoc, label: "code directory flags")
-	expectValue(readU32BE(resigned, at: sum(cd, b: 24)), expected: 7, label: "special slots")
-	let hashes = sum(cd, b: readU32BE(resigned, at: sum(cd, b: 16)))
-	for blob in blobs 'blobs'
-		let digest = sha256(blob.bytes)
-		let place = hashes - product(blob.slot, b: csSha256Len)
-		expectBytes(resigned, at: place, expected: digest, count: csSha256Len, label: "slot {blob.slot}'s hash")
-	end 'blobs'
-	var again = ByteArray.create(0)
-	match consumes resignedWithGetTaskAllow(resigned) 'again'
-		signed(bytes) then again = bytes
-		refused(reason) then panic("the re-signed image was refused: {reason}")
-	end 'again'
-	if not again.equals(resigned) then panic("a second re-sign made other bytes")
-	match consumes resignedWithGetTaskAllow(ByteArray.create(0)) 'empty'
-		signed(_) then panic("an empty file was re-signed")
-		refused(_) then break
-	end 'empty'
-end 'mach o re-signed with get-task-allow'
+	expectValue(readU32BE(file, at: sum(at, b: readU32BE(file, at: sum(at, b: 24)))), expected: csMagicEmbeddedEntitlements, label: "plist blob magic")
+	expectValue(readU32BE(file, at: sum(at, b: readU32BE(file, at: sum(at, b: 32)))), expected: csMagicEmbeddedDerEntitlements, label: "DER blob magic")
+end 'mach o attachable'
+
+// signatureOffsetOf is where LC_CODE_SIGNATURE puts the signature of a signed file.
+function signatureOffsetOf(file ByteArray) returns Count
+	let command = machoCommandOfKind(machoCommandsOf(file), kind: lcCodeSignature)
+	return readLittle(file, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
+end 'signatureOffsetOf'
+
+// codeDirectoryOf is where the CodeDirectory of a signed file starts, which the first index entry of its signature names.
+function codeDirectoryOf(file ByteArray) returns Count
+	let at = signatureOffsetOf(file)
+	return sum(at, b: readU32BE(file, at: sum(at, b: 16)))
+end 'codeDirectoryOf'
+
+// expectSignatureKind is that the CodeDirectory of a signed file has the flags and the count of special slots.
+function expectSignatureKind(file ByteArray, flags Count, specialSlots Count)
+	let cd = codeDirectoryOf(file)
+	expectValue(readU32BE(file, at: sum(cd, b: 12)), expected: flags, label: "code directory flags")
+	expectValue(readU32BE(file, at: sum(cd, b: 24)), expected: specialSlots, label: "special slots")
+end 'expectSignatureKind'
 
 function expectValue(got Count, expected Count, label String)
 	if got != expected then panic("{label}: expected {expected}, got {got}")
@@ -236,6 +242,15 @@ function expectBytes(got ByteArray, at Count, expected ByteArray, count Count, l
 	end 'bytes'
 end 'expectBytes'
 
+// readU32BE is the big-endian 32-bit word at an offset of the bytes, a field of the code signature.
+function readU32BE(bytes ByteArray, at Count) returns Count
+	var v = 0 as Count
+	for i in 0 upto machoU32Bytes 'bytes'
+		v = sum(product(v, b: 256), b: readU8(bytes, at: sum(at, b: i)))
+	end 'bytes'
+	return v
+end 'readU32BE'
+
 function readU64BE(bytes ByteArray, at Count) returns Count
 	return sum(shifted(readU32BE(bytes, at: at), by: machoU32Bits), b: readU32BE(bytes, at: sum(at, b: machoU32Bytes)))
 end 'readU64BE'
@@ -243,7 +258,7 @@ end 'readU64BE'
 // checkMachO reads the signed file back as dyld and the kernel would: its load commands in order, its segments one after
 // the other in memory as in the file, its code where __text and LC_MAIN say, the chains of fixups that cover every rebase
 // and every bind once from the page starts, and the signature's hashes of the file.
-function checkMachO(file ByteArray, image Image, code ByteArray, imports NameList, pointers DataPointerList, identifier String)
+function checkMachO(file ByteArray, image Image, code ByteArray, imports NameList, pointers DataPointerList, identifier String, blobs SignedBlobs)
 	expectValue(readLittle(file, at: 0, width: machoU32Bytes), expected: mhMagic64, label: "magic")
 	expectValue(readLittle(file, at: 4, width: machoU32Bytes), expected: cpuTypeArm64, label: "cpu type")
 	expectValue(readLittle(file, at: 12, width: machoU32Bytes), expected: mhExecute, label: "file type")
@@ -307,7 +322,7 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let dataOffset = readLittle(file, at: sum(data.start, b: segFileoffField), width: machoU64Bytes)
 	expectValue(dataOffset, expected: image.dataRva, label: "__DATA's offset")
 	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: readLittle(file, at: sum(data.start, b: segFilesizeField), width: machoU64Bytes), image: image, imports: imports, pointers: pointers)
-	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes))
+	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes), blobs: blobs)
 end 'checkMachO'
 
 function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset Count, dataSize Count, image Image, imports NameList, pointers DataPointerList)
@@ -368,20 +383,29 @@ function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset C
 	end 'rebases'
 end 'checkChainedFixups'
 
-function checkSignature(file ByteArray, commands MachOCommands, identifier String, execSegLimit Count)
+// checkSignature reads the signature back: its SuperBlob, the CodeDirectory's fields, the blobs after it with the hash of
+// each one's special slot, and the hashes of the pages.
+function checkSignature(file ByteArray, commands MachOCommands, identifier String, execSegLimit Count, blobs SignedBlobs)
 	let command = machoCommandOfKind(commands, kind: lcCodeSignature)
 	let at = readLittle(file, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
 	let size = readLittle(file, at: sum(command.start, b: lcDataSizeField), width: machoU32Bytes)
-	expectValue(size, expected: codeSignatureSize(identifier, codeLimit: at), label: "signature size")
+	expectValue(size, expected: codeSignatureSize(identifier, codeLimit: at, blobs: blobs), label: "signature size")
 	expectValue(readU32BE(file, at: at), expected: csMagicEmbeddedSignature, label: "superblob magic")
 	expectValue(readU32BE(file, at: sum(at, b: 4)), expected: size, label: "superblob length")
-	expectValue(readU32BE(file, at: sum(at, b: 8)), expected: 1, label: "blobs")
+	expectValue(readU32BE(file, at: sum(at, b: 8)), expected: sum(1, b: blobs.count()), label: "blobs")
 	expectValue(readU32BE(file, at: sum(at, b: 12)), expected: csSlotCodeDirectory, label: "code directory slot")
-	let cd = sum(at, b: readU32BE(file, at: sum(at, b: 16)))
+	let cd = codeDirectoryOf(file)
 	expectValue(readU32BE(file, at: cd), expected: csMagicCodeDirectory, label: "code directory magic")
 	expectValue(readU32BE(file, at: sum(cd, b: 8)), expected: csCodeDirectoryVersion, label: "code directory version")
-	expectValue(readU32BE(file, at: sum(cd, b: 12)), expected: csAdhoc or csLinkerSigned, label: "code directory flags")
+	expectSignatureKind(file, flags: csAdhoc if blobs.count() > 0 else (csAdhoc or csLinkerSigned), specialSlots: specialSlotCount(blobs))
 	let hashes = sum(cd, b: readU32BE(file, at: sum(cd, b: 16)))
+	var index = sum(at, b: sum(csSuperBlobFixedSize, b: csBlobIndexSize))
+	for blob in blobs 'blobs'
+		expectValue(readU32BE(file, at: index), expected: blob.slot, label: "blob index's slot")
+		expectBytes(file, at: sum(at, b: readU32BE(file, at: sum(index, b: 4))), expected: blob.bytes, count: blob.bytes.count(), label: "slot {blob.slot}'s blob")
+		expectBytes(file, at: try hashes - product(blob.slot, b: csSha256Len) otherwise panic("slot {blob.slot}'s hash before the CodeDirectory"), expected: sha256(blob.bytes), count: csSha256Len, label: "slot {blob.slot}'s hash")
+		index = sum(index, b: csBlobIndexSize)
+	end 'blobs'
 	let identAt = sum(cd, b: readU32BE(file, at: sum(cd, b: 20)))
 	table.assertEqStr(readCString(file, at: identAt), expected: identifier, label: "identifier")
 	let slots = readU32BE(file, at: sum(cd, b: 28))

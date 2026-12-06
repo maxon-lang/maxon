@@ -407,16 +407,14 @@ type Run
 	var timings as Timings
 	// made are the modules' units of a compile whose goal is the units, which programs are then linked with.
 	var made as backend.UnitList
-	// scheduled is whether the executable the link made runs the scheduler, and drivesOtherProcesses whether it reaches a Mach
-	// task-port call (backend.LinkFacts).
+	// scheduled is whether the executable the link made runs the scheduler (backend.LinkFacts).
 	var scheduled as bool
-	var drivesOtherProcesses as bool
 	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
 	var irText as String
 
 	static function make(consumes compile Compile, modules Count) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
-		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, drivesOtherProcesses: false, irText: ""}
+		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: ""}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -439,12 +437,10 @@ type Run
 			end 'kept' else if not makesCode(compile.goal) 'lowered'
 				modules.push(exchange(work.get(slot).lowered, value: ir.IrFunctionList.create(0)))
 			end 'lowered' else 'compiled'
-				return Generated.linkedOnly(drivesOtherProcesses, irText: exchange(irText, value: ""))
+				return Generated.linkedOnly(scheduled, irText: exchange(irText, value: ""))
 			end 'compiled'
 		end 'modules'
-		var lowered = Generated.make(checked.entry, modules: modules, scheduled: scheduled, irText: exchange(irText, value: ""))
-		lowered.drivesOtherProcesses = drivesOtherProcesses
-		return lowered
+		return Generated.make(checked.entry, modules: modules, scheduled: scheduled, irText: exchange(irText, value: ""))
 	end 'generated'
 
 	function workAt(at Count) returns borrowed ModuleWork
@@ -712,9 +708,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		run.made = units
 		return
 	end 'units'
-	let facts = linkUnits(run.compile, p: p, units: units, ready: ready, known: known)
-	run.scheduled = facts.scheduled
-	run.drivesOtherProcesses = facts.drivesOtherProcesses
+	run.scheduled = linkUnits(run.compile, p: p, units: units, ready: ready, known: known).scheduled
 end 'linkTask'
 
 // endCheck takes in, in module order, what each compiled module's check made, which the generate stage reads; a kept

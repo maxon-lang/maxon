@@ -59,14 +59,23 @@ function capturedOnce(mutates sampled SampledProcess, thread SampledThread) retu
 	end 'capture'
 end 'capturedOnce'
 
+// abandoned ends, reaps and releases the child that a failed step leaves running, and gives that step's code: a child left
+// held would turn the refusal into a leak, whose exit hides the code.
+function abandoned(mutates streaming StreamingSubprocess, code ExitCode) returns ExitCode
+	_ = streaming.endTree()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return code
+end 'abandoned'
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return child()
 	let own = try Process.executablePath() otherwise return 2
 	var arguments = StringArray.create(0)
 	arguments.push("child")
 	var streaming = try StreamingSubprocess.spawn(MxExecutable.path(own), arguments: arguments) otherwise return 3
-	let pid = try streaming.processId() otherwise return 4
-	var sampled = try SampledProcess.open(pid) otherwise return 5
+	let pid = try streaming.processId() otherwise return abandoned(streaming, code: 4)
+	var sampled = try SampledProcess.open(pid) otherwise return abandoned(streaming, code: 5)
 	let out = async drained(try streaming.takeStdout() otherwise panic("the child's standard output is taken once"))
 	let machine = Scheduler.currentMachine()
 	let threads = sampled.threads()

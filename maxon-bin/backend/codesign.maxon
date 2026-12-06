@@ -1,9 +1,9 @@
 // The ad-hoc code signature of a Mach-O executable, after maxon's (Targets/Macos/MachOWriter.maxon): an embedded-signature
 // SuperBlob that holds one CodeDirectory, which hashes the file with SHA-256 in 4 KB pages up to the signature itself.
-// macOS kills an arm64 executable that has no signature, and an ad-hoc one names no signer, so it needs no key. A build's
-// signature carries no entitlement, which makes it linker-signed, as ld64's is; a re-signed image's (resignedWithGetTaskAllow)
-// carries the get-task-allow entitlement, as a plist blob and a DER blob that special slots of the CodeDirectory vouch for,
-// and is plain ad-hoc, since macOS takes no entitlement from a linker-signed signature. Every field of it is big-endian.
+// macOS kills an arm64 executable that has no signature, and an ad-hoc one names no signer, so it needs no key. A signature
+// with no entitlement is linker-signed, as ld64's is; an attachable image's (signatureBlobs) carries the get-task-allow
+// entitlement, as a plist blob and a DER blob that special slots of the CodeDirectory vouch for, and is plain ad-hoc, since
+// macOS takes no entitlement from a linker-signed signature. Every field of it is big-endian.
 //
 // The signature covers the file that holds it, so its place and size are known before a byte of it is written: it is the
 // last thing in the file, and what it hashes is exactly the bytes before it.
@@ -100,22 +100,17 @@ end 'SignedBlob'
 
 typealias SignedBlobs = Array with SignedBlob
 
-// codeSignatureSize is the size of a build's signature of a file whose first codeLimit bytes it hashes, under the
-// identifier: the SuperBlob's header and its one index entry, then the CodeDirectory's header, the identifier and its NUL,
-// and a hash of each page.
-export function codeSignatureSize(identifier String, codeLimit Count) returns Count
-	return codeSignatureSizeWith(identifier, codeLimit: codeLimit, blobs: SignedBlobs.create(0))
-end 'codeSignatureSize'
-
-// codeSignatureSizeWith is codeSignatureSize of a signature that carries blobs too: an index entry and the body of each, and
-// the hashes of the special slots up to the highest that names one.
-function codeSignatureSizeWith(identifier String, codeLimit Count, blobs SignedBlobs) returns Count
+// codeSignatureSize is the size of the signature that carries blobs of a file whose first codeLimit bytes it hashes, under
+// the identifier: the SuperBlob's header and an index entry for the CodeDirectory and each blob, then the CodeDirectory's
+// header, the identifier and its NUL, the hashes of the special slots up to the highest that names a blob, a hash of each
+// page, and the body of each blob.
+function codeSignatureSize(identifier String, codeLimit Count, blobs SignedBlobs) returns Count
 	var bodies = 0 as Count
 	for blob in blobs 'bodies'
 		bodies = sum(bodies, b: blob.bytes.count())
 	end 'bodies'
 	return sum(superBlobHeaderSize(blobs), b: sum(codeDirectorySize(identifier, codeLimit: codeLimit, blobs: blobs), b: bodies))
-end 'codeSignatureSizeWith'
+end 'codeSignatureSize'
 
 function superBlobHeaderSize(blobs SignedBlobs) returns Count
 	return sum(csSuperBlobFixedSize, b: product(sum(csCodeDirectoryBlobCount, b: blobs.count()), b: csBlobIndexSize))
@@ -159,16 +154,11 @@ function codeDirectorySize(identifier String, codeLimit Count, blobs SignedBlobs
 	return sum(hashesOffsetOf(identifier, blobs: blobs), b: product(codeSlotsOf(codeLimit), b: csSha256Len))
 end 'codeDirectorySize'
 
-// buildCodeSignature is a build's signature of the first codeLimit bytes of the file, whose __TEXT segment, at the start of
-// the file, is execSegLimit bytes long. The last page is hashed at its real, short length.
-export function buildCodeSignature(file ByteArray, identifier String, codeLimit Count, execSegLimit Count) returns ByteArray
-	return buildCodeSignatureWith(file, identifier: identifier, codeLimit: codeLimit, execSegLimit: execSegLimit, blobs: SignedBlobs.create(0))
-end 'buildCodeSignature'
-
-// buildCodeSignatureWith is buildCodeSignature of a signature that carries blobs after its CodeDirectory, each vouched for
-// by the hash of its special slot.
-function buildCodeSignatureWith(file ByteArray, identifier String, codeLimit Count, execSegLimit Count, blobs SignedBlobs) returns ByteArray
-	let size = codeSignatureSizeWith(identifier, codeLimit: codeLimit, blobs: blobs)
+// buildCodeSignature is the signature of the first codeLimit bytes of the file, whose __TEXT segment, at the start of the
+// file, is execSegLimit bytes long, carrying blobs after its CodeDirectory, each vouched for by the hash of its special slot.
+// The last page is hashed at its real, short length.
+function buildCodeSignature(file ByteArray, identifier String, codeLimit Count, execSegLimit Count, blobs SignedBlobs) returns ByteArray
+	let size = codeSignatureSize(identifier, codeLimit: codeLimit, blobs: blobs)
 	let headerSize = superBlobHeaderSize(blobs)
 	let codeSlots = codeSlotsOf(codeLimit)
 	let directorySize = codeDirectorySize(identifier, codeLimit: codeLimit, blobs: blobs)
@@ -223,7 +213,7 @@ function buildCodeSignatureWith(file ByteArray, identifier String, codeLimit Cou
 		panic("codesign: the signature came out {sig.count()} bytes against the {size} its layout reserved")
 	end 'sizeDrifted'
 	return sig
-end 'buildCodeSignatureWith'
+end 'buildCodeSignature'
 
 function pushU32BE(mutates w ByteArray, v Count)
 	pushU8(w, v: v shr 24)
@@ -242,13 +232,15 @@ function rangeDigest(file ByteArray, start Count, stop Count) returns ByteArray
 	return sha256(try file.slice(start, endIndex: stop) otherwise panic("codesign: a range of {start} to {stop} past the {file.count()}-byte file"))
 end 'rangeDigest'
 
-// getTaskAllowBlobs are the blobs of the get-task-allow entitlement: its plist and its DER form, in their special slots.
-function getTaskAllowBlobs() returns SignedBlobs
+// signatureBlobs are the blobs an image's signature carries: for an attachable one, the get-task-allow entitlement's plist and
+// its DER form, in their special slots; none otherwise.
+function signatureBlobs(attachable bool) returns SignedBlobs
 	var blobs = SignedBlobs.create(0)
+	if not attachable then return blobs
 	blobs.push(SignedBlob.make(csSlotEntitlements, bytes: entitlementsPlistBlob()))
 	blobs.push(SignedBlob.make(csSlotDerEntitlements, bytes: entitlementsDerBlob()))
 	return blobs
-end 'getTaskAllowBlobs'
+end 'signatureBlobs'
 
 function entitlementsBlob(magic Count, payload ByteArray) returns ByteArray
 	var blob = ByteArray.create(0)

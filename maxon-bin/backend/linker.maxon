@@ -191,14 +191,10 @@ export type Linked
 	export var symbolMap as String
 	export var lines as CodeLines
 	export var scheduled as bool
-	// drivesOtherProcesses is whether the live code reaches a Mach task-port call of the sampler (machTaskPortCalls): such a
-	// program asks for the task of another process, which macOS gives only to an image that carries the get-task-allow
-	// entitlement, so a runner that starts it signs it so first (maxon's CompileProduct.drivesOtherProcesses).
-	export var drivesOtherProcesses as bool
 	export var copies as InstanceCopies
 
-	static function make(consumes image Image, consumes symbolMap String, consumes lines CodeLines, scheduled bool, drivesOtherProcesses bool, consumes copies InstanceCopies) returns Linked
-		return Linked{image: image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, drivesOtherProcesses: drivesOtherProcesses, copies: copies}
+	static function make(consumes image Image, consumes symbolMap String, consumes lines CodeLines, scheduled bool, consumes copies InstanceCopies) returns Linked
+		return Linked{image: image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, copies: copies}
 	end 'make'
 end 'Linked'
 
@@ -445,7 +441,6 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 			markLive(links, units: units, symbols: symbols, defined: defined, start: start)
 		end 'again'
 	end 'choose'
-	let drives = reachesAny(links, symbols: symbols, defined: defined, witnesses: machTaskPortCalls())
 	let sizes = layOut(links, arch: target.arch)
 	let table = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
 	let tableAt = alignUp(sizes.data, alignment: linkDataAlignment)
@@ -476,24 +471,8 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 		end 'options'
 		symbolMap = symbolMapText(links, units: units, symbols: symbols, defined: defined, textRva: image.textRva, codeSize: sizes.code)
 	end 'map'
-	return Linked.make(image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, drivesOtherProcesses: drives, copies: copies)
+	return Linked.make(image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, copies: copies)
 end 'link'
-
-// machTaskPortCalls are the symbols of the sampler's Mach calls (the profileMach* rows), which maxon's RuntimeUsage marks as
-// usesMachTaskPorts when any is reached.
-function machTaskPortCalls() returns ast.StringList
-	var out = ast.StringList.create(0)
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachSelfTask))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskForPid))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskThreads))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachThreadInfo))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReadMemory))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskInfo))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReleasePort))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReleaseMemory))
-	out.push(ir.rtSymbol(ir.Rt.rtProfileMachSample))
-	return out
-end 'machTaskPortCalls'
 
 // livePointers are the words of the live data that hold the address of other data, with both where they end up in the data
 // section, in the order of their places, which is the order the base relocations list them in.

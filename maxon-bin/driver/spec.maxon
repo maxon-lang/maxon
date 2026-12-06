@@ -1994,10 +1994,6 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 		return doneBuilt(result, exe: exe, built: built)
 	end 'compiledOnly'
 	if checked.isSome() then return doneBuilt(checked.unwrap(), exe: exe, built: errs.count() == 0)
-	if compiled.generated.drivesOtherProcesses and options.target.system == ast.TargetSystem.macos 'attachable'
-		let refusal = resignInPlace(exe)
-		if refusal != "" then return doneBuilt(TestResult.failed("driver failed: {refusal}"), exe: exe, built: true)
-	end 'attachable'
 	if buildsDebugInfo(job.test) 'sidecar'
 		let fault = sidecarWalkFault(exe)
 		discardSidecar(exe)
@@ -2087,24 +2083,6 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	if options.sharesLibrary then return shared.withLibraryFunctions(compiled)
 	return compiled
 end 'compileOnRuntime'
-
-// resignInPlace signs the executable at exe again with the get-task-allow entitlement, which macOS asks of a process whose
-// task another one takes with task_for_pid: a program that drives another process (Generated.drivesOtherProcesses), which a
-// child case runs as its own child, so that one signature serves both, as maxon's SpecTestRunner.compileOneTest does. It
-// answers why it could not, or "". The file is deleted and written anew rather than overwritten, as maxon's resignInPlace
-// does: macOS caches a code signature with the file it validated it on.
-function resignInPlace(exe String) returns String
-	let path = try FilePath.from(exe) otherwise return "the executable's path {exe} is no path"
-	let bytes = try File.readBinary(path.clone()) otherwise return "the image cannot be read"
-	var signed = ByteArray.create(0)
-	match consumes backend.resignedWithGetTaskAllow(bytes) 'resigned'
-		signed(file) then signed = file
-		refused(reason) then return "the image cannot be made attachable: {reason}"
-	end 'resigned'
-	try File.delete(path.clone()) otherwise return "the attachable image could not replace the original"
-	try File.writeBinary(path, content: signed, mode: FilePermission.executable) otherwise return "the attachable image could not be written"
-	return ""
-end 'resignInPlace'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
 function expectsCompileError(test SpecTest) returns bool

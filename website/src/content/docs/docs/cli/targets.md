@@ -84,9 +84,14 @@ SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0), `LC_SOU
 version. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
 through chained fixups (`DYLD_CHAINED_PTR_64_OFFSET`, `DYLD_CHAINED_IMPORT`), and `writePointers` makes each word of the
 data that holds an address a chained rebase of the target's offset from the base, each page of `__DATA` a chain of its
-own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`codesign.maxon`): an ad-hoc, linker-signed
-CodeDirectory (version 0x20400, its executable segment `__TEXT`) of the SHA-256 of each 4 KB page of the file before the
-signature, hashed by the library's `sha256` (`crypto/sha2`), as the build id of the code and the parts of a sharded spec run
-are. The tests of `maxon-bin/backend` build an executable that calls `_exit(0)` and one that writes through a rebased pointer
-and exits with a byte that another one points to, and read them back: the load commands, the segments, the fixup chains
-from the page starts, and the signature's hashes.
+own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`codesign.maxon`): an ad-hoc CodeDirectory
+(version 0x20400, its executable segment `__TEXT`) of the SHA-256 of each 4 KB page of the file before the signature, hashed
+by the library's `sha256` (`crypto/sha2`), as the build id of the code and the parts of a sharded spec run are. The output of
+`build` (and of the build tasks of `run`) is linker-signed and carries no entitlement. An image the compiler builds to run
+itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `corpus`, `spec-test`, `selftest` and `fuzz
+--native`), is plain ad-hoc instead and carries the `get-task-allow` entitlement, as a plist blob and a DER blob in the
+CodeDirectory's special slots 5 and 7, so that another process of the same user may take its task, as a sampler does; macOS
+takes no entitlement from a linker-signed signature. The tests of `maxon-bin/backend` build an executable that calls
+`_exit(0)`, signed both ways, and one that writes through a rebased pointer and exits with a byte that another one points
+to, and read them back: the load commands, the segments, the fixup chains from the page starts, and the signature's hashes
+and blobs.
