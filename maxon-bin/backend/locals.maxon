@@ -5,9 +5,11 @@
 // A binding names, after selection, the virtual registers of its values (MNamed), and a slot that stays in the frame or a
 // parameter on the stack a displacement from the frame pointer. A value is where its register is (or a window of colouring
 // moved it to) wherever it is live, and in its spill slot where its value is still to be reloaded and no register holds it;
-// a reload is the value it reloads. A copy into a fixed register that is a value's last use leaves it in that register up to
-// the call or return that reads the register. Where two values of one name are live, the name is the one defined last, by the
-// layout, which is the order of dominance.
+// a reload is the value it reloads, and so is a copy of it into another virtual register or a block's parameter that no other
+// edge passes. A copy into a fixed register that is a value's last use leaves it in that register up to the call or return
+// that reads the register. A parameter's word that the function never reads is in its argument register from the start until
+// the register is written. Where two values of one name are live, the name is the one defined last, by the layout, which is
+// the order of dominance.
 
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and type, where it is (a location
 // kind of the sidecar and its figure: a register's number, a displacement from the frame pointer), whether it is the
@@ -45,19 +47,21 @@ end 'DebugFrame'
 export typealias DebugFrameList = Array with DebugFrame
 
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
-// displacement from the frame pointer for the whole function.
+// displacement from the frame pointer for the whole function. A parameter's word passed in a register has that register's
+// number as incoming, any other word noValue.
 type MNamed
 	var binding as Count
 	var reg as MReg
 	var disp as FullRangeInt
 	var word as Count
+	var incoming as Count
 
-	static function inRegister(binding Count, reg MReg, word Count) returns MNamed
-		return MNamed{binding: binding, reg: reg, disp: 0, word: word}
+	static function inRegister(binding Count, reg MReg, word Count, incoming Count) returns MNamed
+		return MNamed{binding: binding, reg: reg, disp: 0, word: word, incoming: incoming}
 	end 'inRegister'
 
 	static function inFrame(binding Count, disp FullRangeInt, word Count) returns MNamed
-		return MNamed{binding: binding, reg: noMReg, disp: disp, word: word}
+		return MNamed{binding: binding, reg: noMReg, disp: disp, word: word, incoming: noValue}
 	end 'inFrame'
 end 'MNamed'
 
@@ -69,7 +73,8 @@ let secondWord = 1 as Count
 
 // noValue is a slot no value is spilled to, a piece of a binding that is its slot's or a fixed register's, or the fixed
 // register of a piece that is in none; mixedSlot a slot that holds more than
-// one value (block parameters in memory), whose reloads are values of their own.
+// one value, each read of which reads the value the spills that reach it store, or is a value of its own where they store
+// more than one (a block's parameter in memory).
 let noValue = 4294967295 as Count
 
 let mixedSlot = 4294967294 as Count
@@ -80,6 +85,9 @@ let wholeFunction = 4294967295 as Count
 
 // notPlaced is an instruction or a block the layout of the code left out.
 let notPlaced = 4294967295 as Count
+
+// entryKey is the key of a value the function holds from its start, before any it defines.
+let entryKey = 0 as Count
 
 // namedValues are the words of f's bindings as selection left them, which sel has just selected.
 function namedValues(sel Selector, f ir.IrFunction) returns MNamedList
@@ -96,8 +104,8 @@ end 'namedValues'
 
 // nameRegister names the virtual registers of the IR register r, two for a String.
 function nameRegister(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, r ir.Reg)
-	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord))
-	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondAt(regIndex(r)), word: secondWord))
+	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord, incoming: noValue))
+	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondAt(regIndex(r)), word: secondWord, incoming: noValue))
 end 'nameRegister'
 
 // nameSlot names the words of a slot that stays in the frame, two for a String.
@@ -132,7 +140,9 @@ end 'nameParam'
 function nameParamWord(mutates named MNamedList, sel Selector, binding Count, w Count, word Count)
 	let v = sel.paramAt(w)
 	if v != noMReg 'register'
-		named.push(MNamed.inRegister(binding, reg: v, word: word))
+		let place = sel.paramPlaceAt(w)
+		let incoming = noValue if isStackPlace(sel.arch, place: place) else physicalNumber(placeRegister(place)) as Count
+		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: incoming))
 		return
 	end 'register'
 	match sel.arch 'arch'
@@ -179,8 +189,8 @@ end 'debugFrameSize'
 type LocalHarvest
 	var named as MNamedList
 	// By virtual register, the value a reload of it reloads, or itself; by spill slot, the value spilled to it, noValue or
-	// mixedSlot; the registers reloads define; and the brackets, a value out of its register from one instruction up to
-	// another of a block.
+	// mixedSlot; the registers reloads of one value define; and the brackets, a value out of its register from one instruction
+	// up to another of a block.
 	var rootOf as project.CountList
 	var slotValue as project.CountList
 	var reloads as project.CountList
@@ -188,6 +198,16 @@ type LocalHarvest
 	var bracketBlock as project.CountList
 	var bracketFrom as project.CountList
 	var bracketTo as project.CountList
+	// The copies of values into others, by source and target: a copy's, and an edge's of an argument into a parameter of a
+	// block that no other edge enters (edgesInto counts them by block), which then holds the argument wherever it is live. The
+	// family is the values of the value being described: it, its copies and theirs.
+	var copyFrom as project.CountList
+	var copyTo as project.CountList
+	var edgesInto as project.CountList
+	var family as project.CountList
+	// The words of parameters that the function never reads, by binding and word: optimized out wherever no record holds them.
+	var goneBinding as project.CountList
+	var goneWord as project.CountList
 	// The pieces of the name being described: the binding, a block, the instructions from lo up to hi, the value whose
 	// register holds it (or noValue for its slot, at disp, or for the fixed register a copy put it in), and the key of the
 	// value it is, where its definition is in the layout.
@@ -199,11 +219,13 @@ type LocalHarvest
 	var pieceKey as project.CountList
 	var pieceDisp as Array with FullRangeInt
 	var pieceFixed as project.CountList
-	// The spill slot and instruction of each spill and of each reload or restore.
+	// The spill slot and instruction of each spill and of each reload or restore, and the value each of those reads: the one
+	// that every spill reaching it stores, or noValue or mixedSlot.
 	var storeSlot as project.CountList
 	var storeAt as project.CountList
 	var readSlot as project.CountList
 	var readAt as project.CountList
+	var readValue as project.CountList
 	// By block, stamped with mark: whether the walk of a slot passed it (stamp), whether the value being described is live
 	// into it (liveStamp), and where its last use there is (useStamp, lastUse); and the first of its pieces, which pieceNext
 	// chains (blockHead), with the blocks that have one.
@@ -229,7 +251,7 @@ type LocalHarvest
 	var outHi as project.CountList
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), goneBinding: project.CountList.create(0), goneWord: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -241,7 +263,9 @@ type LocalHarvest
 		outBlock.clear()
 		outLo.clear()
 		outHi.clear()
-		self.findFamilies(s, c: c)
+		goneBinding.clear()
+		goneWord.clear()
+		self.findFamilies(fn, s: s, c: c)
 		for i in 0 upto named.count() 'groups'
 			if self.seenBefore(f, i: i) then continue 'groups'
 			let word = (try named.get(i) otherwise panic("named: index out of range")).word
@@ -252,6 +276,7 @@ type LocalHarvest
 				let binding = entry.binding
 				let reg = entry.reg
 				let disp = entry.disp
+				let incoming = entry.incoming
 				if reg == noMReg 'framed'
 					if self.onlyFramed(f, i: i) 'whole'
 						self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: wholeFunction, lo: 0, hi: 0)
@@ -260,6 +285,10 @@ type LocalHarvest
 					end 'everyBlock'
 					continue 'members'
 				end 'framed'
+				if incoming != noValue and not self.defined(s, r: reg) 'unread'
+					self.addIncoming(fn, s: s, c: c, number: incoming, binding: binding, word: word)
+					continue 'members'
+				end 'unread'
 				self.addFamily(fn, s: s, c: c, r: reg, binding: binding)
 			end 'members'
 			self.sweep(s, c: c, word: word)
@@ -297,8 +326,8 @@ type LocalHarvest
 		return (try named.get(a) otherwise panic("named: index out of range")).word == (try named.get(b) otherwise panic("named: index out of range")).word and f.debugAt((try named.get(a) otherwise panic("named: index out of range")).binding).name == f.debugAt((try named.get(b) otherwise panic("named: index out of range")).binding).name
 	end 'sameWord'
 
-	// findFamilies finds the value each spill slot holds, the value each reload reloads, and the brackets.
-	function findFamilies(mutates self, s Spiller, c Colourer)
+	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
+	function findFamilies(mutates self, fn MirFunction, s Spiller, c Colourer)
 		let vregs = s.lv.vregCount()
 		rootOf.clear()
 		for v in 0 upto vregs 'identity'
@@ -351,17 +380,115 @@ type LocalHarvest
 				end 'bracket'
 			end 'spill'
 		end 'spills'
-		for k in 0 upto c.origInstrs.count() 'reloads'
-			if c.origInstrs.get(k).kind == MKind.reload and isVirtual(c.origInstrs.get(k).a) 'reload'
-				let slot = spillSlotOf(c.origInstrs.get(k)) as Count
-				let v = vregIndex(c.origInstrs.get(k).a)
-				if slot < slotValue.count() and slotValue.get(slot) < mixedSlot and v < vregs 'one'
-					try rootOf.set(v, value: slotValue.get(slot)) otherwise panic("rootOf: index out of range")
-					reloads.push(v)
-				end 'one'
-			end 'reload'
+		readValue.clear()
+		for r in 0 upto readAt.count() 'reads'
+			let slot = try readSlot.get(r) otherwise panic("readSlot: index out of range")
+			let held = noValue if slot >= slotValue.count() else slotValue.get(slot)
+			var value = held
+			if held == mixedSlot then value = self.reachingValue(s, c: c, slot: slot, at: try readAt.get(r) otherwise panic("readAt: index out of range"))
+			readValue.push(value)
+		end 'reads'
+		for r in 0 upto readAt.count() 'reloads'
+			let x = c.origInstrAt(readAt.get(r))
+			let value = try readValue.get(r) otherwise panic("readValue: index out of range")
+			if x.kind == MKind.reload and isVirtual(x.a) and vregIndex(x.a) < vregs and value < mixedSlot 'one'
+				try rootOf.set(vregIndex(x.a), value: value) otherwise panic("rootOf: index out of range")
+				reloads.push(vregIndex(x.a))
+			end 'one'
 		end 'reloads'
+		self.findCopies(fn, c: c, vregs: vregs)
 	end 'findFamilies'
+
+	// reachingValue is the value that every spill to the slot that reaches the read at instruction at stores, or mixedSlot
+	// where they store more than one, or noValue where none reaches it: a slot that several values take turns in.
+	function reachingValue(mutates self, s Spiller, c Colourer, slot Count, at Count) returns Count
+		mark = nextCount(mark)
+		work.clear()
+		var value = self.meetStore(s, c: c, slot: slot, b: s.graph.blockAtAt(at), before: at, value: noValue)
+		while work.count() > 0 and value != mixedSlot 'walk'
+			let b = work.pop()
+			if (try stamp.get(b) otherwise panic("stamp: index out of range")) == mark then continue 'walk'
+			try stamp.set(b, value: mark) otherwise panic("stamp: index out of range")
+			value = self.meetStore(s, c: c, slot: slot, b: b, before: c.origBlockAt(b).endAt, value: value)
+		end 'walk'
+		return value
+	end 'reachingValue'
+
+	// meetStore is the value met so far with the one that the last spill to the slot in block b before instruction before
+	// stores, or, where there is none, value, with the blocks before b queued.
+	function meetStore(mutates self, s Spiller, c Colourer, slot Count, b Count, before Count, value Count) returns Count
+		let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: before)
+		if store == noValue 'none'
+			self.queuePreds(s, b: b)
+			return value
+		end 'none'
+		let x = c.origInstrAt(store)
+		let stored = vregIndex(x.a) if isVirtual(x.a) else mixedSlot
+		if value == noValue or value == stored then return stored
+		return mixedSlot
+	end 'meetStore'
+
+	function findCopies(mutates self, fn MirFunction, c Colourer, vregs Count)
+		copyFrom.clear()
+		copyTo.clear()
+		for k in 0 upto c.origInstrs.count() 'copies'
+			let x = c.origInstrAt(k)
+			if x.kind == MKind.copy then self.addCopy(fn, from: x.b, to: x.a, vregs: vregs)
+		end 'copies'
+		ir.resetCounts(edgesInto, n: c.origBlocks.count())
+		for e in 0 upto c.origEdges.count() 'counted'
+			let t = c.origEdgeAt(e).target as Count
+			try edgesInto.set(t, value: nextCount(try edgesInto.get(t) otherwise panic("edgesInto: index out of range"))) otherwise panic("edgesInto: index out of range")
+		end 'counted'
+		for e in 0 upto c.origEdges.count() 'passed'
+			let t = c.origEdgeAt(e).target as Count
+			if (try edgesInto.get(t) otherwise panic("edgesInto: index out of range")) != 1 then continue 'passed'
+			for i in 0 upto c.origEdgeAt(e).argCount 'args'
+				self.addCopy(fn, from: fn.argOf(c.origEdgeAt(e), i: i), to: fn.paramOf(c.origBlockAt(t), i: i), vregs: vregs)
+			end 'args'
+		end 'passed'
+	end 'findCopies'
+
+	// addCopy notes a copy of one virtual register into another of its class, which then holds the same value wherever it is
+	// live: each is defined once.
+	function addCopy(mutates self, fn MirFunction, from MReg, to MReg, vregs Count)
+		if not isVirtual(from) or not isVirtual(to) or vregIndex(from) >= vregs or vregIndex(to) >= vregs or fn.classAt(vregIndex(from)) != fn.classAt(vregIndex(to)) then return
+		copyFrom.push(vregIndex(from))
+		copyTo.push(vregIndex(to))
+	end 'addCopy'
+
+	// defined is whether the register r holds a value that the function defines: not a word of a parameter that it never
+	// reads, whose copy out of its argument register is gone.
+	function defined(s Spiller, r MReg) returns bool
+		return isVirtual(r) and vregIndex(r) < s.lv.vregCount() and s.lv.defBlockAt(vregIndex(r)) != noBlock
+	end 'defined'
+
+	// addIncoming adds where the argument register number holds a parameter's word that the function never reads: from the
+	// start of the prologue block, and on into each block that only the jump ending the one before enters, up to the first
+	// instruction whose code writes the register, which a stop at its start still reads it at.
+	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, number Count, binding Count, word Count)
+		goneBinding.push(binding)
+		goneWord.push(word)
+		let register = try number as RegNum otherwise panic("backend: an argument register past the register file")
+		var b as Count
+		_ = frameSetupAt(fn, block: b)
+		for _ in 0 upto c.origBlocks.count() 'blocks'
+			let first = c.origBlockAt(b).first
+			let stop = c.origBlockAt(b).endAt
+			for k in first upto stop 'instrs'
+				let held = heldThrough(fn, s: s, c: c, k: k, number: register)
+				if not held.isSome() then continue 'instrs'
+				self.addPiece(b, lo: first, hi: held.unwrap(), member: noValue, key: entryKey, binding: binding, disp: 0, fixed: number)
+				return
+			end 'instrs'
+			self.addPiece(b, lo: first, hi: stop, member: noValue, key: entryKey, binding: binding, disp: 0, fixed: number)
+			if stop == first or not isEdgeJump(c.origInstrAt(prevCount(stop))) then return
+			let next = c.origEdgeAt(refIndex(c.origInstrAt(prevCount(stop)))).target as Count
+			if (try edgesInto.get(next) otherwise panic("edgesInto: index out of range")) != 1 then return
+			b = next
+		end 'blocks'
+		panic("backend: in {fn.symbol}, blocks that only one jump each enters go round from the prologue")
+	end 'addIncoming'
 
 	function clearPieces(mutates self)
 		pieceBinding.clear()
@@ -386,20 +513,33 @@ type LocalHarvest
 		pieceFixed.push(fixed)
 	end 'addPiece'
 
-	// addFamily adds the pieces of the value in r: where it, or a reload of it, is live, and where its slot holds it.
+	// addFamily adds the pieces of the value in r and of each copy of it: where it, or a reload of it, is live, and where its
+	// slot holds it.
 	function addFamily(mutates self, fn MirFunction, s Spiller, c Colourer, r MReg, binding Count)
-		if not isVirtual(r) then return
+		if not self.defined(s, r: r) then return
 		let v = vregIndex(r)
-		if v >= s.lv.vregCount() or s.lv.defBlockAt(v) == noBlock or (try rootOf.get(v) otherwise panic("rootOf: index out of range")) != v then return
+		if (try rootOf.get(v) otherwise panic("rootOf: index out of range")) != v then return
 		let key = self.defKey(s, c: c, v: v)
-		self.addStretches(fn, s: s, c: c, m: v, key: key, binding: binding)
-		for i in 0 upto reloads.count() 'reloads'
-			let m = try reloads.get(i) otherwise panic("reloads: index out of range")
-			if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == v then self.addStretches(fn, s: s, c: c, m: m, key: key, binding: binding)
-		end 'reloads'
-		for slot in 0 upto slotValue.count() 'slots'
-			if (try slotValue.get(slot) otherwise panic("slotValue: index out of range")) == v then self.addSlotPieces(fn, s: s, c: c, slot: slot, key: key, binding: binding)
-		end 'slots'
+		family.clear()
+		family.push(v)
+		var at = 0 as Count
+		while at < family.count() 'members'
+			let member = family.get(at)
+			self.addStretches(fn, s: s, c: c, m: member, key: key, binding: binding)
+			for i in 0 upto reloads.count() 'reloads'
+				let m = try reloads.get(i) otherwise panic("reloads: index out of range")
+				if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == member then self.addStretches(fn, s: s, c: c, m: m, key: key, binding: binding)
+			end 'reloads'
+			for slot in 0 upto slotValue.count() 'slots'
+				let held = try slotValue.get(slot) otherwise panic("slotValue: index out of range")
+				if held == member or held == mixedSlot then self.addSlotPieces(fn, s: s, c: c, slot: slot, m: member, key: key, binding: binding)
+			end 'slots'
+			for i in 0 upto copyFrom.count() 'copies'
+				let target = try copyTo.get(i) otherwise panic("copyTo: index out of range")
+				if (try rootOf.get(copyFrom.get(i)) otherwise panic("rootOf: index out of range")) == member and not family.contains(target) then family.push(target)
+			end 'copies'
+			at = nextCount(at)
+		end 'members'
 	end 'addFamily'
 
 	// defKey is where the value v is defined in the layout: a parameter of a block after the instructions before the block
@@ -480,14 +620,14 @@ type LocalHarvest
 		return last
 	end 'lastStore'
 
-	// addSlotPieces adds where the spill slot holds its value: from each reload or restore of it back to the spill before it,
-	// through every block between.
-	function addSlotPieces(mutates self, fn MirFunction, s Spiller, c Colourer, slot Count, key Count, binding Count)
+	// addSlotPieces adds where the spill slot holds the value m: from each reload or restore of m from it back to the spill
+	// before it, through every block between.
+	function addSlotPieces(mutates self, fn MirFunction, s Spiller, c Colourer, slot Count, m Count, key Count, binding Count)
 		let disp = spillFrameDisp(fn.arch, slot: try slot as SpillSlot otherwise panic("backend: a spill slot past 2 GiB"))
 		mark = nextCount(mark)
 		work.clear()
 		for r in 0 upto readAt.count() 'reads'
-			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot 'read'
+			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot and (try readValue.get(r) otherwise panic("readValue: index out of range")) == m 'read'
 				let k = try readAt.get(r) otherwise panic("readAt: index out of range")
 				let b = s.graph.blockAtAt(k)
 				self.addSlotPiece(s, c: c, slot: slot, b: b, hi: nextCount(k), key: key, binding: binding, disp: disp)
@@ -660,7 +800,8 @@ type LocalHarvest
 		let frameReady = frameSetupEndOf(fn, lay: lay)
 		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
 		var placed = BoolList.create(f.debug.count())
-		var group = u.debugLocals.count()
+		let firstRecord = u.debugLocals.count()
+		var group = firstRecord
 		for i in 0 upto outBlock.count() 'records'
 			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(prevCount(i)) otherwise panic("outWord: index out of range")) or f.debugAt(try outBinding.get(i) otherwise panic("outBinding: index out of range")).name != f.debugAt(try outBinding.get(prevCount(i)) otherwise panic("outBinding: index out of range")).name) 'nextGroup'
 				settleRecords(u.debugLocals, from: group)
@@ -684,6 +825,12 @@ type LocalHarvest
 			u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: f.debugAt(binding).ty, kind: try outKind.get(i) otherwise panic("outKind: index out of range"), value: try (try outValue.get(i) otherwise panic("outValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), start: start, stop: stop, second: (try outWord.get(i) otherwise panic("outWord: index out of range")) == secondWord, byRef: f.debugAt(binding).byRef))
 		end 'records'
 		settleRecords(u.debugLocals, from: group)
+		let described = u.debugLocals.count()
+		for g in 0 upto goneBinding.count() 'gone'
+			let binding = goneBinding.get(g)
+			try placed.set(binding, value: true) otherwise panic("placed: index out of range")
+			addGaps(u.debugLocals, from: firstRecord, to: described, name: f.debugAt(binding).name, ty: f.debugAt(binding).ty, second: (try goneWord.get(g) otherwise panic("goneWord: index out of range")) == secondWord, byRef: f.debugAt(binding).byRef, start: lay.codeStart, stop: functionEnd)
+		end 'gone'
 		for i in 0 upto f.debug.count() 'unplaced'
 			if f.debug.get(i).kind == ir.DebugKind.debugLocal and not (try placed.get(i) otherwise panic("placed: index out of range")) and not namePlaced(f, placed: placed, name: f.debug.get(i).name) and lay.codeStart < functionEnd 'gone'
 				u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: f.debug.get(i).ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
@@ -692,6 +839,19 @@ type LocalHarvest
 	end 'finish'
 end 'LocalHarvest'
 
+// heldThrough is, where the code that instruction k of the function before colouring became (with what colouring put before
+// it) writes the physical register number, the instruction up to which the register still holds what it held: past k where
+// only the last of that code writes it, since a stop at an instruction's start reads what it is about to write over, and k
+// where one before the last does. It is nothing where that code leaves the register alone.
+function heldThrough(fn MirFunction, s Spiller, c Colourer, k Count, number RegNum) returns Option with Count
+	for n in c.outStartAt(k) upto c.outEndAt(k) 'out'
+		if not writesRegister(fn.instrAt(n), fn: fn, convs: s.convs, number: number) then continue 'out'
+		if nextCount(n) == c.outEndAt(k) then return Option.some(nextCount(k))
+		return Option.some(k)
+	end 'out'
+	return Option.none
+end 'heldThrough'
+
 // namePlaced is whether a binding of f of the name has a place somewhere, which the name then is.
 function namePlaced(f ir.IrFunction, placed BoolList, name String) returns bool
 	for i in 0 upto f.debug.count() 'bindings'
@@ -699,6 +859,28 @@ function namePlaced(f ir.IrFunction, placed BoolList, name String) returns bool
 	end 'bindings'
 	return false
 end 'namePlaced'
+
+// addGaps adds a record that the word of the name is optimized out over each stretch of the code from start up to stop that no
+// record of the list from from up to to holds it over.
+function addGaps(mutates list DebugLocalList, from Count, to Count, name String, ty ast.TypeID, second bool, byRef bool, start Count, stop Count)
+	var at = start
+	while at < stop 'gaps'
+		var held = at
+		var next = stop
+		for i in from upto to 'records'
+			let r = try list.get(i) otherwise panic("list: index out of range")
+			if r.name != name or r.second != second then continue 'records'
+			if r.start <= at and r.stop > held then held = r.stop
+			if r.start > at and r.start < next then next = r.start
+		end 'records'
+		if held > at 'held'
+			at = held
+			continue 'gaps'
+		end 'held'
+		list.push(DebugLocal.make(name.clone(), ty: ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: at, stop: next, second: second, byRef: byRef))
+		at = next
+	end 'gaps'
+end 'addGaps'
 
 // settleRecords puts the records of one word of a binding, from from on, in the order of the code, and joins each to the one
 // before it where both say the same place and the code of one goes on into the other's.
@@ -756,15 +938,19 @@ function frameSetupEndOf(fn MirFunction, lay BlockLayout) returns Count
 	return lay.codeEndAt(b)
 end 'frameSetupEndOf'
 
-// prologueEndOf is where the prologue block of fn ends in its code, before its jump to the body: past the parameters' copies
-// out of their argument registers, whose records start after each copy, so that a breakpoint on the function, which stands
-// here, reads every parameter.
+// prologueEndOf is where the code of fn goes on from its prologue block to the body: past the parameters' copies out of their
+// argument registers, whose records start after each copy, so that a breakpoint on the function, which stands here, reads
+// every parameter. It is the jump to the body, or where the layout left that jump out, the start of the body's block, past the
+// padding before a loop's head, which no record covers.
 function prologueEndOf(fn MirFunction, lay BlockLayout) returns Count
 	var b as Count
 	_ = frameSetupAt(fn, block: b)
 	let last = prevCount(fn.blockAt(b).endAt)
-	if isJumpAt(fn, k: last) then return lay.codeAtAt(last)
-	return lay.codeEndAt(b)
+	if not isEdgeJump(fn.instrAt(last)) then panic("backend: the prologue block of {fn.symbol} ends in no jump to its body")
+	if lay.codeAtAt(last) != lay.codeEndAt(b) then return lay.codeAtAt(last)
+	let body = lay.label(fn, edge: refIndex(fn.instrAt(last))) as Count
+	if fn.blockAt(body).first == fn.blockAt(body).endAt then return lay.codeEndAt(body)
+	return lay.codeAtAt(fn.blockAt(body).first)
 end 'prologueEndOf'
 
 // registerName is how a dump names the register of a number in the register file of the architecture (a local's location):

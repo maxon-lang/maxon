@@ -484,8 +484,11 @@ function debugInfoIn(suite Suite, root String) throws sys.Failure
 	let compiler = suite.compiler.clone()
 	try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
 	let selfExe = sys.joined(root, rel: "self.exe")
-	let functions = try sys.ranUnread("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]))
+	let functionsDump = sys.joined(root, rel: "self-functions.txt")
+	let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 	if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
+	let unreadable = unreadableParameters(try sys.readText(functionsDump))
+	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of self are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
 	let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe, "types"]))
 	if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
 	for t in targets() 'targets'
@@ -564,6 +567,232 @@ function walkedTypes(dump String) returns bool
 	end 'lines'
 	return false
 end 'walkedTypes'
+
+// DumpedWord is a record of a word of a local in a dump of the functions: its name, whether it is a String's second word, the
+// code from lo up to hi that it holds over, and the local's type.
+type DumpedWord
+	var name as String
+	var second as bool
+	var lo as Count
+	var hi as Count
+	var ty as String
+
+	static function make(consumes name String, second bool, lo Count, hi Count, consumes ty String) returns DumpedWord
+		return DumpedWord{name: name, second: second, lo: lo, hi: hi, ty: ty}
+	end 'make'
+end 'DumpedWord'
+
+typealias DumpedWords = Array with DumpedWord
+
+// ParamCheck walks a dump of the functions and keeps, of each function with parameters, the words of its parameters that no
+// record describes at its breakpoint, the function's start plus its prologue.
+type ParamCheck
+	var owner as String
+	var breakpoint as Count
+	var hasParams as bool
+	var words as DumpedWords
+	var unreadable as StringArray
+
+	static function new() returns ParamCheck
+		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0)}
+	end 'new'
+
+	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
+	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)]  : <type>`.
+	function line(mutates self, text String)
+		if text.startsWith(localIndent) 'local'
+			let range = lineRange(text, indent: localIndent, what: "local")
+			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
+			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
+			return
+		end 'local'
+		if not text.startsWith(functionIndent) then return
+		self.flush()
+		let range = lineRange(text, indent: functionIndent, what: "function")
+		let prologueAt = pastMark(text, mark: prologueMark, from: range.nameEnd, what: "function")
+		let prologueEnd = indexFrom(text, needle: " ", from: prologueAt)
+		if not prologueEnd.isSome() then panic("gate: a function's line that ends at its prologue: {text}")
+		let prologue = hexValue(text, from: prologueAt, to: prologueEnd.unwrap())
+		if not prologue.isSome() then panic("gate: a prologue that is not hexadecimal: {text}")
+		owner = text.sliceBytes(functionIndent.byteLength(), endPos: range.nameEnd).clone()
+		breakpoint = try range.lo + prologue.unwrap() otherwise panic("gate: a breakpoint past memory")
+		hasParams = not text.contains(noParamsMark)
+	end 'line'
+
+	// flush checks the function the walk has just left: a name with a record that starts at or before the breakpoint is a
+	// parameter (a local of the body starts after it, a slot of the frame covers it), and its first word, and its second where
+	// it has a record of one of the type of the first word's record over the breakpoint (a local of the body may take the
+	// parameter's name), must have a record over the breakpoint.
+	function flush(mutates self)
+		if hasParams 'described'
+			for i in 0 upto words.count() 'names'
+				let name = (try words.get(i) otherwise panic("gate: a word past the function's")).name.clone()
+				if self.namedBefore(name, before: i) or not self.startsBy(name) then continue 'names'
+				self.checkWord(name, second: false)
+				if self.needsSecond(name) then self.checkWord(name, second: true)
+			end 'names'
+		end 'described'
+		words.clear()
+		hasParams = false
+	end 'flush'
+
+	function namedBefore(name String, before Count) returns bool
+		for (i, w) in words.enumerated() 'words'
+			if i as Count >= before then return false
+			if w.name == name then return true
+		end 'words'
+		return false
+	end 'namedBefore'
+
+	function startsBy(name String) returns bool
+		for w in words 'words'
+			if w.name == name and w.lo <= breakpoint then return true
+		end 'words'
+		return false
+	end 'startsBy'
+
+	function needsSecond(name String) returns bool
+		let firstHeld = self.heldAs(name, second: false, ty: Option.none)
+		for w in words 'words'
+			if w.name == name and w.second and (not firstHeld or self.heldAs(name, second: false, ty: Option.some(w.ty.clone()))) then return true
+		end 'words'
+		return false
+	end 'needsSecond'
+
+	// heldAs is whether a record of the word of the name holds over the breakpoint, of the type where one is given.
+	function heldAs(name String, second bool, ty Option with String) returns bool
+		for w in words 'words'
+			if w.name != name or w.second != second or w.lo > breakpoint or breakpoint >= w.hi then continue 'words'
+			let typed = match ty 'ty'
+				some(t) gives t == w.ty
+				none gives true
+			end 'ty'
+			if typed then return true
+		end 'words'
+		return false
+	end 'heldAs'
+
+	function checkWord(mutates self, name String, second bool)
+		if self.heldAs(name, second: second, ty: Option.none) then return
+		unreadable.push("{owner} at {hexText(breakpoint)}: {name} ({"second" if second else "first"} word)")
+	end 'checkWord'
+end 'ParamCheck'
+
+let localIndent = "        "
+
+let functionIndent = "    "
+
+let secondWordMark = "(second word)"
+
+let typeSeparator = "  : "
+
+let prologueMark = "  prologue=+0x"
+
+let noParamsMark = "  params=0  "
+
+let lineFeed = 10 as Byte
+
+let carriageReturn = 13 as Byte
+
+// unreadableParameters are the parameter words of the functions of a dump of the functions that are not described at their
+// function's breakpoint, each as `<function> at 0x<breakpoint>: <name> (<first|second> word)`.
+function unreadableParameters(dump String) returns StringArray
+	var check = ParamCheck.new()
+	var start = 0 as Count
+	while start < dump.byteLength() 'lines'
+		var stop = start
+		while stop < dump.byteLength() and dump.byteAt(stop) != lineFeed 'line'
+			stop = stop + 1
+		end 'line'
+		var lineEnd = stop
+		if lineEnd > start and dump.byteAt(lineEnd - 1) == carriageReturn then lineEnd = lineEnd - 1
+		check.line(dump.sliceBytes(start, endPos: lineEnd).clone())
+		start = stop + 1
+	end 'lines'
+	check.flush()
+	return check.unreadable.clone()
+end 'unreadableParameters'
+
+// shownUnreadable is how many of the parameter words a failure names.
+let shownUnreadable = 5
+
+function firstNamed(all StringArray) returns String
+	var first = StringArray.create(0)
+	for (i, text) in all.enumerated() 'first'
+		if i == shownUnreadable then break 'first'
+		first.push(text.clone())
+	end 'first'
+	return first.joined(separator: "; ")
+end 'firstNamed'
+
+// CodeRange is the code range of a line of a dump of the functions, `<name>  [0x<lo>, 0x<hi>)`, and where its name ends.
+type CodeRange
+	var nameEnd as Count
+	var lo as Count
+	var hi as Count
+
+	static function make(nameEnd Count, lo Count, hi Count) returns CodeRange
+		return CodeRange{nameEnd: nameEnd, lo: lo, hi: hi}
+	end 'make'
+end 'CodeRange'
+
+let rangeOpen = "  [0x"
+
+let rangeMiddle = ", 0x"
+
+let rangeClose = 41 as Byte
+
+// rangeAt is the code range of the line whose name starts at from.
+function rangeAt(text String, from Count) returns Option with CodeRange
+	let open = indexFrom(text, needle: rangeOpen, from: from)
+	if not open.isSome() then return Option.none
+	let nameEnd = open.unwrap()
+	let middle = indexFrom(text, needle: rangeMiddle, from: nameEnd)
+	if not middle.isSome() then return Option.none
+	let loEnd = middle.unwrap()
+	var close = loEnd
+	while close < text.byteLength() and text.byteAt(close) != rangeClose 'close'
+		close = close + 1
+	end 'close'
+	let lo = hexValue(text, from: try nameEnd + rangeOpen.byteLength() otherwise panic("gate: an offset past memory"), to: loEnd)
+	let hi = hexValue(text, from: try loEnd + rangeMiddle.byteLength() otherwise panic("gate: an offset past memory"), to: close)
+	if not lo.isSome() or not hi.isSome() then return Option.none
+	return Option.some(CodeRange.make(nameEnd, lo: lo.unwrap(), hi: hi.unwrap()))
+end 'rangeAt'
+
+// lineRange is the code range of a dump's line of what (a local or a function), whose name starts past indent.
+function lineRange(text String, indent String, what String) returns CodeRange
+	let at = rangeAt(text, from: indent.byteLength())
+	if not at.isSome() then panic("gate: a {what}'s line with no code range: {text}")
+	return at.unwrap()
+end 'lineRange'
+
+// pastMark is where the text after mark starts on a dump's line of what, past from.
+function pastMark(text String, mark String, from Count, what String) returns Count
+	let found = indexFrom(text, needle: mark, from: from)
+	if not found.isSome() then panic("gate: a {what}'s line with no \"{mark}\": {text}")
+	return try found.unwrap() + mark.byteLength() otherwise panic("gate: an offset past memory")
+end 'pastMark'
+
+// hexValue is the number the lowercase hexadecimal digits of the text from from up to to spell, or nothing where another byte
+// is among them or there is none.
+function hexValue(text String, from Count, to Count) returns Option with Count
+	if from >= to then return Option.none
+	var value = 0 as Count
+	for at in from upto to 'digits'
+		let c = text.byteAt(at) as Count
+		var digit = 0 as Count
+		if isDigit(text.byteAt(at)) 'decimal'
+			digit = try c - lowestDigit as Count otherwise panic("gate: a digit below 0")
+		end 'decimal' else if c >= lowestLetter as Count and c < lowestLetter as Count + 6 'letter'
+			digit = try c - lowestLetter as Count + 10 otherwise panic("gate: a digit below a")
+		end 'letter' else 'other'
+			return Option.none
+		end 'other'
+		value = try value * 16 + digit otherwise panic("gate: an offset past memory")
+	end 'digits'
+	return Option.some(value)
+end 'hexValue'
 
 // faultAddress is the address of the fault line, `rip=0x<hex>`, or "".
 function faultAddress(text String) returns String
@@ -843,30 +1072,15 @@ end 'startIn'
 
 // functionStart is the start of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
 function functionStart(dump String, name String) returns Option with Count
-	let marker = "    {name}  [0x"
+	let marker = "{functionIndent}{name}{rangeOpen}"
 	for line in outputLines(dump) 'lines'
 		if not line.startsWith(marker) then continue 'lines'
-		var value = 0 as Count
-		var at = marker.byteLength()
-		while at < line.byteLength() and line.byteAt(at) != rangeComma 'digits'
-			let c = line.byteAt(at) as Count
-			var digit = 0 as Count
-			if isDigit(line.byteAt(at)) 'decimal'
-				digit = try c - lowestDigit as Count otherwise panic("gate: a digit below 0")
-			end 'decimal' else if c >= lowestLetter as Count and c < lowestLetter as Count + 6 'letter'
-				digit = try c - lowestLetter as Count + 10 otherwise panic("gate: a digit below a")
-			end 'letter' else 'other'
-				return Option.none
-			end 'other'
-			value = try value * 16 + digit otherwise panic("gate: an offset past memory")
-			at = at + 1
-		end 'digits'
-		return Option.some(value)
+		let range = rangeAt(line, from: functionIndent.byteLength())
+		if not range.isSome() then return Option.none
+		return Option.some(range.unwrap().lo)
 	end 'lines'
 	return Option.none
 end 'functionStart'
-
-let rangeComma = 44 as Byte
 
 let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
 

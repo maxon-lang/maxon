@@ -80,28 +80,29 @@ end 'ran'
 
 // ranWithInput runs the program as ran does, with the text as its standard input.
 export function ranWithInput(dir String, env EnvMap, name String, args StringArray, input String) returns Ran throws Failure
-	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: MxWaitDeadline.none, unread: false)
+	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: MxWaitDeadline.none, standardOutput: OutputDestination.collect(keptBytes))
 end 'ranWithInput'
 
-// ranUnread runs the program as ran does and keeps only what it wrote to its standard error: for a program whose standard
-// output is of any length and is read by nobody, since ran keeps no more of a stream than the library collects.
-export function ranUnread(dir String, env EnvMap, name String, args StringArray) returns Ran throws Failure
-	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: MxWaitDeadline.none, unread: true)
-end 'ranUnread'
+// ranInto runs the program as ran does with its standard output written to the file at path, and keeps only what it wrote to
+// its standard error: for a program whose standard output is of any length, since ran keeps no more of a stream than the
+// library collects.
+export function ranInto(dir String, env EnvMap, name String, args StringArray, path String) returns Ran throws Failure
+	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: MxWaitDeadline.none, standardOutput: OutputDestination.file(try pathOf(path)))
+end 'ranInto'
 
 // ranWithin runs the program as ran does, and fails when it has not ended within the deadline, after its whole process tree is
 // ended: for a program that can hang on what it waits for (a remote, a hook), which would otherwise hold the gate for good.
 export function ranWithin(dir String, env EnvMap, name String, args StringArray, deadline MxWaitDeadline) returns Ran throws Failure
-	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: deadline, unread: false)
+	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: deadline, standardOutput: OutputDestination.collect(keptBytes))
 end 'ranWithin'
 
 // keptBytes is the most a run keeps of one stream. The library cuts a stream there and says nothing, so a run that fills it
 // fails: a step that read the cut text would fail for a reason that is not the program's.
 let keptBytes = 16 * 1024 * 1024
 
-function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline MxWaitDeadline, unread bool) returns Ran throws Failure
+function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline MxWaitDeadline, consumes standardOutput OutputDestination) returns Ran throws Failure
 	var config = Configuration.create(try executableOf(name))
-	config.standardOutput = OutputDestination.discard if unread else OutputDestination.collect(keptBytes)
+	config.standardOutput = standardOutput
 	config.standardError = OutputDestination.collect(keptBytes)
 	config.deadline = deadline.clone()
 	if input != "" then config.standardInput = InputSource.bytes(input.clone())
@@ -114,7 +115,7 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
 	end 'unstarted'
 	if out.stdout.byteLength() >= keptBytes or out.stderr.byteLength() >= keptBytes 'cut'
-		throw fail("{commandText(name, args: args)}: it wrote {keptBytes} bytes or more to one stream, which is all the gate keeps of one, so what it wrote is cut short: read less of it, or run it with ranUnread")
+		throw fail("{commandText(name, args: args)}: it wrote {keptBytes} bytes or more to one stream, which is all the gate keeps of one, so what it wrote is cut short: read less of it, or run it with ranInto")
 	end 'cut'
 	return Ran.make("{out.stdout}{out.stderr}", standardOutput: out.stdout.clone(), status: out.status, usage: out.usage.clone())
 end 'ranConfigured'

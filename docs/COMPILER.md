@@ -2155,16 +2155,26 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
 - **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it: a
   value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or
   over a block it is live through, and in its spill slot where no register holds it and a reload or a restore of it is
-  still ahead; a reload is the value it reloads, and a bracket has the value out of its register. A value whose last use
+  still ahead; a reload is the value it reloads, and a bracket has the value out of its register. A copy of a value into
+  another virtual register of its class is the value too, wherever the copy is live, and so is the parameter of a block
+  that one edge alone enters, which that edge passes the value to: each is defined once. A value whose last use
   is a copy into a fixed register is in that register after it, up to the last instruction that reads the register before
-  one writes it: a call that takes it as an argument, or a return that gives it back, reads it at its own address. Where two values of
-  one name are live, the name is the one defined last in the layout, which is the order of dominance. A slot that stays in
-  the frame, and a parameter on the stack, hold their local from the frame setup's end to the function's. A local that is
-  nowhere is optimized out over the whole function. The encoder notes where each instruction's code starts, and the link
+  one writes it: a call that takes it as an argument, or a return that gives it back, reads it at its own address. A word
+  of a parameter that the function never reads, whose copy out of its argument register is gone, is in that register from
+  the prologue's start, through each block that one jump alone enters after it, up to the code that writes the register,
+  and optimized out wherever no other record of its name holds it. A spill slot that more than one value is spilled to
+  holds, at each reload, the value that the spills reaching it store. Where two values of one name are live, the name is
+  the one defined last in the layout, which is the order of dominance. A slot that stays in the frame, and on x64 a
+  parameter on the stack, hold their local from the frame setup's end to the function's; arm64 loads a parameter on the
+  stack in its prologue. A local that is nowhere is optimized out over the whole function. The encoder notes where each
+  instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
+  jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
   places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
   caller's stack pointer, its parameters, and where its prologue ends: past the copies of its parameters out of their
-  argument registers, after which each parameter's record has begun (`prologueEndOf`), so a breakpoint on the function, which
-  stands there, reads every parameter. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
+  argument registers, after which each parameter's record has begun (`prologueEndOf`), at the jump to the body, or where the
+  layout leaves that jump out, at the body's first instruction, past the padding before a loop's head; so a breakpoint on
+  the function, which stands there, reads every parameter, and the debug info step holds every parameter word of the
+  compiler's own build to a record there. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
   fields, cases and elements, numbered in the order of their names: a value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
