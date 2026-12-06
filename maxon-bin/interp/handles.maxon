@@ -73,23 +73,31 @@ function entryFileOpenCreateNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	let path = try bytesPath(vm, f: f, x: x, index: 0)
 	let word = createEmpty(path)
 	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 'made'
-		let row = vm.files.open(path.toString())
-		giveNum(vm, x: x, n: try row as ir.Word otherwise panic("interp: a file's row past a word"))
-	end 'made'
+	if word == 0 then giveOpened(vm, x: x, path: path.toString())
 end 'entryFileOpenCreateNew'
 
-// entryFileOpenAppend opens the file at the path that the call names to append, made empty where it is not there, and gives the
-// word of the handle that holds it open: a write adds to what the file holds, as every write of the interpreter's does.
-function entryFileOpenAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+// giveOpened keeps the path in a new row of the open files and gives the word of the handle that holds it open.
+function giveOpened(mutates vm Vm, x ir.Instr, path String)
+	let row = vm.files.open(path)
+	giveCount(vm, x: x, n: row)
+end 'giveOpened'
+
+// openAppend opens the file at the path that the call names to append, made empty where it is not there, and gives its program
+// path, or sets the error word and gives none.
+function openAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with String throws Halt
 	let path = try bytesPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
 	if not File.exists(path) then word = createEmpty(path)
 	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 'opened'
-		let row = vm.files.open(path.toString())
-		giveNum(vm, x: x, n: try row as ir.Word otherwise panic("interp: a file's row past a word"))
-	end 'opened'
+	if word != 0 then return Option.none
+	return Option.some(path.toString())
+end 'openAppend'
+
+// entryFileOpenAppend gives the word of the handle that holds the file open to append: a write adds to what the file holds, as
+// every write of the interpreter's does.
+function entryFileOpenAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let opened = try openAppend(vm, f: f, x: x)
+	if opened.isSome() then giveOpened(vm, x: x, path: opened.unwrap())
 end 'entryFileOpenAppend'
 
 // entryDirectoryResolve is the resolve of a path to its physical spelling, which asks an open handle of the system for the path

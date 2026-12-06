@@ -111,11 +111,6 @@ function logSinkRow(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Cou
 	return row
 end 'logSinkRow'
 
-// giveRow gives the id of the sink of the row.
-function giveRow(mutates vm Vm, x ir.Instr, row Count)
-	giveNum(vm, x: x, n: try row as ir.Word otherwise panic("interp: a log sink's row past a word"))
-end 'giveRow'
-
 // logFatal ends the program with the native runtime's fatal error of a log sink used as the library tier never uses one.
 function logFatal(mutates vm Vm, message String) returns Halt
 	vm.stderr.append("fatal error: {message}\n".toByteArray())
@@ -125,19 +120,8 @@ end 'logFatal'
 function entryLogStream(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let stream = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
 	if stream >= logStreamCount then throw logFatal(vm, message: "a log sink of a standard stream other than output (0) or error (1)")
-	giveRow(vm, x: x, row: stream + logFirstStreamRow)
+	giveCount(vm, x: x, n: stream + logFirstStreamRow)
 end 'entryLogStream'
-
-// logOpen opens the file at the path that the call names to append, made where it is not there, and gives its program path, or
-// sets the error word and gives none.
-function logOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with String throws Halt
-	let path = try bytesPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	if not File.exists(path) then word = createEmpty(path)
-	try errorWord(vm, f: f, x: x, word: word)
-	if word != 0 then return Option.none
-	return Option.some(path.toString())
-end 'logOpen'
 
 // sharedFileRow is the row of Logger.file's sink of the path, made where there is none.
 function sharedFileRow(mutates vm Vm, path String) returns Count
@@ -147,17 +131,17 @@ function sharedFileRow(mutates vm Vm, path String) returns Count
 end 'sharedFileRow'
 
 function entryLogOpenFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let opened = try logOpen(vm, f: f, x: x)
+	let opened = try openAppend(vm, f: f, x: x)
 	if not opened.isSome() then return
 	let row = sharedFileRow(vm, path: opened.unwrap())
-	giveRow(vm, x: x, row: row)
+	giveCount(vm, x: x, n: row)
 end 'entryLogOpenFile'
 
 function entryLogOpenRootFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let opened = try logOpen(vm, f: f, x: x)
+	let opened = try openAppend(vm, f: f, x: x)
 	if not opened.isSome() then return
 	let row = vm.logSinks.add(logKindRootFile, path: opened.unwrap())
-	giveRow(vm, x: x, row: row)
+	giveCount(vm, x: x, n: row)
 end 'entryLogOpenRootFile'
 
 // entryLogWrite adds the bytes to the sink's stream or file, or drops and counts them where the sink has ended or its file cannot
@@ -188,7 +172,7 @@ end 'entryLogWrite'
 
 function entryLogDropped(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
-	giveNum(vm, x: x, n: try vm.logSinks.droppedAt(row) as ir.Word otherwise panic("interp: a dropped count past a word"))
+	giveCount(vm, x: x, n: vm.logSinks.droppedAt(row))
 end 'entryLogDropped'
 
 // entryLogEnd ends a sink that logOpenRootFile opened, whose file has nothing left to close; an ended one is left as it is.
@@ -206,7 +190,7 @@ function entryLogOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let o = argRef(vm, f: f, x: x, i: 0)
 	let row = vm.logSinks.add(logKindCustom, path: "")
 	vm.logSinks.setWriter(row, o: o)
-	giveRow(vm, x: x, row: row)
+	giveCount(vm, x: x, n: row)
 end 'entryLogOpen'
 
 // entryLogTake ends the sink of a custom writer and gives its writer back.
