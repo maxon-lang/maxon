@@ -366,9 +366,11 @@
 		var defaults = defaultSignals()
 		failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 		if failure != 0 then return __Raw.wrappingSub(0, right: failure)
-		// posix_spawn writes a pid_t, 32 bits, into the word's lower half.
+		// posix_spawn writes a pid_t, 32 bits, into the word's lower half, and may block in the kernel while holding the processor.
 		var pid = 0 as Count
+		enterBlocking()
 		let error = intResult(__Raw.callImport6("posix_spawn", arg1: __Raw.addressOf(pid), arg2: path, arg3: actions, arg4: attributes, arg5: vector, arg6: envp))
+		exitBlocking()
 		if error != 0 then return __Raw.wrappingSub(0, right: error)
 		return pid
 	end 'spawnWith'
@@ -390,8 +392,8 @@
 	// spawnChild spawns the run's child (spawnWith) with file actions and attributes that it makes and gives back, and gives its pid, or
 	// -errno of the step that failed, a refused init included.
 	function spawnChild(run Count, request Count, path Count, vector Count, directory Count, nullFd Count, envp Count) returns Count
-		let actions = alloc(macosSpawnObjectBytes)
-		let attributes = alloc(macosSpawnObjectBytes)
+		let actions = allocUncounted(macosSpawnObjectBytes)
+		let attributes = allocUncounted(macosSpawnObjectBytes)
 		var result = 0 as Count
 		let actionsError = intResult(__Raw.callImport1("posix_spawn_file_actions_init", arg1: actions))
 		if actionsError != 0 'actionsRefused'
@@ -406,8 +408,8 @@
 			end 'attributesMade'
 			_ = __Raw.callImport1("posix_spawn_file_actions_destroy", arg1: actions)
 		end 'actionsMade'
-		free(actions)
-		free(attributes)
+		freeUncounted(actions)
+		freeUncounted(attributes)
 		return result
 	end 'spawnChild'
 #endif

@@ -886,7 +886,7 @@ end 'osRunCommandLine'
 
 	// commandLineOfBlob is a new zero-terminated UTF-16 command line of the argc tokens of a blob, each quoted by the rules that
 	// maxon's runtime quotes them by (quoteArgument), with a space between them. CreateProcessW may write in it.
-	function commandLineOfBlob(blob Count, argc Count) returns Count
+	function commandLineOfBlob(blob Count, argc Count, uncounted bool) returns Count
 		var capacity = 1 as Count
 		var offset = 0 as Count
 		for _ in 0 upto argc 'size'
@@ -904,20 +904,22 @@ end 'osRunCommandLine'
 			offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(length, right: 1))
 		end 'write'
 		if written >= textUnitLimit then panic("command line too long to convert")
-		let wide = alloc((written + 1) * wideUnitBytes)
+		let wideBytes = (written + 1) * wideUnitBytes
+		let wide = allocUncounted(wideBytes) if uncounted else alloc(wideBytes)
 		_ = utf16FromUtf8(line, byteLength: written, dst: wide)
 		free(line)
 		return wide
 	end 'commandLineOfBlob'
 
-	// commandLineOfRequest is the new zero-terminated UTF-16 command line that a request starts its child with: the one token of
-	// a request that has spawnFlagRawLine, as it stands, and for any other the tokens of its blob quoted.
+	// commandLineOfRequest is the new zero-terminated UTF-16 command line that a request starts its child with, uncounted
+	// because startChild frees it after createChild's exitBlocking: the one token of a request that has spawnFlagRawLine, as
+	// it stands, and for any other the tokens of its blob quoted.
 	function commandLineOfRequest(request Count) returns Count
 		let blob = wordAt(request, offset: requestArgvOffset)
 		if (wordAt(request, offset: requestFlagsOffset) and spawnFlagRawLine) != 0 'raw'
-			return wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0))
+			return wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0), uncounted: true)
 		end 'raw'
-		return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset))
+		return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset), uncounted: true)
 	end 'commandLineOfRequest'
 
 	// commandLineOf is the command line of an executable and the arguments of an array of strings.
@@ -925,7 +927,7 @@ end 'osRunCommandLine'
 		let length = argvBlobBytes(executable, arguments: arguments)
 		let blob = alloc(length)
 		fillArgvBlob(executable, arguments: arguments, dst: blob)
-		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1))
+		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1), uncounted: false)
 		free(blob)
 		return line
 	end 'commandLineOf'
@@ -953,10 +955,10 @@ end 'osRunCommandLine'
 		var listBytes = 0 as Count
 		// The call that asks for the size fails by design.
 		_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
-		let list = alloc(listBytes)
+		let list = allocUncounted(listBytes)
 		if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 'unlisted'
 			let failure = win32Error()
-			free(list)
+			freeUncounted(list)
 			return failure
 		end 'unlisted'
 		var failure = 0 as Count
@@ -965,11 +967,17 @@ end 'osRunCommandLine'
 			failure = win32Error()
 		end 'unupdated' else 'update'
 			__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
+			// A traced child (DEBUG_ONLY_THIS_PROCESS) is the debuggee of its creating thread, and StreamingSubprocess.spawnTraceable
+			// may be called before the caller pins to its machine, so it stays unbracketed lest exitBlocking move the green thread
+			// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
+			let traced = (flags and debugOnlyThisProcess) != 0
+			if not traced then enterBlocking()
 			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: flags, arg7: environment, arg8: directory, arg9: startup, arg10: process)
 			if dword(created) == 0 then failure = win32Error()
+			if not traced then exitBlocking()
 		end 'update'
 		_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
-		free(list)
+		freeUncounted(list)
 		return failure
 	end 'createChild'
 
@@ -1306,10 +1314,10 @@ end 'osRunCommandLine'
 		return 0
 	end 'openStreamHandles'
 
-	// wideEnvironmentOf is a new block of UTF-16 of the environment block of the bytes at an address, its NAME=VALUE entries each
-	// ended by a unit of 0, and then two more such units, so that an empty block ends as Windows reads it.
+	// wideEnvironmentOf is a new uncounted block of UTF-16 of the environment block of the bytes at an address, its NAME=VALUE
+	// entries each ended by a unit of 0, and then two more such units, so that an empty block ends as Windows reads it.
 	function wideEnvironmentOf(block Count, length Count) returns Count
-		let wide = alloc(try (length + 2) * wideUnitBytes otherwise panic("an environment past memory"))
+		let wide = allocUncounted(try (length + 2) * wideUnitBytes otherwise panic("an environment past memory"))
 		var units = 0 as Count
 		if length != 0 then units = utf16FromUtf8(block, byteLength: length, dst: wide)
 		storeUnit(wide, index: units, value: 0)
@@ -1368,7 +1376,7 @@ end 'osRunCommandLine'
 		var wideDirectory = noCurrentDirectory as Count
 		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 		if directoryLength != 0 'directory'
-			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
+			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength, uncounted: true)
 		end 'directory'
 		let detached = isDetached(request)
 		var creation = extendedStartupInfoPresent as Count
@@ -1387,11 +1395,11 @@ end 'osRunCommandLine'
 			creation = creation or createUnicodeEnvironment
 		end 'environment'
 		let win32 = createChild(command, startup: startup, inherited: inherited, inheritedCount: inheritedCount, process: process, flags: creation, directory: wideDirectory, environment: wideEnvironment)
-		if wideEnvironment != noEnvironment then free(wideEnvironment)
-		if wideDirectory != noCurrentDirectory then free(wideDirectory)
+		if wideEnvironment != noEnvironment then freeUncounted(wideEnvironment)
+		if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
 		closeChildEnds(output, errors: errors, input: inputEnds, pipes: pipes)
 		closeStreamHandles(handles)
-		free(command)
+		freeUncounted(command)
 		if win32 != 0 'spawn'
 			closeOurEnds(wait)
 			if detached and win32 == codeAccessDenied and jobForbidsBreakaway() 'refused'
@@ -1481,7 +1489,7 @@ end 'osRunCommandLine'
 		if extensionLength != 0 'extension'
 			copyBytes(extension, target: __Raw.wrappingAdd(text, right: at), count: extensionLength)
 		end 'extension'
-		let wide = wideOfBytes(text, length: total)
+		let wide = wideOfBytes(text, length: total, uncounted: false)
 		free(text)
 		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: wide))
 		var found = 0 as Count
