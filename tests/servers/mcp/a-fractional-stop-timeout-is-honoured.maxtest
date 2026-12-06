@@ -1,0 +1,43 @@
+let FractionalCaseDirName = "mcp-fractional-stop-timeout"
+
+let HalfASecond = "0.5"
+
+let UnderAMillisecond = "0.0005"
+
+let StopTimeoutBounds = "0.001-3600"
+
+// DebuggerStopWaitMs is the stop wait of a session started with no stopTimeoutSeconds.
+let DebuggerStopWaitMs = 10000
+
+test 'a stop timeout of a fraction of a second is honoured, and one under a millisecond is refused by name'
+	let executable = debuggeeIn(FractionalCaseDirName, source: SleeperSource)
+	let pidFile = harness.testScratchDir().join(FractionalCaseDirName).join(PidFileName)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(HalfASecond)]))
+	let since = Clock.nowMs()
+	let ran = session.call(3, tool: DebugContinueTool)
+	let waitedMs = Clock.elapsedMs(since)
+	let ended = session.call(4, tool: DebugStopTool)
+	let tiny = session.call(5, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(UnderAMillisecond)]))
+	let code = session.close()
+	let pid = recordedPid(pidFile)
+	let gone = treeEnded(pid)
+	harness.discardStagedDir(harness.testScratchDir().join(FractionalCaseDirName))
+	try Expect.isFalse(toolCallIsError(started), message: "`{StopTimeoutArgument}: {HalfASecond}` is a number of seconds `--stop-timeout=` accepts: {toolCallText(started)}")
+	try Expect.equal(debugState(ran), expected: RunningState, message: "a program that never stops is still running when the stop wait ends: {toolCallText(ran)}")
+	try Expect.isTrue(waitedMs < DebuggerStopWaitMs, message: "a stop wait of {HalfASecond} s must end the `continue` before the debugger's own {DebuggerStopWaitMs} ms; it took {waitedMs} ms")
+	try Expect.equal(debugState(ended), expected: EndedState, message: "`{DebugStopTool}` answers the ended session: {toolCallText(ended)}")
+	try Expect.isTrue(gone, message: "the program {pid} is still alive after `{DebugStopTool}`")
+	try Expect.isTrue(toolCallIsError(tiny), message: "`{StopTimeoutArgument}: {UnderAMillisecond}` is under the millisecond a stop wait counts: {toolCallText(tiny)}")
+	expectDebugRefusal(tiny, state: EndedState, hasCompiler: false)
+	try Expect.contains(toolRefusal(tiny), needle: StopTimeoutArgument, message: "the refusal must name the argument it refused")
+	try Expect.isTrue(toolRefusal(tiny).endsWith(StopTimeoutBounds), message: "the refusal must end in the bounds {StopTimeoutBounds}, as the tool's description states them: {toolRefusal(tiny)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a stop timeout of a fraction of a second is honoured, and one under a millisecond is refused by name'
+
+test 'the description of a stop timeout states its bounds'
+	let description = propertyDescription(listTools(), toolName: DebugStartTool, property: StopTimeoutArgument)
+	try Expect.contains(description, needle: "{StopTimeoutBounds})", message: "`{StopTimeoutArgument}` must state the seconds it takes as {StopTimeoutBounds}: {description}")
+	try Expect.contains(description, needle: "(default {DebuggerStopWaitMs / 1000}, ", message: "`{StopTimeoutArgument}` must state the debugger's own stop wait as its default: {description}")
+end 'the description of a stop timeout states its bounds'

@@ -1,0 +1,26 @@
+let CancelledDebugCaseDirName = "mcp-a-cancelled-debug-call"
+
+let CancelledId = 3
+
+let DebugPingId = 4
+
+let AfterCancelId = 5
+
+test 'a cancelled debug call ends the whole session and is not answered'
+	var session = McpSession.start()
+	let held = try holdSession(session, caseDirName: CancelledDebugCaseDirName, continueId: CancelledId) otherwise (e) 'failed'
+		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [harness.testScratchDir().join(CancelledDebugCaseDirName)])
+	end 'failed'
+	session.send(cancelledNotification(CancelledId))
+	session.send(methodRequest(DebugPingId, method: PingMethod))
+	let answer = session.response()
+	let gone = treeEnded(held.pid)
+	let next = session.call(AfterCancelId, tool: DebugLocalsTool)
+	let code = session.close()
+	harness.discardStagedDir(held.caseDir)
+	try Expect.equal(responseId(answer), expected: DebugPingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
+	try Expect.isTrue(gone, message: "the program {held.pid} of the cancelled session is still alive")
+	try Expect.equal(responseId(next), expected: AfterCancelId, message: "the cancelled call stays unanswered")
+	try Expect.contains(toolRefusal(next), needle: DebugStartTool, message: "a cancel ends the whole session, so the next call has none: {toolCallText(next)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a cancelled debug call ends the whole session and is not answered'

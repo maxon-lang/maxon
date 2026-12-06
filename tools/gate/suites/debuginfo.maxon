@@ -8,7 +8,8 @@
 // holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
 // back the values that every holder keeps in every way the layout table has. The three programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
-// batch sessions of a program that writes to both streams and reads its input are held to their output events.
+// batch sessions of a program that writes to both streams and reads its input are held to their output events, and those of
+// one that writes between its stops to the command whose run wrote each line.
 
 let overflowLine = "overflow.maxon:3:2  (in export::down)"
 
@@ -353,7 +354,7 @@ function lineOf(source String, marker String) returns Count
 	for (i, line) in sys.lines(source).enumerated() 'lines'
 		if line.trim().startsWith(marker) then return try i as Count + 1 otherwise panic("gate: a line past the count")
 	end 'lines'
-	panic("the holdings program has no line that starts with {marker}")
+	panic("the program has no line that starts with {marker}")
 end 'lineOf'
 
 function breakAt(line Count, owner String) returns SessionStep
@@ -515,6 +516,9 @@ function debugInfoIn(suite Suite, root String) throws sys.Failure
 		end 'steps'
 		try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
 		try outputSessions(suite, root: root)
+		try steppedSession(suite, root: root)
+		try downSessions(suite, root: root)
+		try leafSessions(suite, root: root)
 	end 'session'
 	try refusals(suite, root: root)
 	for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
@@ -647,12 +651,7 @@ let endedReady = "\{\"event\":\"ready\",\"state\":\"ended\"\}"
 // before its last lines, and hold each to an `output` event per line in written order whichever stream it went to, all
 // before the ready line of the ended program, after which nothing is written.
 function outputSessions(suite Suite, root String) throws sys.Failure
-	let source = sys.joined(root, rel: "output.maxon")
-	try sys.writeText(source, text: outputProgram)
-	var flags = StringArray.create(0)
-	flags.push("--debug-info")
-	let exe = sys.joined(root, rel: "output.exe")
-	_ = try buildOne(suite, source: source, out: exe, flags: flags)
+	let exe = try debugBuilt(suite, root: root, name: "output", source: outputProgram)
 	var expected = StringArray.create(0)
 	for text in outputLinesSaid 'said'
 		expected.push("{outputEventPrefix}\"text\":\"{text}\"\}")
@@ -670,6 +669,204 @@ function outputSessions(suite Suite, root String) throws sys.Failure
 		if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw sys.fail("debug info: the batch session {commands} of the output program does not write the output events {expected.joined(separator: " ")} in order: {out.standardOutput}")
 	end 'sessions'
 end 'outputSessions'
+
+// debugBuilt writes source as the program name under root and builds it with debug info, and is its executable.
+function debugBuilt(suite Suite, root String, name String, source String) returns String throws sys.Failure
+	let path = sys.joined(root, rel: "{name}.maxon")
+	try sys.writeText(path, text: source)
+	var flags = StringArray.create(0)
+	flags.push("--debug-info")
+	let exe = sys.joined(root, rel: "{name}.exe")
+	_ = try buildOne(suite, source: path, out: exe, flags: flags)
+	return exe
+end 'debugBuilt'
+
+// steppedProgram writes a line before each call of said, which writes its own, and one after each.
+let steppedProgram = "function said(line String)\n\tprint(\"\{line\}\\n\")\nend 'said'\n\nfunction main() returns ExitCode\n\tprint(\"one\\n\")\n\tsaid(\"two\")\n\tprint(\"three\\n\")\n\tsaid(\"four\")\n\tprint(\"five\\n\")\n\treturn 0\nend 'main'\n"
+
+// SteppedStep is a command of the stepped session, the one event of its answer, and the lines of the program's output that
+// its run writes.
+type SteppedStep
+	var step as SessionStep
+	var said as StringArray
+
+	static function make(consumes step SessionStep, said StringArray) returns SteppedStep
+		return SteppedStep{step: step, said: said.clone()}
+	end 'make'
+end 'SteppedStep'
+
+typealias SteppedSteps = Array with SteppedStep
+
+// backtraceInSaid is the backtrace of a stop in said, called from main at the line.
+function backtraceInSaid(line Count) returns SessionStep
+	return SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::said\"", "\{\"frame\":1,\"function\":\"export::main\",\"file\":\"stepped.maxon\",\"line\":{line},"]))
+end 'backtraceInSaid'
+
+// steppedSteps stop in said twice, read the backtrace at each stop, and continue: only run and continue let the program
+// write.
+function steppedSteps() returns SteppedSteps
+	var all = SteppedSteps.create(0)
+	all.push(SteppedStep.make(SessionStep.make("break said", event: Expect.lineStarts(breakpointSet("said", file: "stepped.maxon"))), said: StringArray.create(0)))
+	all.push(SteppedStep.make(stopIn("run", owner: "said"), said: lines(["one"])))
+	all.push(SteppedStep.make(backtraceInSaid(lineOf(steppedProgram, marker: "said(\"two\")")), said: StringArray.create(0)))
+	all.push(SteppedStep.make(stopIn("continue", owner: "said"), said: lines(["two", "three"])))
+	all.push(SteppedStep.make(backtraceInSaid(lineOf(steppedProgram, marker: "said(\"four\")")), said: StringArray.create(0)))
+	all.push(SteppedStep.make(SessionStep.make("continue", event: wholeLine([exitEvent])), said: lines(["four", "five"])))
+	return all
+end 'steppedSteps'
+
+// steppedSession runs the stepped program under a batch and holds each command's answer, the lines from the ready before it
+// to its own ready, to the output events of exactly the lines its run wrote and its one event. A line written before a stop
+// and carried past that stop's ready would open the next command's answer, a backtrace's, which cannot make the program
+// write.
+function steppedSession(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "stepped", source: steppedProgram)
+	let steps = steppedSteps()
+	var commands = StringArray.create(0)
+	for s in steps 'commands'
+		commands.push(s.step.command.clone())
+	end 'commands'
+	let session = "--commands={commands.joined(separator: ";")}"
+	let out = try batchRan(suite, session: exe, commands: session)
+	var answered = 0 as Count
+	var said = StringArray.create(0)
+	var others = StringArray.create(0)
+	for line in outputLines(out.standardOutput) 'lines'
+		if line.startsWith(outputEventPrefix) 'output'
+			said.push(line.clone())
+			continue 'lines'
+		end 'output'
+		if not line.startsWith(readyPrefix) 'event'
+			others.push(line.clone())
+			continue 'lines'
+		end 'event'
+		if answered > steps.count() then throw sys.fail("debug info: the batch session {session} of the stepped program writes a ready line past its last command's: {out.standardOutput}")
+		if answered == 0 and (line != parkedReady or said.count() != 0 or others.count() != 0) then throw sys.fail("debug info: the batch session {session} of the stepped program does not open with only {parkedReady}: {out.standardOutput}")
+		if answered > 0 'command'
+			let step = steps.get(answered - 1)
+			var expected = StringArray.create(0)
+			for text in step.said 'said'
+				expected.push("{outputEventPrefix}\"text\":\"{text}\"\}")
+			end 'said'
+			if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw sys.fail("debug info: the answer to `{step.step.command}` in the batch session {session} of the stepped program does not hold exactly the output events {expected.joined(separator: " ")} before its ready: {out.standardOutput}")
+			if others.count() != 1 or not step.step.event.matchesLine(others.get(0)) then throw sys.fail("debug info: the answer to `{step.step.command}` in the batch session {session} of the stepped program is not {step.step.event.text()} and its ready: {out.standardOutput}")
+			if answered == steps.count() and line != endedReady then throw sys.fail("debug info: the batch session {session} of the stepped program does not end with {endedReady}: {out.standardOutput}")
+		end 'command'
+		answered = answered + 1
+		said = StringArray.create(0)
+		others = StringArray.create(0)
+	end 'lines'
+	if answered != steps.count() + 1 or said.count() != 0 or others.count() != 0 then throw sys.fail("debug info: the batch session {session} of the stepped program does not end at its last command's ready: {out.standardOutput}")
+end 'steppedSession'
+
+// downProgram calls itself, so it is not inlined, and takes its parameters in registers that it copies out of them.
+let downProgram = "typealias Depth = int(0 to 10)\n\nfunction down(name String, n Depth)\n\tprint(\"\{name\}\\n\")\n\tif n > 0 then down(name, n: n - 1)\nend 'down'\n\nfunction main() returns ExitCode\n\tdown(\"ann\", n: 1)\n\treturn 0\nend 'main'\n"
+
+// setupBytesBeforeFrame is where `mov rbp, rsp` starts in a function with a frame, after `push rbp`: an offset one past it
+// is inside it.
+let setupBytesBeforeFrame = 1 as Count
+
+// downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, and a breakpoint
+// at an address inside an instruction to its refusal, naming the instruction's start, after which the program runs as it
+// would.
+function downSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "down", source: downProgram)
+	var stops = Expects.create(0)
+	stops.push(Expect.lineStarts(breakpointSet("down", file: "down.maxon")))
+	stops.push(Expect.lineStarts(stopped("breakpoint", owner: "down")))
+	stops.push(startsLine(["\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("ann", length: 3)}\"\}", "\{\"name\":\"n\",", "\"display\":\"1\"\}]\}"]))
+	stops.push(value("name", typeName: "String", kind: "String", display: quoted("ann", length: 3)))
+	stops.push(value("n", typeName: "", kind: "IntRanged", display: "1"))
+	stops.push(Expect.lineStarts(stopped("breakpoint", owner: "down")))
+	stops.push(value("n", typeName: "", kind: "IntRanged", display: "0"))
+	stops.push(wholeLine([exitEvent]))
+	try batchEvents(suite, session: exe, commands: "--commands=break down;run;locals;print name;print n;continue;print n;continue", expected: stops)
+	let start = try startIn(suite, exe: exe, name: "export::down")
+	let setFrame = try start + setupBytesBeforeFrame otherwise panic("gate: an offset past memory")
+	let inside = try setFrame + 1 otherwise panic("gate: an offset past memory")
+	var refused = Expects.create(0)
+	refused.push(wholeLine(["\{\"event\":\"breakpoint\",\"action\":\"refused\",\"function\":\"export::down\",\"file\":\"down.maxon\",", "\"offset\":\"{hexText(inside)}\",\"reason\":\"not-an-instruction-start\",\"instructionStart\":\"{hexText(setFrame)}\"\}"]))
+	refused.push(wholeLine([exitEvent]))
+	let commands = "--commands=break *{hexText(inside)};run"
+	try batchEvents(suite, session: exe, commands: commands, expected: refused)
+	let out = try batchRan(suite, session: exe, commands: commands)
+	var said = StringArray.create(0)
+	for line in outputLines(out.standardOutput) 'lines'
+		if line.startsWith(outputEventPrefix) then said.push(line.clone())
+	end 'lines'
+	let expected = "{outputEventPrefix}\"text\":\"ann\"\}"
+	if said.count() != 2 or said.get(0) != expected or said.get(1) != expected then throw sys.fail("debug info: the program run after a refused breakpoint inside an instruction does not write ann twice: {out.standardOutput}")
+end 'downSessions'
+
+// leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue
+// pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
+let leafProgram = "typealias Small = int(0 to 1000)\n\nfunction mix(a Small, b Small, c Small, d Small) returns Small\n\tvar x = a\n\tvar y = b\n\tvar z = c\n\tvar w = d\n\tvar u = a\n\tvar v = b\n\tvar p = c\n\tvar q = d\n\tvar r = a\n\tvar s = b\n\tfor i in 0 upto d 'turns'\n\t\tlet t = x\n\t\tx = y\n\t\ty = z\n\t\tz = w\n\t\tw = u\n\t\tu = v\n\t\tv = p\n\t\tp = q\n\t\tq = r\n\t\tr = s\n\t\ts = t\n\t\tif x > y then x = y\n\t\tif z > w then z = w\n\t\tif u > v then u = v\n\t\tif p > q then p = q\n\t\tif r > s then r = s\n\t\tif y > z then y = z\n\t\tif w > u then w = u\n\t\tif v > p then v = p\n\t\tif q > r then q = r\n\t\tif s > x then s = x\n\tend 'turns'\n\tif x > y then return y\n\tif z > w then return w\n\tif u > v then return v\n\tif p > q then return q\n\tif r > s then return s\n\treturn x\nend 'mix'\n\nfunction main() returns ExitCode\n\tlet k = try CommandLine.args().count() as Small otherwise 0\n\tlet j = try (k + 5) as Small otherwise 0\n\tprint(\"\{mix(k, b: j, c: k, d: j)\}\\n\")\n\tprint(\"\{mix(j, b: k, c: j, d: k)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// firstPushBytes is the length of the push that opens mix.
+let firstPushBytes = 1 as Count
+
+// leafSessions hold the backtrace of a stop inside a leaf's pushes, while a breakpoint stands on its first byte, to its
+// caller: the unwind counts the pushes the compiler wrote, not the int3 over the first.
+function leafSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "leaf", source: leafProgram)
+	let first = try startIn(suite, exe: exe, name: "export::mix")
+	let pushed = try first + firstPushBytes otherwise panic("gate: an offset past memory")
+	let backtrace = startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::mix\"", "\{\"frame\":1,\"function\":\"export::main\",\"file\":\"leaf.maxon\",\"line\":{lineOf(leafProgram, marker: "print(\"\{mix(k,")},"])
+	var events = Expects.create(0)
+	for at in [first, pushed] 'set'
+		events.push(startsLine([breakpointSet("mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"]))
+	end 'set'
+	for at in [first, pushed] 'stops'
+		events.push(startsLine([stopped("breakpoint", owner: "mix"), "\"offset\":\"{hexText(at)}\","]))
+		events.push(backtrace.clone())
+	end 'stops'
+	for at in [first, pushed] 'cleared'
+		events.push(startsLine(["\{\"event\":\"breakpoint\",\"action\":\"cleared\",\"function\":\"export::mix\",\"file\":\"leaf.maxon\",", "\"offset\":\"{hexText(at)}\"\}"]))
+	end 'cleared'
+	events.push(wholeLine([exitEvent]))
+	let commands = "--commands=break *{hexText(first)};break *{hexText(pushed)};run;backtrace;continue;backtrace;clear *{hexText(first)};clear *{hexText(pushed)};continue"
+	try batchEvents(suite, session: exe, commands: commands, expected: events)
+end 'leafSessions'
+
+function dumpedPart(suite Suite, exe String, part String) returns String throws sys.Failure
+	let dump = try debugRan(suite, rest: ["--dump-info", exe.clone(), part.clone()], input: "")
+	if not dump.succeeded then throw sys.fail("debug info: --dump-info {part} of {exe} fails: {firstBytes(dump.output, count: 400)}")
+	return dump.output.clone()
+end 'dumpedPart'
+
+function startIn(suite Suite, exe String, name String) returns Count throws sys.Failure
+	let dump = try dumpedPart(suite, exe: exe, part: "functions")
+	let start = functionStart(dump, name: name)
+	if not start.isSome() then throw sys.fail("debug info: the dump of {exe} gives no start of {name}: {firstBytes(dump, count: 400)}")
+	return start.unwrap()
+end 'startIn'
+
+// functionStart is the start of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
+function functionStart(dump String, name String) returns Option with Count
+	let marker = "    {name}  [0x"
+	for line in outputLines(dump) 'lines'
+		if not line.startsWith(marker) then continue 'lines'
+		var value = 0 as Count
+		var at = marker.byteLength()
+		while at < line.byteLength() and line.byteAt(at) != rangeComma 'digits'
+			let c = line.byteAt(at) as Count
+			var digit = 0 as Count
+			if isDigit(line.byteAt(at)) 'decimal'
+				digit = try c - lowestDigit as Count otherwise panic("gate: a digit below 0")
+			end 'decimal' else if c >= lowestLetter as Count and c < lowestLetter as Count + 6 'letter'
+				digit = try c - lowestLetter as Count + 10 otherwise panic("gate: a digit below a")
+			end 'letter' else 'other'
+				return Option.none
+			end 'other'
+			value = try value * 16 + digit otherwise panic("gate: an offset past memory")
+			at = at + 1
+		end 'digits'
+		return Option.some(value)
+	end 'lines'
+	return Option.none
+end 'functionStart'
+
+let rangeComma = 44 as Byte
 
 let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
 
@@ -777,9 +974,9 @@ end 'pinnedImage'
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
 // sample prints one, names what the code offset that the place of the code takes off it names, on every target.
 function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
-	let layout = try debugRan(suite, rest: ["--dump-info", exe.clone(), "layout"], input: "")
-	let rva = textRva(layout.output)
-	if not layout.succeeded or not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout.output, count: 200)}")
+	let layout = try dumpedPart(suite, exe: exe, part: "layout")
+	let rva = textRva(layout)
+	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
 	let offset = 16 as Count
 	let bare = try debugRan(suite, rest: ["--symbolize", exe.clone(), hexText(offset)], input: "")
 	if not bare.succeeded then throw sys.fail("debug info: {hexText(offset)} of {exe} does not symbolize: {bare.output}")

@@ -1,0 +1,26 @@
+let DebugDeadlineCaseDirName = "mcp-a-debug-call-past-its-deadline"
+
+let LateContinueId = 3
+
+let AfterDeadlineId = 4
+
+let DebugDeadlineSeconds = 10
+
+test 'a debug call past its deadline is answered the deadline error and ends the sessions tree'
+	var session = McpSession.start()
+	let held = try holdSession(session, caseDirName: DebugDeadlineCaseDirName, continueId: LateContinueId, extra: [secondsMember(DebugDeadlineSeconds)]) otherwise (e) 'failed'
+		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [harness.testScratchDir().join(DebugDeadlineCaseDirName)])
+	end 'failed'
+	let late = session.response()
+	let gone = treeEnded(held.pid)
+	let next = session.call(AfterDeadlineId, tool: DebugLocalsTool)
+	let code = session.close()
+	harness.discardStagedDir(held.caseDir)
+	try Expect.equal(responseId(late), expected: LateContinueId, message: "the next answer is the late `{DebugContinueTool}`'s")
+	try Expect.isTrue(toolCallIsError(late), message: "a `{DebugContinueTool}` past its {DebugDeadlineSeconds} s deadline was answered as a success: {toolCallText(late)}")
+	try Expect.contains(toolCallText(late), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline")
+	try Expect.equal(debugState(late), expected: EndedState, message: "the deadline ends the session")
+	try Expect.isTrue(gone, message: "the program {held.pid} is still alive after the deadline ended the session's tree")
+	try Expect.contains(toolRefusal(next), needle: DebugStartTool, message: "the deadline ended the session, so the next call has none: {toolCallText(next)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a debug call past its deadline is answered the deadline error and ends the sessions tree'

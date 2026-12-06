@@ -1,0 +1,43 @@
+let SourceBuildBoundCaseDirName = "mcp-debug-source-build-bound"
+
+let StandInCaseDirName = "mcp-debug-source-build-bound-stand-in"
+
+let BuildBoundSeconds = 10
+
+let DuringBuildId = 5
+
+// standInCompilerSource writes its own id to pidFile and then never ends: as a checkout's compiler, its build of the program
+// to debug outlasts any bound.
+function standInCompilerSource(pidFile FilePath) returns String
+	return "function main() returns ExitCode\n\tlet path = try FilePath.from({Json.quote("{pidFile}")}) otherwise panic(\"not a path\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write the process id\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+end 'standInCompilerSource'
+
+test 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
+	let (checkout, slot) = stagedCheckout(SourceBuildBoundCaseDirName)
+	let pidFile = harness.testScratchDir().join(SourceBuildBoundCaseDirName).join(PidFileName)
+	let standIn = debuggeeIn(StandInCaseDirName, source: standInCompilerSource(pidFile))
+	try File.writeBinary(slot, content: harness.fileBytes(standIn), mode: FilePermission.executable) otherwise panic("could not write the stand-in compiler into {slot}")
+	let program = checkout.join(harness.StagedProgramFileName)
+	harness.writeStagedFile(program, content: LoopProgramSource)
+	var session = McpSession.start()
+	session.handshake()
+	session.send(toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), secondsMember(BuildBoundSeconds)])))
+	let duringBuild = session.call(DuringBuildId, tool: DebugLocalsTool)
+	let bounded = session.response()
+	let unbounded = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
+	let ended = session.call(4, tool: DebugStopTool)
+	let code = session.close()
+	let pid = recordedPid(pidFile)
+	let gone = treeEnded(pid)
+	harness.discardStagedDir(harness.testScratchDir().join(SourceBuildBoundCaseDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(StandInCaseDirName))
+	try Expect.equal(responseId(duringBuild), expected: DuringBuildId, message: "a debug command during the build is answered at once, ahead of the build")
+	expectDebugRefusal(duringBuild, state: EndedState, hasCompiler: true)
+	try Expect.isTrue(toolCallIsError(bounded), message: "a build that outlasts its {BuildBoundSeconds} s bound must be answered as a failure, not launched: {toolCallText(bounded)}")
+	try Expect.contains(toolCallText(bounded), needle: DeadlineMarker, message: "the failure must say the call ran past its deadline")
+	try Expect.equal(debugState(bounded), expected: EndedState, message: "no session is left after a build stopped at its bound")
+	try Expect.isTrue(gone, message: "the build {pid} is still alive after its bound ended its tree")
+	try Expect.isFalse(toolCallIsError(unbounded), message: "the control: a source the server's own compiler builds launches: {toolCallText(unbounded)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the control's session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'

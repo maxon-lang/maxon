@@ -5,27 +5,38 @@ export union Subject
 	source(text String)
 end 'Subject'
 
-// ChildPlan is how a call runs: its tool, its subject, its deadline, its scratch product, and the words of the child's command
-// line that follow the subject.
+// BuildOutput is where a build's output goes: where the call's arguments put it, the call's scratch, or the call's scratch
+// as an executable of the host that the debug session runs.
+export enum BuildOutput
+	chosen
+	scratch
+	debuggee
+end 'BuildOutput'
+
+// ChildPlan is how a call runs a child `maxon <command>`: its command, its subject, its deadline, where a build's output
+// goes, its scratch product, and the words of the child's command line that follow the subject.
 export type ChildPlan
-	export var kind as ToolKind
+	export var command as ChildCommand
 	export var subject as Subject
 	export var deadlineMs as DurationMs
-	// namesOutput is whether the call named the output of a build, which the server otherwise puts in the call's scratch.
-	export var namesOutput as bool
+	export var output as BuildOutput
 	var product as Product
 	var options as StringArray
 	var programArguments as StringArray
 
-	static function make(kind ToolKind, consumes subject Subject, deadlineMs DurationMs, namesOutput bool, consumes product Product, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
-		return Self{kind: kind, subject: subject, deadlineMs: deadlineMs, namesOutput: namesOutput, product: product, options: options, programArguments: programArguments}
+	static function make(command ChildCommand, consumes subject Subject, deadlineMs DurationMs, output BuildOutput, consumes product Product, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
+		return Self{command: command, subject: subject, deadlineMs: deadlineMs, output: output, product: product, options: options, programArguments: programArguments}
 	end 'make'
 end 'ChildPlan'
 
-export union Planned
-	ready(plan ChildPlan)
+// CallPlan is how a call of a tool runs: a child, an answer of the server's own, a command of the client's debug session, or
+// the problem that refuses it.
+union CallPlan
+	child(plan ChildPlan)
+	lookup(code String)
+	debug(ask DebugAsk, deadlineMs DurationMs)
 	refused(problem String)
-end 'Planned'
+end 'CallPlan'
 
 // argumentsProblem is what refuses a call's arguments, by name: each argument the tool does not declare, or whose value is
 // not of its kind, or a required one that is absent.
@@ -45,24 +56,41 @@ export function argumentsProblem(tool Tool, doc JsonDoc, arguments JsonNodeId) r
 	return Option.none
 end 'argumentsProblem'
 
-// planOf is how a call of tool, whose arguments argumentsProblem found none in, runs its child, or the problem that refuses
-// it: both a path and a source, or neither where the tool needs one.
-export function planOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns Planned
+// callPlanOf is how a call of tool, whose arguments argumentsProblem found none in, runs, or the problem that refuses it.
+function callPlanOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns CallPlan
+	return match tool.kind 'kind'
+		child(command) gives planOf(tool, command: command, doc: doc, arguments: arguments)
+		lookupErrorCode gives CallPlan.lookup(textOf(doc, given: arguments, name: CodeArgument))
+		debug(which) gives debugPlanOf(which, doc: doc, given: arguments)
+	end 'kind'
+end 'callPlanOf'
+
+// planOf is how a call of tool runs its child, or the problem that refuses it: both a path and a source, or neither where the
+// tool needs one.
+function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNodeId) returns CallPlan
 	let hasPath = doc.hasChild(arguments, key: PathArgument)
 	let hasSource = doc.hasChild(arguments, key: SourceArgument)
-	if hasPath and hasSource then return Planned.refused("'{PathArgument}' and '{SourceArgument}' each name what {tool.name} works on: give one")
-	if needsSubject(tool.kind) and not hasPath and not hasSource then return Planned.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
+	if hasPath and hasSource then return CallPlan.refused("'{PathArgument}' and '{SourceArgument}' each name what {tool.name} works on: give one")
+	if needsSubject(command) and not hasPath and not hasSource then return CallPlan.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
 	var subject = Subject.unnamed
-	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return Planned.refused("'{PathArgument}' is not a path"))
+	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path"))
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
-	let product = productOf(tool.kind, subject: subject, doc: doc, given: arguments)
-	return Planned.ready(ChildPlan.make(tool.kind, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), namesOutput: doc.hasChild(arguments, key: OutputArgument), product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
+	let output = outputOf(command, subject: subject, namesOutput: doc.hasChild(arguments, key: OutputArgument))
+	let product = productOf(command, subject: subject, doc: doc, given: arguments)
+	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
 end 'planOf'
 
-// needsSubject is whether a call of the tool of kind must name a path or a source: a tool whose path alone is required says so
-// in the roster.
-function needsSubject(kind ToolKind) returns bool
-	return match kind 'kind'
+// outputOf is where a build's output goes: in the call's scratch for `dump_ir`, and for a build of a staged source that names
+// no output.
+function outputOf(command ChildCommand, subject Subject, namesOutput bool) returns BuildOutput
+	if command == ChildCommand.dumpIr or (command == ChildCommand.build and isSource(subject) and not namesOutput) then return BuildOutput.scratch
+	return BuildOutput.chosen
+end 'outputOf'
+
+// needsSubject is whether a call of the command must name a path or a source: a tool whose path alone is required says so in
+// the roster.
+function needsSubject(command ChildCommand) returns bool
+	return match command 'command'
 		execute or
 		fmt gives true
 		build or
@@ -70,9 +98,8 @@ function needsSubject(kind ToolKind) returns bool
 		specTest or
 		check or
 		dumpIr or
-		lookupErrorCode or
 		version gives false
-	end 'kind'
+	end 'command'
 end 'needsSubject'
 
 function declaredArgument(tool Tool, name String) returns Option with Count
@@ -89,6 +116,7 @@ function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns 
 		flag gives kind == JsonKind.jsonBool
 		textList gives kind == JsonKind.jsonArray and isTextList(doc, list: value)
 		seconds gives kind == JsonKind.jsonNumber and isWholeSeconds(doc.get(value).numberValue)
+		fractionalSeconds gives kind == JsonKind.jsonNumber and isStopTimeout(doc.get(value).numberValue)
 	end 'kind'
 	if fits then return Option.none
 	return Option.some("'{argument.name}' is not {kindPhrase(argument.kind)}")
@@ -100,6 +128,7 @@ function kindPhrase(kind ArgumentKind) returns String
 		flag gives "true or false"
 		textList gives "a list of text"
 		seconds gives "a whole number of seconds, {FewestTimeoutSeconds}-{MostTimeoutSeconds}"
+		fractionalSeconds gives "a number of seconds, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}"
 	end 'kind'
 end 'kindPhrase'
 
@@ -116,6 +145,10 @@ function isWholeSeconds(value JsonFloat) returns bool
 	return value == trunc(value) and value >= FewestTimeoutSeconds as JsonFloat and value <= MostTimeoutSeconds as JsonFloat
 end 'isWholeSeconds'
 
+function isStopTimeout(value JsonFloat) returns bool
+	return value >= FewestStopTimeoutSeconds and value <= MostStopTimeoutSeconds as JsonFloat
+end 'isStopTimeout'
+
 function textOf(doc JsonDoc, given JsonNodeId, name String) returns String
 	return try doc.getString(given, key: name) otherwise panic("textOf: '{name}' was checked to be text")
 end 'textOf'
@@ -124,6 +157,11 @@ function flagOf(doc JsonDoc, given JsonNodeId, name String) returns bool
 	if not doc.hasChild(given, key: name) then return false
 	return try doc.getBool(given, key: name) otherwise panic("flagOf: '{name}' was checked to be a flag")
 end 'flagOf'
+
+function numberOf(doc JsonDoc, given JsonNodeId, name String) returns JsonFloat
+	let node = try doc.getChild(given, key: name) otherwise panic("numberOf: '{name}' was checked to be a number")
+	return doc.get(node).numberValue
+end 'numberOf'
 
 function listOf(doc JsonDoc, given JsonNodeId, name String) returns StringArray
 	var out = StringArray.create(0)
@@ -166,8 +204,8 @@ end 'optionsOf'
 // the command is given one, output the build's output the server chose, and results the file `spec-test` writes its results to.
 function childArguments(plan ChildPlan, subjectWord Option with String, output Option with String, results Option with String) returns StringArray
 	var words = StringArray.create(0)
-	words.push(commandOf(plan.kind))
-	if plan.kind == ToolKind.test then words.push(commandline.jsonFlag)
+	words.push(commandOf(plan.command))
+	if plan.command == ChildCommand.test then words.push(commandline.jsonFlag)
 	match subjectWord 'subject'
 		some(word) then words.push(word.clone())
 		none then break
@@ -181,13 +219,13 @@ function childArguments(plan ChildPlan, subjectWord Option with String, output O
 		none then break
 	end 'results'
 	words.append(plan.options.clone())
-	if plan.kind == ToolKind.dumpIr then words.push(commandline.emitIrFlag)
+	if plan.command == ChildCommand.dumpIr then words.push(commandline.emitIrFlag)
 	words.append(plan.programArguments.clone())
 	return words
 end 'childArguments'
 
-function commandOf(kind ToolKind) returns String
-	return match kind 'kind'
+function commandOf(command ChildCommand) returns String
+	return match command 'command'
 		build or
 		dumpIr gives commandline.buildCommandName
 		execute gives commandline.executeCommandName
@@ -196,6 +234,5 @@ function commandOf(kind ToolKind) returns String
 		fmt gives commandline.fmtCommandName
 		check gives commandline.checkCommandName
 		version gives commandline.versionCommandName
-		lookupErrorCode panic("commandOf: `lookup_error_code` is answered in the server and runs no child")
-	end 'kind'
+	end 'command'
 end 'commandOf'

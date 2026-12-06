@@ -1,0 +1,28 @@
+let LiveCaseDirName = "mcp-refused-start-live-session"
+
+let UnusableCaseDirName = "mcp-refused-start-unusable-image"
+
+let UnusableImageName = "not-a-program.bin"
+
+let UnusableImageContent = "this file is not a program, and carries no sidecar\n"
+
+test 'a refused debug_start over a live session answers the lines the session it ended had written'
+	let liveExecutable = debuggeeIn(LiveCaseDirName, source: LateLineSource)
+	let unusableDir = harness.stagingDir("{harness.testScratchDir().join(UnusableCaseDirName)}")
+	harness.clearStagedTree(unusableDir)
+	let unusable = unusableDir.join(UnusableImageName)
+	harness.writeStagedFile(unusable, content: UnusableImageContent)
+	var session = McpSession.start()
+	let continued = lateLineSession(session, executable: liveExecutable, caseDir: harness.testScratchDir().join(LiveCaseDirName))
+	let refused = session.call(4, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(unusable)]))
+	let afterwards = session.call(5, tool: DebugContinueTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(LiveCaseDirName))
+	harness.discardStagedDir(unusableDir)
+	try Expect.isFalse(debugOutputLines(continued).contains(LateLine), message: "the control: `{DebugContinueTool}` was answered before the program wrote its line: {toolCallText(continued)}")
+	try Expect.isTrue(toolCallIsError(refused), message: "the control: {UnusableImageName} carries no debug info, so the second `{DebugStartTool}` must be refused: {toolCallText(refused)}")
+	try Expect.isTrue(debugOutputLines(refused).contains(LateLine), message: "⛔ A REFUSED `{DebugStartTool}` HAS ALREADY ENDED THE LIVE SESSION, AND WHAT THAT PROGRAM WROTE IS ANSWERED IN THE REFUSAL OR NOWHERE: {toolCallText(refused)}")
+	try Expect.isTrue(toolCallIsError(afterwards), message: "the refused `{DebugStartTool}` ended the live session, so no session is left: {toolCallText(afterwards)}")
+	try Expect.contains(toolRefusal(afterwards), needle: DebugStartTool, message: "a call with no session names the tool that opens one")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a refused debug_start over a live session answers the lines the session it ended had written'

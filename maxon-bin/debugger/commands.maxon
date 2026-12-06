@@ -341,19 +341,18 @@ export type DebugSession
 		if resolved.action != "" then return DebugReply.breakpoint(resolved)
 		for i in 0 upto resolved.offsets.count() 'offsets'
 			let f = engine.reader.functionAt(resolved.offsets.get(i))
-			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) 'runtime'
-				resolved.action = "refused"
-				resolved.reason = "inside-runtime-symbol"
-				return DebugReply.breakpoint(resolved)
-			end 'runtime'
+			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) then return DebugReply.breakpoint(refused(resolved, reason: insideRuntimeSymbolReason, instruction: Option.none))
 		end 'offsets'
+		if spelling.byteAt(0) == starByte 'address'
+			let offset = try resolved.offsets.get(0) otherwise panic("debugger: an address target with no offset")
+			let f = engine.reader.functionAt(offset)
+			if not f.isSome() then panic("debugger: an address target outside the code")
+			let refusal = boundaryRefusal(resolved, boundary: engine.boundaryAt(f.unwrap(), offset: offset))
+			if refusal.isSome() then return DebugReply.breakpoint(refusal.unwrap())
+		end 'address'
 		for i in 0 upto resolved.offsets.count() 'plant'
 			let done = engine.lift(resolved.offsets.get(i), temporary: false) if clearing else engine.plant(resolved.offsets.get(i), temporary: false)
-			if not done and not clearing 'unwritable'
-				resolved.action = "refused"
-				resolved.reason = "unwritable"
-				return DebugReply.breakpoint(resolved)
-			end 'unwritable'
+			if not done and not clearing then return DebugReply.breakpoint(refused(resolved, reason: unwritableReason, instruction: Option.none))
 		end 'plant'
 		resolved.action = "cleared" if clearing else "set"
 		return DebugReply.breakpoint(resolved)
@@ -361,6 +360,44 @@ export type DebugSession
 end 'DebugSession'
 
 let starByte = 42 as Byte
+
+let refusedAction = "refused"
+
+// The reasons of a refused breakpoint, maxon's.
+let outOfTextReason = "out-of-text"
+
+let insideRuntimeSymbolReason = "inside-runtime-symbol"
+
+let unwritableReason = "unwritable"
+
+let notAnInstructionStartReason = "not-an-instruction-start"
+
+let insideJumpTableReason = "inside-jump-table"
+
+let unclassifiedReason = "unclassified"
+
+// refused is a target's answer refused for a reason, with the start of the instruction a refusal of an address names.
+function refused(answer BreakAnswer, reason String, consumes instruction Option with Count) returns BreakAnswer
+	var out = answer.clone()
+	out.action = refusedAction.clone()
+	out.reason = reason.clone()
+	out.instructionStart = instruction
+	return out
+end 'refused'
+
+// boundaryRefusal is the refusal of a breakpoint at an address that starts no instruction, or none where one starts; code
+// that cannot be read leaves whether it does unknown.
+function boundaryRefusal(answer BreakAnswer, boundary Option with InstructionStart) returns Option with BreakAnswer
+	return match boundary 'known'
+		none gives Option.some(refused(answer, reason: unclassifiedReason, instruction: Option.none))
+		some(what) gives match what 'what'
+			start gives Option.none
+			inside(at) gives Option.some(refused(answer, reason: notAnInstructionStartReason, instruction: Option.some(at)))
+			inTable(at) gives Option.some(refused(answer, reason: insideJumpTableReason, instruction: Option.some(at)))
+			undecodable(at) gives Option.some(refused(answer, reason: unclassifiedReason, instruction: Option.some(at)))
+		end 'what'
+	end 'known'
+end 'boundaryRefusal'
 
 // resolveTarget is the code a break target names, maxon's: `*0x<offset>`, `file.maxon:LINE`, a bare `LINE` in the file that
 // declares main, or a function's name. An answer with an action already is a target that names no code.
@@ -372,8 +409,8 @@ function resolveTarget(reader mxdbg.MxdbgReader, spelling String) returns BreakA
 		let number = parsed.unwrap()
 		let f = reader.functionAt(number)
 		if not f.isSome() 'outside'
-			var answer = refusal("refused", spelling: spelling)
-			answer.reason = "out-of-text"
+			var answer = refusal(refusedAction, spelling: spelling)
+			answer.reason = outOfTextReason
 			answer.offsets.push(number)
 			return answer
 		end 'outside'

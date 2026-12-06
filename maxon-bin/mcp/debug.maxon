@@ -1,0 +1,344 @@
+// OutputCapBytes bounds the program's output that one answer of a debug session carries.
+let OutputCapBytes = 4194304 as Count
+
+let CompactAfterLines = 1024 as Count
+
+let DefaultStepKind = "step"
+
+let EventKey = "event"
+
+let StateKey = "state"
+
+let TextKey = "text"
+
+let MessageKey = "message"
+
+let EventsKey = "events"
+
+let ProgramOutputKey = "output"
+
+let ReadyEvent = "ready"
+
+let OutputEvent = "output"
+
+let ErrorEvent = "error"
+
+let EndedState = "ended"
+
+let NoSessionProblem = "no debug session is open: `debug_start` opens one"
+
+let InFlightProblem = "a call of this debug session is still in flight: send the next once it is answered"
+
+let DebuggerEndedProblem = "the debugger ended before it answered"
+
+let BuildFailedProblem = "the build of the program to debug failed"
+
+// DebugSubject is what a debug session runs: an executable built with debug info, or a subject the server builds first.
+union DebugSubject
+	executable(at FilePath)
+	built(subject Subject)
+end 'DebugSubject'
+
+// DebugRun is how the debugger runs a program: how long it waits for a stop, and the program's command line.
+type DebugRun
+	var stopTimeout as String
+	var programArguments as StringArray
+
+	static function make(consumes stopTimeout String, consumes programArguments StringArray) returns DebugRun
+		return Self{stopTimeout: stopTimeout, programArguments: programArguments}
+	end 'make'
+
+	// arguments is the command line of the debug child: a batch whose commands are the lines the server writes.
+	function arguments(executable String) returns StringArray
+		var words = StringArray.create(0)
+		words.push(commandline.debugCommandName)
+		words.push(commandline.batchFlag)
+		words.push("{commandline.commandsPrefix}{debugger.commandsFromInput}")
+		words.push("{commandline.stopTimeoutPrefix}{self.stopTimeout}")
+		words.push(executable.clone())
+		words.push(commandline.programArgumentsMark)
+		words.append(self.programArguments.clone())
+		return words
+	end 'arguments'
+end 'DebugRun'
+
+type DebugLaunch
+	var subject as DebugSubject
+	var run as DebugRun
+
+	static function make(consumes subject DebugSubject, consumes run DebugRun) returns DebugLaunch
+		return Self{subject: subject, run: run}
+	end 'make'
+end 'DebugLaunch'
+
+// DebugAsk is what a debug call asks of the client's session: a new session, one command line, or its end.
+union DebugAsk
+	start(launch DebugLaunch)
+	command(line String)
+	stop
+
+	function needsSession() returns bool
+		return match self 'ask'
+			start gives false
+			command or
+			stop gives true
+		end 'ask'
+	end 'needsSession'
+end 'DebugAsk'
+
+// Awaited is what answers the request in flight of a debug session: the debugger's next ready line, or the child's end, which
+// for a debug_start over a live session launches the new one.
+union Awaited
+	nextReady
+	childEnd
+	restart(launch DebugLaunch)
+end 'Awaited'
+
+// debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem found none in, or the problem
+// that refuses it.
+function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns CallPlan
+	for name in [TargetArgument, ExpressionArgument] 'oneLine'
+		if doc.hasChild(given, key: name) and hasLineBreak(textOf(doc, given: given, name: name)) then return CallPlan.refused("'{name}' holds a line break, and a debugger command is one line")
+	end 'oneLine'
+	let deadlineMs = deadlineOf(doc, given: given)
+	return match which 'tool'
+		start gives startPlanOf(doc, given: given, deadlineMs: deadlineMs)
+		breakAt gives commandPlan(debugger.DebugCommand.breakAt(textOf(doc, given: given, name: TargetArgument)), deadlineMs: deadlineMs)
+		clearAt gives commandPlan(debugger.DebugCommand.clearAt(textOf(doc, given: given, name: TargetArgument)), deadlineMs: deadlineMs)
+		resume gives commandPlan(debugger.DebugCommand.resume, deadlineMs: deadlineMs)
+		step gives stepPlanOf(doc, given: given, deadlineMs: deadlineMs)
+		backtrace gives commandPlan(debugger.DebugCommand.backtrace, deadlineMs: deadlineMs)
+		locals gives commandPlan(debugger.DebugCommand.locals, deadlineMs: deadlineMs)
+		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
+		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
+	end 'tool'
+end 'debugPlanOf'
+
+function hasLineBreak(text String) returns bool
+	return text.contains("\n") or text.contains("\r")
+end 'hasLineBreak'
+
+function commandPlan(command debugger.DebugCommand, deadlineMs DurationMs) returns CallPlan
+	return CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
+end 'commandPlan'
+
+function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	var kind = DefaultStepKind
+	if doc.hasChild(given, key: StepKindArgument) then kind = textOf(doc, given: given, name: StepKindArgument)
+	return match kind 'kind'
+		"step" gives commandPlan(debugger.DebugCommand.stepInto, deadlineMs: deadlineMs)
+		"next" gives commandPlan(debugger.DebugCommand.stepOver, deadlineMs: deadlineMs)
+		"finish" gives commandPlan(debugger.DebugCommand.finish, deadlineMs: deadlineMs)
+		default gives CallPlan.refused("'{StepKindArgument}' is not `step`, `next` or `finish`")
+	end 'kind'
+end 'stepPlanOf'
+
+// startPlanOf is a debug_start: exactly one of an executable, a path or a source names what it runs.
+function startPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	var named = 0 as Count
+	for name in [ExecutableArgument, PathArgument, SourceArgument] 'subjects'
+		if doc.hasChild(given, key: name) then named = try named + 1 otherwise panic("startPlanOf: three names overflow no count")
+	end 'subjects'
+	if named != 1 then return CallPlan.refused("{DebugStartToolName} needs exactly one of '{ExecutableArgument}', '{PathArgument}' or '{SourceArgument}'")
+	if doc.hasChild(given, key: SourceArgument) then return startPlan(DebugSubject.built(Subject.source(textOf(doc, given: given, name: SourceArgument))), doc: doc, given: given, deadlineMs: deadlineMs)
+	let isExecutable = doc.hasChild(given, key: ExecutableArgument)
+	let name = ExecutableArgument if isExecutable else PathArgument
+	let at = try FilePath.from(textOf(doc, given: given, name: name)) otherwise return CallPlan.refused("'{name}' is not a path")
+	let subject = DebugSubject.executable(at.clone()) if isExecutable else DebugSubject.built(Subject.path(at.clone()))
+	return startPlan(subject, doc: doc, given: given, deadlineMs: deadlineMs)
+end 'startPlanOf'
+
+function startPlan(consumes subject DebugSubject, doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	var stopTimeoutMs = debugger.defaultStopTimeoutMs as JsonInt
+	if doc.hasChild(given, key: StopTimeoutArgument) then stopTimeoutMs = trunc(round(numberOf(doc, given: given, name: StopTimeoutArgument) * (MillisecondsPerSecond as JsonFloat))) as JsonInt
+	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
+end 'startPlan'
+
+// secondsText is milliseconds as seconds, the spelling `--stop-timeout=` reads.
+function secondsText(ms JsonInt) returns String
+	let fraction = ms mod MillisecondsPerSecond
+	if fraction == 0 then return "{ms / MillisecondsPerSecond}"
+	let padding = "00" if fraction < 10 else "0" if fraction < 100 else ""
+	return "{ms / MillisecondsPerSecond}.{padding}{fraction}"
+end 'secondsText'
+
+// debuggeeBuild is the ordinary build of a program to debug, with debug info, into the scratch directory the debug session
+// keeps.
+function debuggeeBuild(consumes subject Subject, deadlineMs DurationMs) returns ChildPlan
+	return ChildPlan.make(ChildCommand.build, subject: subject, deadlineMs: deadlineMs, output: BuildOutput.debuggee, product: Product.nothing, options: [commandline.debugInfoFlag], programArguments: StringArray.create(0))
+end 'debuggeeBuild'
+
+// OutputLines is the program's output since the session's previous answer, the oldest dropped past OutputCapBytes.
+type OutputLines
+	var lines as StringArray
+	var first as Count
+	var bytes as Count
+	var dropped as Count
+
+	static function create() returns OutputLines
+		return Self{lines: StringArray.create(0), first: 0, bytes: 0, dropped: 0}
+	end 'create'
+
+	function add(mutates self, consumes text String)
+		self.bytes = try self.bytes + text.byteLength() otherwise panic("OutputLines.add: the bytes kept overflow their count")
+		self.lines.push(text)
+		while self.bytes > OutputCapBytes and self.first < self.lines.count() 'oldest'
+			let oldest = self.lines.get(self.first).byteLength()
+			self.bytes = try self.bytes - oldest otherwise panic("OutputLines.add: a line's bytes were counted")
+			self.first = self.first + 1
+			self.dropped = try self.dropped + 1 otherwise panic("OutputLines.add: the dropped lines overflow their count")
+		end 'oldest'
+		if self.first >= CompactAfterLines 'compact'
+			self.lines = self.kept()
+			self.first = 0
+		end 'compact'
+	end 'add'
+
+	function kept() returns StringArray
+		var kept = StringArray.create(0)
+		for at in self.first upto self.lines.count() 'lines'
+			kept.push(self.lines.get(at).clone())
+		end 'lines'
+		return kept
+	end 'kept'
+
+	// take is the output kept, behind a notice of the lines dropped, and empties it.
+	function take(mutates self) returns StringArray
+		var taken = StringArray.create(0)
+		if self.dropped > 0 then taken.push("({self.dropped} earlier lines of the program's output were dropped: an answer carries at most {OutputCapBytes} bytes of it)")
+		taken.append(self.kept())
+		self.lines = StringArray.create(0)
+		self.first = 0
+		self.bytes = 0
+		self.dropped = 0
+		return taken
+	end 'take'
+end 'OutputLines'
+
+// DebugState is what a debug session's child has said since its previous answer, and what the request in flight waits for.
+type DebugState
+	var awaits as Awaited
+	var events as StringArray
+	var failure as Option with String
+	var output as OutputLines
+	var closedSince as Option with InstantMs
+	var problem as Option with String
+	// state is the program's state as the debugger's last ready line named it, which a refused call answers. Before the
+	// first ready (the build or the launch) the session is not yet live, so it is `ended`, as with no session.
+	var state as String
+
+	static function fresh() returns DebugState
+		return Self{awaits: Awaited.nextReady, events: StringArray.create(0), failure: Option.none, output: OutputLines.create(), closedSince: Option.none, problem: Option.none, state: EndedState}
+	end 'fresh'
+
+	function awaitsReady() returns bool
+		return match self.awaits 'awaits'
+			nextReady gives true
+			childEnd or
+			restart gives false
+		end 'awaits'
+	end 'awaitsReady'
+
+	function noteFailure(mutates self, message String, consumes line String)
+		if not self.failure.isSome() then self.failure = Option.some(message.clone())
+		self.events.push(line)
+	end 'noteFailure'
+
+	// unanswered is why a request that waited for a ready line got none: the server's problem with the child, the debugger's
+	// own error, or its end.
+	function unanswered() returns String
+		match self.problem 'problem'
+			some(text) then return text.clone()
+			none then break
+		end 'problem'
+		return match self.failure 'failure'
+			some(message) gives message.clone()
+			none gives DebuggerEndedProblem
+		end 'failure'
+	end 'unanswered'
+end 'DebugState'
+
+// DebugLine is one line of the debugger's event stream.
+union DebugLine
+	output(text String)
+	ready(state String)
+	failed(message String)
+	other
+	unreadable(problem String)
+end 'DebugLine'
+
+function debugLineOf(text String) returns DebugLine
+	let parsed = try Json.parse(text) otherwise return DebugLine.unreadable("the debugger wrote a line that is not JSON: {text}")
+	let event = try parsed.getString(parsed.root, key: EventKey) otherwise return DebugLine.unreadable("the debugger wrote a line with no event: {text}")
+	if event == OutputEvent then return DebugLine.output(try parsed.getString(parsed.root, key: TextKey) otherwise return DebugLine.unreadable("the debugger wrote output with no text: {text}"))
+	if event == ReadyEvent then return DebugLine.ready(try parsed.getString(parsed.root, key: StateKey) otherwise return DebugLine.unreadable("the debugger wrote a ready line with no state: {text}"))
+	if event == ErrorEvent then return DebugLine.failed(try parsed.getString(parsed.root, key: MessageKey) otherwise return DebugLine.unreadable("the debugger wrote an error with no message: {text}"))
+	return DebugLine.other
+end 'debugLineOf'
+
+// readDebugLine reads one line of the debugger's output; the session reads the next only once it has taken this one.
+function readDebugLine(consumes reader ChildOutputReader, key CallKey) returns SessionEvent
+	var owned = reader
+	let read = jsonrpc.readOutputLine(owned)
+	return SessionEvent.debugLine(key, reader: owned, read: read)
+end 'readDebugLine'
+
+// DebugAnswer is the structured answer of a debug call.
+type DebugAnswer
+	var tool as String
+	var compiler as Option with String
+	var state as String
+	var events as StringArray
+	var output as StringArray
+	var error as Option with String
+	var exitCode as Option with ExitInt
+	var stdout as Option with String
+	var stderr as Option with String
+
+	static function make(consumes tool String, consumes compiler Option with String, consumes state String, consumes events StringArray, consumes output StringArray, consumes error Option with String) returns DebugAnswer
+		return Self{tool: tool, compiler: compiler, state: state, events: events, output: output, error: error, exitCode: Option.none, stdout: Option.none, stderr: Option.none}
+	end 'make'
+end 'DebugAnswer'
+
+function debugReplyOf(request CallRequest, answer DebugAnswer) returns OutgoingReply
+	return OutgoingReply.make(request.owner.clone(), text: debugAnswerText(request.owner.id, answer: answer))
+end 'debugReplyOf'
+
+function debugAnswerText(id jsonrpc.RequestId, answer DebugAnswer) returns String
+	var doc = JsonDoc.create()
+	let root = debugAnswerResult(answer, doc: doc)
+	return jsonrpc.resultResponseText(id, doc: doc, result: root)
+end 'debugAnswerText'
+
+function debugAnswerResult(answer DebugAnswer, mutates doc JsonDoc) returns JsonNodeId
+	var structured = answerOf(answer.tool, doc: doc)
+	putOptionalText(structured, doc: doc, key: CompilerKey, text: answer.compiler)
+	structured.putText(doc, key: StateKey, text: answer.state)
+	var events = JsonNodeIdArray.create(0)
+	for line in answer.events 'events'
+		let parsed = try Json.parse(line) otherwise panic("debugAnswerText: an event line was parsed when it arrived")
+		events.push(jsonrpc.copyNode(parsed, node: parsed.root, into: doc))
+	end 'events'
+	structured.putNode(EventsKey, node: doc.add(JsonNode.arrayNode(events)))
+	var output = JsonNodeIdArray.create(0)
+	for line in answer.output 'output'
+		output.push(doc.add(JsonNode.stringNode(line.clone())))
+	end 'output'
+	structured.putNode(ProgramOutputKey, node: doc.add(JsonNode.arrayNode(output)))
+	putOptionalText(structured, doc: doc, key: ErrorKey, text: answer.error)
+	match answer.exitCode 'exit'
+		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
+		none then break
+	end 'exit'
+	putOptionalText(structured, doc: doc, key: StdoutKey, text: answer.stdout)
+	putOptionalText(structured, doc: doc, key: StderrKey, text: answer.stderr)
+	let node = structured.finish(doc)
+	return toolResult(doc, structured: node, isError: answer.error.isSome())
+end 'debugAnswerResult'
+
+function putOptionalText(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, key String, text Option with String)
+	match text 'text'
+		some(value) then structured.putText(doc, key: key, text: value)
+		none then return
+	end 'text'
+end 'putOptionalText'

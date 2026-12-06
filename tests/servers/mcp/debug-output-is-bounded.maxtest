@@ -1,0 +1,41 @@
+let FloodLineCount = 40000
+
+let OutputCapBytes = 4194304
+
+let DroppedNoticeWord = "dropped"
+
+let FloodLineLead = "flood line"
+
+typealias HeldBytes = int(0 to u64.max)
+
+// floodSource writes some 5 MiB of lines in one run, past what one answer carries.
+function floodSource() returns String
+	return "function main() returns ExitCode\n\tfor i in 0 upto {FloodLineCount} 'flood'\n\t\tprint(\"{FloodLineLead} \{i\} ................................................................................................................\\n\")\n\tend 'flood'\n\treturn 0\nend 'main'\n"
+end 'floodSource'
+
+function lastFloodLine() returns String
+	return "{FloodLineLead} {FloodLineCount - 1} "
+end 'lastFloodLine'
+
+test 'the program output an answer carries is bounded, and the drop is announced ahead of what is kept'
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: sourceArgument(floodSource()))
+	let ran = session.call(3, tool: DebugContinueTool)
+	let ended = session.call(4, tool: DebugStopTool)
+	let code = session.close()
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` refused the flooding program: {toolCallText(started)}")
+	try Expect.equal(debugState(ran), expected: EndedState, message: "the flooding program runs to its end")
+	let lines = debugOutputLines(ran)
+	let first = try lines.get(0) otherwise panic("the program printed {FloodLineCount} lines and `{DebugContinueTool}` answered none")
+	let last = try lines.get(lines.count() - 1) otherwise panic("an answer with lines has a last one")
+	var held = 0 as HeldBytes
+	for at in 1 upto lines.count() 'lines'
+		held = held + (lines.get(at).byteLength() as HeldBytes)
+	end 'lines'
+	try Expect.contains(first, needle: DroppedNoticeWord, message: "the program wrote more than {OutputCapBytes} bytes, so the answer must open with the notice that the oldest were dropped")
+	try Expect.isTrue(held <= OutputCapBytes, message: "the lines kept beside the notice must stay within {OutputCapBytes} bytes; they hold {held}")
+	try Expect.startsWith(last, needle: lastFloodLine(), message: "the drop takes the OLDEST lines, so the last one printed must survive")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'the program output an answer carries is bounded, and the drop is announced ahead of what is kept'

@@ -18,7 +18,8 @@ end 'spawnQuickChild'
 function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate) returns RunningCall
 	let process = spawnQuickChild()
 	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
-	var call = RunningCall.make(key, owner: CallOwner.of(client, id: jsonrpc.RequestId.number(id)), kind: ToolKind.version, tool: "version", compiler: compiler, process: process, deadlineMs: TestCallDeadlineMs, callDir: Option.none, product: Product.nothing)
+	let request = CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number(id)), tool: "version", since: Clock.nowMs(), deadlineMs: TestCallDeadlineMs)
+	var call = RunningCall.make(key, request: request, role: CallRole.answers(ChildCommand.version, product: Product.nothing), tool: "version", compiler: compiler, process: process, callDir: Option.none)
 	call.fate = fate
 	return call
 end 'makeCall'
@@ -49,8 +50,11 @@ function assertDeleteRefused(session Session, status Count, snippet String, fact
 end 'assertDeleteRefused'
 
 function assertFinishOutcome(mutates session Session, key CallKey, expectAnswer bool, what String)
-	if session.finishOutput(key, stream: OutputStream.standard, text: "").isSome() then panic("first stream alone produced an answer ({what})")
-	let got = session.finishOutput(key, stream: OutputStream.errors, text: "").isSome()
+	let before = session.replies.count()
+	session.finishOutput(key, stream: OutputStream.standard, text: "")
+	if session.replies.count() != before then panic("first stream alone produced an answer ({what})")
+	session.finishOutput(key, stream: OutputStream.errors, text: "")
+	let got = session.replies.count() != before
 	if got != expectAnswer then panic("unexpected finishOutput outcome ({what}): got {got}, expected {expectAnswer}")
 end 'assertFinishOutcome'
 
@@ -77,6 +81,7 @@ function takeHttpArrival(consumes event SessionEvent) returns HttpArrival
 	let arrival = match consumes event 'ev'
 		arrival(arr) gives arr
 		output or
+		debugLine or
 		tick or
 		idleSweep or
 		stdinEnded or

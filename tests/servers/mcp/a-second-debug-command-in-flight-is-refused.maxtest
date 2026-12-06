@@ -1,0 +1,31 @@
+let InFlightCaseDirName = "mcp-a-second-debug-command"
+
+let InFlightContinueId = 3
+
+let SecondId = 4
+
+let InFlightStopId = 5
+
+let InFlightWord = "in flight"
+
+test 'a second debug command while one is in flight is refused at once, and the first is still answered'
+	var session = McpSession.start()
+	let held = try holdSession(session, caseDirName: InFlightCaseDirName, continueId: InFlightContinueId) otherwise (e) 'failed'
+		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [harness.testScratchDir().join(InFlightCaseDirName)])
+	end 'failed'
+	let second = session.call(SecondId, tool: DebugLocalsTool)
+	session.send(toolCallRequest(InFlightStopId, tool: DebugStopTool, argumentsJson: "\{\}"))
+	let ending = responses(session, count: 2)
+	let gone = treeEnded(held.pid)
+	let code = session.close()
+	harness.discardStagedDir(held.caseDir)
+	try Expect.equal(responseId(second), expected: SecondId, message: "the second command is answered at once, ahead of the one in flight")
+	try Expect.isTrue(toolCallIsError(second), message: "a second command while one is in flight must be refused: {toolCallText(second)}")
+	try Expect.contains(toolRefusal(second), needle: InFlightWord, message: "the refusal must say a call is in flight")
+	expectDebugRefusal(second, state: ParkedState, hasCompiler: true)
+	let continued = answerTo(ending, id: InFlightContinueId)
+	try Expect.isTrue(toolCallIsError(continued), message: "the `{DebugContinueTool}` the stop ended is answered as an error: {toolCallText(continued)}")
+	try Expect.isFalse(toolCallIsError(answerTo(ending, id: InFlightStopId)), message: "`{DebugStopTool}` is not an error")
+	try Expect.isTrue(gone, message: "the program {held.pid} is still alive after `{DebugStopTool}`")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a second debug command while one is in flight is refused at once, and the first is still answered'

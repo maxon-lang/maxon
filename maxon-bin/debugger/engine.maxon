@@ -155,6 +155,33 @@ export type DebugEngine
 		return held.isSome() and (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).user
 	end 'isUserTrap'
 
+	// codeOf is a function's code as the compiler wrote it: the program's bytes with the byte each trap covers put back. It is
+	// the one read of code that decoding and unwinding make, since an int3 of a breakpoint is not the instruction it covers.
+	export function codeOf(f Count) returns Option with ByteArray
+		let start = reader.funcStart(f)
+		let past = reader.funcEnd(f)
+		var code = ByteArray.create(0)
+		match consumes host.readMemory(plus(textBase, by: start), count: minus(past, by: start)) 'read'
+			some(bytes) then code = bytes
+			none then return Option.none
+		end 'read'
+		for trap in traps 'traps'
+			if trap.offset >= start and trap.offset < past then try code.set(minus(trap.offset, by: start), value: trap.saved) otherwise panic("debugger: a trap past its function's code")
+		end 'traps'
+		return Option.some(code)
+	end 'codeOf'
+
+	// boundaryAt is what an offset of a function's code is to its instructions, decoded from the row of the line table at or
+	// before it, or none when the code cannot be read.
+	export function boundaryAt(f Count, offset Count) returns Option with InstructionStart
+		let code = self.codeOf(f)
+		if not code.isSome() then return Option.none
+		let start = reader.funcStart(f)
+		let row = reader.rowAt(f, offset: offset)
+		let anchor = reader.lineOffset(row.unwrap()) if row.isSome() else start
+		return Option.some(instructionStartAt(code.unwrap(), codeStart: start, anchor: anchor, offset: offset))
+	end 'boundaryAt'
+
 	// context is the registers of the stopped thread, or none.
 	export function context() returns Option with ByteArray
 		return host.context(thread)
@@ -362,11 +389,11 @@ export type DebugEngine
 			some(c) gives c
 			none gives ByteArray.create(0)
 		end 'read'
-		let frames = physicalFrames(host, reader: reader, textBase: textBase, context: context)
+		let frames = physicalFrames(self, context: context)
 		if frames.count() < 2 or not isAuthored(reader, f: self.functionOf(frames.get(1))) 'outermost'
 			return DebugReply.failed("'finish' needs a caller frame, and the stop is in the outermost frame")
 		end 'outermost'
-		let back = returnOf(host, reader: reader, textBase: textBase, frame: frames.get(0))
+		let back = returnOf(self, frame: frames.get(0))
 		if not back.isSome() then return DebugReply.failed("the stopped frame's return cannot be found")
 		let r = back.unwrap()
 		let outcome = self.runToReturn(r.address, sp: r.sp)
@@ -392,10 +419,10 @@ export type DebugEngine
 		let startOffset = minus(contextProgramCounter(startContext), by: textBase)
 		let start = positionOf(reader, offset: startOffset)
 		let startDepth = siteDepth(reader, offset: startOffset)
-		let frames = physicalFrames(host, reader: reader, textBase: textBase, context: startContext)
+		let frames = physicalFrames(self, context: startContext)
 		var frameTop = 0 as Count
 		if frames.count() > 0 'framed'
-			let back = returnOf(host, reader: reader, textBase: textBase, frame: frames.get(0))
+			let back = returnOf(self, frame: frames.get(0))
 			if back.isSome() then frameTop = back.unwrap().sp
 		end 'framed'
 		let deadline = plus(Clock.nowNanos() as Count, by: try budgetMs * nanosPerMilli otherwise budgetMs)
@@ -470,7 +497,7 @@ export type DebugEngine
 		let p = positionOf(reader, offset: offset)
 		var frames = FrameList.create(0)
 		if context.count() > 0 'walk'
-			frames = logicalFrames(reader, textBase: textBase, physical: physicalFrames(host, reader: reader, textBase: textBase, context: context))
+			frames = logicalFrames(reader, textBase: textBase, physical: physicalFrames(self, context: context))
 		end 'walk'
 		return StopReport.make(reason.clone(), fault: faultText(faultCode) if reason == faultReason else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: frames)
 	end 'stopReport'

@@ -1,6 +1,6 @@
 ---
 title: MCP Server
-description: "maxon mcp serves the Model Context Protocol to an agent: tools that build, run, test, format and check a project, look up an error code and report the compiler's version."
+description: "maxon mcp serves the Model Context Protocol to an agent: tools that build, run, test, format, check and debug a project, look up an error code and report the compiler's version."
 sidebar:
   order: 7
 ---
@@ -44,7 +44,7 @@ a fixed loopback port. After binding, the server writes one flushed line on stdo
 Options for `--http` (refused without it):
 
 - `--idle-timeout=<seconds>` — reap idle sessions after `<seconds>` (`1` to `86400`, default `300`). A session with a request in
-  flight is never idle.
+  flight is never idle; an open debug session is not a request in flight.
 - `--max-sessions=<n>` — cap concurrent sessions (`1` to `4096`, default `8`; `429` past the cap).
 - `--exit-on-stdin-eof` — exit 0 cleanly when standard input closes (without it, the HTTP server outlives its stdin).
 
@@ -67,11 +67,45 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
+| `debug_start` | opens the client's debug session on an `executable` built with `--debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
+| `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
+| `debug_clear` | `clear <target>` |
+| `debug_continue` | `continue`: runs the program to its next stop or its end |
+| `debug_step` | `step` into calls, `next` over them or `finish` the function, by `kind` (default `step`) |
+| `debug_backtrace` | `backtrace`: the frames of the stopped thread |
+| `debug_locals` | `locals`: the locals of the stopped function |
+| `debug_eval` | `print <expression>`: a local, or a dotted path of fields from one |
+| `debug_stop` | ends the session: the program is ended and the answer holds its last output and the debugger's `exitCode` |
 
 Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
 a missing required one is refused by name before anything runs. The answer of a tool carries the same JSON as `structuredContent`
 and as text: the `tool`, the `compiler` that ran it, its `exitCode`, `stdout` and `stderr`, and the call is an error when the exit
 code is not 0.
+
+## Debug sessions
+
+The `debug_*` tools drive one debugger for each client, kept running between calls (`maxon debug --batch --commands=-`, on the
+compiler the call's `path` chooses, or the server's own for a `source`), and a client has one session at a time. `debug_start` opens
+it, with the program parked before its first line, and the other tools each send the debugger one command; a call is answered when
+the debugger says it is ready for the next. The tools are served on every target; where the debugger does not run, `debug_start` is
+answered an error whose `stderr` holds its refusal.
+
+Every answer of a debug tool, a refusal included, holds the `tool`, the `state` of the program (`parked`, `stopped`, `running` or
+`ended`), the debugger's `events` for the call and the program's `output` lines since the previous answer (an answer holds at most
+4 MiB of them, the oldest dropped behind a notice), and, once the session's compiler is chosen, the `compiler`. A failed call adds an
+`error`, and a debugger that ended without answering adds its `exitCode` and `stderr`.
+
+- One command is in flight at a time. A second is refused at once, except `debug_stop` and `debug_start`, which end the session's
+  process tree and answer the call in flight as an error that names them.
+- `timeoutSeconds` bounds one call: for `debug_start`, the build and the launch up to the debugger's first answer. A call past it
+  ends the session's process tree and is answered as an error with `state` `ended`; so does `notifications/cancelled`, which answers
+  nothing.
+- A `debug_start` over an open session ends it first, and the old program's last output leads the new answer's `output`.
+  `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
+- Over stdio a session lasts until `debug_stop`, a new `debug_start` or the end of the server. Over HTTP it also ends on `DELETE`
+  and when its client expires, which an open debug session does not prevent.
+- At a stop inside a function the build inlined, `debug_locals` answers the locals of the function it was inlined into: the debug info
+  holds none of the inlined function's own (#434).
 
 ## Which compiler answers
 
@@ -92,5 +126,6 @@ serving.
 
 ## What returns in a later release
 
-The `debug_*`, `breaking_changes`, `rebuild` and `run_scale_test` tools are not served yet. See
+The `breaking_changes`, `rebuild` and `run_scale_test` tools, and the debug tools that need the debugger's missing commands
+(`debug_pause`, `debug_threads`, `debug_gt` and `debug_trace`), are not served yet. See
 [Returns in a Later Release](/docs/cli/later-releases/).

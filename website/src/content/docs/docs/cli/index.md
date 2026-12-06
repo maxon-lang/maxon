@@ -24,7 +24,7 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 | `maxon corpus [--update-positions] [--behaviours] [--manual] [--slowest=N] [--repeat=N] [--worker-counts=N,N,...] [--env-runner=path] [--executables=N] [--target=<arch>-<os>] [dir\|file.maxon\|file.fix]...` | run the corpus (default: the nearest `tests` directory from the executable upward; see "Tests" in COMPILER.md), or the programs and projects that the paths take, compiled for the target and run through its runner: a directory takes every one within it, and a program's own path takes it, even one that says `// runs: manual`; several paths are one run of all they take, each once and sorted by path, each named by its path below the `tests` directory that holds it; `--repeat=N` runs each program N times as the jobs `file#1`..`file#N` that share one compile, side by side in the runner's window. The flags of the spec files (`--record-passed`, `--skip-passed`, `--require-passed`, `--save-results=`, `--replay-results=`, `--no-shared-library`, `--only-errors`, `--only=`, `--filter=` and `--shard=`) are refused |
 | `maxon spec-test [dir\|file.md] [--only=FILE.md]... [--filter=PATTERN]... [--shard=K/N] [--network] [--verbose] [--interpret] [--require-passed\|--skip-passed] [--record-passed] [--no-shared-library] [--only-errors] [--save-results=FILE] [--replay-results=FILE] [--executables=N]` | run maxon's spec tests (see "Tests" in COMPILER.md), by default those of the nearest `specs` directory from the executable upward; `--only=FILE.md` (repeatable) runs only the spec files of the directory it names, by file name (`--only=strings.md`), and a name the directory does not hold is refused, except with `--record-passed`, where it names a deleted file whose rows the record drops; `--filter=PATTERN` (repeatable) runs only the tests whose label `<spec>/<test>` (the spec file's name without `.md`) holds a pattern, and a pattern that selects no test of the named files refuses the run; `--shard=K/N` runs the K-th of N parts of the spec files, a file being in part (H mod N) + 1 for H the first 64 bits, big-endian, of the SHA-256 of its name without `.md`, so every host cuts the same parts (the filters are judged before the cut), as maxon's `spec-test` does. A run that `--only=`, `--filter=` or `--shard=` selects is held, with `--require-passed`, to the rows of `specs/passed.txt` of the tests it selects that are unscoped or name the host; with `--record-passed` it rewrites the row of each test it ran, drops the rows of its tests that their files no longer hold, and writes every other row back as it was, scope included; `--save-results=FILE` and `--replay-results=FILE` keep and replay the results of each selected test (replay exits 3 when the kept file's tests do not match the run's in order) and are refused with `--skip-passed`, `--only-errors`, `--only-scoped-elsewhere`, `--compile-only` or an empty path |
 | `maxon lsp` | serve the Language Server Protocol to an editor on standard input and standard output: JSON-RPC under `Content-Length` framing, full text synchronisation, and every diagnostic `maxon check` reports for the open documents' texts, each document checked in its project, with the compiler's quick fixes, hover, definition, completion, rename, semantic tokens, outline, folding, linked editing and formatting; exit 0 after `shutdown` then `exit`, 1 otherwise. An editor starts it; see [The language server](#the-language-server) |
-| `maxon mcp` | serve the Model Context Protocol to an agent over standard input and standard output, or over loopback Streamable HTTP (`--http[=<port>]`): protocol revision 2025-11-25, and the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version`, each but `lookup_error_code` running a child `maxon <command>` chosen by the call's path; exit 0 on `interrupt`, `terminate`, or end of standard input (on stdio, or on HTTP with `--exit-on-stdin-eof`), 1 when the command line is refused, binding fails, or a read of standard input fails. See [The MCP server](#the-mcp-server) |
+| `maxon mcp` | serve the Model Context Protocol to an agent over standard input and standard output, or over loopback Streamable HTTP (`--http[=<port>]`): protocol revision 2025-11-25, and the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version`, each but `lookup_error_code` running a child `maxon <command>` chosen by the call's path, and the nine `debug_*` tools (`debug_start`, `debug_break`, `debug_clear`, `debug_continue`, `debug_step`, `debug_backtrace`, `debug_locals`, `debug_eval` and `debug_stop`) that drive one `maxon debug` session for each client; exit 0 on `interrupt`, `terminate`, or end of standard input (on stdio, or on HTTP with `--exit-on-stdin-eof`), 1 when the command line is refused, binding fails, or a read of standard input fails. See [The MCP server](#the-mcp-server) |
 | `maxon run [<task> [args...]] [--output=<path>]` | run a task of the `.maxtasks` file of the working directory, or with no task list them, as maxon's `maxon run` does (see "Project files" in COMPILER.md); a task that describes a build has it built with the options of `build`, `--output=` among them |
 | `maxon test [target] [dir\|file.maxtest] [--filter=P]... [--list [--build]] [--json] [--no-timing] [--isolate] [--bail[=N]] [--timeout=MS] [--color=auto\|always\|never] [--debug-info] [--compile-only] [--manual] [--target=<arch>-<os>]` | maxon's `test`: run the tests of the modules under the directory (the working directory when none is named), or under the source root of the target of its `.maxproj` file, or of one file of tests (see "Project files" in COMPILER.md), a directory or a file of tests compiled from the root of the project it is in (see [Which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)): the `test` declarations of their files of tests (`.maxtest`), staged with a dispatcher into one executable, which is run once for each file of tests (once for each test with `--isolate`), the files' processes at once, and reported test by test as PASS, FAIL, CRASHED, TIMED OUT, DID NOT RUN or LEAKED (see "Tests" in COMPILER.md); exit 0 when every selected test passed, 1 when one did not or nothing was selected in any branch, 2 for a command line it refuses or a file of tests that does not parse (its diagnostics printed). The tests are found from each file's parse for the target: a test in an `#if` branch the target does not build is left out, never compiled, selected or run, marked `left out by #if` under its file by `--list` (`"leftOut": true` and no `select` with `--list --json`), and counted where there are any, on the count line (`2 tests across 1 file, 1 left out by #if.`) and as `leftOut` in the run's JSON. `--filter=P` (repeatable, comma-separated, case-insensitive) selects the tests whose name or file holds a pattern, and a pattern that selects no test in any branch refuses the run (`no test matched 'P'`, exit 1); one that selects only left-out tests names them (`1 test matching 'P' is left out by #if on x64-windows`, `K tests matching 'P' are left out by #if on x64-windows` for K above one), and a run whose selection holds only left-out tests runs nothing and exits 0; a run with no filter in which every test is left out prints `K tests are left out by #if on <target>` and exits 0, while a run of files that hold no test in any branch exits 1; `--list` prints the selected tests and runs nothing (`--build` builds the executable too); `--json` prints the report as one JSON document; `--bail[=N]` claims no new process after N failures; `--timeout=MS` kills a process that runs longer (default 120000); `--compile-only` builds the executable for the target and runs nothing, and without it a target other than the host's is refused, as the executable runs only on the host |
 | `maxon selftest [--compile-only] [--manual]` | run the compiler's own tests: `test maxon-bin`, from the root of the repository; the files of tests named `*.manual.maxtest` are left out, and named under the summary, unless `--manual` |
@@ -319,14 +319,14 @@ before the handler runs. Admitted requests are checked in order and the first fa
 An `initialize` request with no `Mcp-Session-Id` mints a 32-character lowercase hex session id from cryptographic random bytes and
 returns it in the `Mcp-Session-Id` response header (`429` past `--max-sessions`, `500` if system entropy is unavailable, `400` if
 `initialize` carries a session id). An `initialize` notification returns `202` with no body and mints no session. Any other message
-without a `Mcp-Session-Id` is `400`; an unknown or ended session id is `404`. `DELETE /mcp` ends a known session and the process
-trees of its running calls (`204`; `400` if missing, `404` if unknown).
+without a `Mcp-Session-Id` is `400`; an unknown or ended session id is `404`. `DELETE /mcp` ends a known session, the process
+trees of its running calls and its debug session (`204`; `400` if missing, `404` if unknown).
 
 A request's `POST` is held open until its call finishes and answered `200` `application/json`; notifications and client responses
 get `202` with an empty body. A second request in the same session carrying a request `id` already in flight is refused `400`
 (`"id": null`) while the running call continues (on stdio, a repeated in-flight `id` is accepted). Calls across all sessions run
 concurrently. A dropped client connection does not cancel a call; `notifications/cancelled`, `DELETE`, or server shutdown ends the
-call's process tree and closes its held `POST` unanswered. A session with an outstanding request is never idle; its idle timer
+call's process tree and closes its held `POST` unanswered. A session with an outstanding request is never idle (an open debug session is not an outstanding request); its idle timer
 starts when its last outstanding request ends and reaps idle sessions on time without incoming traffic. Without
 `--exit-on-stdin-eof`, closing standard input does not end the HTTP server.
 
@@ -334,11 +334,11 @@ starts when its last outstanding request ends and reaps idle sessions on time wi
 (`listChanged` is false), `serverInfo` (`name` is `maxon`, `version` is the compiler's version) and `instructions`: the
 preamble of [Writing Maxon Code](/docs/best-practices/writing-maxon-code/), the text between its title and its first section. `notifications/initialized` is accepted and
 ignored, `ping` answers an empty object, and any other method is answered with error `-32601`. When standard input ends, or when
-the server receives an `interrupt` or `terminate` signal, it ends the process tree of every call still running, answers none of
+the server receives an `interrupt` or `terminate` signal, it ends the process tree of every call still running and of every open debug session, answers none of
 them, removes its scratch directory and exits 0. On Windows, a killed server's child processes end with it.
 
 **Tools.** `tools/list` lists them, each with its input schema, and `tools/call` runs one. Every tool takes `timeoutSeconds`, a
-whole number from 1 to 3600 (default 600). A call whose arguments the tool does not take (an undeclared name, a value of
+whole number from 1 to 3600 (default 600; a `debug_*` tool's bounds one call, see "Debug sessions" below). A call whose arguments the tool does not take (an undeclared name, a value of
 another kind, an empty text, a required argument that is absent) is answered, before anything runs, as an error result that
 names the argument; a name that is no tool is error `-32602`.
 
@@ -353,15 +353,25 @@ names the argument; a name that is no tool is error `-32602`.
 | `dump_ir` | `maxon build <path> --emit-ir --output=<scratch>` | `path` (required): answers the IR the build wrote, and removes the build |
 | `lookup_error_code` | no child: the server answers the description of a diagnostic from the table of the compiler's codes (`maxon-bin/diag/codes.tsv`) that is compiled into it | `code` (required): `E3014` or `3014` |
 | `version` | `maxon version` | `path` (the compiler that answers for it is the one that runs; the working directory when absent) |
+| `debug_start` | opens the client's debug session: after a `maxon build --debug-info` of `path` or `source`, a child `maxon debug --batch --commands=- --stop-timeout=<seconds> <exe> -- <arguments>...` | exactly one of `executable` (a program built with `--debug-info`, its `.mxdbg` sidecar beside it), `path` (a source file or a project directory) and `source` (inline Maxon source), the last two built first; `arguments` (a list of text, the program's command line, each argument untouched); `stopTimeoutSeconds` (a number of seconds from `0.001` to `3600`, default `10`: how long the debugger waits for a resumed program to stop, past which the call answers `running`) |
+| `debug_break` | `break <target>` | `target` (required): `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
+| `debug_clear` | `clear <target>` | `target` (required): the target the breakpoint was set at |
+| `debug_continue` | `continue` | none |
+| `debug_step` | `step`, `next` or `finish` | `kind` (`step`, `next` or `finish`; default `step`) |
+| `debug_backtrace` | `backtrace` | none |
+| `debug_locals` | `locals` | none |
+| `debug_eval` | `print <expression>` | `expression` (required): a local's name or a dotted path of fields from one |
+| `debug_stop` | closes the debugger's input | none |
 
 **Which compiler runs.** The compiler of a call of any other tool is chosen from its `path`, made absolute against the server's working directory. The
 first directory at or above it that is a checkout of the compiler (it holds `stdlib/`, `runtime/` and `maxon-bin/`) decides: the
 compiler built into that checkout (`maxon-bin/.maxon/maxon`) runs the call, or the server itself when it is that compiler. A path in no
 checkout is run by the server's own compiler. The call is answered with an error that says so when the checkout has no compiler
 built into it yet, or when the compiler is still being written; the agent asks again once it is built. The choice is made for each call, so one
-session serves a checkout whose compiler is rebuilt, and several checkouts.
+session serves a checkout whose compiler is rebuilt, and several checkouts. A `debug_start` chooses it from its `path` or its
+`executable` (a `source` is run by the server's own compiler), and the debug session keeps that compiler until it ends.
 
-**Calls.** Each call but `lookup_error_code`'s is a child process `maxon <command>` that inherits the server's working directory and environment, and
+**Calls.** Each call but `lookup_error_code`'s and the `debug_*` tools' is a child process `maxon <command>` that inherits the server's working directory and environment, and
 calls run at once: the server reads the next message while a call runs, and a call is answered when its child ends, not in the
 order the calls were made. A child that panics or crashes answers its output and exit code as any other exit does, and the
 server goes on. A call whose child runs past `timeoutSeconds` has the child's whole process tree ended, and is answered as an
@@ -369,16 +379,19 @@ error. `notifications/cancelled` with the `requestId` of a call that is running 
 answers nothing.
 
 **Answers.** A tool's answer has `structuredContent` and, in its one text content block, the same JSON as text. `isError` is
-true when the child's exit code is not 0, when its deadline ended it, when a product file it reads back is missing or not whole, or when the call was refused before a child ran. The
+true when the child's exit code is not 0, when its deadline ended it, when a product file it reads back is missing or not whole, or when the call was refused before a child ran; a `debug_*` answer is an error exactly when it holds an `error`. The
 structured content holds:
 
 | Field | Value |
 |---|---|
 | `tool` | the tool's name |
-| `compiler` | the path of the compiler that ran the call (absent when the call was refused before one was chosen) |
-| `exitCode` | the child's exit code (absent when it was refused, or when the child's status could not be read) |
-| `stdout`, `stderr` | what the child wrote to each, up to its end |
-| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended` |
+| `compiler` | the path of the compiler that ran the call (absent when the call was refused before one was chosen; a `debug_*` call refused with no session open has none either) |
+| `exitCode` | the child's exit code (absent when it was refused, or when the child's status could not be read); for a `debug_*` tool, present when the debugger, or the build of a `debug_start`, ended |
+| `stdout`, `stderr` | what the child wrote to each, up to its end; for a `debug_*` tool `stderr` is the debugger's, present when it ended, and `stdout` is the build's, present when the build of a `debug_start` ended (what the debugger writes to its standard output is `events` and `output`) |
+| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended`; for a `debug_*` tool also the debugger's first `error` event of the call, `the build of the program to debug failed`, `the debugger ended before it answered`, and a refusal named under "Debug sessions" |
+| `state` | for a `debug_*` tool, the program's state as the debugger's last `ready` line named it: `parked`, `stopped`, `running` or `ended`; `ended` too before the session's first `ready` and when no session is open |
+| `events` | for a `debug_*` tool, the debugger's events of this call as the JSON objects it wrote, in order and without its `output` and `ready` events (`breakpoint`, `stop`, `backtrace`, `locals`, `value`, `exit`, `crash`, `timeout` and `error`; see "Debug info" in COMPILER.md) |
+| `output` | for a `debug_*` tool, the lines the program wrote since the previous answer of the session, each without its line end; an answer holds at most 4 MiB of them, and when more arrived the oldest are dropped behind a first line that says how many |
 | `report` | for `test`, the document `test --json` printed, when its output is one |
 | `passed`, `failed`, `skipped`, `manual`, `total` | for `spec_test`, when a whole results file was read, the count of each outcome (`P`, `F`, `U`, `M`) and total rows (all absent when no whole results file was read) |
 | `failures` | for `spec_test`, when a whole results file was read, every failing case in run order as `{spec, test, message}` with `spec` the spec file name and `message` uncut |
@@ -394,6 +407,66 @@ The server removes its own directory when it ends (on end of standard input, `in
 
 `lookup_error_code` runs no child: its structured content is `tool`, `code` and `description`, and a code the table does not
 hold is an error answer whose `error` names the text given.
+
+**Debug sessions.** The `debug_*` tools drive one debug session for each client (an HTTP session, or the stdio connection), and
+a client holds at most one. The session is a child `maxon debug --batch --commands=- --stop-timeout=<seconds> <exe> -- <arguments>...`
+that the server keeps running between calls: it writes one command on the child's standard input only after the debugger's
+`ready` line, and a call is answered when the next `ready` arrives. `debug_start` opens the session, each other tool but
+`debug_stop` sends one command, and `debug_stop` ends it. With a `path` or a `source`, `debug_start` first runs `maxon build
+--debug-info` on it as an ordinary call, into a scratch directory of the call's own, and starts the debugger on the program built
+under the same call and the same deadline; a build that fails answers the `error` `the build of the program to debug failed`, with
+the build's `exitCode`, `stdout` and `stderr`. With an `executable` the debugger starts at once. The scratch directory belongs to
+the session and is removed once the debugger has exited. The program starts parked before its first line, and a launch is
+answered with `state` `parked`. A debugger that ends before its first `ready` (an executable with no debug info, a file of tests
+given as the executable) is answered as an error with `state` `ended`, the debugger's `exitCode` and its `stderr`, which holds its
+refusal; no session remains.
+
+**One call at a time.** A `debug_*` call made while another call of the session is in flight is refused at once, and the call in
+flight goes on. `debug_stop` and `debug_start` are the exceptions: each ends the session's process tree at once, answers the call
+in flight as an error whose `error` names which of them ended the session (its `state` is `ended`, and its `events` and `output`
+are what had arrived), and then proceeds. A `debug_stop` or `debug_start` that arrives while a `debug_start` is still building
+abandons the build.
+
+**Refusals.** A `debug_*` call refused before it reaches the session is answered at once as an error, and the answer has the shape
+of any other: an argument the tool does not accept, a `target` or an `expression` that holds a line break (a debugger command is
+one line), a `kind` that is not `step`, `next` or `finish`, a `debug_start` that names none or more than one of `executable`,
+`path` and `source`, a call with no session open (its `error` names `debug_start`), and a call made while another is in flight.
+Its `compiler` is the open session's (absent with none), its `state` is that of the session's last `ready` (`ended` with no
+session, and before the session's first `ready`), its `events` and `output` are empty, and the session's output waiting for its
+next answer stays there.
+
+**Deadlines and cancelling.** `timeoutSeconds` bounds a call, not the session, and runs only while a call is in flight: for
+`debug_start` from the call up to the debugger's first `ready`, the build included; for each other command up to its `ready`; for
+`debug_stop` up to the debugger's exit. A call past it has the session's whole process tree ended and is answered as an error
+(`the call ran past its deadline of <n> ms, and its process tree was ended`) with `state` `ended`, the debugger's `exitCode` and its
+`stderr`, and no session remains. A program that has not stopped is not a deadline: `stopTimeoutSeconds` bounds how long the
+debugger waits for a program that a command resumed to stop, and when it passes the call is answered with `state` `running` and the
+program still running. `notifications/cancelled` with the `requestId` of a `debug_*` call ends the whole session's process tree and
+answers nothing.
+
+**Lifetime.** Over stdio a session lasts until `debug_stop`, a later `debug_start`, the end of standard input or the server's
+end. Over HTTP it lasts until `debug_stop`, a later `debug_start`, `DELETE`, the client's expiry or the server's end: an open
+debug session is not an outstanding request, so a client whose session has no call in flight is idle, expires on time without
+traffic like any other idle client, and has its session's process tree ended.
+
+**Replacing and stopping.** A `debug_start` over an open session closes the old debugger's input, which lets it end its program
+and exit (its tree is ended when it has not exited five seconds after), and the old program's last output leads the new start's
+`output`, also when the new start is refused; a refused start leaves no session. `debug_stop` closes the input likewise and is
+answered when the debugger's output has ended and it has exited, with `state` `ended`, the program's remaining `output`, the
+debugger's `exitCode` and its `stderr`. It is not an error, and the program's executable can be removed when its answer arrives.
+
+**Output.** The `output` of an answer is what the program wrote to its standard output and its error (the debugger writes both
+as one stream) since the previous answer of the session, and the program's standard input is the null device. The debugger promises no
+position for a line relative to a stop: a line written before a stop may arrive in a later answer, and the answer that reports
+`ended` holds everything that is left.
+
+**Inlined functions.** The debug info records no parameters or locals of a function the build inlined (#434): at a stop inside
+one, `debug_locals` answers the locals of the function it was inlined into, and `debug_eval` of a name of the inlined function answers
+the error the debugger gives for a name it cannot find at that stop.
+
+**Other hosts.** The `debug_*` tools are served on every target. On a host where the debugger does not run, `debug_start` starts
+its child as everywhere, the child exits 1 with the debugger's refusal, `debug: a debug session runs on x64-windows only, and
+this compiler runs on <host target>`, and the answer is an error with `state` `ended`, `exitCode` `1` and that text in `stderr`.
 
 ### Exit Codes
 
@@ -468,7 +541,7 @@ flag is refused or absent.
 
 - `maxon lint` (#414) and `maxon check-scriptlib`, and scriptlib (`.maxon` scripts that import the compiler's script library) (#423).
 - The VS Code extension's features that need the language server (#406); `vscode-extension.yml` stays off until the extension starts `maxon lsp`.
-- The MCP server's `debug_*` tools (#407), its `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
-- The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409), and `dap-server` (#411).
+- The MCP server's `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
+- The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409) and with them the MCP server's `debug_pause`, `debug_threads`, `debug_gt` and `debug_trace`, a `condition` of `debug_break` and a `trace` of `debug_start`, and `dap-server` (#411). The program's environment, with `env` and `maxProcs` of `debug_start` (#553).
 - WebAssembly output (#425), the sanitizer (#424), and coverage (#412).
 - `scale-test` and the scale-rows workflow (#415).

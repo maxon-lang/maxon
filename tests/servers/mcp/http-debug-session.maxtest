@@ -1,0 +1,100 @@
+let HttpDebugCaseDirName = "mcp-http-debug-session"
+
+let HttpDebugDeleteCaseDirName = "mcp-http-debug-delete"
+
+let HttpDebugDeleteHeldCaseDirName = "mcp-http-debug-delete-held"
+
+let HeldContinueId = 3
+
+function runHttpDebugSession(mutates server HttpMcpServer, executable FilePath) returns (JsonDoc, JsonDoc, JsonDoc, JsonDoc, JsonDoc) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable)]))
+	let armed = try httpToolCall(server.address, sessionId: sessionId, id: 3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	let stopped = try httpToolCall(server.address, sessionId: sessionId, id: 4, tool: DebugContinueTool, argumentsJson: NoArguments)
+	let locals = try httpToolCall(server.address, sessionId: sessionId, id: 5, tool: DebugLocalsTool, argumentsJson: NoArguments)
+	let ended = try httpToolCall(server.address, sessionId: sessionId, id: 6, tool: DebugStopTool, argumentsJson: NoArguments)
+	return (started, armed, stopped, locals, ended)
+end 'runHttpDebugSession'
+
+function runDeleteOfAStoppedSession(mutates server HttpMcpServer, executable FilePath, pidFile FilePath) returns (Pid, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let pid = try httpStoppedSleeper(server.address, sessionId: sessionId, executable: executable, pidFile: pidFile)
+	let deleted = try server.address.delete(sessionId)
+	let after = try server.address.post(toolCallRequest(5, tool: DebugLocalsTool, argumentsJson: NoArguments), sessionId: sessionId)
+	return (pid, deleted, after)
+end 'runDeleteOfAStoppedSession'
+
+// runDeleteDuringAContinue starts SleeperSource, which never stops, and DELETEs the client while its `continue` waits for a stop
+// under a stop wait far past the case.
+function runDeleteDuringAContinue(mutates server HttpMcpServer, executable FilePath, pidFile FilePath) returns (Pid, HttpWireAnswer, HttpRawOutcome) throws McpClientError
+	let sessionId = try server.initializeOk()
+	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if toolCallIsError(started) then throw McpClientError.failed("the sleeper did not launch: {toolCallText(started)}")
+	let held = async postOutcomeAsync(server.address.clone(), body: toolCallRequest(HeldContinueId, tool: DebugContinueTool, argumentsJson: NoArguments), sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+	let pid = try tryRecordedPid(pidFile) otherwise (e) 'noPid'
+		held.cancel()
+		throw e
+	end 'noPid'
+	let deleted = try server.address.delete(sessionId) otherwise (e) 'undeleted'
+		held.cancel()
+		throw e
+	end 'undeleted'
+	let outcome = try (await held).unwrap()
+	return (pid, deleted, outcome)
+end 'runDeleteDuringAContinue'
+
+test 'a debug session over http lives from one request to the next, and debug_stop ends its program'
+	let executable = debuggeeIn(HttpDebugCaseDirName, source: LoopProgramSource)
+	let dirs = [harness.testScratchDir().join(HttpDebugCaseDirName)]
+	var server = try startHttpServer()
+	let (started, armed, stopped, locals, ended) = try runHttpDebugSession(server, executable: executable) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	var deletable = true
+	try File.delete(executable) otherwise 'held'
+		deletable = false
+	end 'held'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` refused a freshly built executable: {toolCallText(started)}")
+	try Expect.equal(debugState(started), expected: ParkedState, message: "a session launches parked before its first line: {toolCallText(started)}")
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{anchorTarget()}`: {toolCallText(armed)}")
+	try Expect.equal(debugState(stopped), expected: StoppedState, message: "`{DebugContinueTool}` on a later POST must run the same program into the breakpoint: {toolCallText(stopped)}")
+	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
+	try Expect.isTrue(localNames(locals).contains(LoopLocalName), message: "a fifth POST must reach the same stopped program and name its local `{LoopLocalName}`: {toolCallText(locals)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` is not an error: {toolCallText(ended)}")
+	try Expect.equal(debugState(ended), expected: EndedState, message: "`{DebugStopTool}` answers the ended session: {toolCallText(ended)}")
+	try Expect.isTrue(deletable, message: "`{DebugStopTool}` must end the program it debugged: its image {executable} is still held")
+end 'a debug session over http lives from one request to the next, and debug_stop ends its program'
+
+test 'a DELETE ends the tree of a debug session with no request in flight'
+	let executable = debuggeeIn(HttpDebugDeleteCaseDirName, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(HttpDebugDeleteCaseDirName)
+	let dirs = [caseDir.clone()]
+	var server = try startHttpServer()
+	let (pid, deleted, after) = try runDeleteOfAStoppedSession(server, executable: executable, pidFile: caseDir.join(PidFileName)) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let gone = treeEnded(pid)
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` must answer 204; it answered {deleted.statusCode}")
+	try Expect.equal(after.statusCode, expected: HttpNotFoundStatus, message: "a deleted client must be 404; it answered {after.statusCode}")
+	try Expect.isTrue(gone, message: "the program {pid} of a DELETEd client's debug session is still alive")
+end 'a DELETE ends the tree of a debug session with no request in flight'
+
+test 'a DELETE during a debug call ends the sessions tree and closes the held POST unanswered'
+	let executable = debuggeeIn(HttpDebugDeleteHeldCaseDirName, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(HttpDebugDeleteHeldCaseDirName)
+	let dirs = [caseDir.clone()]
+	var server = try startHttpServer()
+	let (pid, deleted, outcome) = try runDeleteDuringAContinue(server, executable: executable, pidFile: caseDir.join(PidFileName)) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let gone = treeEnded(pid)
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` during a debug call must answer 204; it answered {deleted.statusCode}")
+	try Expect.isTrue(isClosedWithoutResponse(outcome), message: "a DELETE must close the held `{DebugContinueTool}` POST with no answer")
+	try Expect.isTrue(gone, message: "the program {pid} of a DELETEd client's debug session is still alive")
+end 'a DELETE during a debug call ends the sessions tree and closes the held POST unanswered'

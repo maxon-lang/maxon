@@ -6,13 +6,8 @@ convert is REMOVED below with the issue that brings its subject back, or is COVE
 
 ## REMOVED
 
-Counts per issue: #407 task 6: 12, #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
+Counts per issue: #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
-- `http-debug-session` and the debug-session no-traffic half of `http-idle-sweep-needs-no-traffic`, plus `debug-*` and the cases that hold a debug session (12 cases total: `http-debug-session`, `http-idle-sweep-needs-no-traffic` debuggee half, `a-fractional-stop-timeout-is-honoured`,
-  `a-refused-debug-start-over-a-live-session-answers-its-final-lines`, `debug-builds-are-swept`, `debug-output-is-bounded`,
-  `debug-start-over-a-live-session-answers-its-final-lines`, `debug-start-refuses-a-build-bound-on-an-executable`,
-  `debug-start-refuses-a-test-file-by-name`, `debug-start-stops-a-source-build-at-its-bound`, `stdio-debug-tools`,
-  `two-sessions-debug-one-source`): the `debug_*` tools are task 6 of #407.
 - `breaking-changes-answers-the-changes-since-a-release`: `breaking_changes` waits for #413.
 - `check-reports-a-discarded-pure-result`: the lint rules are not checked (#414); no diagnostic refuses a discarded pure result.
 - `run-scale-test-*` (4 cases: `answers-its-document-and-leaves-none`, `answers-the-corpus-and-tree-digests-and-whether-the-last-row-was-comparable`,
@@ -37,7 +32,8 @@ Counts per issue: #407 task 6: 12, #413: 1, #414: 1, #415: 5, #419: 8, #407's ru
   `snippets-an-ended-server-left-are-swept` is `scratch-an-ended-server-left-is-swept`: the server stages an inline `source` in
   one scratch directory per server process, named with the process's id, and sweeps the ones whose process has ended.
 - `old-format-leftovers-are-swept-by-age` has no counterpart: the scratch directory has one format, and the sweep goes by the
-  process id in its name. Its debug-build half is task 6 of #407.
+  process id in its name. A debug session's build lies in that scratch directory too, so its debug-build half is
+  `debug-builds-are-swept` with `scratch-an-ended-server-left-is-swept`.
 - `execute-is-stopped-at-its-bound` is kept, and now asks what the answer of a stopped call carries (the program's first line
   and the deadline's text); that a deadline ends the child's tree is `a-child-past-its-deadline-is-answered-an-error-and-its-tree-is-gone`.
 
@@ -45,7 +41,7 @@ Counts per issue: #407 task 6: 12, #413: 1, #414: 1, #415: 5, #419: 8, #407's ru
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling and the nine `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
@@ -57,7 +53,7 @@ Forms the server answers another way:
   onto `spec_test` (`path`, list `filter`, `only`, `shard`, `cases`), reading `--save-results=` from the call's scratch directory
   with `<file>.md` in `spec`, lowercase `status` (`passed`, `failed`, `skipped`, `manual`), and uncut `failures`.
 - `an-empty-string-argument-is-refused-by-name` and `a-fractional-whole-number-argument-is-refused-by-name`: they ask `check`'s
-  `path` and `version`'s `timeoutSeconds`, since the `debug_*` tools they used are task 6.
+  `path` and `version`'s `timeoutSeconds`, in place of the `debug_*` tools' arguments the old cases used.
 - `check-reports-a-type-error-and-writes-nothing`: a child answers it, and names its compiler (`compiler`) in place of `executable`
   and `stdlibRoot`.
 - `reference-documents-every-tool`: it reads `### The MCP server`, under Commands.
@@ -68,3 +64,28 @@ Forms the server answers another way:
   `http-every-request-queued-behind-a-long-call-keeps-its-session`): calls run concurrently rather than queuing behind one another,
   so another session's `tools/list` is answered while a long `execute` runs and both sessions survive.
 - `http-session-lifecycle`: a missing `Mcp-Session-Id` is refused 400 (not 404), per #407's HTTP transport ruling.
+
+The debug cases, per #407's ruling on the debug tools (comment "Task 6 (debug tools), ruling"). A program whose timing the case
+cannot control is held, never slept past: it waits for a file the case writes, or never stops under a `continue` whose stop
+wait outlasts the case (`holdSession`):
+
+- `debug-start-refuses-a-build-bound-on-an-executable` is `debug-start-bounds-the-launch-of-an-executable`: `timeoutSeconds`
+  bounds a `debug_start` up to its first `ready`, with or without a build, so an `executable` takes it.
+- `a-fractional-stop-timeout-is-honoured`: a refused `stopTimeoutSeconds` is an error answer that names it, not protocol error
+  `-32602`; the case also holds that half a second ends the stop wait.
+- `debug-start-stops-a-source-build-at-its-bound`: `timeoutSeconds` is whole seconds, so the build is held by a stand-in compiler
+  in a checkout's slot that never ends, not by a bound of 0.001 s, and the build's tree is checked gone.
+- `debug-builds-are-swept`: a debug build lies in the session's scratch directory in the server's, not in a cache directory
+  with names minted per owner; the case holds that it is there while its session lives and gone once a new `debug_start` or
+  `debug_stop` is answered.
+- `two-sessions-debug-one-source`: two stdio servers sharing one temporary area, each with its own build of one path.
+- `debug-start-over-a-live-session-answers-its-final-lines` and `a-refused-debug-start-over-a-live-session-answers-its-final-lines`:
+  the program writes its line only after the `continue` was answered, once the case lets it, so the line can come only with
+  the next `debug_start`; the new start's output opens with it.
+- `debug-start-refuses-a-test-file-by-name`: the file is given as `executable` and as `path`, and the refusal in `stderr` names
+  `maxon test <file>`.
+- `http-debug-session`: the old case's two tests are its first, one session across POSTs, which a launch answers `parked`, and
+  whose executable can be removed once `debug_stop` is answered; its other two hold that `DELETE` ends the session's tree with
+  no request in flight and during a held `continue`, whose POST is then closed unanswered.
+- The debuggee half of `http-idle-sweep-needs-no-traffic`: the client's session is stopped at the program's sleep with no request
+  in flight, and the idle sweep ends its tree.

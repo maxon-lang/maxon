@@ -1,0 +1,37 @@
+let TwoSessionsCaseDirName = "mcp-two-sessions"
+
+let TwoSessionsTempDirName = "mcp-two-sessions-temp"
+
+test 'two debug sessions of one source each stop in their own build, and ending one removes only its build'
+	let program = stagedProgram(TwoSessionsCaseDirName, source: LoopProgramSource)
+	let tempArea = harness.stagingDir("{harness.testScratchDir().join(TwoSessionsTempDirName)}")
+	harness.clearStagedTree(tempArea)
+	var first = McpSession.start(environment: tempAreaAt(tempArea))
+	var second = McpSession.start(environment: tempAreaAt(tempArea))
+	first.handshake()
+	second.handshake()
+	let firstStarted = first.call(2, tool: DebugStartTool, argumentsJson: pathArgument(program))
+	let secondStarted = second.call(2, tool: DebugStartTool, argumentsJson: pathArgument(program))
+	_ = first.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	_ = second.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	let firstStopped = first.call(4, tool: DebugContinueTool)
+	let secondStopped = second.call(4, tool: DebugContinueTool)
+	let whileLive = sidecarsUnder(tempArea)
+	_ = first.call(5, tool: DebugStopTool)
+	let afterFirst = sidecarsUnder(tempArea)
+	_ = second.call(5, tool: DebugStopTool)
+	let afterBoth = sidecarsUnder(tempArea)
+	let firstCode = first.close()
+	let secondCode = second.close()
+	harness.discardStagedDir(harness.testScratchDir().join(TwoSessionsCaseDirName))
+	harness.discardStagedDir(tempArea)
+	try Expect.isFalse(toolCallIsError(firstStarted), message: "the first session must build the source and launch it: {toolCallText(firstStarted)}")
+	try Expect.isFalse(toolCallIsError(secondStarted), message: "the second session builds the same source while the first's program runs, and must not build over its image: {toolCallText(secondStarted)}")
+	try Expect.isTrue(stopLines(firstStopped).contains("{anchorLine()}"), message: "the first session must stop at the anchored line {anchorLine()}: {toolCallText(firstStopped)}")
+	try Expect.isTrue(stopLines(secondStopped).contains("{anchorLine()}"), message: "the second session must stop at the anchored line {anchorLine()}: {toolCallText(secondStopped)}")
+	try Expect.equal(whileLive, expected: 2, message: "each live session debugs a build of its own")
+	try Expect.equal(afterFirst, expected: 1, message: "`{DebugStopTool}` removes its own session's build and no other's")
+	try Expect.equal(afterBoth, expected: 0, message: "once both sessions have ended nothing they built is left")
+	try Expect.equal(firstCode, expected: 0, message: "the first server must exit 0 at the end of its input")
+	try Expect.equal(secondCode, expected: 0, message: "the second server must exit 0 at the end of its input")
+end 'two debug sessions of one source each stop in their own build, and ending one removes only its build'

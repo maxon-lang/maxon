@@ -1,0 +1,340 @@
+public let DebugStartTool = "debug_start"
+
+public let DebugBreakTool = "debug_break"
+
+public let DebugClearTool = "debug_clear"
+
+public let DebugContinueTool = "debug_continue"
+
+public let DebugStepTool = "debug_step"
+
+public let DebugBacktraceTool = "debug_backtrace"
+
+public let DebugLocalsTool = "debug_locals"
+
+public let DebugEvalTool = "debug_eval"
+
+public let DebugStopTool = "debug_stop"
+
+public let StopTimeoutArgument = "stopTimeoutSeconds"
+
+public let ParkedState = "parked"
+
+public let StoppedState = "stopped"
+
+public let RunningState = "running"
+
+public let EndedState = "ended"
+
+public let StopEvent = "stop"
+
+public let LocalsEvent = "locals"
+
+public let BacktraceEvent = "backtrace"
+
+// LongestStopWaitSeconds keeps a `continue` of a program that never stops in flight until the case acts on it.
+public let LongestStopWaitSeconds = "3600"
+
+public let SidecarSuffix = ".mxdbg"
+
+let DebugInfoFlag = "--debug-info"
+
+let ExecutableArgument = "executable"
+
+let TargetArgument = "target"
+
+let ExpressionArgument = "expression"
+
+let StepKindArgument = "kind"
+
+let StateKey = "state"
+
+let OutputKey = "output"
+
+let EventsKey = "events"
+
+let EventKey = "event"
+
+let LineKey = "line"
+
+let NameKey = "name"
+
+let LocalsKey = "locals"
+
+let FramesKey = "frames"
+
+let FunctionKey = "function"
+
+let SourceLineBreak = "\n"
+
+let SleepCall = "sleep("
+
+public let NoArguments = "\{\}"
+
+// LoopAnchor ends the line of LoopProgramSource a case breaks at.
+public let LoopAnchor = "// hot"
+
+public let LoopLocalName = "total"
+
+public let LoopFunctionName = "main"
+
+// LoopProgramSource sums in a loop of its own main, so its local is main's and no inlining hides it.
+public let LoopProgramSource = "typealias Step = int(0 to 1000)\n\nfunction main() returns ExitCode\n\tvar total = 0 as Step\n\tfor i in 0 upto 4 'grind'\n\t\ttotal = try total + i otherwise panic(\"the total overflows\") // hot\n\tend 'grind'\n\tprint(\"total \{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+public let LateLine = "the replaced session's last words"
+
+public let GoFileName = "go.txt"
+
+public let DoneFileName = "done.txt"
+
+// ShortStopWaitSeconds ends the stop wait of a `continue` while LateLineSource still waits for its go file, so the answer is
+// `running` and carries none of its output.
+public let ShortStopWaitSeconds = "0.3"
+
+// LateLineSource waits until the file its first argument names exists, writes LateLine, says so by writing the file its second
+// argument names, and then never stops: its line can reach the server only after the case lets it write.
+public let LateLineSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet goName = try given.get(1) otherwise panic(\"name the go file\")\n\tlet doneName = try given.get(2) otherwise panic(\"name the done file\")\n\tlet go = try FilePath.from(goName) otherwise panic(\"not a path: \{goName\}\")\n\tlet done = try FilePath.from(doneName) otherwise panic(\"not a path: \{doneName\}\")\n\twhile not File.exists(go) 'wait'\n\t\tsleep(10)\n\tend 'wait'\n\tprint(\"the replaced session's last words\\n\")\n\ttry File.writeText(done, content: \"written\") otherwise panic(\"could not write \{doneName\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+
+let FileWaitMs = 60000
+
+let FilePollPauseMs = 50
+
+// awaitFile waits for the file a program under the debugger writes.
+public function awaitFile(file FilePath)
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < FileWaitMs 'wait'
+		if File.exists(file) then return
+		sleep(FilePollPauseMs)
+	end 'wait'
+	panic("the program wrote no {file} within {FileWaitMs} ms")
+end 'awaitFile'
+
+// lateLineSession starts LateLineSource from the executable built in caseDir as request 2 and runs it with `continue` as
+// request 3, whose answer comes before the program writes; then it lets the program write and waits until it has. It is the
+// answer of the `continue`.
+public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath) returns JsonDoc
+	let go = caseDir.join(GoFileName)
+	let done = caseDir.join(DoneFileName)
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([go.clone(), done.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
+	if toolCallIsError(started) then panic("the late-line program did not launch: {toolCallText(started)}")
+	let continued = session.call(3, tool: DebugContinueTool)
+	harness.writeStagedFile(go, content: GoFileName)
+	awaitFile(done)
+	return continued
+end 'lateLineSession'
+
+// anchorLine is the line of LoopProgramSource that LoopAnchor ends, counted from 1.
+public function anchorLine() returns Count
+	let lines = LoopProgramSource.split(SourceLineBreak)
+	for at in 0 upto lines.count() 'lines'
+		if lines.get(at).endsWith(LoopAnchor) then return at + 1
+	end 'lines'
+	panic("LoopProgramSource has no line ending in `{LoopAnchor}`")
+end 'anchorLine'
+
+// debuggeeIn writes source as the program of the case directory caseDirName and builds it with debug info there, and is the
+// executable.
+public function debuggeeIn(caseDirName String, source String) returns FilePath
+	let program = stagedProgram(caseDirName, source: source)
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory: {program}")
+	return harness.buildStagedSource(program, staged: caseDir, what: "the debuggee of {caseDirName}", extraArguments: [DebugInfoFlag])
+end 'debuggeeIn'
+
+public function executableMember(executable FilePath) returns String
+	return "\"{ExecutableArgument}\":{Json.quote("{executable}")}"
+end 'executableMember'
+
+public function stopTimeoutMember(seconds String) returns String
+	return "\"{StopTimeoutArgument}\":{seconds}"
+end 'stopTimeoutMember'
+
+public function programArgumentsMember(arguments FilePaths) returns String
+	var quoted = StringArray.create(0)
+	for argument in arguments 'arguments'
+		quoted.push(Json.quote("{argument}"))
+	end 'arguments'
+	return "\"{ArgumentsArgument}\":[{harness.joined(quoted, separator: ",")}]"
+end 'programArgumentsMember'
+
+public function targetArgument(target String) returns String
+	return argumentsOf(["\"{TargetArgument}\":{Json.quote(target)}"])
+end 'targetArgument'
+
+public function expressionArgument(expression String) returns String
+	return argumentsOf(["\"{ExpressionArgument}\":{Json.quote(expression)}"])
+end 'expressionArgument'
+
+public function stepArgument(kind String) returns String
+	return argumentsOf(["\"{StepKindArgument}\":{Json.quote(kind)}"])
+end 'stepArgument'
+
+// sleeperSleepTarget is the breakpoint target of SleeperSource's sleep, which it reaches once it has written its process id.
+public function sleeperSleepTarget() returns String
+	let lines = SleeperSource.split(SourceLineBreak)
+	for at in 0 upto lines.count() 'lines'
+		if lines.get(at).trim().startsWith(SleepCall) then return "{harness.StagedProgramFileName}:{at + 1}"
+	end 'lines'
+	panic("SleeperSource has no line that starts with `{SleepCall}`")
+end 'sleeperSleepTarget'
+
+// httpStoppedSleeper launches SleeperSource from executable in an HTTP client's session as requests 2 to 4 and runs it to its
+// sleep, so its process id is written and the session is open with no request in flight. It is the program's process id.
+public function httpStoppedSleeper(address HttpMcpAddress, sessionId Option with String, executable FilePath, pidFile FilePath) returns Pid throws McpClientError
+	let started = try httpToolCall(address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()])]))
+	if toolCallIsError(started) then throw McpClientError.failed("the sleeper did not launch: {toolCallText(started)}")
+	let armed = try httpToolCall(address, sessionId: sessionId, id: 3, tool: DebugBreakTool, argumentsJson: targetArgument(sleeperSleepTarget()))
+	if toolCallIsError(armed) then throw McpClientError.failed("`{DebugBreakTool}` refused `{sleeperSleepTarget()}`: {toolCallText(armed)}")
+	let stopped = try httpToolCall(address, sessionId: sessionId, id: 4, tool: DebugContinueTool, argumentsJson: NoArguments)
+	if debugState(stopped) != StoppedState then throw McpClientError.failed("the sleeper did not stop at its sleep: {toolCallText(stopped)}")
+	return try tryRecordedPid(pidFile)
+end 'httpStoppedSleeper'
+
+// anchorTarget is the breakpoint target of LoopProgramSource's anchored line.
+public function anchorTarget() returns String
+	return "{harness.StagedProgramFileName}:{anchorLine()}"
+end 'anchorTarget'
+
+public function debugState(doc JsonDoc) returns String
+	return structuredText(doc, key: StateKey)
+end 'debugState'
+
+// debugOutputLines is the program's output an answer carries.
+public function debugOutputLines(doc JsonDoc) returns StringArray
+	var lines = StringArray.create(0)
+	for entry in entriesOf(doc, array: structuredArray(doc, key: OutputKey)) 'lines'
+		let node = doc.get(entry)
+		if node.kind != JsonKind.jsonString then panic("a line of `structuredContent.{OutputKey}` is not text")
+		lines.push(node.stringValue.clone())
+	end 'lines'
+	return lines
+end 'debugOutputLines'
+
+// eventsNamed are the debugger's events of one kind an answer carries.
+public function eventsNamed(doc JsonDoc, kind String) returns JsonNodeIdArray
+	var found = JsonNodeIdArray.create(0)
+	for entry in entriesOf(doc, array: structuredArray(doc, key: EventsKey)) 'events'
+		let named = try doc.getString(entry, key: EventKey) otherwise panic("an event has no text `{EventKey}`: {Json.stringify(doc)}")
+		if named == kind then found.push(entry)
+	end 'events'
+	return found
+end 'eventsNamed'
+
+// stopLines are the lines of the stops an answer reports, as text.
+public function stopLines(doc JsonDoc) returns StringArray
+	var lines = StringArray.create(0)
+	for stop in eventsNamed(doc, kind: StopEvent) 'stops'
+		lines.push("{try doc.getInt(stop, key: LineKey) otherwise panic("a stop has no number `{LineKey}`: {Json.stringify(doc)}")}")
+	end 'stops'
+	return lines
+end 'stopLines'
+
+// localNames are the names of the locals an answer lists.
+public function localNames(doc JsonDoc) returns StringArray
+	var names = StringArray.create(0)
+	for event in eventsNamed(doc, kind: LocalsEvent) 'events'
+		let locals = try doc.getChild(event, key: LocalsKey) otherwise panic("a `{LocalsEvent}` event has no `{LocalsKey}`: {Json.stringify(doc)}")
+		for local in entriesOf(doc, array: locals) 'locals'
+			names.push(try doc.getString(local, key: NameKey) otherwise panic("a local has no text `{NameKey}`: {Json.stringify(doc)}"))
+		end 'locals'
+	end 'events'
+	return names
+end 'localNames'
+
+// frameFunctions are the functions of the frames a `backtrace` answer lists, innermost first.
+public function frameFunctions(doc JsonDoc) returns StringArray
+	var functions = StringArray.create(0)
+	for event in eventsNamed(doc, kind: BacktraceEvent) 'events'
+		let frames = try doc.getChild(event, key: FramesKey) otherwise panic("a `{BacktraceEvent}` event has no `{FramesKey}`: {Json.stringify(doc)}")
+		for frame in entriesOf(doc, array: frames) 'frames'
+			functions.push(try doc.getString(frame, key: FunctionKey) otherwise panic("a frame has no text `{FunctionKey}`: {Json.stringify(doc)}"))
+		end 'frames'
+	end 'events'
+	return functions
+end 'frameFunctions'
+
+// propertyDescription is the description `tools/list` gives one argument of one tool.
+public function propertyDescription(doc JsonDoc, toolName String, property String) returns String
+	let tools = try doc.getChild(resultNode(doc), key: "tools") otherwise panic("`{ToolsListMethod}` answered no `tools`: {Json.stringify(doc)}")
+	for entry in entriesOf(doc, array: tools) 'tools'
+		if (try doc.getString(entry, key: NameKey) otherwise "") != toolName then continue 'tools'
+		let schema = try doc.getChild(entry, key: "inputSchema") otherwise panic("`{toolName}` lists no `inputSchema`")
+		let properties = try doc.getChild(schema, key: "properties") otherwise panic("`{toolName}` lists no `properties`")
+		let argument = try doc.getChild(properties, key: property) otherwise panic("`{toolName}` lists no `{property}`")
+		return try doc.getString(argument, key: "description") otherwise panic("`{toolName}`'s `{property}` has no `description`")
+	end 'tools'
+	panic("`{ToolsListMethod}` lists no tool `{toolName}`")
+end 'propertyDescription'
+
+// expectDebugRefusal holds a refused debug call to the shape of every debug answer: an error, the session's state, no events,
+// no output, and a compiler only once one was chosen.
+public function expectDebugRefusal(doc JsonDoc, state String, hasCompiler bool)
+	if not toolCallIsError(doc) then panic("a refused debug call must be an error: {Json.stringify(doc)}")
+	if debugState(doc) != state then panic("a refused debug call must answer the state `{state}`: {Json.stringify(doc)}")
+	for key in [EventsKey, OutputKey] 'empty'
+		if entriesOf(doc, array: structuredArray(doc, key: key)).count() != 0 then panic("a refused debug call must answer an empty `{key}`: {Json.stringify(doc)}")
+	end 'empty'
+	if doc.hasChild(structuredNode(doc), key: CompilerKey) != hasCompiler then panic("a refused debug call names a compiler only once one was chosen ({hasCompiler} here): {Json.stringify(doc)}")
+end 'expectDebugRefusal'
+
+function structuredArray(doc JsonDoc, key String) returns JsonNodeId
+	return try doc.getChild(structuredNode(doc), key: key) otherwise panic("a debug answer has no `{key}`: {Json.stringify(doc)}")
+end 'structuredArray'
+
+// entriesOf are an array's entries, read once: an answer's output may hold many thousands of lines.
+function entriesOf(doc JsonDoc, array JsonNodeId) returns JsonNodeIdArray
+	let node = doc.get(array)
+	if node.kind != JsonKind.jsonArray then panic("a debug answer's list is not an array")
+	return node.children.clone()
+end 'entriesOf'
+
+// answerTo is the one answer of `docs` to the request `id`.
+public function answerTo(docs McpResponses, id RequestId) returns JsonDoc
+	for doc in docs 'docs'
+		if responseId(doc) == id as JsonInt then return doc.clone()
+	end 'docs'
+	panic("no answer to request {id} among {docs.count()}")
+end 'answerTo'
+
+// responses reads the next `count` answers, in the order the server wrote them.
+public function responses(mutates session McpSession, count Count) returns McpResponses
+	var docs = McpResponses.create(0)
+	while docs.count() < count 'read'
+		docs.push(session.response())
+	end 'read'
+	return docs
+end 'responses'
+
+// sidecarsUnder counts the debug builds under dir by the sidecar each carries.
+public function sidecarsUnder(dir FilePath) returns Count
+	return harness.filesUnderEndingWith(dir, suffix: SidecarSuffix).count()
+end 'sidecarsUnder'
+
+// HeldSession is a debug session whose program, SleeperSource, is running a `continue` that waits for a stop it never makes,
+// so the call stays in flight until the case acts.
+public type HeldSession
+	public var pid as Pid
+	public var caseDir as FilePath
+
+	static function make(pid Pid, consumes caseDir FilePath) returns HeldSession
+		return Self{pid: pid, caseDir: caseDir}
+	end 'make'
+end 'HeldSession'
+
+// holdSession starts a held session in the case directory caseDirName: debug_start as request 2, then the `continue` as
+// `continueId`, unanswered, once the program has written its process id.
+public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns HeldSession throws McpClientError
+	let executable = debuggeeIn(caseDirName, source: SleeperSource)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	let pidFile = caseDir.join(PidFileName)
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(LongestStopWaitSeconds)])))
+	let started = try session.tryResponse()
+	if toolCallIsError(started) then throw McpClientError.failed("the held program did not launch: {toolCallText(started)}")
+	var members = StringArray.create(0)
+	for member in extra 'extra'
+		members.push(member.clone())
+	end 'extra'
+	try session.trySend(toolCallRequest(continueId, tool: DebugContinueTool, argumentsJson: argumentsOf(members)))
+	return HeldSession.make(try tryRecordedPid(pidFile), caseDir: caseDir)
+end 'holdSession'

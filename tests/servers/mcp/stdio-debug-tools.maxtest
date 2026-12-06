@@ -1,0 +1,85 @@
+let ExecutableCaseDirName = "mcp-stdio-debug"
+
+let PathCaseDirName = "mcp-stdio-debug-path"
+
+let ProgramTotalLine = "total 6"
+
+let NextStepKind = "next"
+
+test 'the stdio transport holds one debug session across tool calls'
+	let executable = debuggeeIn(ExecutableCaseDirName, source: LoopProgramSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable)]))
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let locals = session.call(5, tool: DebugLocalsTool)
+	let evaluated = session.call(6, tool: DebugEvalTool, argumentsJson: expressionArgument(LoopLocalName))
+	let stepped = session.call(7, tool: DebugStepTool, argumentsJson: stepArgument(NextStepKind))
+	let frames = session.call(8, tool: DebugBacktraceTool)
+	let cleared = session.call(9, tool: DebugClearTool, argumentsJson: targetArgument(anchorTarget()))
+	let finished = session.call(10, tool: DebugContinueTool)
+	let ended = session.call(11, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(ExecutableCaseDirName))
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` refused a freshly built executable: {toolCallText(started)}")
+	try Expect.equal(debugState(started), expected: ParkedState, message: "a session launches parked before its first line")
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{anchorTarget()}`: {toolCallText(armed)}")
+	try Expect.equal(debugState(stopped), expected: StoppedState, message: "`{DebugContinueTool}` must run the program into the breakpoint: {toolCallText(stopped)}")
+	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
+	try Expect.isTrue(localNames(locals).contains(LoopLocalName), message: "`{DebugLocalsTool}` must reach the session the earlier calls left stopped and name `{LoopLocalName}`: {toolCallText(locals)}")
+	try Expect.isFalse(toolCallIsError(evaluated), message: "`{DebugEvalTool}` refused the local `{LoopLocalName}`: {toolCallText(evaluated)}")
+	try Expect.equal(debugState(stepped), expected: StoppedState, message: "`{DebugStepTool}` must stop the program again: {toolCallText(stepped)}")
+	try Expect.contains(harness.joined(frameFunctions(frames), separator: " "), needle: LoopFunctionName, message: "`{DebugBacktraceTool}` must list the stopped function: {toolCallText(frames)}")
+	try Expect.isFalse(toolCallIsError(cleared), message: "`debug_clear` refused the breakpoint it was set at: {toolCallText(cleared)}")
+	try Expect.equal(debugState(finished), expected: EndedState, message: "with the breakpoint cleared the program must run to its end: {toolCallText(finished)}")
+	try Expect.isTrue(debugOutputLines(finished).contains(ProgramTotalLine), message: "the answer reporting the end holds every line the program wrote: {toolCallText(finished)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` is not an error: {toolCallText(ended)}")
+	try Expect.equal(debugState(ended), expected: EndedState, message: "`{DebugStopTool}` answers the ended session")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "`{DebugStopTool}` answers the debugger's exit code")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'the stdio transport holds one debug session across tool calls'
+
+test 'a debug tool called before debug_start is an error naming debug_start'
+	var session = McpSession.start()
+	session.handshake()
+	let premature = session.call(2, tool: DebugContinueTool)
+	let code = session.close()
+	try Expect.isTrue(toolCallIsError(premature), message: "`{DebugContinueTool}` with no session must be an error: {toolCallText(premature)}")
+	try Expect.contains(toolRefusal(premature), needle: DebugStartTool, message: "the refusal must name the tool that opens a session")
+	expectDebugRefusal(premature, state: EndedState, hasCompiler: false)
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a debug tool called before debug_start is an error naming debug_start'
+
+test 'debug_start builds a path and stops in the program it built'
+	let program = stagedProgram(PathCaseDirName, source: LoopProgramSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: pathArgument(program))
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let ended = session.call(5, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(PathCaseDirName))
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` must build a path with debug info and launch what it built: {toolCallText(started)}")
+	try Expect.equal(debugState(started), expected: ParkedState, message: "a built-then-launched session is parked, as one started from an executable")
+	try Expect.isFalse(toolCallIsError(armed), message: "the program `{DebugStartTool}` built must carry the debug info a breakpoint needs: {toolCallText(armed)}")
+	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start builds a path and stops in the program it built'
+
+test 'debug_start builds an inline source and stops at a bare line of it'
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument("{anchorLine()}"))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let ended = session.call(5, tool: DebugStopTool)
+	let code = session.close()
+	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` must build an inline source and launch it: {toolCallText(started)}")
+	try Expect.isFalse(toolCallIsError(armed), message: "a bare line names a line of main's file: {toolCallText(armed)}")
+	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start builds an inline source and stops at a bare line of it'

@@ -30,6 +30,20 @@ let MostTimeoutSeconds = 3600 as JsonInt
 
 let DefaultTimeoutSeconds = 600 as JsonInt
 
+let ExecutableArgument = "executable"
+
+let StopTimeoutArgument = "stopTimeoutSeconds"
+
+let StepKindArgument = "kind"
+
+let ExpressionArgument = "expression"
+
+let DebugStartToolName = "debug_start"
+
+let FewestStopTimeoutSeconds = 0.001 as JsonFloat
+
+let MostStopTimeoutSeconds = 3600 as JsonInt
+
 let MillisecondsPerSecond = 1000 as JsonInt
 
 let DescriptionKey = "description"
@@ -48,7 +62,15 @@ enum SchemaKey
 	additionalProperties = "additionalProperties"
 end 'SchemaKey'
 
-export enum ToolKind
+// ToolKind is how a call of a tool runs: as a child `maxon <command>`, answered in the server, or as a command of the client's
+// debug session.
+export union ToolKind
+	child(command ChildCommand)
+	lookupErrorCode
+	debug(tool DebugTool)
+end 'ToolKind'
+
+export enum ChildCommand
 	build
 	execute
 	test
@@ -56,9 +78,20 @@ export enum ToolKind
 	fmt
 	check
 	dumpIr
-	lookupErrorCode
 	version
-end 'ToolKind'
+end 'ChildCommand'
+
+export enum DebugTool
+	start
+	breakAt
+	clearAt
+	resume
+	step
+	backtrace
+	locals
+	eval
+	stop
+end 'DebugTool'
 
 // ArgumentKind is what an argument's value is, and its raw value the JSON Schema type that says so.
 enum ArgumentKind
@@ -66,6 +99,7 @@ enum ArgumentKind
 	flag = "boolean"
 	textList = "array"
 	seconds = "integer"
+	fractionalSeconds = "number"
 end 'ArgumentKind'
 
 type Argument
@@ -87,7 +121,7 @@ export type Tool
 	export var description as String
 	var arguments as Arguments
 
-	static function make(kind ToolKind, consumes name String, consumes description String, consumes arguments Arguments) returns Tool
+	static function make(consumes kind ToolKind, consumes name String, consumes description String, consumes arguments Arguments) returns Tool
 		var all = arguments
 		all.push(Argument.make(TimeoutArgument, kind: ArgumentKind.seconds, description: "Seconds the compiler this call runs may take before its whole process tree is ended and the call answers an error (default {DefaultTimeoutSeconds}, {FewestTimeoutSeconds}-{MostTimeoutSeconds}).", required: false))
 		return Self{kind: kind, name: name, description: description, arguments: all}
@@ -119,15 +153,26 @@ end 'specTestArguments'
 // toolRoster is the one table of the tools: what `tools/list` lists and what `tools/call` runs are both read from it.
 export function toolRoster() returns Tools
 	var tools = Tools.create(0)
-	tools.push(Tool.make(ToolKind.build, name: "build", description: "Build a Maxon project, source file or inline snippet with `maxon build`.", arguments: [text(PathArgument, description: "Source file or project directory to build; the working directory of the server when neither it nor `source` is given."), text(SourceArgument, description: "Inline Maxon source to build instead of a path, staged outside every project and removed with what the build wrote when the call ends unless `output` names a place."), text(OutputArgument, description: "Output executable path (--output=<path>)."), text(TargetArgument, description: "Target to compile for (--target=<cpu>-<os>)."), flag(EmitIrArgument, description: "Also write the IR (--emit-ir).")]))
-	tools.push(Tool.make(ToolKind.execute, name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched.")]))
-	tools.push(Tool.make(ToolKind.test, name: "test", description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), filterArgument("Substrings selecting tests by name or file, each passed as `--filter=<pattern>`.")]))
-	tools.push(Tool.make(ToolKind.specTest, name: "spec_test", description: "Run Maxon spec tests with `maxon spec-test`, answering structured pass/fail counts from its saved results.", arguments: specTestArguments()))
-	tools.push(Tool.make(ToolKind.fmt, name: "fmt", description: "Format Maxon source in place with `maxon fmt`, or format an inline snippet and answer it as `formatted`.", arguments: [text(PathArgument, description: "File or directory to format in place."), text(SourceArgument, description: "Inline Maxon source to format and answer rather than write.")]))
-	tools.push(Tool.make(ToolKind.check, name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
-	tools.push(Tool.make(ToolKind.dumpIr, name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.build), name: "build", description: "Build a Maxon project, source file or inline snippet with `maxon build`.", arguments: [text(PathArgument, description: "Source file or project directory to build; the working directory of the server when neither it nor `source` is given."), text(SourceArgument, description: "Inline Maxon source to build instead of a path, staged outside every project and removed with what the build wrote when the call ends unless `output` names a place."), text(OutputArgument, description: "Output executable path (--output=<path>)."), text(TargetArgument, description: "Target to compile for (--target=<cpu>-<os>)."), flag(EmitIrArgument, description: "Also write the IR (--emit-ir).")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.execute), name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched.")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.test), name: "test", description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), filterArgument("Substrings selecting tests by name or file, each passed as `--filter=<pattern>`.")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.specTest), name: "spec_test", description: "Run Maxon spec tests with `maxon spec-test`, answering structured pass/fail counts from its saved results.", arguments: specTestArguments()))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.fmt), name: "fmt", description: "Format Maxon source in place with `maxon fmt`, or format an inline snippet and answer it as `formatted`.", arguments: [text(PathArgument, description: "File or directory to format in place."), text(SourceArgument, description: "Inline Maxon source to format and answer rather than write.")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.check), name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.dumpIr), name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
 	tools.push(Tool.make(ToolKind.lookupErrorCode, name: LookupToolName, description: LookupToolDescription, arguments: [text(CodeArgument, description: CodeArgumentDescription, required: true)]))
-	tools.push(Tool.make(ToolKind.version, name: "version", description: "Answer the version, commit and host target of the compiler that answers for a path.", arguments: [text(PathArgument, description: "A path whose compiler answers: a checkout's own compiler inside it, the server's elsewhere; the working directory of the server when absent.")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.version), name: "version", description: "Answer the version, commit and host target of the compiler that answers for a path.", arguments: [text(PathArgument, description: "A path whose compiler answers: a checkout's own compiler inside it, the server's elsewhere; the working directory of the server when absent.")]))
+	// The debug tools share the client's one `maxon debug --batch --commands=-` child, which each call but debug_start sends
+	// one command.
+	tools.push(Tool.make(ToolKind.debug(DebugTool.start), name: DebugStartToolName, description: "Start the client's debug session: build `path` or `source` with debug info, or take an `executable` built with it, and launch it parked before its first line. A session already open is ended first, and its last output leads this answer's `output`.", arguments: [text(ExecutableArgument, description: "An executable built with `--debug-info`, whose `.mxdbg` sidecar lies beside it."), text(PathArgument, description: "Source file or project directory to build with debug info and debug."), text(SourceArgument, description: "Inline Maxon source to build with debug info and debug."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched."), Argument.make(StopTimeoutArgument, kind: ArgumentKind.fractionalSeconds, description: "Seconds the debugger waits for the program to stop (default {secondsText(debugger.defaultStopTimeoutMs as JsonInt)}, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}).", required: false)]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.breakAt), name: "debug_break", description: "Set a breakpoint: `break <target>`.", arguments: [text(TargetArgument, description: "Where to stop: `file.maxon:LINE`, a bare `LINE` of main's file, a function's name, or `*0x<offset>`.", required: true)]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.clearAt), name: "debug_clear", description: "Clear a breakpoint: `clear <target>`.", arguments: [text(TargetArgument, description: "The target the breakpoint was set at.", required: true)]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.resume), name: "debug_continue", description: "Run the program until its next stop or its end: `continue`.", arguments: Arguments.create(0)))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.step), name: "debug_step", description: "Step the stopped program: `step` into calls, `next` over them, or `finish` the current function.", arguments: [text(StepKindArgument, description: "`step`, `next` or `finish` (default `step`).")]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.backtrace), name: "debug_backtrace", description: "The frames of the stopped thread: `backtrace`.", arguments: Arguments.create(0)))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.locals), name: "debug_locals", description: "The locals of the stopped function: `locals`.", arguments: Arguments.create(0)))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.eval), name: "debug_eval", description: "The value of a local, or of a path of fields from one: `print <expression>`.", arguments: [text(ExpressionArgument, description: "A local's name, or a path of fields from one.", required: true)]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.stop), name: "debug_stop", description: "End the debug session: the program is ended and the answer holds its last output and the debugger's exit code.", arguments: Arguments.create(0)))
 	return tools
 end 'toolRoster'
 
@@ -167,6 +212,7 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 	match argument.kind 'kind'
 		textList then schema.putNode(SchemaKey.items.rawValue, node: textItemsSchema(doc))
 		seconds then putSecondsBounds(schema, doc: doc)
+		fractionalSeconds then putStopTimeoutBounds(schema, doc: doc)
 		text or
 		flag then break
 	end 'kind'
@@ -179,6 +225,11 @@ function textItemsSchema(mutates doc JsonDoc) returns JsonNodeId
 	items.putText(doc, key: SchemaKey.valueType.rawValue, text: ArgumentKind.text.rawValue)
 	return items.finish(doc)
 end 'textItemsSchema'
+
+function putStopTimeoutBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
+	schema.put(doc, key: SchemaKey.minimum.rawValue, node: JsonNode.numberNode(FewestStopTimeoutSeconds))
+	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: MostStopTimeoutSeconds)
+end 'putStopTimeoutBounds'
 
 function putSecondsBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
 	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: FewestTimeoutSeconds)

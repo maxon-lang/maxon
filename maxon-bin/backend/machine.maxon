@@ -403,6 +403,60 @@ function implicitDefs(x MInstr, convs Conventions) returns RegMask
 	end 'kind'
 end 'implicitDefs'
 
+// readsRegister is whether x, an instruction of fn as selection wrote it, reads the physical register number: an operand
+// it uses, a register it reads that no operand names, or a source of its copies.
+function readsRegister(x MInstr, fn MirFunction, number RegNum) returns bool
+	if (implicitUses(x, fn: fn) and regBit(number)) != 0 then return true
+	return match x.kind 'kind'
+		target gives not isZeroIdiom(x) and usesOperand(x, number: number)
+		copy or
+		spill gives usesOperand(x, number: number)
+		parallelCopy gives copiesName(x, fn: fn, number: number, written: false)
+		reload or
+		restore or
+		frameSetup or
+		frameTeardown gives false
+	end 'kind'
+end 'readsRegister'
+
+// writesRegister is whether x, an instruction of fn as selection wrote it, writes the physical register number: the
+// operand it defines or restores, a register it writes that no operand names, or a target of its copies.
+function writesRegister(x MInstr, fn MirFunction, convs Conventions, number RegNum) returns bool
+	if (implicitDefs(x, convs: convs) and regBit(number)) != 0 then return true
+	return match x.kind 'kind'
+		target or
+		copy or
+		reload gives defines(x) and isRegisterNumber(x.a, number: number)
+		restore gives isRegisterNumber(x.a, number: number)
+		parallelCopy gives copiesName(x, fn: fn, number: number, written: true)
+		spill or
+		frameSetup or
+		frameTeardown gives false
+	end 'kind'
+end 'writesRegister'
+
+function usesOperand(x MInstr, number RegNum) returns bool
+	var first = 0 as Count
+	if defines(x) then first = 1
+	for i in first upto operandCount(x) 'uses'
+		if isRegisterNumber(operandAt(x, index: i), number: number) then return true
+	end 'uses'
+	return false
+end 'usesOperand'
+
+// copiesName is whether a copy of the parallel copy x of fn writes the physical register number, where written, or reads it.
+function copiesName(x MInstr, fn MirFunction, number RegNum, written bool) returns bool
+	for i in 0 upto copyCount(x) 'copies'
+		let copy = fn.copyAt(addCounts(refIndex(x), b: i))
+		if isRegisterNumber(copy.dst if written else copy.src, number: number) then return true
+	end 'copies'
+	return false
+end 'copiesName'
+
+function isRegisterNumber(r MReg, number RegNum) returns bool
+	return isPhysical(r) and physicalNumber(r) == number
+end 'isRegisterNumber'
+
 // formWrites are the registers a form writes that no operand names, its fixed results and its clobbers, a call's
 // convention aside.
 function formWrites(form FormID) returns RegMask

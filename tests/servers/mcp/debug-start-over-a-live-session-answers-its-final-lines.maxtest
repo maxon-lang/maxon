@@ -1,0 +1,23 @@
+let ReplacedCaseDirName = "mcp-debug-replaced-session"
+
+let ReplacementCaseDirName = "mcp-debug-replacement-session"
+
+test 'a debug_start over a live session answers first the lines the replaced program wrote since the last call'
+	let replacedExecutable = debuggeeIn(ReplacedCaseDirName, source: LateLineSource)
+	let replacementExecutable = debuggeeIn(ReplacementCaseDirName, source: LoopProgramSource)
+	var session = McpSession.start()
+	let continued = lateLineSession(session, executable: replacedExecutable, caseDir: harness.testScratchDir().join(ReplacedCaseDirName))
+	let replaced = session.call(4, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(replacementExecutable)]))
+	let ended = session.call(5, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(ReplacedCaseDirName))
+	harness.discardStagedDir(harness.testScratchDir().join(ReplacementCaseDirName))
+	try Expect.equal(debugState(continued), expected: RunningState, message: "the control: the program waits for the case before it writes, so `{DebugContinueTool}` answers while it runs: {toolCallText(continued)}")
+	try Expect.isFalse(debugOutputLines(continued).contains(LateLine), message: "the control: `{DebugContinueTool}` was answered before the program wrote its line: {toolCallText(continued)}")
+	try Expect.isFalse(toolCallIsError(replaced), message: "the second `{DebugStartTool}` must launch the replacement: {toolCallText(replaced)}")
+	try Expect.equal(debugState(replaced), expected: ParkedState, message: "the replacement launches parked")
+	let output = debugOutputLines(replaced)
+	try Expect.equal(try output.get(0) otherwise "", expected: LateLine, message: "⛔ A `{DebugStartTool}` OVER A LIVE SESSION ENDS IT, AND WHAT THE REPLACED PROGRAM WROTE SINCE THE LAST CALL LEADS THE NEW START'S OUTPUT OR IS LOST: {toolCallText(replaced)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the replacement session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a debug_start over a live session answers first the lines the replaced program wrote since the last call'

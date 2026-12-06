@@ -124,9 +124,7 @@ union ChildRead
 	framed(body String)
 	outputEnded
 	outputBroken(detail String)
-	errorLine(text String)
-	errorsEnded
-	errorsFailed(reason String)
+	errors(read jsonrpc.OutputLine)
 
 	static function ofOutput(consumes failure FrameError) returns ChildRead
 		return match consumes failure 'failure'
@@ -175,15 +173,8 @@ end 'readChildFrame'
 
 function readChildLine(consumes reader ChildOutputReader, generation Generation) returns RelayArrival
 	var owned = reader
-	let read = try owned.readLineWithin(StreamMessageCap) otherwise (failure) 'unread'
-		return RelayArrival.child(generation, reader: owned, read: ChildRead.errorsFailed(failure.displayReason()))
-	end 'unread'
-	let line = match consumes read 'read'
-		line(text) gives ChildRead.errorLine(text)
-		ended gives ChildRead.errorsEnded
-		pastTheCap gives ChildRead.errorsFailed("a line ran past the reader's cap")
-	end 'read'
-	return RelayArrival.child(generation, reader: owned, read: line)
+	let read = jsonrpc.readOutputLine(owned)
+	return RelayArrival.child(generation, reader: owned, read: ChildRead.errors(read))
 end 'readChildLine'
 
 function arrivalAfter(pauseMs DurationMs, consumes arrival RelayArrival) returns RelayArrival
@@ -871,11 +862,17 @@ type Relay
 			framed(body) then self.childFramed(generation, reader: reader, body: body)
 			outputEnded then self.childEnded(generation, reason: ChildOutputClosedReason)
 			outputBroken(detail) then self.childEnded(generation, reason: detail)
-			errorLine(text) then self.childErrorLine(generation, reader: reader, text: text)
-			errorsEnded then self.childErrorsEnded(generation)
-			errorsFailed(reason) then self.childErrorsFailed(generation, reason: reason)
+			errors(line) then self.childErrors(generation, reader: reader, read: line)
 		end 'read'
 	end 'childRead'
+
+	function childErrors(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read jsonrpc.OutputLine)
+		match consumes read 'read'
+			line(text) then self.childErrorLine(generation, reader: reader, text: text)
+			ended then self.childErrorsEnded(generation)
+			unreadable(problem) then self.childErrorsFailed(generation, reason: problem)
+		end 'read'
+	end 'childErrors'
 
 	function childFramed(mutates self, generation Generation, consumes reader ChildOutputReader, body String)
 		self.forwardStderr()

@@ -1,0 +1,249 @@
+// Where x64 instructions start, which a breakpoint at an address needs: int3 written over a byte inside an instruction
+// changes what that instruction does. The lengths are decoded from an offset the sidecar says an instruction starts at (a row
+// of the line table, or the function's start) forward to the address. The compiler opens a row after each jump table, so
+// a walk meets the table that follows an indexed jump only when the address is inside it.
+
+// InstructionStart is what an offset of a function's code is: the start of an instruction, inside the instruction that
+// starts at at, inside the jump table after the indexed jump at at, or past the instruction at at, which decodes as none
+// the compiler writes.
+export union InstructionStart
+	start
+	inside(at Count)
+	inTable(at Count)
+	undecodable(at Count)
+end 'InstructionStart'
+
+let longestX64Instruction = 15 as Count
+
+let operandSizePrefix = 0x66 as Count
+
+let addressSizePrefix = 0x67 as Count
+
+let firstRex = 0x40 as Count
+
+let lastRex = 0x4F as Count
+
+let rexWide = 8 as Count
+
+let twoByteEscape = 0x0F as Count
+
+let threeByteMap38 = 0x38 as Count
+
+let threeByteMap3A = 0x3A as Count
+
+let vexTwoBytes = 0xC5 as Count
+
+let vexThreeBytes = 0xC4 as Count
+
+let vexMapMask = 0x1F as Count
+
+let vexMap0F = 1 as Count
+
+let vexMap0F3A = 3 as Count
+
+let indirectGroup = 0xFF as Count
+
+let indirectJumpReg = 4 as Count
+
+let modRmRegisterMod = 3 as Count
+
+let sibRm = 4 as Count
+
+let noBaseRm = 5 as Count
+
+let modRmModUnit = 64 as Count
+
+let modRmRegUnit = 8 as Count
+
+let disp8Bytes = 1 as Count
+
+let disp32Bytes = 4 as Count
+
+let imm8Bytes = 1 as Count
+
+let imm16Bytes = 2 as Count
+
+let imm32Bytes = 4 as Count
+
+let imm64Bytes = 8 as Count
+
+// instructionStartAt is what offset is in a function's code, which starts at codeStart, decoded from anchor, an offset at or
+// before it where an instruction starts.
+export function instructionStartAt(code ByteArray, codeStart Count, anchor Count, offset Count) returns InstructionStart
+	var at = anchor
+	while at < offset 'walk'
+		let i = minus(at, by: codeStart)
+		let length = x64Length(code, at: i)
+		if not length.isSome() then return InstructionStart.undecodable(at)
+		let next = plus(at, by: length.unwrap())
+		if isIndexedJump(code, at: i) and next <= offset then return InstructionStart.inTable(at)
+		if next > offset then return InstructionStart.inside(at)
+		at = next
+	end 'walk'
+	return InstructionStart.start
+end 'instructionStartAt'
+
+// byteOf is the byte of the code at an offset, as a count.
+function byteOf(code ByteArray, at Count) returns Option with Count
+	if at >= code.count() then return Option.none
+	return Option.some(code.get(at) as Count)
+end 'byteOf'
+
+function isLegacyPrefix(b Count) returns bool
+	return b == operandSizePrefix or b == addressSizePrefix or b == 0xF0 or b == 0xF2 or b == 0xF3 or b == 0x2E or b == 0x36 or b == 0x3E or b == 0x26 or b == 0x64 or b == 0x65
+end 'isLegacyPrefix'
+
+function isRex(b Count) returns bool
+	return b >= firstRex and b <= lastRex
+end 'isRex'
+
+// isIndexedJump is whether the instruction at an offset is a jump through a register, which the compiler writes only to
+// end a block with the jump table after it.
+function isIndexedJump(code ByteArray, at Count) returns bool
+	var i = at
+	let first = byteOf(code, at: i)
+	if first.isSome() and isRex(first.unwrap()) then i = plus(i, by: 1)
+	let op = byteOf(code, at: i)
+	let modRm = byteOf(code, at: plus(i, by: 1))
+	if not op.isSome() or not modRm.isSome() or op.unwrap() != indirectGroup then return false
+	let operand = modRm.unwrap()
+	return operand / modRmModUnit == modRmRegisterMod and modRmReg(operand) == indirectJumpReg
+end 'isIndexedJump'
+
+function modRmReg(modRm Count) returns Count
+	return (modRm / modRmRegUnit) mod modRmRegUnit
+end 'modRmReg'
+
+// x64Length is the bytes of the instruction at an offset of the code, or none where it is no instruction of 64-bit mode
+// or runs past the code.
+function x64Length(code ByteArray, at Count) returns Option with Count
+	var i = at
+	var operand16 = false
+	var address32 = false
+	var wide = false
+	while byteOf(code, at: i).isSome() and isLegacyPrefix(byteOf(code, at: i).unwrap()) 'prefixes'
+		if byteOf(code, at: i).unwrap() == operandSizePrefix then operand16 = true
+		if byteOf(code, at: i).unwrap() == addressSizePrefix then address32 = true
+		i = plus(i, by: 1)
+	end 'prefixes'
+	let found = byteOf(code, at: i)
+	if not found.isSome() then return Option.none
+	let first = found.unwrap()
+	if isRex(first) 'rex'
+		wide = (first and rexWide) != 0
+		i = plus(i, by: 1)
+	end 'rex'
+	let opcode = byteOf(code, at: i)
+	if not opcode.isSome() then return Option.none
+	let op = opcode.unwrap()
+	let vex = op == vexTwoBytes or op == vexThreeBytes
+	let rest = vexRest(code, at: i) if vex else legacyRest(code, at: plus(i, by: 1), op: op, operand16: operand16, address32: address32, wide: wide)
+	if not rest.isSome() then return Option.none
+	let length = minus(plus(i, by: rest.unwrap()), by: at)
+	if length > longestX64Instruction or plus(at, by: length) > code.count() then return Option.none
+	return Option.some(length)
+end 'x64Length'
+
+// vexRest is the bytes of a VEX instruction from its first byte at: the prefix, the opcode, its ModRM and an imm8 of the
+// maps and opcodes that take one.
+function vexRest(code ByteArray, at Count) returns Option with Count
+	let kind = byteOf(code, at: at)
+	let payload = byteOf(code, at: plus(at, by: 1))
+	if not kind.isSome() or not payload.isSome() then return Option.none
+	var map = vexMap0F
+	var prefix = 2 as Count
+	if kind.unwrap() == vexThreeBytes 'three'
+		map = payload.unwrap() and vexMapMask
+		prefix = 3
+	end 'three'
+	let opcode = byteOf(code, at: plus(at, by: prefix))
+	if not opcode.isSome() then return Option.none
+	let modRm = modRmBytes(code, at: plus(at, by: plus(prefix, by: 1)))
+	if not modRm.isSome() then return Option.none
+	var immediate = 0 as Count
+	if map == vexMap0F3A or (map == vexMap0F and takesImm8In0F(opcode.unwrap())) then immediate = imm8Bytes
+	return Option.some(plus(plus(prefix, by: 1), by: plus(modRm.unwrap(), by: immediate)))
+end 'vexRest'
+
+// legacyRest is the bytes of an instruction of the legacy maps from its opcode op on, the opcode included, whose next byte
+// is at at.
+function legacyRest(code ByteArray, at Count, op Count, operand16 bool, address32 bool, wide bool) returns Option with Count
+	let word = imm16Bytes if operand16 else imm32Bytes
+	if op == twoByteEscape then return twoByteRest(code, at: at)
+	if op < firstRex 'arithmetic'
+		let low = op mod 8
+		if low < 4 then return withModRm(code, at: at, opcodeBytes: 1, immediate: 0)
+		if low == 4 then return Option.some(1 + imm8Bytes)
+		if low == 5 then return Option.some(1 + word)
+		return Option.none
+	end 'arithmetic'
+	if op <= 0x5F or (op >= 0x6C and op <= 0x6F) or (op >= 0x90 and op <= 0x99) or (op >= 0x9B and op <= 0x9F) then return Option.some(1)
+	if (op >= 0xA4 and op <= 0xA7) or (op >= 0xAA and op <= 0xAF) or op == 0xC3 or op == 0xC9 or op == 0xCB or op == 0xCC or op == 0xCF or op == 0xD7 then return Option.some(1)
+	if (op >= 0xEC and op <= 0xEF) or op == 0xF4 or op == 0xF5 or (op >= 0xF8 and op <= 0xFD) then return Option.some(1)
+	if op == 0x63 or (op >= 0x84 and op <= 0x8F) or (op >= 0xD0 and op <= 0xD3) or (op >= 0xD8 and op <= 0xDF) or op == 0xFE or op == 0xFF then return withModRm(code, at: at, opcodeBytes: 1, immediate: 0)
+	if op == 0x6B or op == 0x80 or op == 0x83 or op == 0xC0 or op == 0xC1 or op == 0xC6 then return withModRm(code, at: at, opcodeBytes: 1, immediate: imm8Bytes)
+	if op == 0x69 or op == 0x81 or op == 0xC7 then return withModRm(code, at: at, opcodeBytes: 1, immediate: word)
+	if op == 0xF6 or op == 0xF7 then return groupThreeRest(code, at: at, immediate: imm8Bytes if op == 0xF6 else word)
+	if (op >= 0x70 and op <= 0x7F) or op == 0x6A or op == 0xA8 or (op >= 0xB0 and op <= 0xB7) or op == 0xCD or (op >= 0xE0 and op <= 0xE7) or op == 0xEB then return Option.some(1 + imm8Bytes)
+	if op == 0x68 or op == 0xA9 then return Option.some(1 + word)
+	if op >= 0xB8 and op <= 0xBF then return Option.some(1 + (imm64Bytes if wide else word))
+	if op == 0xE8 or op == 0xE9 then return Option.some(1 + imm32Bytes)
+	if op >= 0xA0 and op <= 0xA3 then return Option.some(1 + (imm32Bytes if address32 else imm64Bytes))
+	if op == 0xC2 or op == 0xCA then return Option.some(1 + imm16Bytes)
+	if op == 0xC8 then return Option.some(1 + imm16Bytes + imm8Bytes)
+	return Option.none
+end 'legacyRest'
+
+// groupThreeRest is the bytes of F6 or F7, whose test (ModRM reg 0 or 1) takes an immediate and the others none.
+function groupThreeRest(code ByteArray, at Count, immediate Count) returns Option with Count
+	let modRm = byteOf(code, at: at)
+	if not modRm.isSome() then return Option.none
+	return withModRm(code, at: at, opcodeBytes: 1, immediate: immediate if modRmReg(modRm.unwrap()) < 2 else 0)
+end 'groupThreeRest'
+
+// twoByteRest is the bytes of an instruction of the 0F map from its escape on, whose second opcode byte is at at.
+function twoByteRest(code ByteArray, at Count) returns Option with Count
+	let found = byteOf(code, at: at)
+	if not found.isSome() then return Option.none
+	let op = found.unwrap()
+	let next = plus(at, by: 1)
+	if op == threeByteMap38 then return withModRm(code, at: plus(next, by: 1), opcodeBytes: 3, immediate: 0)
+	if op == threeByteMap3A then return withModRm(code, at: plus(next, by: 1), opcodeBytes: 3, immediate: imm8Bytes)
+	if (op >= 0x05 and op <= 0x09) or op == 0x0B or op == 0x0E or (op >= 0x30 and op <= 0x37) or op == 0x77 or (op >= 0xA0 and op <= 0xA2) or (op >= 0xA8 and op <= 0xAA) or (op >= 0xC8 and op <= 0xCF) then return Option.some(2)
+	if op >= 0x80 and op <= 0x8F then return Option.some(2 + imm32Bytes)
+	if op == 0x04 or op == 0x0A or op == 0x0C or op == 0x0F or op == 0x39 or (op >= 0x3B and op <= 0x3F) then return Option.none
+	return withModRm(code, at: next, opcodeBytes: 2, immediate: imm8Bytes if takesImm8In0F(op) or op == 0xA4 or op == 0xAC or op == 0xBA else 0)
+end 'twoByteRest'
+
+// takesImm8In0F is whether an opcode of the 0F map, legacy or VEX, takes an imm8 after its ModRM.
+function takesImm8In0F(op Count) returns bool
+	return (op >= 0x70 and op <= 0x73) or op == 0xC2 or op == 0xC4 or op == 0xC5 or op == 0xC6
+end 'takesImm8In0F'
+
+// withModRm is the bytes of an instruction of opcodeBytes whose ModRM is at at, with its SIB, displacement and immediate.
+function withModRm(code ByteArray, at Count, opcodeBytes Count, immediate Count) returns Option with Count
+	let modRm = modRmBytes(code, at: at)
+	if not modRm.isSome() then return Option.none
+	return Option.some(plus(opcodeBytes, by: plus(modRm.unwrap(), by: immediate)))
+end 'withModRm'
+
+// modRmBytes is the bytes of the ModRM byte at at with the SIB byte and the displacement it names.
+function modRmBytes(code ByteArray, at Count) returns Option with Count
+	let found = byteOf(code, at: at)
+	if not found.isSome() then return Option.none
+	let modRm = found.unwrap()
+	let mode = modRm / modRmModUnit
+	let rm = modRm mod modRmRegUnit
+	if mode == modRmRegisterMod then return Option.some(1)
+	var bytes = 1 as Count
+	var base = rm
+	if rm == sibRm 'sib'
+		let sib = byteOf(code, at: plus(at, by: 1))
+		if not sib.isSome() then return Option.none
+		base = sib.unwrap() mod modRmRegUnit
+		bytes = 2
+	end 'sib'
+	if mode == 1 then return Option.some(bytes + disp8Bytes)
+	if mode == 2 or base == noBaseRm then return Option.some(bytes + disp32Bytes)
+	return Option.some(bytes)
+end 'modRmBytes'

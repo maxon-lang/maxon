@@ -5,8 +5,9 @@
 // A binding names, after selection, the virtual registers of its values (MNamed), and a slot that stays in the frame or a
 // parameter on the stack a displacement from the frame pointer. A value is where its register is (or a window of colouring
 // moved it to) wherever it is live, and in its spill slot where its value is still to be reloaded and no register holds it;
-// a reload is the value it reloads. Where two values of one name are live, the name is the one defined last, by the layout,
-// which is the order of dominance.
+// a reload is the value it reloads. A copy into a fixed register that is a value's last use leaves it in that register up to
+// the call or return that reads the register. Where two values of one name are live, the name is the one defined last, by the
+// layout, which is the order of dominance.
 
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and type, where it is (a location
 // kind of the sidecar and its figure: a register's number, a displacement from the frame pointer), whether it is the
@@ -66,13 +67,14 @@ let firstWord = 0 as Count
 
 let secondWord = 1 as Count
 
-// noValue is a slot no value is spilled to, or a piece of a binding that is its slot's; mixedSlot a slot that holds more than
+// noValue is a slot no value is spilled to, a piece of a binding that is its slot's or a fixed register's, or the fixed
+// register of a piece that is in none; mixedSlot a slot that holds more than
 // one value (block parameters in memory), whose reloads are values of their own.
 let noValue = 4294967295 as Count
 
 let mixedSlot = 4294967294 as Count
 
-// wholeFunction is the block of a record that holds from the prologue's end to the function's: a slot or a parameter in the
+// wholeFunction is the block of a record that holds from the frame setup's end to the function's: a slot or a parameter in the
 // frame.
 let wholeFunction = 4294967295 as Count
 
@@ -187,8 +189,8 @@ type LocalHarvest
 	var bracketFrom as project.CountList
 	var bracketTo as project.CountList
 	// The pieces of the name being described: the binding, a block, the instructions from lo up to hi, the value whose
-	// register holds it (or noValue for its slot, at disp), and the key of the value it is, where its definition is in the
-	// layout.
+	// register holds it (or noValue for its slot, at disp, or for the fixed register a copy put it in), and the key of the
+	// value it is, where its definition is in the layout.
 	var pieceBinding as project.CountList
 	var pieceBlock as project.CountList
 	var pieceLo as project.CountList
@@ -196,6 +198,7 @@ type LocalHarvest
 	var pieceMember as project.CountList
 	var pieceKey as project.CountList
 	var pieceDisp as Array with FullRangeInt
+	var pieceFixed as project.CountList
 	// The spill slot and instruction of each spill and of each reload or restore.
 	var storeSlot as project.CountList
 	var storeAt as project.CountList
@@ -226,7 +229,7 @@ type LocalHarvest
 	var outHi as project.CountList
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -285,7 +288,7 @@ type LocalHarvest
 	// in the frame holds the name wherever a value of another binding of it is not live.
 	function addFramePieces(mutates self, c Colourer, binding Count, disp FullRangeInt)
 		for b in 0 upto c.origBlocks.count() 'blocks'
-			self.addPiece(b, lo: c.origBlocks.get(b).first, hi: c.origBlocks.get(b).endAt, member: noValue, key: 0, binding: binding, disp: disp)
+			self.addPiece(b, lo: c.origBlocks.get(b).first, hi: c.origBlocks.get(b).endAt, member: noValue, key: 0, binding: binding, disp: disp, fixed: noValue)
 		end 'blocks'
 	end 'addFramePieces'
 
@@ -368,9 +371,10 @@ type LocalHarvest
 		pieceMember.clear()
 		pieceKey.clear()
 		pieceDisp.clear()
+		pieceFixed.clear()
 	end 'clearPieces'
 
-	function addPiece(mutates self, b Count, lo Count, hi Count, member Count, key Count, binding Count, disp FullRangeInt)
+	function addPiece(mutates self, b Count, lo Count, hi Count, member Count, key Count, binding Count, disp FullRangeInt, fixed Count)
 		if hi <= lo then return
 		pieceBinding.push(binding)
 		pieceBlock.push(b)
@@ -379,6 +383,7 @@ type LocalHarvest
 		pieceMember.push(member)
 		pieceKey.push(key)
 		pieceDisp.push(disp)
+		pieceFixed.push(fixed)
 	end 'addPiece'
 
 	// addFamily adds the pieces of the value in r: where it, or a reload of it, is live, and where its slot holds it.
@@ -387,10 +392,10 @@ type LocalHarvest
 		let v = vregIndex(r)
 		if v >= s.lv.vregCount() or s.lv.defBlockAt(v) == noBlock or (try rootOf.get(v) otherwise panic("rootOf: index out of range")) != v then return
 		let key = self.defKey(s, c: c, v: v)
-		self.addStretches(s, c: c, m: v, key: key, binding: binding)
+		self.addStretches(fn, s: s, c: c, m: v, key: key, binding: binding)
 		for i in 0 upto reloads.count() 'reloads'
 			let m = try reloads.get(i) otherwise panic("reloads: index out of range")
-			if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == v then self.addStretches(s, c: c, m: m, key: key, binding: binding)
+			if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == v then self.addStretches(fn, s: s, c: c, m: m, key: key, binding: binding)
 		end 'reloads'
 		for slot in 0 upto slotValue.count() 'slots'
 			if (try slotValue.get(slot) otherwise panic("slotValue: index out of range")) == v then self.addSlotPieces(fn, s: s, c: c, slot: slot, key: key, binding: binding)
@@ -409,7 +414,7 @@ type LocalHarvest
 
 	// addStretches adds the stretches where the value m is live: after its definition in its block, and in each block it is
 	// live into, up to its last use there or the block's end when it is live out of it.
-	function addStretches(mutates self, s Spiller, c Colourer, m Count, key Count, binding Count)
+	function addStretches(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, key Count, binding Count)
 		if m >= c.coloured.count() or not c.coloured.get(m) then return
 		mark = nextCount(mark)
 		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'liveIn'
@@ -423,13 +428,13 @@ type LocalHarvest
 				try lastUse.set(b, value: nextCount(k)) otherwise panic("lastUse: index out of range")
 			end 'later'
 		end 'uses'
-		self.stretchIn(s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), key: key, binding: binding, defined: true)
+		self.stretchIn(fn, s: s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), key: key, binding: binding, defined: true)
 		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'live'
-			self.stretchIn(s, c: c, m: m, b: s.lv.valueLiveAt(e), key: key, binding: binding, defined: false)
+			self.stretchIn(fn, s: s, c: c, m: m, b: s.lv.valueLiveAt(e), key: key, binding: binding, defined: false)
 		end 'live'
 	end 'addStretches'
 
-	function stretchIn(mutates self, s Spiller, c Colourer, m Count, b Count, key Count, binding Count, defined bool)
+	function stretchIn(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, key Count, binding Count, defined bool)
 		var lo = c.origBlockAt(b).first
 		if defined and s.lv.defAtAt(m) != noDef then lo = nextCount(countOfIndex(s.lv.defAtAt(m)))
 		var hi = lo
@@ -437,9 +442,25 @@ type LocalHarvest
 			hi = c.origBlockAt(b).endAt
 		end 'out' else if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) == mark and (try lastUse.get(b) otherwise panic("lastUse: index out of range")) > hi 'dies'
 			hi = try lastUse.get(b) otherwise panic("lastUse: index out of range")
+			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: prevCount(hi), key: key, binding: binding)
 		end 'dies'
-		self.addPiece(b, lo: lo, hi: hi, member: m, key: key, binding: binding, disp: 0)
+		self.addPiece(b, lo: lo, hi: hi, member: m, key: key, binding: binding, disp: 0, fixed: noValue)
 	end 'stretchIn'
+
+	// addForwarded adds, where the last use of m in block b is the copy at into a fixed register, where that register holds
+	// m after it: up to the last instruction that reads the register before one writes it, as the call that takes it as an
+	// argument or the return that gives it back does. A stop at that call or return reads m there, before it runs.
+	function addForwarded(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, at Count, key Count, binding Count)
+		let copy = c.origInstrAt(at)
+		if copy.kind != MKind.copy or not isPhysical(copy.a) or not isVirtual(copy.b) or vregIndex(copy.b) != m then return
+		let number = physicalNumber(copy.a)
+		var reach = nextCount(at)
+		for k in nextCount(at) upto c.origBlockAt(b).endAt 'after'
+			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = nextCount(k)
+			if writesRegister(c.origInstrAt(k), fn: fn, convs: s.convs, number: number) then break 'after'
+		end 'after'
+		self.addPiece(b, lo: nextCount(at), hi: reach, member: noValue, key: key, binding: binding, disp: 0, fixed: number as Count)
+	end 'addForwarded'
 
 	// liveOut is whether the value whose live blocks liveStamp holds is live out of block b: into one of its successors.
 	function liveOut(s Spiller, b Count) returns bool
@@ -469,28 +490,25 @@ type LocalHarvest
 			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot 'read'
 				let k = try readAt.get(r) otherwise panic("readAt: index out of range")
 				let b = s.graph.blockAtAt(k)
-				let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: k)
-				if store != noValue 'stored'
-					self.addPiece(b, lo: nextCount(store), hi: nextCount(k), member: noValue, key: key, binding: binding, disp: disp)
-				end 'stored' else 'through'
-					self.addPiece(b, lo: c.origBlockAt(b).first, hi: nextCount(k), member: noValue, key: key, binding: binding, disp: disp)
-					self.queuePreds(s, b: b)
-				end 'through'
+				self.addSlotPiece(s, c: c, slot: slot, b: b, hi: nextCount(k), key: key, binding: binding, disp: disp)
 			end 'read'
 		end 'reads'
 		while work.count() > 0 'walk'
 			let b = work.pop()
 			if (try stamp.get(b) otherwise panic("stamp: index out of range")) == mark then continue 'walk'
 			try stamp.set(b, value: mark) otherwise panic("stamp: index out of range")
-			let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: c.origBlockAt(b).endAt)
-			if store != noValue 'stored'
-				self.addPiece(b, lo: nextCount(store), hi: c.origBlockAt(b).endAt, member: noValue, key: key, binding: binding, disp: disp)
-			end 'stored' else 'through'
-				self.addPiece(b, lo: c.origBlockAt(b).first, hi: c.origBlockAt(b).endAt, member: noValue, key: key, binding: binding, disp: disp)
-				self.queuePreds(s, b: b)
-			end 'through'
+			self.addSlotPiece(s, c: c, slot: slot, b: b, hi: c.origBlockAt(b).endAt, key: key, binding: binding, disp: disp)
 		end 'walk'
 	end 'addSlotPieces'
+
+	// addSlotPiece adds where the slot holds its value in block b up to hi: from the last spill to it there, or from the
+	// block's start, which then queues the blocks before it.
+	function addSlotPiece(mutates self, s Spiller, c Colourer, slot Count, b Count, hi Count, key Count, binding Count, disp FullRangeInt)
+		let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: hi)
+		let lo = c.origBlockAt(b).first if store == noValue else nextCount(store)
+		self.addPiece(b, lo: lo, hi: hi, member: noValue, key: key, binding: binding, disp: disp, fixed: noValue)
+		if store == noValue then self.queuePreds(s, b: b)
+	end 'addSlotPiece'
 
 	function queuePreds(mutates self, s Spiller, b Count)
 		for e in s.graph.predStartAt(b) upto s.graph.predStartAt(nextCount(b)) 'preds'
@@ -533,7 +551,10 @@ type LocalHarvest
 				let binding = try pieceBinding.get(best) otherwise panic("pieceBinding: index out of range")
 				let disp = try pieceDisp.get(best) otherwise panic("pieceDisp: index out of range")
 				let next = try points.get(t) otherwise panic("points: index out of range")
-				if m == noValue 'slot'
+				let fixed = try pieceFixed.get(best) otherwise panic("pieceFixed: index out of range")
+				if fixed != noValue 'fixed'
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindRegister, value: try fixed as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
+				end 'fixed' else if m == noValue 'slot'
 					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: b, lo: k, hi: next)
 				end 'slot' else 'register'
 					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindRegister, value: try c.locAt(m, b: b, k: k) as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
@@ -578,12 +599,16 @@ type LocalHarvest
 			if k < (try pieceLo.get(at) otherwise panic("pieceLo: index out of range")) or k >= (try pieceHi.get(at) otherwise panic("pieceHi: index out of range")) then continue 'pieces'
 			let m = try pieceMember.get(at) otherwise panic("pieceMember: index out of range")
 			if m != noValue and self.inBracket(m, b: b, k: k) then continue 'pieces'
-			if best == noValue or (try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) > (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) or ((try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) == (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) and m != noValue and (try pieceMember.get(best) otherwise panic("pieceMember: index out of range")) == noValue) 'better'
+			if best == noValue or (try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) > (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) or ((try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) == (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) and self.inRegister(at) and not self.inRegister(best)) 'better'
 				best = at
 			end 'better'
 		end 'pieces'
 		return best
 	end 'bestPiece'
+
+	function inRegister(p Count) returns bool
+		return (try pieceMember.get(p) otherwise panic("pieceMember: index out of range")) != noValue or (try pieceFixed.get(p) otherwise panic("pieceFixed: index out of range")) != noValue
+	end 'inRegister'
 
 	function inBracket(m Count, b Count, k Count) returns bool
 		for i in 0 upto bracketValue.count() 'brackets'
@@ -632,8 +657,8 @@ type LocalHarvest
 	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
 	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
 		let functionEnd = u.asm.pos()
-		let prologueEnd = prologueEndOf(fn, lay: lay, functionEnd: functionEnd)
-		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEnd - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
+		let frameReady = frameSetupEndOf(fn, lay: lay)
+		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
 		var placed = BoolList.create(f.debug.count())
 		var group = u.debugLocals.count()
 		for i in 0 upto outBlock.count() 'records'
@@ -642,7 +667,7 @@ type LocalHarvest
 				group = u.debugLocals.count()
 			end 'nextGroup'
 			let b = outBlock.get(i)
-			var start = prologueEnd
+			var start = frameReady
 			var stop = functionEnd
 			if b != wholeFunction 'stretch'
 				start = notPlaced
@@ -709,18 +734,37 @@ function newIndex(c Colourer, k Count) returns Count
 	return c.outStartAt(k)
 end 'newIndex'
 
-// prologueEndOf is where the prologue of fn ends in its code: the code after its frame setup.
-function prologueEndOf(fn MirFunction, lay BlockLayout, functionEnd Count) returns Count
+// frameSetupAt is the instruction of fn that sets up its frame, and the block that holds it, the prologue's.
+function frameSetupAt(fn MirFunction, sets block Count) returns Count
 	for b in 0 upto fn.blocks.count() 'blocks'
 		for k in fn.blocks.get(b).first upto fn.blocks.get(b).endAt 'instrs'
 			if fn.instrAt(k).kind == MKind.frameSetup 'setup'
-				let after = nextCount(k)
-				if after < fn.blocks.get(b).endAt and lay.codeAtAt(after) != notPlaced then return lay.codeAtAt(after)
-				if lay.codeEndAt(b) != notPlaced then return lay.codeEndAt(b)
+				block = b
+				return k
 			end 'setup'
 		end 'instrs'
 	end 'blocks'
-	return lay.codeStart
+	panic("backend: {fn.symbol} keeps spans and has no frame setup")
+end 'frameSetupAt'
+
+// frameSetupEndOf is where the frame setup of fn ends in its code, from which a slot of its frame and a parameter on the
+// stack hold their locals.
+function frameSetupEndOf(fn MirFunction, lay BlockLayout) returns Count
+	var b as Count
+	let after = nextCount(frameSetupAt(fn, block: b))
+	if after < fn.blockAt(b).endAt and lay.codeAtAt(after) != notPlaced then return lay.codeAtAt(after)
+	return lay.codeEndAt(b)
+end 'frameSetupEndOf'
+
+// prologueEndOf is where the prologue block of fn ends in its code, before its jump to the body: past the parameters' copies
+// out of their argument registers, whose records start after each copy, so that a breakpoint on the function, which stands
+// here, reads every parameter.
+function prologueEndOf(fn MirFunction, lay BlockLayout) returns Count
+	var b as Count
+	_ = frameSetupAt(fn, block: b)
+	let last = prevCount(fn.blockAt(b).endAt)
+	if isJumpAt(fn, k: last) then return lay.codeAtAt(last)
+	return lay.codeEndAt(b)
 end 'prologueEndOf'
 
 // registerName is how a dump names the register of a number in the register file of the architecture (a local's location):

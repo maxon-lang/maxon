@@ -1,0 +1,25 @@
+let TestFileCaseDirName = "mcp-debug-start-refuses-a-test-file"
+
+let TestFileName = "sample.maxtest"
+
+let TestFileSource = "test 'sample'\n\ttry Expect.isTrue(true)\nend 'sample'\n"
+
+let TestBuildSpelling = "maxon test"
+
+test 'debug_start refuses a test file given as an executable or as a path, and names the test build'
+	let dir = harness.stagingDir("{harness.testScratchDir().join(TestFileCaseDirName)}")
+	harness.clearStagedTree(dir)
+	let testFile = dir.join(TestFileName)
+	harness.writeStagedFile(testFile, content: TestFileSource)
+	var session = McpSession.start()
+	session.handshake()
+	let asExecutable = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(testFile)]))
+	let asPath = session.call(3, tool: DebugStartTool, argumentsJson: pathArgument(testFile))
+	let code = session.close()
+	harness.discardStagedDir(dir)
+	try Expect.isTrue(toolCallIsError(asExecutable), message: "`{TestFileName}` is test source, not a built program: {toolCallText(asExecutable)}")
+	try Expect.contains(structuredText(asExecutable, key: StderrKey), needle: TestBuildSpelling, message: "the debugger's refusal must name the build a test file runs through")
+	try Expect.isTrue(toolCallIsError(asPath), message: "a test file is not a program the debug build can compile: {toolCallText(asPath)}")
+	try Expect.contains(structuredText(asPath, key: StderrKey), needle: TestBuildSpelling, message: "the build's refusal must name the build a test file runs through")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start refuses a test file given as an executable or as a path, and names the test build'

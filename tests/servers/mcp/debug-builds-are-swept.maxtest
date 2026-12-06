@@ -1,0 +1,23 @@
+let DebugSweepCaseDirName = "mcp-debug-builds-are-swept"
+
+test 'a debug session keeps its build in the servers scratch until it ends, and a new start removes the old ones'
+	let tempArea = harness.stagingDir("{harness.testScratchDir().join(DebugSweepCaseDirName)}")
+	harness.clearStagedTree(tempArea)
+	var session = McpSession.start(environment: tempAreaAt(tempArea))
+	session.handshake()
+	let first = session.call(2, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
+	let whileFirst = sidecarsUnder(tempArea)
+	let second = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
+	let whileSecond = sidecarsUnder(tempArea)
+	let ended = session.call(4, tool: DebugStopTool)
+	let afterStop = sidecarsUnder(tempArea)
+	let code = session.close()
+	harness.discardStagedDir(tempArea)
+	try Expect.isFalse(toolCallIsError(first), message: "the first `{DebugStartTool}` must build and launch: {toolCallText(first)}")
+	try Expect.equal(whileFirst, expected: 1, message: "a live session's build lies in the server's scratch")
+	try Expect.isFalse(toolCallIsError(second), message: "the second `{DebugStartTool}` must build and launch: {toolCallText(second)}")
+	try Expect.equal(whileSecond, expected: 1, message: "the session a new start ended takes its build with it, and the new one has its own")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(afterStop, expected: 0, message: "once `{DebugStopTool}` is answered nothing the session built is left")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a debug session keeps its build in the servers scratch until it ends, and a new start removes the old ones'

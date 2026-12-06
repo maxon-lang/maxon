@@ -148,6 +148,25 @@ export service ClientInput
 	end 'nextLine'
 end 'ClientInput'
 
+// OutputLine is what a read of a child's output gave: its next line, its end, or why it could not be read.
+export union OutputLine
+	line(text String)
+	ended
+	unreadable(problem String)
+end 'OutputLine'
+
+// readOutputLine reads the next line of a child's output within StreamMessageCap.
+export function readOutputLine(mutates reader ChildOutputReader) returns OutputLine
+	let read = try reader.readLineWithin(StreamMessageCap) otherwise (failure) 'unread'
+		return OutputLine.unreadable(failure.displayReason())
+	end 'unread'
+	return match consumes read 'read'
+		line(text) gives OutputLine.line(text)
+		ended gives OutputLine.ended
+		pastTheCap gives OutputLine.unreadable("a line ran past {StreamMessageCap} bytes")
+	end 'read'
+end 'readOutputLine'
+
 // askNext asks input for the client's next message, whose reply the session awaits.
 export function askNext(input ClientInput.handle) returns Promise with ClientRead
 	return try input.next() otherwise panic("jsonrpc: the service that reads the client ended before its session")

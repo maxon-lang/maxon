@@ -2,6 +2,9 @@ let TickMs = 100 as DurationMs
 
 let ExitWaitMs = 5000 as WaitDeadlineMs
 
+// ClosingGraceMs is how long a debugger whose input was closed may take to end its program before its tree is ended.
+let ClosingGraceMs = 5000 as DurationMs
+
 let CleanExitCode = 0 as ExitCode
 
 let SessionFraming = jsonrpc.Framing.line
@@ -30,9 +33,6 @@ let RequestIdKey = "requestId"
 
 let TextContentType = "text"
 
-// UnknownExit stands for the exit of a child that could not be waited for; no exit code is negative.
-let UnknownExit = -1 as JsonInt
-
 let BothOutputs = 2 as OutputsEnded
 
 // ScratchPrefix names a server's scratch directory in the system's temporary area, followed by its process id, by which a
@@ -53,6 +53,14 @@ let ToolKey = "tool"
 
 let ErrorKey = "error"
 
+let CompilerKey = "compiler"
+
+let ExitCodeKey = "exitCode"
+
+let StdoutKey = "stdout"
+
+let StderrKey = "stderr"
+
 let FormattedKey = "formatted"
 
 typealias OutputsEnded = int(0 to 2)
@@ -67,6 +75,7 @@ end 'OutputStream'
 union SessionEvent
 	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
+	debugLine(key CallKey, reader ChildOutputReader, read jsonrpc.OutputLine)
 	tick
 	idleSweep
 	stdinEnded(broken Option with String)
@@ -76,33 +85,56 @@ end 'SessionEvent'
 
 typealias SessionEvents = Array with Promise with SessionEvent
 
-// CallFate is what ends a running call's child: its own exit, its deadline, the client's cancel, or the end of the session.
-// Only a call that runs to its exit or its deadline is answered.
+// CallFate is what ends a running call's child: its own exit, its deadline, or the server.
 enum CallFate
 	running
 	timedOut
-	cancelled
-	abandoned
+	ended
 end 'CallFate'
+
+// CallRequest is a request in flight: a call is answered only while it holds one, which an answer, a cancel or the end of its
+// client takes.
+type CallRequest
+	var owner as CallOwner
+	var tool as String
+	var since as InstantMs
+	var deadlineMs as DurationMs
+
+	static function make(consumes owner CallOwner, consumes tool String, since InstantMs, deadlineMs DurationMs) returns CallRequest
+		return Self{owner: owner, tool: tool, since: since, deadlineMs: deadlineMs}
+	end 'make'
+
+	function isLate() returns bool
+		return Clock.elapsedMs(self.since) > self.deadlineMs
+	end 'isLate'
+end 'CallRequest'
+
+// CallRole is what a call's child is: a `maxon <command>` answered when it ends, the build of a program to debug, or a debug
+// session.
+union CallRole
+	answers(command ChildCommand, product Product)
+	buildsDebuggee(run DebugRun)
+	debugs
+end 'CallRole'
 
 type RunningCall
 	var key as CallKey
-	var owner as CallOwner
-	var kind as ToolKind
+	var client as ClientId
+	var request as Option with CallRequest
+	var role as CallRole
 	var tool as String
 	var compiler as FilePath
 	var process as StreamingSubprocess
-	var since as InstantMs
-	var deadlineMs as DurationMs
 	var stdout as String
 	var stderr as String
 	var outputsEnded as OutputsEnded
 	var fate as CallFate
 	var callDir as Option with FilePath
-	var product as Product
+	var debug as DebugState
 
-	static function make(key CallKey, consumes owner CallOwner, kind ToolKind, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, consumes product Product) returns RunningCall
-		return Self{key: key, owner: owner, kind: kind, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
+	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, consumes callDir Option with FilePath) returns RunningCall
+		let client = request.owner.client
+		return Self{key: key, client: client, request: Option.some(request), role: role, tool: tool, compiler: compiler, process: process, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, debug: DebugState.fresh()}
 	end 'make'
 
 	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
@@ -124,13 +156,168 @@ type RunningCall
 		end 'ending'
 	end 'endTree'
 
-	function stop(mutates self, becomes CallFate, overwrite bool = false) returns bool
-		let wasRunning = self.fate == CallFate.running
-		if not wasRunning and not overwrite then return false
+	// stop ends the tree of a running call, and is whether it was running.
+	function stop(mutates self, becomes CallFate) returns bool
+		if self.fate != CallFate.running then return false
 		self.fate = becomes
-		if wasRunning then self.endTree()
-		return wasRunning
+		self.endTree()
+		return true
 	end 'stop'
+
+	// abandon ends the call with no answer.
+	function abandon(mutates self)
+		self.request = Option.none
+		_ = self.stop(CallFate.ended)
+	end 'abandon'
+
+	function isLate() returns bool
+		return match self.request 'request'
+			some(given) gives given.isLate()
+			none gives false
+		end 'request'
+	end 'isLate'
+
+	function isAskedBy(owner CallOwner) returns bool
+		return match self.request 'request'
+			some(given) gives given.owner.sameAs(owner)
+			none gives false
+		end 'request'
+	end 'isAskedBy'
+
+	// cancelFor ends a running call that owner asked for, with no answer, and is whether it did.
+	function cancelFor(mutates self, owner CallOwner) returns bool
+		if self.fate != CallFate.running or not self.isAskedBy(owner) then return false
+		self.abandon()
+		return true
+	end 'cancelFor'
+
+	// isTimed is whether the call has a clock running: a request in flight, or a debugger whose input was closed.
+	function isTimed() returns bool
+		return self.request.isSome() or self.debug.closedSince.isSome()
+	end 'isTimed'
+
+	function closedTooLong() returns bool
+		return match self.debug.closedSince 'closed'
+			some(since) gives Clock.elapsedMs(since) > ClosingGraceMs
+			none gives false
+		end 'closed'
+	end 'closedTooLong'
+
+	function isBuilding() returns bool
+		return match self.role 'role'
+			buildsDebuggee gives true
+			answers or
+			debugs gives false
+		end 'role'
+	end 'isBuilding'
+
+	function isDebugSessionOf(given ClientId) returns bool
+		if self.client != given or self.fate != CallFate.running then return false
+		return match self.role 'role'
+			buildsDebuggee or
+			debugs gives true
+			answers gives false
+		end 'role'
+	end 'isDebugSessionOf'
+
+	function seedOutput(mutates self, consumes output OutputLines)
+		self.debug.output = output
+	end 'seedOutput'
+
+	function takeOutput(mutates self) returns OutputLines
+		return exchange(self.debug.output, value: OutputLines.create())
+	end 'takeOutput'
+
+	function awaitAnswer(mutates self, consumes asked CallRequest, consumes awaited Awaited)
+		self.request = Option.some(asked)
+		self.debug.awaits = awaited
+	end 'awaitAnswer'
+
+	// send writes one command line to the debugger, which answers it with its next ready line.
+	function send(mutates self, line String, consumes asked CallRequest)
+		self.awaitAnswer(asked, awaited: Awaited.nextReady)
+		try self.process.writeStdinLine(line) otherwise (failure) 'unwritten'
+			self.failStream("the command could not be written to the debugger: {failure.displayReason()}")
+		end 'unwritten'
+	end 'send'
+
+	// failStream ends a debug session whose stream the server cannot follow.
+	function failStream(mutates self, problem String)
+		if not self.debug.problem.isSome() then self.debug.problem = Option.some(problem.clone())
+		_ = self.stop(CallFate.ended)
+	end 'failStream'
+
+	function outputEnded(mutates self, problem Option with String)
+		match problem 'problem'
+			some(text) then self.failStream(text)
+			none then return
+		end 'problem'
+	end 'outputEnded'
+
+	// takeDebugLine takes one line of the debugger's stream, and is the answer it completes.
+	function takeDebugLine(mutates self, consumes text String) returns Option with OutgoingReply
+		match consumes debugLineOf(text) 'line'
+			output(written) then self.debug.output.add(written)
+			ready(state) then return self.answerReady(state)
+			failed(message) then self.debug.noteFailure(message, line: text)
+			other then self.debug.events.push(text)
+			unreadable(problem) then self.failStream(problem)
+		end 'line'
+		return Option.none
+	end 'takeDebugLine'
+
+	function answerReady(mutates self, state String) returns Option with OutgoingReply
+		self.debug.state = state.clone()
+		if self.fate != CallFate.running or not self.debug.awaitsReady() then return Option.none
+		let taken = exchange(self.request, value: Option.none as Option with CallRequest)
+		return match consumes taken 'request'
+			some(given) gives Option.some(self.readyReply(given, state: state))
+			none gives Option.none
+		end 'request'
+	end 'answerReady'
+
+	function readyReply(mutates self, consumes asked CallRequest, state String) returns OutgoingReply
+		let failure = exchange(self.debug.failure, value: Option.none as Option with String)
+		let answer = self.debugAnswer(asked.tool, state: state, error: failure)
+		return debugReplyOf(asked, answer: answer)
+	end 'readyReply'
+
+	// endSession ends the debug session for by: a request in flight is answered as ended by it and the tree ended; otherwise
+	// the debugger's input is closed, which lets it end its program and exit.
+	function endSession(mutates self, by String) returns Option with OutgoingReply
+		let taken = exchange(self.request, value: Option.none as Option with CallRequest)
+		match consumes taken 'request'
+			some(given) then return Option.some(self.interruptedReply(given, by: by))
+			none then self.closeInput()
+		end 'request'
+		return Option.none
+	end 'endSession'
+
+	function interruptedReply(mutates self, consumes asked CallRequest, by String) returns OutgoingReply
+		_ = self.stop(CallFate.ended)
+		let answer = self.debugAnswer(asked.tool, state: EndedState, error: Option.some("{by} ended the debug session while this call ran"))
+		return debugReplyOf(asked, answer: answer)
+	end 'interruptedReply'
+
+	function closeInput(mutates self)
+		self.process.closeStdin()
+		self.debug.closedSince = Option.some(Clock.nowMs())
+	end 'closeInput'
+
+	// debugAnswer takes what the session has said since its previous answer into the answer of a debug call.
+	function debugAnswer(mutates self, toolName String, state String, consumes error Option with String) returns DebugAnswer
+		let events = exchange(self.debug.events, value: StringArray.create(0))
+		let output = self.debug.output.take()
+		return DebugAnswer.make(toolName.clone(), compiler: Option.some("{self.compiler}"), state: state.clone(), events: events, output: output, error: error)
+	end 'debugAnswer'
+
+	// endedAnswer is the answer of a request the end of the child answers.
+	function endedAnswer(mutates self, toolName String, consumes problem Option with String, consumes exitCode Option with ExitInt) returns DebugAnswer
+		var answer = self.debugAnswer(toolName, state: EndedState, error: problem)
+		answer.exitCode = exitCode
+		answer.stderr = Option.some(self.stderr.clone())
+		return answer
+	end 'endedAnswer'
 end 'RunningCall'
 
 type OutgoingReply
@@ -142,19 +329,17 @@ type OutgoingReply
 	end 'make'
 end 'OutgoingReply'
 
-// shouldAnswer is whether a finished call is answered: only a running or timed-out call.
-function shouldAnswer(fate CallFate) returns bool
-	return match fate 'fate'
-		running or
-		timedOut gives true
-		cancelled or
-		abandoned gives false
-	end 'fate'
-end 'shouldAnswer'
+typealias OutgoingReplies = Array with OutgoingReply
 
 typealias RunningCalls = Array with RunningCall
 
 typealias ClientIds = Array with ClientId
+
+// Prepared is a call's scratch directory, made and with its source staged when it needs one, or the problem that left it none.
+union Prepared
+	ready(callDir Option with FilePath)
+	refused(problem String)
+end 'Prepared'
 
 export type Session
 	var tools as Tools
@@ -162,13 +347,15 @@ export type Session
 	var activeClient as Option with ClientId
 	var calls as RunningCalls
 	var cancelled as CallOwners
+	// replies are the answers of deferred calls, delivered once the event that answered them has been handled.
+	var replies as OutgoingReplies
 	var events as SessionEvents
 	var nextKey as CallKey
 	var ticking as bool
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
+		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), replies: OutgoingReplies.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
 	end 'make'
 
 	function openClient(mutates self, id ClientId)
@@ -249,52 +436,218 @@ export type Session
 		return await pending
 	end 'nextEvent'
 
-	function placeOf(key CallKey) returns Option with Count
+	function placeOf(key CallKey) returns Count
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).key == key then return Option.some(at)
+			if self.calls.get(at).key == key then return at
 		end 'calls'
-		return Option.none
+		panic("Session.placeOf: a call the session does not hold")
 	end 'placeOf'
+
+	function takeKey(mutates self) returns CallKey
+		let key = self.nextKey
+		self.nextKey = try key + 1 otherwise panic("Session.takeKey: the session ran out of call keys")
+		return key
+	end 'takeKey'
+
+	function takeReplies(mutates self) returns OutgoingReplies
+		return exchange(self.replies, value: OutgoingReplies.create(0))
+	end 'takeReplies'
 
 	// start runs a call's child beside the session, which answers the call when its output has ended. A call that stages a
 	// source or writes a build the answer reads back has a scratch directory of its own in the server's, removed when it ends.
 	function start(mutates self, id jsonrpc.RequestId, tool String, consumes plan ChildPlan) returns jsonrpc.Reply
-		let key = self.nextKey
-		self.nextKey = try key + 1 otherwise panic("Session.start: the session ran out of call keys")
-		var callDir = Option.none as Option with FilePath
-		if needsScratch(plan) 'scratch'
-			match self.scratch 'server'
-				ready(dir) then callDir = Option.some(dir.join("{key}"))
-				missing(problem) then return toolFailure(tool, problem: "the call needs a scratch directory, and the server has none: {problem}")
-			end 'server'
-			if not Directory.create(dirOf(callDir)) then return toolFailure(tool, problem: "could not create the call's scratch directory {dirOf(callDir)}")
-		end 'scratch'
-		let subject = subjectPathOf(plan.subject, callDir: callDir)
-		match plan.subject 'staging'
-			source(text) then try File.writeText(dirOf(callDir).join(StagedSourceName), content: text) otherwise return refusedCall(tool, callDir: callDir, problem: "could not stage the inline source in {dirOf(callDir)}")
-			unnamed or
-			path then break
-		end 'staging'
-		let chosen = compilerFor(pathOrHere(subject))
-		match consumes chosen 'chosen'
-			compiler(path) then return self.spawnCall(CallOwner.of(self.currentClient(), id: id.clone()), kind: plan.kind, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir), results: plan.product.resultsPath(callDir)), compiler: path, key: key, callDir: callDir, product: plan.product.clone(), deadlineMs: plan.deadlineMs)
-			refused(problem) then return refusedCall(tool, callDir: callDir, problem: problem)
-		end 'chosen'
+		let request = CallRequest.make(CallOwner.of(self.currentClient(), id: id.clone()), tool: tool.clone(), since: Clock.nowMs(), deadlineMs: plan.deadlineMs)
+		let role = CallRole.answers(plan.command, product: plan.product.clone())
+		match consumes self.startCall(request, plan: plan, role: role) 'started'
+			some(unstarted) then return toolFailure(tool, problem: unstarted.problem)
+			none then return jsonrpc.Reply.deferred
+		end 'started'
 	end 'start'
 
-	function spawnCall(mutates self, consumes owner CallOwner, kind ToolKind, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, consumes product Product, deadlineMs DurationMs) returns jsonrpc.Reply
+	// startCall makes the call's scratch directory, chooses its compiler and spawns its child, or is why it did not start, its
+	// scratch directory then removed.
+	function startCall(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole) returns Option with Unstarted
+		let key = self.takeKey()
+		match consumes self.prepareScratch(key, needed: needsScratch(plan), subject: plan.subject) 'prepared'
+			ready(callDir) then return self.startIn(request, plan: plan, role: role, key: key, callDir: callDir)
+			refused(problem) then return Option.some(Unstarted.make(problem, compiler: Option.none))
+		end 'prepared'
+	end 'startCall'
+
+	function startIn(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+		let subject = subjectPathOf(plan.subject, callDir: callDir)
+		let arguments = childArguments(plan, subjectWord: subjectWordOf(plan.command, subject: subject), output: childOutputOf(plan.output, callDir: callDir), results: plan.product.resultsPath(callDir))
+		return self.spawnFor(pathOrHere(subject), request: request, role: role, arguments: arguments, key: key, callDir: callDir)
+	end 'startIn'
+
+	// spawnFor spawns a call's child on the compiler that answers for path, or is why it did not start, its scratch directory
+	// then removed.
+	function spawnFor(mutates self, path FilePath, consumes request CallRequest, consumes role CallRole, arguments StringArray, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+		match consumes compilerFor(path) 'chosen'
+			compiler(chosen) then return self.spawnChild(request, role: role, arguments: arguments, compiler: chosen, key: key, callDir: callDir)
+			refused(problem) then return refusedCall(callDir, problem: problem)
+		end 'chosen'
+	end 'spawnFor'
+
+	function prepareScratch(key CallKey, needed bool, subject Subject) returns Prepared
+		if not needed then return Prepared.ready(Option.none)
+		return match self.scratch 'server'
+			ready(dir) gives callDirIn(dir.join("{key}"), subject: subject)
+			missing(problem) gives Prepared.refused("the call needs a scratch directory, and the server has none: {problem}")
+		end 'server'
+	end 'prepareScratch'
+
+	// spawnChild runs a call's child and reads its output beside the session, or is why it did not start, once the call's
+	// scratch directory is removed.
+	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		var process = try StreamingSubprocess.spawn(MxExecutable.path(compiler.clone()), arguments: arguments) otherwise (failure) 'unspawned'
-			if checkout.spawnFoundTheSlotBusy(failure) then return refusedCall(tool, callDir: callDir, problem: checkout.slotBeingWrittenText(compiler))
-			return refusedCall(tool, callDir: callDir, problem: "{compiler} did not start: {failure.displayReason()}")
+			discardCallDir(callDir)
+			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler} did not start: {failure.displayReason()}"
+			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler}")))
 		end 'unspawned'
-		let stdout = try process.takeStdout() otherwise panic("Session.start: the output of a child just spawned is not taken yet")
-		let stderr = try process.takeStderr() otherwise panic("Session.start: the error output of a child just spawned is not taken yet")
-		self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
+		let stdout = try process.takeStdout() otherwise panic("Session.spawnChild: the output of a child just spawned is not taken yet")
+		let stderr = try process.takeStderr() otherwise panic("Session.spawnChild: the error output of a child just spawned is not taken yet")
+		let readsLines = match role 'role'
+			debugs gives true
+			answers or
+			buildsDebuggee gives false
+		end 'role'
+		if readsLines 'lines'
+			self.events.push(async readDebugLine(stdout, key: key))
+		end 'lines' else 'whole'
+			self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
+		end 'whole'
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
-		self.calls.push(RunningCall.make(key, owner: owner, kind: kind, tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
+		let tool = request.tool.clone()
+		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, process: process, callDir: callDir))
+		self.armTick()
+		return Option.none
+	end 'spawnChild'
+
+	// debugCall runs a call of a debug tool on the client's debug session; every answer but a refusal of the call itself comes
+	// through replies.
+	function debugCall(mutates self, id jsonrpc.RequestId, tool String, consumes ask DebugAsk, deadlineMs DurationMs) returns jsonrpc.Reply
+		let request = CallRequest.make(CallOwner.of(self.currentClient(), id: id.clone()), tool: tool.clone(), since: Clock.nowMs(), deadlineMs: deadlineMs)
+		let live = self.debugSessionOf(request.owner.client)
+		if ask.needsSession() and not live.isSome() then return self.refuseDebug(request.tool, problem: NoSessionProblem)
+		match consumes ask 'ask'
+			start(launch) then self.restartDebug(live, request: request, launch: launch)
+			stop then return self.stopDebug(live.unwrap(), request: request)
+			command(line) then return self.commandDebug(live.unwrap(), request: request, line: line)
+		end 'ask'
+		return jsonrpc.Reply.deferred
+	end 'debugCall'
+
+	function debugSessionOf(client ClientId) returns Option with Count
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).isDebugSessionOf(client) then return Option.some(at)
+		end 'calls'
+		return Option.none
+	end 'debugSessionOf'
+
+	// refuseDebug answers a debug call refused before it reaches the client's session, whose output waits for its next answer.
+	function refuseDebug(tool String, problem String) returns jsonrpc.Reply
+		var compiler = Option.none as Option with String
+		var state = EndedState
+		let live = self.debugSessionOf(self.currentClient())
+		if live.isSome() 'live'
+			let at = live.unwrap()
+			if at >= self.calls.count() then panic("Session.refuseDebug: a call past the session's")
+			compiler = Option.some("{self.calls.get(at).compiler}")
+			state = self.calls.get(at).debug.state.clone()
+		end 'live'
+		var doc = JsonDoc.create()
+		let root = debugAnswerResult(DebugAnswer.make(tool.clone(), compiler: compiler, state: state, events: StringArray.create(0), output: StringArray.create(0), error: Option.some(problem.clone())), doc: doc)
+		return jsonrpc.Reply.answered(doc, result: root)
+	end 'refuseDebug'
+
+	function commandDebug(mutates self, at Count, consumes request CallRequest, line String) returns jsonrpc.Reply
+		if at >= self.calls.count() then panic("Session.commandDebug: a call past the session's")
+		if self.calls.get(at).request.isSome() then return self.refuseDebug(request.tool, problem: InFlightProblem)
+		calls.get(at).send(line, asked: request)
 		self.armTick()
 		return jsonrpc.Reply.deferred
-	end 'spawnCall'
+	end 'commandDebug'
+
+	function stopDebug(mutates self, at Count, consumes request CallRequest) returns jsonrpc.Reply
+		self.endInFlight(at, by: request.tool)
+		if at >= self.calls.count() then panic("Session.stopDebug: a call past the session's")
+		if calls.get(at).isBuilding() 'building'
+			calls.get(at).abandon()
+			let answer = calls.get(at).debugAnswer(request.tool, state: EndedState, error: Option.none)
+			self.replies.push(debugReplyOf(request, answer: answer))
+			return jsonrpc.Reply.deferred
+		end 'building'
+		calls.get(at).awaitAnswer(request, awaited: Awaited.childEnd)
+		self.armTick()
+		return jsonrpc.Reply.deferred
+	end 'stopDebug'
+
+	function restartDebug(mutates self, consumes live Option with Count, consumes request CallRequest, consumes launch DebugLaunch)
+		match consumes live 'live'
+			some(at) then self.replaceDebug(at, request: request, launch: launch)
+			none then self.launchDebug(request, launch: launch, carried: OutputLines.create())
+		end 'live'
+	end 'restartDebug'
+
+	// replaceDebug ends the session at, then launches the new one: at once over a build, after the debugger's end otherwise,
+	// whose last output then leads the new answer.
+	function replaceDebug(mutates self, at Count, consumes request CallRequest, consumes launch DebugLaunch)
+		self.endInFlight(at, by: request.tool)
+		if at >= self.calls.count() then panic("Session.replaceDebug: a call past the session's")
+		if calls.get(at).isBuilding() 'building'
+			calls.get(at).abandon()
+			let carried = calls.get(at).takeOutput()
+			self.launchDebug(request, launch: launch, carried: carried)
+			return
+		end 'building'
+		calls.get(at).awaitAnswer(request, awaited: Awaited.restart(launch))
+		self.armTick()
+	end 'replaceDebug'
+
+	function endInFlight(mutates self, at Count, by String)
+		if at >= self.calls.count() then panic("Session.endInFlight: a call past the session's")
+		match consumes calls.get(at).endSession(by) 'interrupted'
+			some(reply) then self.replies.push(reply)
+			none then return
+		end 'interrupted'
+	end 'endInFlight'
+
+	function launchDebug(mutates self, consumes request CallRequest, consumes launch DebugLaunch, consumes carried OutputLines)
+		let subject = launch.subject.clone()
+		let run = launch.run.clone()
+		let unstarted = match consumes subject 'subject'
+			executable(at) gives self.launchExecutable(request.clone(), at: at, run: run)
+			built(given) gives self.startCall(request.clone(), plan: debuggeeBuild(given, deadlineMs: request.deadlineMs), role: CallRole.buildsDebuggee(run))
+		end 'subject'
+		self.settleDebugStart(request, unstarted: unstarted, carried: carried)
+	end 'launchDebug'
+
+	function launchExecutable(mutates self, consumes request CallRequest, at FilePath, run DebugRun) returns Option with Unstarted
+		let key = self.takeKey()
+		return self.spawnFor(at, request: request, role: CallRole.debugs, arguments: run.arguments("{at}"), key: key, callDir: Option.none)
+	end 'launchExecutable'
+
+	// settleDebugStart gives the output the replaced session left to the child a debug_start started, or answers the
+	// debug_start that started none with it.
+	function settleDebugStart(mutates self, consumes request CallRequest, consumes unstarted Option with Unstarted, consumes carried OutputLines)
+		match consumes unstarted 'unstarted'
+			some(refusal) then self.failDebug(request, refusal: refusal, carried: carried)
+			none then self.seedLast(carried)
+		end 'unstarted'
+	end 'settleDebugStart'
+
+	function seedLast(mutates self, consumes carried OutputLines)
+		let last = try self.calls.count() - 1 otherwise panic("Session.seedLast: a call was just spawned")
+		if last >= self.calls.count() then panic("Session.seedLast: the last call is inside the session's")
+		calls.get(last).seedOutput(carried)
+	end 'seedLast'
+
+	function failDebug(mutates self, consumes request CallRequest, refusal Unstarted, consumes carried OutputLines)
+		var output = carried
+		let answer = DebugAnswer.make(request.tool.clone(), compiler: refusal.compiler.clone(), state: EndedState, events: StringArray.create(0), output: output.take(), error: Option.some(refusal.problem.clone()))
+		self.replies.push(debugReplyOf(request, answer: answer))
+	end 'failDebug'
 
 	// discardScratch removes the server's scratch directory as the session ends.
 	function discardScratch()
@@ -310,43 +663,133 @@ export type Session
 		self.events.push(async tickEvent())
 	end 'armTick'
 
-	// ticked ends the tree of each running call past its deadline, and ticks on while a call runs.
+	// ticked ends the tree of each call past its request's deadline or its closing grace, and ticks on while a clock runs.
 	function ticked(mutates self)
 		self.ticking = false
 		var runs = false
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).fate != CallFate.running then continue 'calls'
-			if Clock.elapsedMs(self.calls.get(at).since) > self.calls.get(at).deadlineMs 'late'
+			if self.calls.get(at).isLate() 'late'
 				_ = calls.get(at).stop(CallFate.timedOut)
 				continue 'calls'
 			end 'late'
-			runs = true
+			if self.calls.get(at).closedTooLong() 'closed'
+				_ = calls.get(at).stop(CallFate.ended)
+				continue 'calls'
+			end 'closed'
+			if self.calls.get(at).isTimed() then runs = true
 		end 'calls'
 		if runs then self.armTick()
 	end 'ticked'
 
-	function finishOutput(mutates self, key CallKey, stream OutputStream, consumes text String) returns Option with OutgoingReply
-		let at = match self.placeOf(key) 'place'
-			some(at) gives at
-			none panic("Session.finishOutput: the output of a call the session does not hold")
-		end 'place'
+	function finishOutput(mutates self, key CallKey, stream OutputStream, consumes text String)
+		let at = self.placeOf(key)
 		if at >= self.calls.count() then panic("Session.finishOutput: a call past the session's")
-		if not calls.get(at).took(stream, text: text) then return Option.none
+		if calls.get(at).took(stream, text: text) then self.finishCall(at)
+	end 'finishOutput'
+
+	function debugLineArrived(mutates self, key CallKey, consumes reader ChildOutputReader, consumes read jsonrpc.OutputLine)
+		let at = self.placeOf(key)
+		if at >= self.calls.count() then panic("Session.debugLineArrived: a call past the session's")
+		match consumes read 'read'
+			line(text) then self.takeDebugLine(at, key: key, reader: reader, text: text)
+			ended then self.debugOutputEnded(at, problem: Option.none)
+			unreadable(problem) then self.debugOutputEnded(at, problem: Option.some("the debugger's output could not be read: {problem}"))
+		end 'read'
+	end 'debugLineArrived'
+
+	function takeDebugLine(mutates self, at Count, key CallKey, consumes reader ChildOutputReader, consumes text String)
+		self.events.push(async readDebugLine(reader, key: key))
+		if at >= self.calls.count() then panic("Session.takeDebugLine: a call past the session's")
+		match consumes calls.get(at).takeDebugLine(text) 'answer'
+			some(reply) then self.replies.push(reply)
+			none then return
+		end 'answer'
+	end 'takeDebugLine'
+
+	function debugOutputEnded(mutates self, at Count, consumes problem Option with String)
+		if at >= self.calls.count() then panic("Session.debugOutputEnded: a call past the session's")
+		calls.get(at).outputEnded(problem)
+		if calls.get(at).took(OutputStream.standard, text: "") then self.finishCall(at)
+	end 'debugOutputEnded'
+
+	// finishCall answers a call whose child's output has ended, by what the child was.
+	function finishCall(mutates self, at Count)
+		if at >= self.calls.count() then panic("Session.finishCall: a call past the session's")
 		var call = self.calls.remove(at)
 		let exitCode = exitOf(call)
 		call.process.release()
-		var answer = Option.none as Option with OutgoingReply
-		if shouldAnswer(call.fate) then answer = Option.some(OutgoingReply.make(call.owner.clone(), text: answerText(call, exitCode: exitCode)))
+		match consumes exchange(call.request, value: Option.none as Option with CallRequest) 'request'
+			some(given) then self.answerEnded(call, request: given, exitCode: exitCode)
+			none then discardCallDir(call.callDir)
+		end 'request'
+	end 'finishCall'
+
+	function answerEnded(mutates self, mutates call RunningCall, consumes request CallRequest, consumes exitCode Option with ExitInt)
+		let role = exchange(call.role, value: CallRole.debugs)
+		match consumes role 'role'
+			answers(command, product) then self.finishAnswer(call, request: request, command: command, product: product, exitCode: exitCode)
+			buildsDebuggee(run) then self.builtDebuggee(call, request: request, run: run, exitCode: exitCode)
+			debugs then self.endedDebug(call, request: request, exitCode: exitCode)
+		end 'role'
+	end 'answerEnded'
+
+	function finishAnswer(mutates self, call RunningCall, consumes request CallRequest, command ChildCommand, product Product, exitCode Option with ExitInt)
+		let reply = OutgoingReply.make(request.owner.clone(), text: answerText(call, request: request, command: command, product: product, exitCode: exitCode))
 		// The call's scratch directory goes before its answer, so a client holding the answer finds nothing of the call left.
 		discardCallDir(call.callDir)
-		return answer
-	end 'finishOutput'
+		self.replies.push(reply)
+	end 'finishAnswer'
+
+	// builtDebuggee launches the debug child of a build that succeeded under the same request, whose deadline keeps running,
+	// in the scratch directory the build wrote.
+	function builtDebuggee(mutates self, mutates call RunningCall, consumes request CallRequest, run DebugRun, consumes exitCode Option with ExitInt)
+		let built = call.fate == CallFate.running and exitedClean(exitCode)
+		if built 'built'
+			let executable = debuggeePath(call.callDir)
+			let callDir = exchange(call.callDir, value: Option.none as Option with FilePath)
+			let unstarted = self.spawnChild(request.clone(), role: CallRole.debugs, arguments: run.arguments(executable), compiler: call.compiler.clone(), key: call.key, callDir: callDir)
+			self.settleDebugStart(request, unstarted: unstarted, carried: call.takeOutput())
+			return
+		end 'built'
+		discardCallDir(call.callDir)
+		let problem = deadlineProblem(request.deadlineMs) if call.fate == CallFate.timedOut else BuildFailedProblem
+		var answer = call.endedAnswer(request.tool, problem: Option.some(problem), exitCode: exitCode)
+		answer.stdout = Option.some(call.stdout.clone())
+		self.replies.push(debugReplyOf(request, answer: answer))
+	end 'builtDebuggee'
+
+	// endedDebug answers the request a debugger's end answers; the session's scratch directory goes once its child exited.
+	function endedDebug(mutates self, mutates call RunningCall, consumes request CallRequest, consumes exitCode Option with ExitInt)
+		discardCallDir(call.callDir)
+		let timedOut = call.fate == CallFate.timedOut
+		let deadlineMs = request.deadlineMs
+		let awaited = exchange(call.debug.awaits, value: Awaited.nextReady)
+		match consumes awaited 'awaited'
+			restart(launch) then self.relaunchDebug(call, request: request, launch: launch, exitCode: exitCode)
+			childEnd then self.pushEnded(call, request: request, problem: deadlineIf(timedOut, deadlineMs: deadlineMs), exitCode: exitCode)
+			nextReady then self.pushEnded(call, request: request, problem: Option.some(deadlineProblem(deadlineMs) if timedOut else call.debug.unanswered()), exitCode: exitCode)
+		end 'awaited'
+	end 'endedDebug'
+
+	function relaunchDebug(mutates self, mutates call RunningCall, consumes request CallRequest, consumes launch DebugLaunch, consumes exitCode Option with ExitInt)
+		if call.fate == CallFate.timedOut 'late'
+			let deadlineMs = request.deadlineMs
+			self.pushEnded(call, request: request, problem: Option.some(deadlineProblem(deadlineMs)), exitCode: exitCode)
+			return
+		end 'late'
+		self.launchDebug(request, launch: launch, carried: call.takeOutput())
+	end 'relaunchDebug'
+
+	function pushEnded(mutates self, mutates call RunningCall, consumes request CallRequest, consumes problem Option with String, consumes exitCode Option with ExitInt)
+		let answer = call.endedAnswer(request.tool, problem: problem, exitCode: exitCode)
+		self.replies.push(debugReplyOf(request, answer: answer))
+	end 'pushEnded'
 
 	// cancel stops a matching call only while it is still running: a call that has already timed out keeps its timeout answer.
 	function cancel(mutates self, owner CallOwner)
-		let scope = CallScope.one(owner.clone())
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).owner.matches(scope) and calls.get(at).stop(CallFate.cancelled) then self.cancelled.push(owner.clone())
+			if calls.get(at).cancelFor(owner) then self.cancelled.push(owner.clone())
 		end 'calls'
 	end 'cancel'
 
@@ -355,20 +798,24 @@ export type Session
 	end 'takeCancelled'
 
 	function endClient(mutates self, client ClientId)
-		let scope = CallScope.client(client)
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).owner.matches(scope) then _ = calls.get(at).stop(CallFate.abandoned, overwrite: true)
+			if self.calls.get(at).client == client then calls.get(at).abandon()
 		end 'calls'
+		var kept = OutgoingReplies.create(0)
+		for reply in self.replies.drain() 'replies'
+			if not reply.owner.belongsTo(client) then kept.push(reply)
+		end 'replies'
+		self.replies = kept
 		match self.clientAt(client) 'found'
 			some(at) then _ = try self.clients.remove(at) otherwise panic("Session.endClient: client index past the session's")
 			none then return
 		end 'found'
 	end 'endClient'
 
-	// abandonAll ends every running call's tree, marks every call abandoned and drains remaining events without answering.
+	// abandonAll ends every running call's tree, takes every request and drains remaining events without answering.
 	function abandonAll(mutates self)
 		for at in 0 upto self.calls.count() 'calls'
-			_ = calls.get(at).stop(CallFate.abandoned, overwrite: true)
+			calls.get(at).abandon()
 		end 'calls'
 		while self.events.count() > 0 'drain'
 			match consumes self.nextEvent() 'event'
@@ -377,12 +824,30 @@ export type Session
 				stdinEnded or
 				signalled or
 				signalEnded then break
-				output(key, stream, text) then _ = self.finishOutput(key, stream: stream, text: text)
+				output(key, stream, text) then self.finishOutput(key, stream: stream, text: text)
+				debugLine(key, reader, read) then self.debugLineArrived(key, reader: reader, read: read)
 				tick then self.ticking = false
 			end 'event'
 		end 'drain'
+		self.replies = OutgoingReplies.create(0)
 	end 'abandonAll'
 end 'Session'
+
+function exitedClean(exitCode Option with ExitInt) returns bool
+	return match exitCode 'exit'
+		some(code) gives code == 0
+		none gives false
+	end 'exit'
+end 'exitedClean'
+
+function deadlineProblem(deadlineMs DurationMs) returns String
+	return "the call ran past its deadline of {deadlineMs} ms, and its process tree was ended"
+end 'deadlineProblem'
+
+function deadlineIf(timedOut bool, deadlineMs DurationMs) returns Option with String
+	if timedOut then return Option.some(deadlineProblem(deadlineMs))
+	return Option.none
+end 'deadlineIf'
 
 // exitOf is the exit code of a call's child, whose output has ended; a child that keeps running past that is ended.
 function exitOf(mutates call RunningCall) returns Option with ExitInt
@@ -513,10 +978,21 @@ function serveOver(consumes transport Transport) returns ExitCode
 	return code
 end 'serveOver'
 
+// stepSessionEvent handles one event, then delivers the answers it made, so an HTTP call it answered is held by then.
 function stepSessionEvent(mutates session Session, mutates active Transport, methods SessionMethods, mutates streamEnded bool, consumes event SessionEvent) returns Option with ExitCode
+	let ending = handleEvent(session, active: active, methods: methods, streamEnded: streamEnded, event: event)
+	var replies = session.takeReplies()
+	for reply in replies.drain() 'replies'
+		finishDeliveredOutput(session, transport: active, reply: reply)
+	end 'replies'
+	return ending
+end 'stepSessionEvent'
+
+function handleEvent(mutates session Session, mutates active Transport, methods SessionMethods, mutates streamEnded bool, consumes event SessionEvent) returns Option with ExitCode
 	match consumes event 'event'
 		arrival(given) then return handleArrival(session, transport: active, methods: methods, arrival: given, streamEnded: streamEnded)
-		output(key, stream, text) then deliverOutput(session, transport: active, key: key, stream: stream, text: text)
+		output(key, stream, text) then session.finishOutput(key, stream: stream, text: text)
+		debugLine(key, reader, read) then session.debugLineArrived(key, reader: reader, read: read)
 		tick then session.ticked()
 		idleSweep then active.handleIdleSweep(session)
 		stdinEnded(broken) then return endStdinWatch(streamEnded, broken: broken)
@@ -524,7 +1000,7 @@ function stepSessionEvent(mutates session Session, mutates active Transport, met
 		signalEnded then panic("mcp: the signal watch ended before the session")
 	end 'event'
 	return Option.none
-end 'stepSessionEvent'
+end 'handleEvent'
 
 function endStdinWatch(mutates streamEnded bool, broken Option with String) returns Option with ExitCode
 	streamEnded = true
@@ -533,13 +1009,6 @@ function endStdinWatch(mutates streamEnded bool, broken Option with String) retu
 		none gives Option.some(CleanExitCode)
 	end 'broken'
 end 'endStdinWatch'
-
-function deliverOutput(mutates session Session, mutates transport Transport, key CallKey, stream OutputStream, consumes text String)
-	match consumes session.finishOutput(key, stream: stream, text: text) 'answer'
-		some(reply) then finishDeliveredOutput(session, transport: transport, reply: reply)
-		none then return
-	end 'answer'
-end 'deliverOutput'
 
 function finishDeliveredOutput(mutates session Session, mutates transport Transport, consumes reply OutgoingReply)
 	let client = reply.owner.client
@@ -643,14 +1112,24 @@ function answerToolsCall(mutates session Session, call jsonrpc.Call) returns jso
 	if doc.hasChild(call.params, key: ParamsArgumentsKey) then arguments = try doc.getChild(call.params, key: ParamsArgumentsKey) otherwise panic("answerToolsCall: the arguments were just found")
 	let tool = try session.tools.get(found.unwrap()) otherwise panic("answerToolsCall: the tool was just found")
 	let problem = argumentsProblem(tool, doc: doc, arguments: arguments)
-	if problem.isSome() then return toolFailure(name, problem: problem.unwrap())
-	if tool.kind == ToolKind.lookupErrorCode then return lookupErrorCode(textOf(doc, given: arguments, name: CodeArgument))
-	let planned = planOf(tool, doc: doc, arguments: arguments)
+	if problem.isSome() then return refusalOf(session, kind: tool.kind, name: name, problem: problem.unwrap())
+	let planned = callPlanOf(tool, doc: doc, arguments: arguments)
 	match consumes planned 'planned'
-		ready(plan) then return session.start(call.id, tool: name, plan: plan)
-		refused(problem) then return toolFailure(name, problem: problem)
+		child(plan) then return session.start(call.id, tool: name, plan: plan)
+		lookup(code) then return lookupErrorCode(code)
+		debug(ask, deadlineMs) then return session.debugCall(call.id, tool: name, ask: ask, deadlineMs: deadlineMs)
+		refused(problem) then return refusalOf(session, kind: tool.kind, name: name, problem: problem)
 	end 'planned'
 end 'answerToolsCall'
+
+// refusalOf answers a call refused before anything runs; a debug tool's answer has the shape of every debug answer.
+function refusalOf(session Session, kind ToolKind, name String, problem String) returns jsonrpc.Reply
+	return match kind 'kind'
+		debug gives session.refuseDebug(name, problem: problem)
+		child or
+		lookupErrorCode gives toolFailure(name, problem: problem)
+	end 'kind'
+end 'refusalOf'
 
 function noticeCancelled(mutates session Session, call jsonrpc.Call)
 	let idNode = try call.doc.getChild(call.params, key: RequestIdKey) otherwise return
@@ -683,22 +1162,22 @@ function toolReply(mutates structured jsonrpc.ObjectBuilder, consumes doc JsonDo
 end 'toolReply'
 
 // answerText is the answer to a call whose child has ended: what it wrote and its exit, or that its deadline ended it.
-function answerText(call RunningCall, exitCode Option with ExitInt) returns String
+function answerText(call RunningCall, request CallRequest, command ChildCommand, product Product, exitCode Option with ExitInt) returns String
 	var doc = JsonDoc.create()
-	var structured = answerOf(call.tool, doc: doc)
-	structured.putText(doc, key: "compiler", text: "{call.compiler}")
+	var structured = answerOf(request.tool, doc: doc)
+	structured.putText(doc, key: CompilerKey, text: "{call.compiler}")
 	let timedOut = call.fate == CallFate.timedOut
-	if timedOut then structured.putText(doc, key: ErrorKey, text: "the call ran past its deadline of {call.deadlineMs} ms, and its process tree was ended")
-	let exited = match exitCode 'exit'
-		some(code) gives code as JsonInt
-		none gives UnknownExit
+	if timedOut then structured.putText(doc, key: ErrorKey, text: deadlineProblem(request.deadlineMs))
+	match exitCode 'exit'
+		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
+		none then break
 	end 'exit'
-	if exited != UnknownExit then structured.putNumber(doc, key: "exitCode", number: exited)
-	structured.putText(doc, key: "stdout", text: call.stdout)
-	structured.putText(doc, key: "stderr", text: call.stderr)
-	if call.kind == ToolKind.test and exited != UnknownExit then putReport(structured, doc: doc, stdout: call.stdout)
-	let shouldRead = not timedOut and (exited == 0 or call.product.readOnFailure())
-	let read = readProduct(call) if shouldRead else ProductRead.nothing
+	structured.putText(doc, key: StdoutKey, text: call.stdout)
+	structured.putText(doc, key: StderrKey, text: call.stderr)
+	if command == ChildCommand.test and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
+	let clean = exitedClean(exitCode)
+	let shouldRead = not timedOut and (clean or product.readOnFailure())
+	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
 	match read 'product'
 		nothing then break
 		text(key, value) then structured.putText(doc, key: key, text: value)
@@ -706,8 +1185,8 @@ function answerText(call RunningCall, exitCode Option with ExitInt) returns Stri
 		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
 	end 'product'
 	let node = structured.finish(doc)
-	let root = toolResult(doc, structured: node, isError: timedOut or exited != 0 or read.isMissing())
-	return jsonrpc.resultResponseText(call.owner.id, doc: doc, result: root)
+	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing())
+	return jsonrpc.resultResponseText(request.owner.id, doc: doc, result: root)
 end 'answerText'
 
 // ServerScratch is the server's scratch directory in the system's temporary area, where each call that needs one has its
@@ -744,11 +1223,41 @@ function discardCallDir(callDir Option with FilePath)
 	end 'call'
 end 'discardCallDir'
 
-// refusedCall is the answer to a call refused after its scratch directory was made, which it removes.
-function refusedCall(tool String, callDir Option with FilePath, problem String) returns jsonrpc.Reply
+// Unstarted is why a call's child did not start, and the compiler it was to run when one was chosen.
+type Unstarted
+	var problem as String
+	var compiler as Option with String
+
+	static function make(consumes problem String, consumes compiler Option with String) returns Unstarted
+		return Self{problem: problem, compiler: compiler}
+	end 'make'
+end 'Unstarted'
+
+// refusedCall is a call refused after its scratch directory was made, which it removes.
+function refusedCall(callDir Option with FilePath, problem String) returns Option with Unstarted
 	discardCallDir(callDir)
-	return toolFailure(tool, problem: problem)
+	return Option.some(Unstarted.make(problem.clone(), compiler: Option.none))
 end 'refusedCall'
+
+// callDirIn makes dir a call's scratch directory, with the call's inline source staged in it.
+function callDirIn(consumes dir FilePath, subject Subject) returns Prepared
+	if not Directory.create(dir) then return Prepared.refused("could not create the call's scratch directory {dir}")
+	let staged = match subject 'staging'
+		source(text) gives stagedSource(dir, text: text)
+		unnamed or
+		path gives true
+	end 'staging'
+	if not staged 'unstaged'
+		removeScratchDir(dir)
+		return Prepared.refused("could not stage the inline source in {dir}")
+	end 'unstaged'
+	return Prepared.ready(Option.some(dir))
+end 'callDirIn'
+
+function stagedSource(dir FilePath, text String) returns bool
+	try File.writeText(dir.join(StagedSourceName), content: text) otherwise return false
+	return true
+end 'stagedSource'
 
 function dirOf(callDir Option with FilePath) returns FilePath
 	return match callDir 'call'
@@ -773,7 +1282,7 @@ function isSource(subject Subject) returns bool
 end 'isSource'
 
 function needsScratch(plan ChildPlan) returns bool
-	return plan.product.needsScratch() or isSource(plan.subject)
+	return plan.product.needsScratch() or isSource(plan.subject) or plan.output != BuildOutput.chosen
 end 'needsScratch'
 
 // subjectPathOf is the path a call works on: the one it names, or the source it staged in its scratch directory.
@@ -786,21 +1295,27 @@ function subjectPathOf(subject Subject, callDir Option with FilePath) returns Op
 end 'subjectPathOf'
 
 // subjectWordOf is the subject the child's command line names: `version`'s path only chooses the compiler that answers.
-function subjectWordOf(kind ToolKind, subject Option with FilePath) returns Option with String
-	if kind == ToolKind.version then return Option.none
+function subjectWordOf(command ChildCommand, subject Option with FilePath) returns Option with String
+	if command == ChildCommand.version then return Option.none
 	return match subject 'subject'
 		some(at) gives Option.some("{at}")
 		none gives Option.none
 	end 'subject'
 end 'subjectWordOf'
 
-// childOutputOf is where the server puts a build's output: in the call's scratch directory for `dump_ir`, and for a build of
-// a staged source that names no output.
-function childOutputOf(plan ChildPlan, callDir Option with FilePath) returns Option with String
-	let scratched = plan.kind == ToolKind.dumpIr or (plan.kind == ToolKind.build and isSource(plan.subject) and not plan.namesOutput)
-	if not scratched then return Option.none
-	return Option.some("{dirOf(callDir).join(BuildOutputStem)}")
+// childOutputOf is the `--output=` the server gives a build whose output it places in the call's scratch directory.
+function childOutputOf(output BuildOutput, callDir Option with FilePath) returns Option with String
+	return match output 'output'
+		chosen gives Option.none
+		scratch gives Option.some("{dirOf(callDir).join(BuildOutputStem)}")
+		debuggee gives Option.some(debuggeePath(callDir))
+	end 'output'
 end 'childOutputOf'
+
+// debuggeePath is the executable a debug session's build writes: `--output=` names the file exactly, suffix and all.
+function debuggeePath(callDir Option with FilePath) returns String
+	return "{dirOf(callDir).join(BuildOutputStem)}{ast.executableSuffix(ast.Target.host().system)}"
+end 'debuggeePath'
 
 // Product is a file of the call's scratch directory that its answer carries: the IR `dump_ir` built, the source `fmt`
 // formatted in place, or the results file `spec_test` saved.
@@ -840,10 +1355,10 @@ union Product
 	end 'resultsPath'
 end 'Product'
 
-function productOf(kind ToolKind, subject Subject, doc JsonDoc, given JsonNodeId) returns Product
-	if kind == ToolKind.dumpIr then return Product.ir
-	if kind == ToolKind.fmt and isSource(subject) then return Product.formatted
-	if kind == ToolKind.specTest then return Product.specResults(flagOf(doc, given: given, name: CasesArgument))
+function productOf(command ChildCommand, subject Subject, doc JsonDoc, given JsonNodeId) returns Product
+	if command == ChildCommand.dumpIr then return Product.ir
+	if command == ChildCommand.fmt and isSource(subject) then return Product.formatted
+	if command == ChildCommand.specTest then return Product.specResults(flagOf(doc, given: given, name: CasesArgument))
 	return Product.nothing
 end 'productOf'
 
@@ -864,12 +1379,12 @@ union ProductRead
 end 'ProductRead'
 
 // readProduct is what a call answers of its scratch directory.
-function readProduct(call RunningCall) returns ProductRead
-	return match call.product 'product'
+function readProduct(product Product, callDir Option with FilePath) returns ProductRead
+	return match product 'product'
 		nothing gives ProductRead.nothing
-		ir gives irRead(dirOf(call.callDir))
-		formatted gives fileRead(dirOf(call.callDir).join(StagedSourceName), key: FormattedKey)
-		specResults(includeCases) gives specResultsRead(dirOf(call.callDir).join(SpecResultsFileName), includeCases: includeCases)
+		ir gives irRead(dirOf(callDir))
+		formatted gives fileRead(dirOf(callDir).join(StagedSourceName), key: FormattedKey)
+		specResults(includeCases) gives specResultsRead(dirOf(callDir).join(SpecResultsFileName), includeCases: includeCases)
 	end 'product'
 end 'readProduct'
 
