@@ -638,6 +638,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 2119fb60 | The back end and the optimizer share their routine, allocation, selection, encoding, link and pass helpers | 213488 | 3724 | 3686 | 3668 | 9086389 | 813.5 | 844.9 | eric-pc x64-windows |  | 2487 |
 | 2026-12-05 | fea0296d | maxon lsp returns on the rewritten compiler, with its checked-state cache | 220331 | 2776 | 2737 | 2680 | 9371829 | 864.7 | 899.9 | desky x64-windows |  | 1883 |
 | 2026-12-05 | bb5117ce | The IR's read count, CSR row length, edge loading and terminator renaming are each one helper the passes share | 220263 | 2817 | 2738 | 2701 | 9368117 | 859.7 | 892.3 | desky x64-windows | Cached +5.0% | 1942 |
+| 2026-12-05 | 883e90e5 | The interpreter enters a call, keeps a frame's position, gives a register its words and reads a path argument in one place each | 220236 | 2770 | 2743 | 2702 | 9363701 | 873.6 | 909.5 | desky x64-windows |  | 1889 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
