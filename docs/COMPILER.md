@@ -3789,7 +3789,8 @@ installed one the one installed beside it. A project whose root is that director
 it as a program with no `main` (`E3001`). The runtime's link path is `runtime` wherever it is compiled, so its functions
 are `runtime::alloc` and the like; `runtime` is a reserved top-level module name (`E3182`), so no module of a program
 takes it. The compiler finds it from `Process.executablePath()` and compares a project's absolute path, made with
-`Directory.currentPath()`, without case (`project.isRuntimeDirectory`), so a compiler must sit in or below the directory that
+`Directory.currentPath()`, as the host compares paths (`FilePath.canonicalForCompare`: without case on Windows, exactly elsewhere;
+`project.isRuntimeDirectory`), so a compiler must sit in or below the directory that
 holds `runtime/`. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
 `maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
 added after it; no module is its parent, so no program names it. The compile holds it to the table

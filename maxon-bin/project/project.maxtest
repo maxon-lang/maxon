@@ -141,6 +141,42 @@ test 'a source file of a module that cannot be read when the module is parsed is
 	requireUnreadable(errs, name: "gone.maxon")
 end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
 
+test 'the modules of a project held in memory are found below its root however either is spelled'
+	requireModulesFound(".", app: "app/App.maxon", util: "util\\Util.maxon")
+	requireModulesFound("shape/held", app: "shape\\held\\app\\App.maxon", util: "./shape/held/util/Util.maxon")
+end 'the modules of a project held in memory are found below its root however either is spelled'
+
+test 'a directory lies at itself however it is spelled, and a path whose name only begins with its last does not lie below it'
+	let itself = pathBelow("shape/held/", dir: "./shape\\held")
+	if not itself.isSome() or not itself.unwrap().isEmpty() then panic("shape/held/ is not ./shape\\held itself")
+	if pathBelow("shape/helder/File.maxon", dir: "shape/held").isSome() then panic("shape/helder/File.maxon lies below shape/held")
+end 'a directory lies at itself however it is spelled, and a path whose name only begins with its last does not lie below it'
+
+test 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
+	let held = joinPath("Case", name: "Held")
+	let below = pathBelow(joinPath(held, name: "File.maxon"), dir: "case")
+	#if os(Windows)
+		if not below.isSome() or not samePath(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
+	#else
+		if below.isSome() or samePath(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
+	#endif
+end 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
+
+// requireModulesFound panics unless the project at root, held in memory as the files at app and util, has the modules app and util.
+function requireModulesFound(root String, app String, util String)
+	var files = SourceFileList.create(0)
+	files.push(SourceFile.make(app.clone(), text: "export function start() returns ExitCode\n\treturn util.zero()\nend 'start'\n"))
+	files.push(SourceFile.make(util.clone(), text: "export function zero() returns ExitCode\n\treturn 0\nend 'zero'\n"))
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new(root.clone(), home: ast.Home.none())
+	discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), errs: errs)
+	var found = ast.StringList.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		found.push(p.modules.get(m).path.clone())
+	end 'modules'
+	if not containsString(found, text: "app") or not containsString(found, text: "util") then panic("the project at {root} held {app} and {util} and found {found.count()} modules")
+end 'requireModulesFound'
+
 test 'a name joined to a root stays under the root'
 	table.assertEqStr(joinPath("/", name: "stdlib"), expected: "/stdlib", label: "joinPath(\"/\")")
 	table.assertEqStr(joinPath("C:\\", name: "stdlib"), expected: "C:\\stdlib", label: "joinPath(\"C:\\\\\")")

@@ -156,6 +156,7 @@ already spelled `\\?\` or `\\.\` is passed as written.
 | `startsWith(prefix FilePath)` | `bool` | Component-wise prefix test of `comparisonSpelling()`. |
 | `equals(other FilePath)`, `hash()` | | Host filesystem semantics: they compare `comparisonSpelling()`. |
 | `comparisonSpelling()` | `String` | The path as the host compares paths: lower-cased on Windows, as written on macOS and Linux. `equals`, `hash`, `isInside`, `startsWith` and `relativeTo` compare this spelling, so it is the one to key a map or a digest by. |
+| `FilePath.canonicalForCompare(s String)` | `String` | Text in the spelling `comparisonSpelling()` gives a path: lower-cased on Windows, as written on macOS and Linux. It is for a path held as a `String` that is not made a `FilePath`. |
 
 ```maxon
 enum FilePathError implements Error

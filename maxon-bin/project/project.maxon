@@ -181,9 +181,12 @@ function nearestDirectory(start String, name String) returns Option with String
 	return Option.none
 end 'nearestDirectory'
 
-// samePath is whether paths a and b name one place, compared whole and without case.
+// samePath is whether paths a and b name one place (pathBelow).
 export function samePath(a String, b String) returns bool
-	return sameText(absolutePath(a), b: absolutePath(b))
+	return match pathBelow(a, dir: b) 'same'
+		some(rest) gives rest.isEmpty()
+		none gives false
+	end 'same'
 end 'samePath'
 
 // isHomeDirectory is whether path is the directory found, where one was.
@@ -370,26 +373,6 @@ function addPathPart(mutates parts ast.StringList, consumes part String)
 	end 'back'
 	if part != "." and (part != "" or parts.count() == 0) then parts.push(part)
 end 'addPathPart'
-
-// sameText is whether two paths are the same with ASCII letters compared without their case, as Windows compares them.
-function sameText(a String, b String) returns bool
-	if a.byteLength() != b.byteLength() then return false
-	for i in 0 upto a.byteLength() 'each'
-		if foldCase(a.byteAt(i)) != foldCase(b.byteAt(i)) then return false
-	end 'each'
-	return true
-end 'sameText'
-
-let upperA = 65 as Byte
-
-let upperZ = 90 as Byte
-
-let caseOffset = 32 as Byte
-
-function foldCase(c Byte) returns Byte
-	if c >= upperA and c <= upperZ then return c + caseOffset
-	return c
-end 'foldCase'
 
 // isDirectoryPath is whether text names a directory; a text that is no path names none.
 export function isDirectoryPath(text String) returns bool
@@ -644,8 +627,10 @@ export type SourceFiles
 
 	// holdsBelow is whether the directory dir is where some held file lies, or above it.
 	function holdsBelow(dir String) returns bool
+		let base = absolutePath(dir)
 		for f in files 'files'
-			if parentDir(f.path) == dir or belowDirectory(f.path, dir: dir) then return true
+			let below = belowAbsolute(absolutePath(f.path), base: base)
+			if below.isSome() and not below.unwrap().isEmpty() then return true
 		end 'files'
 		return false
 	end 'holdsBelow'
@@ -661,22 +646,27 @@ export type SourceFiles
 	end 'isDirectory'
 end 'SourceFiles'
 
-// belowDirectory is whether a path begins with a directory's path and a separator, so that it is below the directory.
-function belowDirectory(path String, dir String) returns bool
-	let n = dir.byteLength()
-	if path.byteLength() <= n or path.byteAt(n) != nativeSeparatorByte() then return false
-	return path.sliceBytes(0, endPos: n) == dir
-end 'belowDirectory'
+// pathBelow is what of path lies below the directory dir, its names apart by the native separator: empty where path is dir
+// itself, none where it lies outside. Every test of whether a path is a directory or lies below it comes here: both are made
+// absolute, so that no spelling of either (`.`, a relative path, either separator, a trailing one) decides it, and they are
+// compared whole names at a time, as the host compares paths (FilePath.canonicalForCompare).
+export function pathBelow(path String, dir String) returns Option with String
+	return belowAbsolute(absolutePath(path), base: absolutePath(dir))
+end 'pathBelow'
 
-// isWithinPath is whether the file or directory at path is the one at root or lies below it, the paths made absolute and
-// their ASCII letters compared without their case, as Windows compares them.
-export function isWithinPath(path String, root String) returns bool
-	let full = absolutePath(path)
-	let base = absolutePath(root)
-	if sameText(full, b: base) then return true
+// belowAbsolute is pathBelow of paths that are absolute already, for a caller that tests many against one directory.
+function belowAbsolute(full String, base String) returns Option with String
 	let n = base.byteLength()
-	if full.byteLength() <= n or full.byteAt(n) != nativeSeparatorByte() then return false
-	return sameText(full.sliceBytes(0, endPos: n), b: base)
+	if full.byteLength() < n then return Option.none
+	if full.byteLength() > n and full.byteAt(n) != nativeSeparatorByte() then return Option.none
+	if FilePath.canonicalForCompare(full.sliceBytes(0, endPos: n)) != FilePath.canonicalForCompare(base) then return Option.none
+	if full.byteLength() == n then return Option.some("")
+	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
+end 'belowAbsolute'
+
+// isWithinPath is whether the file or directory at path is the one at root or lies below it.
+export function isWithinPath(path String, root String) returns bool
+	return pathBelow(path, dir: root).isSome()
 end 'isWithinPath'
 
 // listMemory is listDirectory for the files that are held in memory, which a program names itself, and so a file of
@@ -685,23 +675,22 @@ end 'isWithinPath'
 // memory is the one project, so it has no project files.
 function listMemory(dir String, memory SourceFileList, mutates files ast.StringList, mutates dirs ast.StringList) returns bool
 	var ignored = false
+	let base = absolutePath(dir)
 	for i in 0 upto memory.count() 'each'
 		let path = memory.get(i).path.clone()
-		if parentDir(path) == dir 'file'
-			if isSourceFile(path) 'source'
-				files.push(path)
-			end 'source' else if lastComponent(path) == ignoreMarkerName 'marker'
-				ignored = true
-			end 'marker'
-		end 'file' else if belowDirectory(path, dir: dir) 'below'
-			let rest = path.sliceBytes(dir.byteLength() + 1, endPos: path.byteLength())
-			var cut = 0 as Count
-			while rest.byteAt(cut) != nativeSeparatorByte() 'name'
-				cut = try cut + 1 otherwise panic("project: a path longer than memory")
-			end 'name'
-			let name = rest.sliceBytes(0, endPos: cut)
+		let below = belowAbsolute(absolutePath(path), base: base)
+		if not below.isSome() then continue 'each'
+		let rest = below.unwrap()
+		if rest.isEmpty() then continue 'each'
+		let names = splitAtByte(rest, separator: nativeSeparatorByte())
+		let name = try names.first() otherwise panic("project: a path below a directory with no name")
+		if names.count() > 1 'below'
 			if not containsString(dirs, text: name) then dirs.push(name.clone())
-		end 'below'
+		end 'below' else if isSourceFile(path) 'source'
+			files.push(path)
+		end 'source' else if name == ignoreMarkerName 'marker'
+			ignored = true
+		end 'marker'
 	end 'each'
 	files.sort()
 	dirs.sort()
@@ -714,6 +703,14 @@ export function containsString(list ast.StringList, text String) returns bool
 	end 'each'
 	return false
 end 'containsString'
+
+// holdsPath is whether list names the place that path names, however either spells it (samePath).
+function holdsPath(list ast.StringList, path String) returns bool
+	for listed in list 'each'
+		if samePath(listed, b: path) then return true
+	end 'each'
+	return false
+end 'holdsPath'
 
 // holdsDirectory is whether the directory dir is part of the project that memory is read with: below a held file where memory
 // is the whole project, and also on disk where it lies over the disk.
@@ -1487,7 +1484,7 @@ end 'refuseTestFileProject'
 // file of a project, and of one named by a file of tests that file alone, the source around it being read to check it.
 export function mayChangeFile(root String, path String) returns bool
 	if not endsWithMaxtest(root) then return true
-	return sameText(absolutePath(path), b: absolutePath(root))
+	return samePath(path, b: root)
 end 'mayChangeFile'
 
 // manualTestFilesUnder are the files of tests that are run by hand in the directory dir and in the directories below it, in order.
@@ -1511,7 +1508,7 @@ export function addTestFiles(mutates p ast.Project, first Count, under String, f
 	var added = 0 as Count
 	for m in first upto p.modules.count() 'modules'
 		let dir = p.moduleAt(m).dir.clone()
-		if sameText(dir, b: under) or belowDirectory(dir, dir: under) 'tested'
+		if isWithinPath(dir, root: under) 'tested'
 			added = try added + addModuleTestFiles(p, m: m, files: files, includesManual: includesManual) otherwise panic("project: more files of tests than memory")
 		end 'tested'
 	end 'modules'
@@ -1523,7 +1520,7 @@ end 'addTestFiles'
 function addOneTestFile(mutates p ast.Project, first Count, file String) returns Count
 	let dir = parentDir(file)
 	for m in first upto p.modules.count() 'modules'
-		if sameText(p.modules.get(m).dir, b: dir) 'holder'
+		if samePath(p.modules.get(m).dir, b: dir) 'holder'
 			p.modules.get(m).filePaths.push(file.clone())
 			return 1
 		end 'holder'
@@ -1561,7 +1558,7 @@ function testFilesOverDisk(dir String, memory SourceFileList, includesManual boo
 	var found = testFilesIn(dir, includesManual: includesManual)
 	for held in memory 'held'
 		let tested = endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
-		if tested and parentDir(held.path) == dir and not containsString(found, text: held.path) then found.push(held.path.clone())
+		if tested and samePath(parentDir(held.path), b: dir) and not holdsPath(found, path: held.path) then found.push(held.path.clone())
 	end 'held'
 	found.sort()
 	return found
