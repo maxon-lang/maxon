@@ -653,6 +653,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 3aef75db | maxon test finds tests from the target's parse and reports those #if leaves out | 222050 | 2787 | 2765 | 2700 | 9451317 | 885.4 | 920.0 | desky x64-windows | Cached +4.5% | 1959 |
 | 2026-12-06 | 7405582b | A build's blocking work runs in a service, so a held runner build never stalls the language server | 222232 | 2717 | 2805 | 2666 | 9457717 | 863.3 | 896.7 | desky x64-windows |  | 1870 |
 | 2026-12-06 | e4a2c6b9 | The language server publishes from the checked text, stamps project-file inputs in a service, and checks completions through the one door | 222335 | 2703 | 2734 | 2774 | 9462133 | 875.3 | 909.8 | desky x64-windows |  | 1865 |
+| 2026-12-06 | 5f36113c | The language server's generateIR compiles in the build service and is answered by a deferred reply | 222436 | 2917 | 2824 | 2992 | 9467125 | 878.8 | 911.7 | desky x64-windows | C2 +10.5%, ms per 1000 lines +10.2% | 1922 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
