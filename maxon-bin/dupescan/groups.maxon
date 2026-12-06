@@ -829,36 +829,95 @@ type Graph
 end 'Graph'
 
 // groupsOf is the groups of the verified runs and the families of whole callables, the largest saving first, then by the
-// files and lines of their places: the groups across units, those of each unit with itself and the families, but a group
-// another holds place by place, and one whose saving is under the size of a copy: only a family's places may be smaller.
+// files and lines of their places: the groups across units, those of each unit with itself and the families, each one
+// isReported passes, but a group another such holds place by place.
 function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options) returns Groups
 	var units = c.scopes.callables.count()
 	for v in verified 'units'
 		if v.unitA >= units then units = forward(v.unitA, by: 1)
 		if v.unitB >= units then units = forward(v.unitB, by: 1)
 	end 'units'
-	let g = Graph.of(units, edges: edgesOf(verified))
-	var placeSets = PlaceSets.create(0)
-	for set in groupSets(c, g: g, least: options.minTokens) 'sets'
-		var regions = Regions.create(0)
-		for v in set 'members'
-			regions.push(sharedPlace(c, g: g, set: set, v: v, least: options.minTokens))
-		end 'members'
-		placeSets.push(regions)
-	end 'sets'
+	var placeSets = sizedPlaceSets(c, periodic: periodic, g: Graph.of(units, edges: edgesOf(verified)), options: options)
 	addRepeats(verified, placeSets: placeSets)
 	let firstFamily = placeSets.count()
 	placeSets.append(families)
-	let dominated = dominatedSets(c, placeSets: placeSets)
+	// A group is measured before dominance: one under the size must not hide the smaller groups it holds.
+	var reported = PlaceSets.create(0)
+	var made = Groups.create(0)
+	for i in 0 upto placeSets.count() 'measured'
+		let family = i >= firstFamily
+		let group = groupOf(c, periodic: periodic, regions: placeSets.get(i), family: family)
+		if not isReported(group, family: family, options: options) then continue 'measured'
+		reported.push(placeSets.get(i).clone())
+		made.push(group)
+	end 'measured'
 	var groups = Groups.create(0)
-	for i in 0 upto placeSets.count() 'groups'
-		if flagAt(dominated, at: i) then continue 'groups'
-		let group = groupOf(c, periodic: periodic, regions: placeSets.get(i), family: i >= firstFamily)
-		if group.saving() >= options.minTokens then groups.push(group)
+	for i in undominatedSets(c, placeSets: reported) 'groups'
+		groups.push(try made.get(i).clone() otherwise panic("dupescan: a group past the measured ones"))
 	end 'groups'
 	groups.sortBy(groupOrder)
 	return groups
 end 'groupsOf'
+
+// isReported is the one test of every group: its copies together save the size, and each copy reaches it, but a family's
+// whole callables.
+function isReported(group Group, family bool, options Options) returns bool
+	if group.saving() < options.minTokens then return false
+	return family or group.tokens >= options.minTokens
+end 'isReported'
+
+// sizedPlaceSets is the places of the maximal sets of callables whose places are a group isReported passes. The classes
+// measure the covers' shared stretch by every token, so where a stretch in it counts one period the set's places can
+// count under the size: each of its sets of one member fewer, whose places are larger, is tried in its stead.
+function sizedPlaceSets(c Corpus, periodic Periodic, g Graph, options Options) returns PlaceSets
+	var pending = groupSets(c, g: g, least: options.minTokens)
+	var tried = Seen.new()
+	var sized = Vertices.create(0)
+	while pending.count() > 0 'sets'
+		let set = pending.pop()
+		let key = setKey(set)
+		if tried.has(key) then continue 'sets'
+		tried.insert(key, value: true)
+		let group = groupOf(c, periodic: periodic, regions: placesOf(c, g: g, set: set, least: options.minTokens), family: false)
+		if isReported(group, family: false, options: options) 'reported'
+			sized.push(set)
+			continue 'sets'
+		end 'reported'
+		if set.count() == 2 then continue 'sets'
+		for v in set 'members'
+			pending.push(withoutOne(set, v: v))
+		end 'members'
+	end 'sets'
+	var placeSets = PlaceSets.create(0)
+	for set in maximalSets(sized, vertices: g.arcs.vertices(), least: 2) 'kept'
+		placeSets.push(placesOf(c, g: g, set: set, least: options.minTokens))
+	end 'kept'
+	return placeSets
+end 'sizedPlaceSets'
+
+function placesOf(c Corpus, g Graph, set Links, least Count) returns Regions
+	var regions = Regions.create(0)
+	for v in set 'members'
+		regions.push(sharedPlace(c, g: g, set: set, v: v, least: least))
+	end 'members'
+	return regions
+end 'placesOf'
+
+function setKey(set Links) returns String
+	var members = StringArray.create(0)
+	for v in set 'members'
+		members.push("{v}")
+	end 'members'
+	return joinedKey(members)
+end 'setKey'
+
+function withoutOne(set Links, v Count) returns Links
+	var out = Links.create(0)
+	for u in set 'members'
+		if u != v then out.push(u)
+	end 'members'
+	return out
+end 'withoutOne'
 
 // edgesOf is one edge for each two callables that runs verified between, in order.
 function edgesOf(verified Verifieds) returns Edges

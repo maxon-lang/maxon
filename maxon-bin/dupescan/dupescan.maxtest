@@ -742,10 +742,9 @@ function requireEveryPairApart(pairs RegionPairs) returns Count
 	var c = corpusOf(["file0.maxon"], texts: [original])
 	c.lay()
 	let found = repeatPlaces(pairs)
-	let dominated = dominatedSets(c, placeSets: found)
 	var placeSets = PlaceSets.create(0)
-	for i in 0 upto found.count() 'kept'
-		if not flagAt(dominated, at: i) then placeSets.push(found.get(i).clone())
+	for i in undominatedSets(c, placeSets: found) 'kept'
+		placeSets.push(setAt(found, at: i))
 	end 'kept'
 	for p in pairs 'pairs'
 		var found = false
@@ -935,6 +934,21 @@ test 'three callables every two of which share a part, the three sharing a state
 	let groups = scanned([v, w, u])
 	if fileSets(groups) != "0+1 0+2 1+2" then panic("dupescan: the groups are{shownGroups(groups)}")
 end 'three callables every two of which share a part, the three sharing a statement under the size, are three groups of two'
+
+test 'three callables every two of which share a part, the three sharing a table that counts one row under the size, are three groups of two'
+	let a = "\tvar total = measure(values, from: first, until: limit, step: step, base: base) * scale + depth - 1\n"
+	let b = "\treport(total, label: prefix, width: limit, align: left, scale: scale, depth: depth, mode: mode)\n"
+	let rows = "\tlet first = place(record, offset: firstOffset, value: firstValue, scale: scale, depth: depth, width: width)\n\tlet second = place(record, offset: secondOffset, value: secondValue, scale: scale, depth: depth, width: width)\n"
+	let verbatim = "\tlet low = place(entry, offset: lowOffset, value: lowValue, scale: scale, depth: depth, width: width)\n\tlet high = place(entry, offset: highOffset, value: highValue, scale: scale, depth: depth, width: width)\n"
+	let v = "function v({parts}) returns Count\n{a}{rows}{b}\treturn total\nend 'v'\n"
+	let w = "function w({parts}) returns Count\n{a}{verbatim}\treturn values.count() + limit\nend 'w'\n"
+	let u = "function u({parts}) returns Count\n\tprint(prefix)\n{verbatim}{b}\treturn total\nend 'u'\n"
+	let groups = scannedDefault([v, w, u])
+	if fileSets(groups) != "0+1 0+2 1+2" then panic("dupescan: the groups are{shownGroups(groups)}")
+	for g in groups 'groups'
+		if g.tokens < defaultTokens then panic("dupescan: a group of {g.tokens} tokens, under the size:{shownGroups(groups)}")
+	end 'groups'
+end 'three callables every two of which share a part, the three sharing a table that counts one row under the size, are three groups of two'
 
 test 'a group of three shows in each member only the statements all three share'
 	let f = "function f(values Array with Count, limit Count, words StringArray) returns Count\n{alpha}\tlet unique = limit * 9 - values.count()\n{gamma}\treturn 0\nend 'f'\n"
@@ -1203,3 +1217,40 @@ test 'two sibling loops whose bodies a seed joins are a stretch when the whole l
 	let shown = stretchesShown([text])
 	if shown != " 0-2/1" then panic("dupescan: the stretches are{shown}")
 end 'two sibling loops whose bodies a seed joins are a stretch when the whole loops align'
+
+// shapeStretchesShown is the stretches of one shape the scan finds in the texts' callables, each as its statements and its
+// period.
+function shapeStretchesShown(texts StringArray) returns String
+	var c = corpusOf(numberedPaths(texts), texts: texts)
+	c.lay()
+	var shown = ""
+	for k in 0 upto c.scopes.callables.count() 'callables'
+		let f = c.scopes.callableAt(k)
+		for st in f.firstStretch upto f.stretchLimit 'shaped'
+			let s = c.scopes.stretchAt(st)
+			shown = "{shown} {s.first}-{s.limit}/{s.period}"
+		end 'shaped'
+	end 'callables'
+	return shown
+end 'shapeStretchesShown'
+
+test 'rows shorter than a seed are no stretch by likeness, and a stretch only where they share one shape'
+	let unlike = "function f(a Count, b Count, xs Items)\n\tlet x = a + b\n\tcall(x)\n\tlet z = mix(a, by: b)\n\txs.push(z)\nend 'f'\n"
+	let shaped = "function g(a Count, b Count, xs Items)\n\txs.push(a)\n\txs.push(b)\n\txs.push(a)\n\txs.push(b)\nend 'g'\n"
+	let shown = "{stretchesShown([unlike.clone()])} |{shapeStretchesShown([unlike])} |{stretchesShown([shaped.clone()])} |{shapeStretchesShown([shaped])}"
+	if shown != " | | | 0-4/1" then panic("dupescan: the stretches by likeness and by shape are{shown}")
+end 'rows shorter than a seed are no stretch by likeness, and a stretch only where they share one shape'
+
+test 'a scan of the same files added in the other order reports the same groups'
+	let a = "\tvar total = measure(values, from: first, until: limit, step: step, base: base) * scale + depth - 1\n"
+	let b = "\treport(total, label: prefix, width: limit, align: left, scale: scale, depth: depth, mode: mode)\n"
+	let rows = "\tlet first = place(record, offset: firstOffset, value: firstValue, scale: scale, depth: depth, width: width)\n\tlet second = place(record, offset: secondOffset, value: secondValue, scale: scale, depth: depth, width: width)\n"
+	let verbatim = "\tlet low = place(entry, offset: lowOffset, value: lowValue, scale: scale, depth: depth, width: width)\n\tlet high = place(entry, offset: highOffset, value: highValue, scale: scale, depth: depth, width: width)\n"
+	let v = "function v({parts}) returns Count\n{a}{rows}{b}\treturn total\nend 'v'\n"
+	let w = "function w({parts}) returns Count\n{a}{verbatim}\treturn values.count() + limit\nend 'w'\n"
+	let u = "function u({parts}) returns Count\n\tprint(prefix)\n{verbatim}{b}\treturn total\nend 'u'\n"
+	let options = Options.make(defaultTokens, similarity: alikeEnough)
+	let forward = shownGroups(scannedWith(["a.maxon", "b.maxon", "c.maxon"], texts: [v.clone(), w.clone(), u.clone()], options: options))
+	let backward = shownGroups(scannedWith(["c.maxon", "b.maxon", "a.maxon"], texts: [u, w, v], options: options))
+	if forward != backward or forward == "" then panic("dupescan: the groups are{forward} in one order and{backward} in the other")
+end 'a scan of the same files added in the other order reports the same groups'
