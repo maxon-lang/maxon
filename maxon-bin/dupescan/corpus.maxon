@@ -68,12 +68,16 @@ export type Corpus
 	var byStart as Links
 	// blockLimits is each block's end: the limit of its last statement.
 	var blockLimits as Links
+	// blockParents is, of each block a statement holds, that statement; heldBlocks is whether one does: a callable's body
+	// is held by none.
+	var blockParents as Links
+	var heldBlocks as Flags
 	var runEnds as RunEnds
 	// skipped is a file that does not lex, which the scan leaves out.
 	export var skipped as diag.ErrorList
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
 	end 'new'
 
 	export function count() returns Count
@@ -120,8 +124,36 @@ export type Corpus
 		significantBefore = self.significantCounts()
 		order.sortBy(function(a Count, b Count) gives table.countOrder(linkAt(firsts, at: a), b: linkAt(firsts, at: b)))
 		byStart = order
+		self.holdBlocks()
 		runEnds = RunEnds.of(self)
 	end 'lay'
+
+	function holdBlocks(mutates self)
+		var parents = Links.create(scopes.blocks)
+		var held = Flags.create(scopes.blocks)
+		var open = Links.create(0)
+		for s in byStart 'statements'
+			let start = scopes.statementAt(s).start
+			let block = scopes.statementAt(s).block
+			while open.count() > 0 and scopes.statementAt(linkAt(open, at: open.count() - 1)).limit <= start 'closed'
+				_ = open.pop()
+			end 'closed'
+			if open.count() > 0 'held'
+				setLink(parents, at: block, value: linkAt(open, at: open.count() - 1))
+				setFlag(held, at: block, value: true)
+			end 'held'
+			open.push(s)
+		end 'statements'
+		blockParents = parents
+		heldBlocks = held
+	end 'holdBlocks'
+
+	// parentOf is the statement that holds the statement's block, none for a statement of a callable's body.
+	function parentOf(statement Count) returns Option with Count
+		let block = scopes.statementAt(statement).block
+		if not flagAt(heldBlocks, at: block) then return Option.none
+		return Option.some(linkAt(blockParents, at: block))
+	end 'parentOf'
 
 	function layFile(mutates self, mutates f AddedFile)
 		let file = try files.count() as diag.U32 otherwise panic("dupescan: more files than a corpus can number")

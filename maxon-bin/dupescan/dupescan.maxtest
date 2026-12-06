@@ -1131,3 +1131,75 @@ test 'a member edited by one token leaves its family for its new class, and no o
 	let after = scannedDefault([folds("f", callees: ["fold", "fold", "twist", "fold", "fold"]), twists.clone(), getters.clone()])
 	if shownGroups(after) != " 0:1-4 0:6-9 0:16-19 0:21-24; 0:11-14 1:1-4 1:6-9 1:11-14; 2:1-3 2:5-7 2:9-11 2:13-15;" then panic("dupescan: after the edit, the groups are{shownGroups(after)}")
 end 'a member edited by one token leaves its family for its new class, and no other family moves'
+
+// stretchesShown is the stretches the scan finds in the texts' blocks by alignment, each as its statements and its period.
+function stretchesShown(texts StringArray) returns String
+	var c = corpusOf(numberedPaths(texts), texts: texts)
+	c.lay()
+	let options = Options.make(defaultTokens, similarity: alikeEnough)
+	let seeds = findSeeds(c)
+	let chained = chainSeeds(c, seeds: seeds, least: options.minTokens)
+	let periodic = periodicOf(c, seeds: seeds, overlapping: chained.overlapping, options: options)
+	var shown = ""
+	for st in periodic.stretches 'stretches'
+		shown = "{shown} {st.first}-{st.limit}/{st.period}"
+	end 'stretches'
+	return shown
+end 'stretchesShown'
+
+// lookup is a function of two adjacent statements alike, each under defaultTokens and the two over it, with later written
+// after a statement not alike them.
+function lookup(later String) returns String
+	return "function lookup(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner\n\tif mode == Mode.none then return name\n{later}\treturn describe(name, owner: owner)\nend 'lookup'\n"
+end 'lookup'
+
+let lookupLater = "\tlet args = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).args\n"
+
+let lookupCopy = "function find(t Table, r Reads, i Id, s Scope, d Count, m Mode) returns String\n\tlet label = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).name.clone()\n\tlet holder = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).owner\n\treturn join(label, with: holder, sep: sep)\nend 'find'\n"
+
+function holdsPlace(groups Groups, file Count, lines String) returns bool
+	for g in groups 'groups'
+		for p in g.places 'places'
+			if p.file == file and placeLines(p) == lines then return true
+		end 'places'
+	end 'groups'
+	return false
+end 'holdsPlace'
+
+test 'two adjacent alike statements are a stretch whether or not a later statement alike the second follows them'
+	let withLater = stretchesShown([lookup(lookupLater)])
+	let without = stretchesShown([lookup("")])
+	if withLater != without or withLater != " 0-2/1" then panic("dupescan: the stretches are{withLater} with the later statement and{without} without it")
+	let copiedWith = holdsPlace(scannedDefault([lookup(lookupLater), lookupCopy]), file: 0, lines: "2-3")
+	let copiedWithout = holdsPlace(scannedDefault([lookup(""), lookupCopy]), file: 0, lines: "2-3")
+	if copiedWith != copiedWithout then panic("dupescan: the copy is a group {copiedWith} with the later statement and {copiedWithout} without it")
+end 'two adjacent alike statements are a stretch whether or not a later statement alike the second follows them'
+
+test 'two adjacent alike statements copied near into another function are one period on each side'
+	let groups = scannedDefault([lookup(""), lookupCopy])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two adjacent alike statements copied near into another function are one period on each side'
+
+test 'two adjacent alike statements copied word for word into another function are a group at their full size'
+	let verbatim = "function find(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner\n\treturn join(name, with: owner, sep: sep)\nend 'find'\n"
+	requireGroup(scannedDefault([lookup(""), verbatim]), first: "2-3", second: "2-3")
+end 'two adjacent alike statements copied word for word into another function are a group at their full size'
+
+test 'a table of alike rows whose third row starts unalike the second is one stretch across it'
+	let text = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built)))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built)))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built)))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built)))\nend 'fill'\n"
+	let shown = stretchesShown([text])
+	if shown != " 0-4/1" then panic("dupescan: the stretches are{shown}")
+end 'a table of alike rows whose third row starts unalike the second is one stretch across it'
+
+test 'a table of alike rows whose rows starting unalike lie more than the gap apart is two stretches'
+	let tail = ", extra: measure(t, from: first, until: last, step: step, scale: scale, width: width)"
+	let text = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built{tail})))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built{tail})))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built{tail})))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built{tail})))\nend 'fill'\n"
+	let shown = stretchesShown([text])
+	if shown != " 0-2/1 2-4/1" then panic("dupescan: the stretches are{shown}")
+end 'a table of alike rows whose rows starting unalike lie more than the gap apart is two stretches'
+
+test 'two sibling loops whose bodies a seed joins are a stretch when the whole loops align'
+	let text = "function walk(xs Items, ys Items, total Count)\n\tfor x in xs 'first'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'first'\n\tfor x in ys 'second'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'second'\nend 'walk'\n"
+	let shown = stretchesShown([text])
+	if shown != " 0-2/1" then panic("dupescan: the stretches are{shown}")
+end 'two sibling loops whose bodies a seed joins are a stretch when the whole loops align'
