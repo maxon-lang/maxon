@@ -642,6 +642,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 8467f9a3 | The interpreter opens a file to append, gives an opened handle and gives a count as a call's number in one place each | 220228 | 2784 | 2740 | 2797 | 9363829 | 858.0 | 893.9 | desky x64-windows | C2 +3.5%, ms per 1000 lines +3.6% | 1866 |
 | 2026-12-05 | ec44676e | On Windows every open of a file shares reading, writing and deleting, as maxon's opens did | 220228 | 2812 | 2771 | 2735 | 9363765 | 849.0 | 882.2 | desky x64-windows |  | 1850 |
 | 2026-12-05 | 31c3348a | One module decides which compiler answers a path | 220250 | 2715 | 2799 | 2724 | 9363957 | 859.1 | 893.4 | desky x64-windows |  | 1865 |
+| 2026-12-05 | 33c50803 | The server tests' harness is one module in one test project the MCP cases will share | 220250 | 2831 | 2812 | 2776 | 9363957 | 875.2 | 910.2 | desky x64-windows |  | 1879 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
