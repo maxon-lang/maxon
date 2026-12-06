@@ -152,25 +152,8 @@ export type Licm
 		guardArgsCount.clear()
 		ir.resetCounts(chainOf, n: f.instrs.count())
 		chain = 0
-		ir.resetCounts(readCount, n: n)
-		for b in 0 upto f.blocks.count() 'blocks'
-			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-				regs.clear()
-				ir.instrReads(f, x: f.instrAt(k), out: regs)
-				self.countReads()
-			end 'instrs'
-			regs.clear()
-			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
-			self.countReads()
-		end 'blocks'
+		ir.countReads(f, counts: readCount, scratch: regs)
 	end 'start'
-
-	function countReads(mutates self)
-		for i in 0 upto regs.count() 'reads'
-			let r = regIndex(regs.get(i))
-			try readCount.set(r, value: plusOne(try readCount.get(r) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
-		end 'reads'
-	end 'countReads'
 
 	// fromLoop decides what leaves loop l, whose inner loops are decided already.
 	function fromLoop(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
@@ -560,7 +543,7 @@ export type Licm
 				let pb = analysis.flow.segBlockAt(p)
 				if not self.listed(pb) 'new'
 					stack.push(pb)
-					editor.loadEdges(f, b: pb)
+					ir.visitBlock(editor.edges, f: f, b: pb)
 					for edge in editor.edges.out 'count'
 						if edge == header then edges = plusOne(edges)
 					end 'count'
@@ -570,7 +553,7 @@ export type Licm
 		let made = ir.blockOf(f.blocks.count())
 		if edges == 1 'oneEdge'
 			let pb = try stack.get(0) otherwise panic("stack: index out of range")
-			editor.loadEdges(f, b: pb)
+			ir.visitBlock(editor.edges, f: f, b: pb)
 			var start = 0 as Count
 			var count = 0 as Count
 			for i in 0 upto editor.edges.out.count() 'find'
@@ -596,7 +579,7 @@ export type Licm
 		f.args.append(params.clone())
 		for j in 0 upto stack.count() 'enter'
 			let pb = stack.get(j)
-			editor.loadEdges(f, b: pb)
+			ir.visitBlock(editor.edges, f: f, b: pb)
 			for i in 0 upto editor.edges.out.count() 'edges'
 				if editor.edges.outAt(i) == header then try editor.edges.out.set(i, value: made) otherwise panic("SuccessorVisitor.out: an index past the end")
 			end 'edges'

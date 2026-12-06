@@ -85,7 +85,7 @@ export type Threader
 		try forwards.set(p, value: false) otherwise panic("forwards: index out of range")
 		try passes.set(p, value: false) otherwise panic("passes: index out of range")
 		try tests.set(p, value: false) otherwise panic("tests: index out of range")
-		editor.loadEdges(f, b: p)
+		ir.visitBlock(editor.edges, f: f, b: p)
 		editor.storeEdges(f, b: p)
 		threaded = plusOne(threaded)
 		return true
@@ -94,7 +94,6 @@ export type Threader
 	// facts finds what the pass reads of each register and block.
 	function facts(mutates self, f ir.IrFunction)
 		let nRegs = f.regs.count()
-		ir.resetCounts(reads, n: nRegs)
 		ir.resetFlags(isConst, n: nRegs)
 		ir.resetCounts(paramOf, n: nRegs)
 		ir.resetCounts(paramAt, n: nRegs)
@@ -113,14 +112,9 @@ export type Threader
 					try isConst.set(r, value: true) otherwise panic("isConst: index out of range")
 					try value.set(r, value: ir.constValue(f.instrAt(k))) otherwise panic("value: index out of range")
 				end 'const'
-				regs.clear()
-				ir.instrReads(f, x: f.instrAt(k), out: regs)
-				self.countAll()
 			end 'instrs'
-			regs.clear()
-			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
-			self.countAll()
 		end 'blocks'
+		ir.countReads(f, counts: reads, scratch: regs)
 		ir.resetFlags(forwards, n: f.blocks.count())
 		ir.resetFlags(passes, n: f.blocks.count())
 		ir.resetFlags(tests, n: f.blocks.count())
@@ -140,13 +134,6 @@ export type Threader
 		end 'instrs'
 		return true
 	end 'holdsNothingRead'
-
-	function countAll(mutates self)
-		for i in 0 upto regs.count() 'reads'
-			let r = regIndex(regs.get(i))
-			try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
-		end 'reads'
-	end 'countAll'
 
 	// forwarder is whether block b holds nothing but a branch on one of its parameters, and its branch is all that reads
 	// its parameters.
@@ -183,7 +170,7 @@ export type Threader
 	// threadEdges moves each edge of block p that passes a constant to the branch of a forwarder, and says whether it moved
 	// any.
 	function threadEdges(mutates self, mutates f ir.IrFunction, p Count) returns bool
-		editor.loadEdges(f, b: p)
+		ir.visitBlock(editor.edges, f: f, b: p)
 		var changed = false
 		for e in 0 upto editor.edges.out.count() 'edges'
 			let t = ir.blockIndex(editor.edges.outAt(e))

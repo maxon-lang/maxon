@@ -306,6 +306,11 @@ export function buildCsr(sources Array with Count, targets Array with Count, nod
 	try starts.set(0, value: 0) otherwise panic("starts: index out of range")
 end 'buildCsr'
 
+// csrRowLength is how many entries row has in the rows starts gives, as buildCsr writes them.
+export function csrRowLength(starts Array with Count, row Count) returns Count
+	return try (try starts.get(plusOne(row)) otherwise panic("starts: index out of range")) - (try starts.get(row) otherwise panic("starts: index out of range")) otherwise panic("ir: rows out of order")
+end 'csrRowLength'
+
 // resetCounts makes a n zeros long, in the room it has.
 export function resetCounts(mutates a Array with Count, n Count)
 	a.clear()
@@ -321,3 +326,26 @@ export function resetIndexes(mutates a Array with Index, n Count)
 	a.clear()
 	a.resize(n)
 end 'resetIndexes'
+
+// countReads makes counts[r] how many times the instructions and terminators of f read the register r; scratch holds the
+// reads of one at a time.
+export function countReads(f IrFunction, mutates counts Array with Count, mutates scratch RegList)
+	resetCounts(counts, n: f.regs.count())
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			scratch.clear()
+			instrReads(f, x: f.instrAt(k), out: scratch)
+			tallyReads(scratch, counts: counts)
+		end 'instrs'
+		scratch.clear()
+		termReads(f, t: f.blocks.get(b).term, out: scratch)
+		tallyReads(scratch, counts: counts)
+	end 'blocks'
+end 'countReads'
+
+function tallyReads(regs RegList, mutates counts Array with Count)
+	for i in 0 upto regs.count() 'each'
+		let r = regIndex(regs.get(i))
+		try counts.set(r, value: plusOne(try counts.get(r) otherwise panic("counts: index out of range"))) otherwise panic("counts: index out of range")
+	end 'each'
+end 'tallyReads'

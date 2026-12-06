@@ -499,22 +499,35 @@ function tookFailure(l Lowerer)
 	if l.failing != noFailure then panic("lower: an access that carries a try's panic made no checked entry")
 end 'tookFailure'
 
-// appendSliceThrough lowers an append whose argument is the try t of a slice made for it alone (fusableSlice): the slice's
-// bounds checked as its own are, with a failure going where the try sends it, and then the span appended to arr straight
-// from the slice's array, so no array is made for the slice and its elements are copied once.
-function appendSliceThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, slice CallSite, box ArrayBox, arr Reg)
+// FusedAppend is what an append's argument is made from when it is made for the append alone, which then copies the
+// elements straight from their array: the copy of a view (fusableViewCopy) or a slice (fusableSlice).
+union FusedAppend
+	viewCopy(copied ast.NodeID)
+	slice(call CallSite)
+end 'FusedAppend'
+
+// appendThrough lowers an append whose argument is the try t of source: a failure of source's making goes where the try
+// sends it, before anything is appended.
+function appendThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, source FusedAppend, box ArrayBox, arr Reg)
 	if ast.propagates(p.moduleAt(l.mi).tree, e: t) 'propagates'
 		let added = enterPropagating(l)
-		appendSliceOf(l, p: p, ms: ms, slice: slice, box: box, arr: arr)
+		appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
 		if added then leaveTry(l)
 		return
 	end 'propagates'
 	let exit = l.b.newBlock()
 	let h = enterTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t))
-	appendSliceOf(l, p: p, ms: ms, slice: slice, box: box, arr: arr)
+	appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
 	leaveTry(l)
 	lowerTryExit(l, p: p, ms: ms, t: t, h: h, exit: exit)
-end 'appendSliceThrough'
+end 'appendThrough'
+
+function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FusedAppend, box ArrayBox, arr Reg)
+	match source 'source'
+		viewCopy(copied) then appendViewOf(l, p: p, ms: ms, copied: copied, box: box, arr: arr)
+		slice(call) then appendSliceOf(l, p: p, ms: ms, slice: call, box: box, arr: arr)
+	end 'source'
+end 'appendFused'
 
 // lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the statement: its handler block, its
 // panic, or its return, break, continue or throw. The code after the try goes on in the block it was in.

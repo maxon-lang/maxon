@@ -952,6 +952,17 @@ function lowerBuiltinsRunProcess(mutates l Lowerer, p ast.Project, mutates ms as
 	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsRunCommandLine, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
 end 'lowerBuiltinsRunProcess'
 
+// payloadWhen branches to holds when the union v of type t holds the case caseIndex, and to other when not, and goes on in
+// holds with that case's payload.
+function payloadWhen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, kind IrKind, holds BlockID, other BlockID) returns Reg
+	let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
+	let wanted = konst(l, value: try caseIndex as Word otherwise panic("lower: a union's case past a word"))
+	let isCase = compare(l, op: CmpOp.cmpEq, a: tag, b: wanted, unsigned: false)
+	l.b.terminate(l.cur, t: newBranch(isCase, ifTrue: holds, ifFalse: other))
+	l.cur = holds
+	return unionPayload(l, p: p, ms: ms, t: t, v: v, caseIndex: caseIndex, index: payloadField, kind: kind)
+end 'payloadWhen'
+
 // deadlineMs is the milliseconds a WaitDeadline gives, noDeadline for none.
 function deadlineMs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, deadline Reg) returns Reg
 	let millis = l.b.f.newSlot(IrKind.kindScalar)
@@ -959,12 +970,7 @@ function deadlineMs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	emit(l, i: newStoreSlot(millis, src: never, borrow: false))
 	let within = l.b.newBlock()
 	let join = l.b.newBlock()
-	let tag = tagReg(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline)
-	let withinCase = konst(l, value: ast.waitDeadlineWithin as Word)
-	let isWithin = compare(l, op: CmpOp.cmpEq, a: tag, b: withinCase, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(isWithin, ifTrue: within, ifFalse: join))
-	l.cur = within
-	let payload = unionPayload(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline, caseIndex: ast.waitDeadlineWithin, index: payloadField, kind: IrKind.kindScalar)
+	let payload = payloadWhen(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline, caseIndex: ast.waitDeadlineWithin, kind: IrKind.kindScalar, holds: within, other: join)
 	emit(l, i: newStoreSlot(millis, src: payload, borrow: false))
 	goTo(l, target: join)
 	return load(l, slot: millis)
@@ -1011,12 +1017,7 @@ function executableText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let path = l.b.newBlock()
 	let name = l.b.newBlock()
 	let join = l.b.newBlock()
-	let tag = tagReg(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe)
-	let pathCase = konst(l, value: ast.executablePath as Word)
-	let isPath = compare(l, op: CmpOp.cmpEq, a: tag, b: pathCase, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(isPath, ifTrue: path, ifFalse: name))
-	l.cur = path
-	let filePath = unionPayload(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executablePath, index: payloadField, kind: IrKind.kindManaged)
+	let filePath = payloadWhen(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executablePath, kind: IrKind.kindManaged, holds: path, other: name)
 	let pathString = pathText(l, path: filePath)
 	emit(l, i: newStoreSlot(text, src: pathString, borrow: true))
 	goTo(l, target: join)
