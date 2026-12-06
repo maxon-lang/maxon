@@ -34,17 +34,65 @@ let LowerAByte = 97 as Byte
 
 let LowerZByte = 122 as Byte
 
+let MethodCompiler = "maxon/compiler"
+
+let CompilerPathKey = "path"
+
+let CompilerCheckoutKey = "checkout"
+
 typealias ClientRoots = Array with FilePath
 
-// relayRouteOf is the compiler that answers a session whose `initialize` is doc: the first checkout among a trusted client's
-// roots decides it.
-export function relayRouteOf(doc JsonDoc) returns checkout.Answerer
-	if not isTrusted(doc) then return checkout.Answerer.running
+// SessionRoute is who answers a session and the checkout it is routed for: the running image for an unrouted one, the running
+// image that is also its checkout's slot, or the compiler in the slot of the checkout a relay spawns. A session's route is decided
+// once, from its `initialize`: a later change of trust routes it again neither in the relay nor in process.
+union SessionRoute
+	unrouted
+	selfServed(root FilePath)
+	relayed(root FilePath, slot FilePath)
+
+	function relayedSlot() returns Option with FilePath
+		return match self 'route'
+			relayed(_, slot) gives Option.some(slot.clone())
+			unrouted or
+			selfServed gives Option.none
+		end 'route'
+	end 'relayedSlot'
+
+	// compilerNode is the result of `maxon/compiler` for the session this route decides.
+	function compilerNode(mutates doc JsonDoc) returns JsonNodeId
+		match self 'route'
+			unrouted then return compilerNodeOf(doc, path: checkout.runningImage(), root: Option.none)
+			selfServed(root) then return compilerNodeOf(doc, path: checkout.runningImage(), root: Option.some(root.clone()))
+			relayed(root, slot) then return compilerNodeOf(doc, path: slot.clone(), root: Option.some(root.clone()))
+		end 'route'
+	end 'compilerNode'
+end 'SessionRoute'
+
+// relayRouteOf is the route of a session whose `initialize` is doc: the first checkout among a trusted client's roots decides it.
+function relayRouteOf(doc JsonDoc) returns SessionRoute
+	if not isTrusted(doc) then return SessionRoute.unrouted
 	for root in clientRootsOf(doc) 'eachRoot'
-		if checkout.isCheckout(root) then return checkout.answererOf(root)
+		if checkout.isCheckout(root) then return routeAt(root)
 	end 'eachRoot'
-	return checkout.Answerer.running
+	return SessionRoute.unrouted
 end 'relayRouteOf'
+
+function routeAt(root FilePath) returns SessionRoute
+	match checkout.answererOf(root) 'answerer'
+		running then return SessionRoute.selfServed(root.clone())
+		slot(path) then return SessionRoute.relayed(root.clone(), slot: path.clone())
+	end 'answerer'
+end 'routeAt'
+
+function compilerNodeOf(mutates doc JsonDoc, path FilePath, root Option with FilePath) returns JsonNodeId
+	var object = jsonrpc.ObjectBuilder.create()
+	object.putText(doc, key: CompilerPathKey, text: "{path}")
+	match root 'checkout'
+		some(held) then object.putText(doc, key: CompilerCheckoutKey, text: "{held}")
+		none then object.putNode(CompilerCheckoutKey, node: doc.add(JsonNode.nullNode()))
+	end 'checkout'
+	return object.finish(doc)
+end 'compilerNodeOf'
 
 function isTrusted(doc JsonDoc) returns bool
 	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return true

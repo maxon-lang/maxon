@@ -1,0 +1,22 @@
+let UntrustedNamedCaseDirName = "compiler-untrusted-named"
+
+test 'compiler: a workspace the client states untrusted is answered by the server itself, for no checkout, after trust is granted too'
+	let caseDir = stagedRelayCase(UntrustedNamedCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let answers = try askedAcrossATrustGrant(client, root: relayCheckout(caseDir)) 'asked'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try requireCompilerAnswer(answers.0, executable: harness.testedCompilerPath(), checkout: Option.none, session: "an untrusted workspace's session")
+		try requireCompilerAnswer(answers.1, executable: harness.testedCompilerPath(), checkout: Option.none, session: "a session routed while untrusted, once the client granted trust,")
+	end 'asked' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'compiler: a workspace the client states untrusted is answered by the server itself, for no checkout, after trust is granted too'
+
+// A session is routed once, at `initialize`: a trust granted later leaves it where it was routed.
+function askedAcrossATrustGrant(mutates client LspClient, root FilePath) returns (CompilerAnswer, CompilerAnswer) throws LspClientError
+	let untrusted = try compilerAnsweredAt(client, root: root, trusted: false)
+	try client.grantWorkspaceTrust()
+	return (untrusted, try client.compiler())
+end 'askedAcrossATrustGrant'

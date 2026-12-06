@@ -218,6 +218,51 @@ public function installRealCompilerAsRelaySlot(caseDir FilePath) returns FilePat
 	return harness.installTestedCompiler(relayCheckout(caseDir))
 end 'installRealCompilerAsRelaySlot'
 
+// namesTheSameFile is whether a path a server reports is the file expected, however either is spelled.
+function namesTheSameFile(reported String, expected FilePath) returns bool
+	let named = try FilePath.from(reported) otherwise return false
+	if named.equals(expected) then return true
+	let namedFile = try named.resolvedPhysically() otherwise return false
+	let expectedFile = try expected.resolvedPhysically() otherwise return false
+	return namedFile.equals(expectedFile)
+end 'namesTheSameFile'
+
+// compilerAnsweredAt is what `maxon/compiler` answers once a session rooted at root, in a workspace the client states trusted or
+// not, is initialized.
+public function compilerAnsweredAt(mutates client LspClient, root FilePath, trusted bool) returns CompilerAnswer throws LspClientError
+	_ = try client.initializeAtRootWithTrust(root, trusted: trusted)
+	try client.initialized()
+	return try client.compiler()
+end 'compilerAnsweredAt'
+
+// requireCompilerAnswer holds what `maxon/compiler` answered session to the executable that answers it and the checkout it is
+// routed for, or none.
+public function requireCompilerAnswer(answer CompilerAnswer, executable FilePath, checkout Option with FilePath, session String) throws TestFailure
+	try Expect.isTrue(namesTheSameFile(answer.path, expected: executable), message: "{session} named {answer.path} as the executable that answers it, not {executable}.")
+	match checkout 'expected'
+		some(root) then try Expect.isTrue(namesTheCheckout(answer, root: root), message: "{session} did not name the checkout {root} it is routed for.")
+		none then try Expect.isTrue(not answer.checkout.isSome(), message: "{session} named a checkout, though it is routed for none.")
+	end 'expected'
+end 'requireCompilerAnswer'
+
+function namesTheCheckout(answer CompilerAnswer, root FilePath) returns bool
+	return match answer.checkout 'checkout'
+		some(named) gives namesTheSameFile(named, expected: root)
+		none gives false
+	end 'checkout'
+end 'namesTheCheckout'
+
+// openedOnTheFirstSlot begins a session at the case's checkout and opens the document named in it holding text, and is its uri once
+// the first slot compiler has published for it, so the relay is attached to that compiler.
+public function openedOnTheFirstSlot(mutates client LspClient, caseDir FilePath, document String, text String) returns String throws LspClientError
+	let uri = fileUriOf(relayCheckout(caseDir).join(document))
+	_ = try client.initializeAtRoot(relayCheckout(caseDir))
+	try client.initialized()
+	try client.openDocument(uri, content: text)
+	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: text)
+	return uri
+end 'openedOnTheFirstSlot'
+
 public function relayPublishCarries(published PublishedDiagnostics, message String) returns bool
 	for item in published.items 'eachDiagnostic'
 		if item.message == message then return true

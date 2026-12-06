@@ -6,10 +6,11 @@ function expectTrue(holds bool, what String)
 	if not holds then panic("{what} does not hold")
 end 'expectTrue'
 
-function routeText(route checkout.Answerer) returns String
+function routeText(route SessionRoute) returns String
 	return match route 'route'
-		running gives "running"
-		slot(path) gives "slot {FilePath.toSlash(path.toString())}"
+		unrouted gives "running"
+		selfServed(root) gives "self {FilePath.toSlash(root.toString())}"
+		relayed(root, slot) gives "slot {FilePath.toSlash(slot.toString())} of {FilePath.toSlash(root.toString())}"
 	end 'route'
 end 'routeText'
 
@@ -57,12 +58,22 @@ function checkoutIn(test String) returns FilePath
 end 'checkoutIn'
 
 function slotText(root FilePath) returns String
-	return "slot {FilePath.toSlash(checkout.slotOf(root).toString())}"
+	return "slot {FilePath.toSlash(checkout.slotOf(root).toString())} of {FilePath.toSlash(root.toString())}"
 end 'slotText'
 
 function watchOf(capabilities String) returns WatchSupport
 	return watchSupportOf(initializeDocOf("\{\"capabilities\":{capabilities}\}"))
 end 'watchOf'
+
+function compilerAnswerText(route SessionRoute) returns String
+	var doc = JsonDoc.create()
+	let answer = route.compilerNode(doc)
+	let path = try doc.getString(answer, key: CompilerPathKey) otherwise panic("the answer names no path")
+	let named = try doc.getChild(answer, key: CompilerCheckoutKey) otherwise panic("the answer holds no checkout member")
+	if doc.get(named).kind == JsonKind.jsonNull then return "{path} for no checkout"
+	let root = try doc.getString(answer, key: CompilerCheckoutKey) otherwise panic("the checkout is neither a path nor null")
+	return "{path} for {root}"
+end 'compilerAnswerText'
 
 function responseIdText(body String) returns String
 	return match responseIdOf(body) 'id'
@@ -104,6 +115,15 @@ test 'the workspace folders are asked before the root uri and the first checkout
 	Directory.removeTree(other)
 	Directory.removeTree(tree)
 end 'the workspace folders are asked before the root uri and the first checkout among them wins'
+
+test 'the compiler answer names the executable a route runs, and its checkout or null'
+	let root = try FilePath.from(ast.temporaryPath("lsp-compiler-answer")) otherwise panic("the scratch path is not a path")
+	let slot = checkout.slotOf(root)
+	let running = try Process.executablePath() otherwise panic("the running test has no path")
+	expectText(compilerAnswerText(SessionRoute.unrouted), expected: "{running} for no checkout", what: "an unrouted session")
+	expectText(compilerAnswerText(SessionRoute.selfServed(root.clone())), expected: "{running} for {root}", what: "a session its checkout's own build serves")
+	expectText(compilerAnswerText(SessionRoute.relayed(root.clone(), slot: slot.clone())), expected: "{slot} for {root}", what: "a relayed session")
+end 'the compiler answer names the executable a route runs, and its checkout or null'
 
 test 'a file uri encodes what a uri path cannot hold'
 	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")
