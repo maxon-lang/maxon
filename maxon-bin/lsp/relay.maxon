@@ -88,19 +88,11 @@ let ChildExitDeadlineMs = 2000 as WaitDeadlineMs
 
 let ReapDeadlineMs = 3000 as DurationMs
 
-let FirstBusyPauseMs = 10 as DurationMs
-
-let LongestBusyPauseMs = 1000 as DurationMs
-
-let LongBusyReportMs = 30000 as DurationMs
-
 let StderrRetentionBytes = 16384 as Count
 
 let ChildOutputClosedReason = "its output closed"
 
 let ReplacedText = "the compiler serving this checkout was replaced; ask again"
-
-let DetachedText = "no compiler is built into this checkout's slot yet; ask again once it is"
 
 typealias Generation = int(0 to u64.max)
 
@@ -116,7 +108,7 @@ typealias RelayDocuments = Array with RelayDocument
 
 typealias DocumentVersion = Option with JsonInt
 
-typealias WriteWait = Option with SlotWriteWait
+typealias WriteWait = Option with checkout.SlotWait
 
 typealias Position = Option with ElementIndex
 
@@ -297,29 +289,6 @@ function globEscaped(text String) returns String
 	return String.from(escaped)
 end 'globEscaped'
 
-function spawnFoundTheSlotBusy(failure MxSubprocessError) returns bool
-	return match failure 'cause'
-		busy gives true
-		executableNotFound or
-		spawnFailed or
-		ioFailed or
-		timeout or
-		treeNotEnded or
-		detachRefused or
-		inputTooLarge or
-		statusLost gives false
-	end 'cause'
-end 'spawnFoundTheSlotBusy'
-
-function infoIsTransient(failure FileInfoError) returns bool
-	return match failure 'cause'
-		busy gives true
-		notFound or
-		accessDenied or
-		failed gives false
-	end 'cause'
-end 'infoIsTransient'
-
 function keyPosition(keys IdKeys, key String) returns Position
 	for (at, held) in keys.enumerated() 'eachKey'
 		if held == key then return Position.some(at)
@@ -377,20 +346,6 @@ type InFlightRequest
 		return Self{id: id.clone(), key: idKey(id), method: method.clone()}
 	end 'make'
 end 'InFlightRequest'
-
-type SlotWriteWait
-	let since as InstantMs
-	var pause as DoublingPause
-	var toldLong as bool
-
-	static function begin() returns SlotWriteWait
-		return Self{since: Clock.nowMs(), pause: DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs), toldLong: false}
-	end 'begin'
-
-	function overstays() returns bool
-		return not self.toldLong and Clock.elapsedMs(self.since) >= LongBusyReportMs
-	end 'overstays'
-end 'SlotWriteWait'
 
 type RelayChild
 	let generation as Generation
@@ -614,8 +569,8 @@ type Relay
 
 	function detachedText() returns String
 		return match self.slotWrite 'write'
-			some gives "the compiler at {self.slot} is still being written; ask again once it is"
-			none gives DetachedText
+			some gives checkout.slotBeingWrittenText(self.slot)
+			none gives checkout.noSlotText
 		end 'write'
 	end 'detachedText'
 
@@ -765,7 +720,7 @@ type Relay
 
 	function slotUnreadable(mutates self, failure FileInfoError)
 		self.tellUnreadable(failure)
-		if self.slotWrite.isSome() or infoIsTransient(failure) then self.awaitTheWrite()
+		if self.slotWrite.isSome() or checkout.readFoundTheSlotBusy(failure) then self.awaitTheWrite()
 	end 'slotUnreadable'
 
 	function tellUnreadable(mutates self, failure FileInfoError)
@@ -786,15 +741,14 @@ type Relay
 		let held = exchange(self.slotWrite, value: WriteWait.none)
 		var wait = match consumes held 'write'
 			some(underway) gives underway
-			none gives SlotWriteWait.begin()
+			none gives checkout.SlotWait.begin()
 		end 'write'
-		if wait.overstays() 'overstayed'
-			wait.toldLong = true
+		if wait.newlyLong() 'long'
 			self.report("the compiler at {self.slot} is still open for writing; it will be started when the write finishes.")
-		end 'overstayed'
+		end 'long'
 		if not self.recheckArmed 'arm'
 			self.recheckArmed = true
-			let pauseMs = wait.pause.take()
+			let pauseMs = wait.nextPauseMs()
 			self.arrivals.push(async arrivalAfter(pauseMs, arrival: RelayArrival.recheck))
 		end 'arm'
 		self.slotWrite = Option.some(wait)
@@ -803,7 +757,7 @@ type Relay
 	function attach(mutates self, stamp FileStamp, initial bool) returns AttachOutcome
 		if not stamp.exists() then return AttachOutcome.detached
 		var process = try StreamingSubprocess.spawn(MxExecutable.path(self.slot.clone()), arguments: self.childArguments) otherwise (failure) 'unspawned'
-			if spawnFoundTheSlotBusy(failure) 'beingWritten'
+			if checkout.spawnFoundTheSlotBusy(failure) 'beingWritten'
 				self.awaitTheWrite()
 				return AttachOutcome.beingWritten
 			end 'beingWritten'

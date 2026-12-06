@@ -1,0 +1,93 @@
+let SlotDirName = ".maxon"
+
+let SlotStem = "maxon"
+
+let FirstBusyPauseMs = 10 as DurationMs
+
+let LongestBusyPauseMs = 1000 as DurationMs
+
+let LongBusyReportMs = 30000 as DurationMs
+
+export let noSlotText = "no compiler is built into this checkout's slot yet; ask again once it is"
+
+// Answerer is the compiler that answers for a checkout: the running image, or the one built into the checkout's slot.
+export union Answerer
+	running
+	slot(path FilePath)
+end 'Answerer'
+
+// isCheckout is whether dir is the root of a checkout, which its own build answers for.
+export function isCheckout(dir FilePath) returns bool
+	return dir.isAbsolute() and project.isCheckoutDirectory(dir.toString())
+end 'isCheckout'
+
+// answererOf is the compiler that answers for the checkout at root: its slot, unless the slot is the running image.
+export function answererOf(root FilePath) returns Answerer
+	let slot = slotOf(root)
+	if isRunningImage(slot) then return Answerer.running
+	return Answerer.slot(slot)
+end 'answererOf'
+
+export function slotOf(root FilePath) returns FilePath
+	return root.join(project.compilerDirName).join(SlotDirName).join("{SlotStem}{ast.executableSuffix(ast.Target.host().system)}")
+end 'slotOf'
+
+function isRunningImage(slot FilePath) returns bool
+	let running = try Process.executablePath() otherwise return false
+	let runningFile = try running.resolvedPhysically() otherwise return false
+	let slotFile = try slot.resolvedPhysically() otherwise return false
+	return runningFile.equals(slotFile)
+end 'isRunningImage'
+
+export function slotBeingWrittenText(slot FilePath) returns String
+	return "the compiler at {slot} is still being written; ask again once it is"
+end 'slotBeingWrittenText'
+
+// spawnFoundTheSlotBusy is whether a spawn of a slot failed because the compiler is still being written into it.
+export function spawnFoundTheSlotBusy(failure MxSubprocessError) returns bool
+	return match failure 'cause'
+		busy gives true
+		executableNotFound or
+		spawnFailed or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost gives false
+	end 'cause'
+end 'spawnFoundTheSlotBusy'
+
+// readFoundTheSlotBusy is whether a read of a slot's file information failed because the compiler is still being written
+// into it.
+export function readFoundTheSlotBusy(failure FileInfoError) returns bool
+	return match failure 'cause'
+		busy gives true
+		notFound or
+		accessDenied or
+		failed gives false
+	end 'cause'
+end 'readFoundTheSlotBusy'
+
+// SlotWait is a wait for a compiler that is being written into a slot: its pauses between looks double up to a longest, and
+// it is long once it has lasted past the time a caller tells of.
+export type SlotWait
+	let since as InstantMs
+	var pause as DoublingPause
+	var toldLong as bool
+
+	export static function begin() returns SlotWait
+		return Self{since: Clock.nowMs(), pause: DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs), toldLong: false}
+	end 'begin'
+
+	export function nextPauseMs(mutates self) returns DurationMs
+		return self.pause.take()
+	end 'nextPauseMs'
+
+	// newlyLong is whether the wait has become long since it was last asked: true once, so a caller tells of it once.
+	export function newlyLong(mutates self) returns bool
+		if self.toldLong or Clock.elapsedMs(self.since) < LongBusyReportMs then return false
+		self.toldLong = true
+		return true
+	end 'newlyLong'
+end 'SlotWait'

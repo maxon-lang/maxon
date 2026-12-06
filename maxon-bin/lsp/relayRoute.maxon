@@ -10,10 +10,6 @@ let RootUriKey = "rootUri"
 
 let UriKey = "uri"
 
-let SlotDirName = ".maxon"
-
-let SlotStem = "maxon"
-
 let FileUriScheme = "file://"
 
 let PortableSeparator = "/"
@@ -42,23 +38,15 @@ let LowerZByte = 122 as Byte
 
 typealias ClientRoots = Array with FilePath
 
-export union RelayRoute
-	stay
-	slot(path FilePath)
-end 'RelayRoute'
-
-export function relayRouteOf(doc JsonDoc) returns RelayRoute
-	if not isTrusted(doc) then return RelayRoute.stay
+// relayRouteOf is the compiler that answers a session whose `initialize` is doc: the first checkout among a trusted client's
+// roots decides it.
+export function relayRouteOf(doc JsonDoc) returns checkout.Answerer
+	if not isTrusted(doc) then return checkout.Answerer.running
 	for root in clientRootsOf(doc) 'eachRoot'
-		if root.isAbsolute() and project.isCheckoutDirectory(root.toString()) then return routeToSlot(slotOf(root))
+		if checkout.isCheckout(root) then return checkout.answererOf(root)
 	end 'eachRoot'
-	return RelayRoute.stay
+	return checkout.Answerer.running
 end 'relayRouteOf'
-
-function routeToSlot(slot FilePath) returns RelayRoute
-	if isRunningImage(slot) then return RelayRoute.stay
-	return RelayRoute.slot(slot.clone())
-end 'routeToSlot'
 
 function isTrusted(doc JsonDoc) returns bool
 	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return true
@@ -102,17 +90,6 @@ function pushRootAt(uri String, mutates into ClientRoots)
 	let root = try FilePath.from(uri) otherwise return
 	into.push(root)
 end 'pushRootAt'
-
-function slotOf(checkout FilePath) returns FilePath
-	return checkout.join(project.compilerDirName).join(SlotDirName).join("{SlotStem}{ast.executableSuffix(ast.Target.host().system)}")
-end 'slotOf'
-
-function isRunningImage(slot FilePath) returns bool
-	let running = try Process.executablePath() otherwise return false
-	let runningFile = try running.resolvedPhysically() otherwise return false
-	let slotFile = try slot.resolvedPhysically() otherwise return false
-	return runningFile.equals(slotFile)
-end 'isRunningImage'
 
 function fileUriOf(path FilePath) returns String
 	let slashed = "{path}".replace(WindowsSeparator, with: PortableSeparator)

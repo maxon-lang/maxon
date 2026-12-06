@@ -10,9 +10,9 @@ function portable(path FilePath) returns String
 	return "{path}".replace(WindowsSeparator, with: PortableSeparator)
 end 'portable'
 
-function routeText(route RelayRoute) returns String
+function routeText(route checkout.Answerer) returns String
 	return match route 'route'
-		stay gives "stay"
+		running gives "running"
 		slot(path) gives "slot {portable(path)}"
 	end 'route'
 end 'routeText'
@@ -60,8 +60,8 @@ function checkoutIn(test String) returns FilePath
 	return root
 end 'checkoutIn'
 
-function slotText(checkout FilePath) returns String
-	return "slot {portable(slotOf(checkout))}"
+function slotText(root FilePath) returns String
+	return "slot {portable(checkout.slotOf(root))}"
 end 'slotText'
 
 function watchOf(capabilities String) returns WatchSupport
@@ -76,46 +76,38 @@ function responseIdText(body String) returns String
 end 'responseIdText'
 
 test 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
-	let checkout = checkoutIn("folder")
-	expectRoute("\{{folderParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a workspace folder")
-	expectRoute("\{{rootParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a root uri")
-	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":true\},{rootParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a workspace said to be trusted")
-	Directory.removeTree(checkout)
+	let tree = checkoutIn("folder")
+	expectRoute("\{{folderParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace folder")
+	expectRoute("\{{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a root uri")
+	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":true\},{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace said to be trusted")
+	Directory.removeTree(tree)
 end 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
 
 test 'an untrusted workspace, or one with no checkout among its roots, stays in process'
-	let checkout = checkoutIn("untrusted")
-	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":false\},{rootParams(fileUriOf(checkout))}\}", expected: "stay", what: "an untrusted checkout")
-	expectRoute("\{\}", expected: "stay", what: "no roots")
-	expectRoute("\{\"rootUri\":null\}", expected: "stay", what: "a null root")
+	let tree = checkoutIn("untrusted")
+	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":false\},{rootParams(fileUriOf(tree))}\}", expected: "running", what: "an untrusted checkout")
+	expectRoute("\{\}", expected: "running", what: "no roots")
+	expectRoute("\{\"rootUri\":null\}", expected: "running", what: "a null root")
 	let plain = scratchRoot("plain")
 	makeDirectory(plain.join(project.libraryDirName))
 	makeDirectory(plain.join(project.runtimeDirName))
-	expectRoute("\{{rootParams(fileUriOf(plain))}\}", expected: "stay", what: "a directory with no compiler")
+	expectRoute("\{{rootParams(fileUriOf(plain))}\}", expected: "running", what: "a directory with no compiler")
 	Directory.removeTree(plain)
-	Directory.removeTree(checkout)
+	Directory.removeTree(tree)
 end 'an untrusted workspace, or one with no checkout among its roots, stays in process'
 
 test 'the workspace folders are asked before the root uri and the first checkout among them wins'
-	let checkout = checkoutIn("first")
+	let tree = checkoutIn("first")
 	let other = checkoutIn("second")
 	let plain = scratchRoot("neither")
-	let folders = "\"workspaceFolders\":[\{\"uri\":\"{fileUriOf(plain)}\",\"name\":\"a\"\},\{\"uri\":\"{fileUriOf(checkout)}\",\"name\":\"b\"\},\{\"uri\":\"{fileUriOf(other)}\",\"name\":\"c\"\}]"
-	expectRoute("\{{folders},{rootParams(fileUriOf(other))}\}", expected: slotText(checkout), what: "folders before the root")
+	let folders = "\"workspaceFolders\":[\{\"uri\":\"{fileUriOf(plain)}\",\"name\":\"a\"\},\{\"uri\":\"{fileUriOf(tree)}\",\"name\":\"b\"\},\{\"uri\":\"{fileUriOf(other)}\",\"name\":\"c\"\}]"
+	expectRoute("\{{folders},{rootParams(fileUriOf(other))}\}", expected: slotText(tree), what: "folders before the root")
 	expectRoute("\{\"workspaceFolders\":[],{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "no folders")
 	expectRoute("\{\"workspaceFolders\":null,{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "null folders")
 	Directory.removeTree(plain)
 	Directory.removeTree(other)
-	Directory.removeTree(checkout)
+	Directory.removeTree(tree)
 end 'the workspace folders are asked before the root uri and the first checkout among them wins'
-
-test 'only the running image is the running image'
-	let running = try Process.executablePath() otherwise panic("the running image has no path")
-	expectTrue(isRunningImage(running), what: "the running image")
-	let plain = scratchRoot("image")
-	expectTrue(not isRunningImage(slotOf(plain)), what: "a slot with nothing built into it")
-	Directory.removeTree(plain)
-end 'only the running image is the running image'
 
 test 'a file uri encodes what a uri path cannot hold'
 	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")
@@ -123,28 +115,6 @@ test 'a file uri encodes what a uri path cannot hold'
 	let back = try FilePath.from(fileUriOf(path)) otherwise panic("the uri is not a path")
 	expectText(portable(back), expected: "/a b/c%d/#e", what: "a round trip")
 end 'a file uri encodes what a uri path cannot hold'
-
-test 'the slot pause doubles from ten milliseconds and holds at one second'
-	var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
-	var taken = ""
-	for _ in 0 upto 9 'eachPause'
-		taken = "{taken}{pause.take()} "
-	end 'eachPause'
-	expectText(taken, expected: "10 20 40 80 160 320 640 1000 1000 ", what: "the pauses")
-	var short = DoublingPause.from(LongestBusyPauseMs, longestMs: FirstBusyPauseMs)
-	expectText("{short.take()} {short.take()}", expected: "10 10", what: "a first pause past the longest")
-end 'the slot pause doubles from ten milliseconds and holds at one second'
-
-test 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
-	expectTrue(spawnFoundTheSlotBusy(MxSubprocessError.busy), what: "a busy spawn")
-	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.spawnFailed("denied")), what: "a failed spawn")
-	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.executableNotFound("maxon")), what: "a missing slot")
-	expectTrue(infoIsTransient(FileInfoError.busy), what: "a busy read")
-	expectTrue(not infoIsTransient(FileInfoError.accessDenied), what: "a denied read")
-	expectTrue(not infoIsTransient(FileInfoError.notFound), what: "a missing slot")
-	let wait = SlotWriteWait.begin()
-	expectTrue(not wait.overstays(), what: "a wait just begun is not long")
-end 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
 
 test 'a glob escapes each metacharacter as a one-character class'
 	expectText(globEscaped("a[b]\{c\}*?.exe"), expected: "a[[]b[]][\{]c[\}][*][?].exe", what: "the metacharacters")

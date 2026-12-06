@@ -1,0 +1,85 @@
+function expectTrue(holds bool, what String)
+	if not holds then panic("{what} does not hold")
+end 'expectTrue'
+
+function expectText(actual String, expected String, what String)
+	if actual != expected then panic("{what}: expected {expected}, got {actual}")
+end 'expectText'
+
+function scratchPath(test String) returns FilePath
+	return try FilePath.from(ast.temporaryPath("checkout-{Process.id()}-{test}")) otherwise panic("the scratch path of {test} is not a path")
+end 'scratchPath'
+
+function madeDirectory(path FilePath)
+	if not Directory.create(path) then panic("the directory {path} cannot be made")
+end 'madeDirectory'
+
+function answererText(answerer Answerer) returns String
+	return match answerer 'answerer'
+		running gives "running"
+		slot(path) gives "slot {path}"
+	end 'answerer'
+end 'answererText'
+
+test 'a checkout is an absolute directory that holds the runtime, the library and the compiler'
+	let root = scratchPath("tree")
+	Directory.removeTree(root)
+	madeDirectory(root)
+	madeDirectory(root.join(project.libraryDirName))
+	madeDirectory(root.join(project.runtimeDirName))
+	expectTrue(not isCheckout(root), what: "a directory with no compiler is no checkout")
+	madeDirectory(root.join(project.compilerDirName))
+	expectTrue(isCheckout(root), what: "a checkout")
+	let relative = try FilePath.from(project.compilerDirName) otherwise panic("a relative path is not a path")
+	expectTrue(not isCheckout(relative), what: "a relative path is no checkout")
+	Directory.removeTree(root)
+end 'a checkout is an absolute directory that holds the runtime, the library and the compiler'
+
+test 'a slot is the executable built into the compiler directory of its checkout'
+	let root = scratchPath("slot")
+	let slot = slotOf(root)
+	expectText(slot.filename(), expected: "maxon{ast.executableSuffix(ast.Target.host().system)}", what: "the slot's name")
+	let slotDirectory = try slot.parent() otherwise panic("a slot has a directory")
+	let compilerDirectory = try slotDirectory.parent() otherwise panic("a slot's directory has a parent")
+	expectText("{compilerDirectory}", expected: "{root.join(project.compilerDirName)}", what: "the compiler directory")
+end 'a slot is the executable built into the compiler directory of its checkout'
+
+test 'only the running image is the running image'
+	let running = try Process.executablePath() otherwise panic("the running image has no path")
+	expectTrue(isRunningImage(running), what: "the running image")
+	expectTrue(not isRunningImage(slotOf(scratchPath("image"))), what: "a slot with nothing built into it")
+end 'only the running image is the running image'
+
+test 'a checkout whose slot is not the running image is answered by its slot'
+	let root = scratchPath("answerer")
+	expectText(answererText(answererOf(root)), expected: "slot {slotOf(root)}", what: "a slot with nothing built into it")
+end 'a checkout whose slot is not the running image is answered by its slot'
+
+test 'a request no compiler answers yet is told why'
+	let slot = slotOf(scratchPath("told"))
+	expectTrue(noSlotText.contains("no compiler is built"), what: "the text of an empty slot")
+	expectText(slotBeingWrittenText(slot), expected: "the compiler at {slot} is still being written; ask again once it is", what: "the text of a slot being written")
+end 'a request no compiler answers yet is told why'
+
+test 'the slot pause doubles from ten milliseconds and holds at one second'
+	var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
+	var taken = ""
+	for _ in 0 upto 9 'eachPause'
+		taken = "{taken}{pause.take()} "
+	end 'eachPause'
+	expectText(taken, expected: "10 20 40 80 160 320 640 1000 1000 ", what: "the pauses")
+	var short = DoublingPause.from(LongestBusyPauseMs, longestMs: FirstBusyPauseMs)
+	expectText("{short.take()} {short.take()}", expected: "10 10", what: "a first pause past the longest")
+end 'the slot pause doubles from ten milliseconds and holds at one second'
+
+test 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
+	expectTrue(spawnFoundTheSlotBusy(MxSubprocessError.busy), what: "a busy spawn")
+	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.spawnFailed("denied")), what: "a failed spawn")
+	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.executableNotFound("maxon")), what: "a missing slot")
+	expectTrue(readFoundTheSlotBusy(FileInfoError.busy), what: "a busy read")
+	expectTrue(not readFoundTheSlotBusy(FileInfoError.accessDenied), what: "a denied read")
+	expectTrue(not readFoundTheSlotBusy(FileInfoError.notFound), what: "a missing slot")
+	var wait = SlotWait.begin()
+	expectTrue(not wait.newlyLong(), what: "a wait just begun is not long")
+	expectText("{wait.nextPauseMs()} {wait.nextPauseMs()}", expected: "10 20", what: "a wait's first pauses")
+end 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
