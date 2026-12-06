@@ -139,16 +139,16 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included | its tests, compiled with its directory's other files of tests (`test files`) |
+| a `.maxtest` file anywhere, `.manual.maxtest` included, or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own; a file that declares no test (`tests/servers/harness/Spawn.maxon`) runs every test of its directory, or of its project (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
-| any other `tests/**/*.maxon` but a file of a project of its own (`tests/lsp/`), `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
+| any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources |
 | a deleted case of any other kind; any other path | no case |
 
 Besides its row, any path held by a unit of the table of every target (`targetUnits`, `tools/gate/suites/targetunits.maxon`:
-`maxon-bin`, `runtime`, `stdlib`, the tools of `tools/`, and every project of tests of its own below `tests/` such as `tests/lsp`,
-found by its project file) selects that unit, a file that is no case (`tests/lsp/RelayHarness.maxon`) and a deleted one included;
+`maxon-bin`, `runtime`, `stdlib`, the tools of `tools/`, and every project of tests of its own below `tests/` such as `tests/servers`,
+found by its project file) selects that unit, a file that is no case (`tests/servers/lsp/NOTES.md`) and a deleted one included;
 a path of `tests/modules/` selects none.
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host and one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
@@ -161,7 +161,8 @@ meets every target before main; a change of `maxon-bin/` adds about 6 s a target
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory
 that holds a case, with `--manual` for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test
-<file>` does not compile; a changed file that declares no test runs its directory unfiltered. A case step that selects nothing
+<file>` does not compile, and a file of a project of tests of its own is run as that project (`test tests/servers --filter=<file>...`),
+whose other modules it may name; a changed file that declares no test runs its directory, or its project, unfiltered. A case step that selects nothing
 prints `ran no case` and why.
 
 **By the paths changed** (the landing commits their output, or they test the gate): `tools/gen/`, a generator's input or a
@@ -173,7 +174,7 @@ scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scri
 `node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
 
 **Left to CI**, named in one line: `selftest`, the corpus, both spec steps, the behaviours, `benchmarks compile`, the debug
-info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `lsp tests`, the converter, the fuzz, bench and nightly
+info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `server tests`, the converter, the fuzz, bench and nightly
 runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for <target>`, and every
 cross and other-target lane. A change whose break only those show is fixed forward. The run prints which steps it chose and the
 paths or cases that called for them, then each step's time, then `gate time: total X min; slowest: ...`. The self-build

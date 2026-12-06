@@ -1824,7 +1824,7 @@
   itself` holds C2 and C3 to the same bytes; its checks of maxon-bin's parse store and in-process memos have nothing here to
   test. `verify-recheck`: it tests the in-process re-check of maxon's language server; here a `check` is a fresh
   process with the build cache as its only memory, and the language server's own re-check (the store of
-  `maxon lsp`, see "The language server" in COMPILER.md) is held to `maxon check` by the cases of `tests/lsp`. maxon's lint of
+  `maxon lsp`, see "The language server" in COMPILER.md) is held to `maxon check` by the cases of `tests/servers/lsp`. maxon's lint of
   its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
   ground nothing here covers: nothing measures how compile time and memory grow with the size of a program; `gate selftime`
   times the build of `maxon-bin/` alone (see "Tests" in COMPILER.md).

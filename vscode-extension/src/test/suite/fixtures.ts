@@ -46,7 +46,7 @@ export const FixtureProjectFileName = 'fixture.maxproj';
  * `temp/` is gitignored and carries a `.maxonignore`, so a fixture written here is in neither the
  * repository nor any project walk rooted above it. The server's own sweep is rooted at the
  * fixture's `.maxproj` and reads `collectMaxonSources` from there, which never consults a marker
- * above its root — so the fixture is still a project to the server. `tests/lsp/` stages the same way.
+ * above its root — so the fixture is still a project to the server. `tests/servers/` stages the same way.
  *
  * The marker is written here too, so the fixture root excludes itself whatever `temp/` carries.
  */

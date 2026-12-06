@@ -1,0 +1,67 @@
+let SubdirectoryRootDirName = "diagnostics-project-maxproj-describing-a-subdirectory"
+
+let SubdirectoryRootProjectDirName = "proj"
+
+let SubdirectoryRootRootDirName = "src"
+
+let SubdirectoryRootSharedDirName = "shared"
+
+let SubdirectoryRootManifestFileName = "app.maxproj"
+
+let SubdirectoryRootMainFileName = "main.maxon"
+
+let SubdirectoryRootSharedFileName = "answer.maxon"
+
+let SubdirectoryRootBesideFileName = "beside.maxon"
+
+let SubdirectoryRootManifestSource = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let SubdirectoryRootMainSource = "function main() returns ExitCode\n\treturn shared.sharedAnswer()\nend 'main'\n"
+
+let SubdirectoryRootSharedSource = "export function sharedAnswer() returns ExitCode\n\treturn 0\nend 'sharedAnswer'\n"
+
+let SubdirectoryRootBesideSource = "function main() returns ExitCode\n\treturn src.shared.sharedAnswer()\nend 'main'\n"
+
+let SubdirectoryRootUndefinedCode = "E3004"
+
+test 'project diagnostics: a .maxproj describing a subdirectory makes that directory the project, and a file beside the .maxproj is not in it'
+	let staged = harness.freshOutsideCheckoutDir(SubdirectoryRootDirName)
+	let project = staged.join(SubdirectoryRootProjectDirName)
+	let root = project.join(SubdirectoryRootRootDirName)
+	let shared = root.join(SubdirectoryRootSharedDirName)
+	for directory in [project.clone(), root.clone(), shared.clone()] 'eachDirectory'
+		if not Directory.create(directory) then panic("the test could not run: could not create {directory}")
+	end 'eachDirectory'
+	harness.writeCorpusFile(project, fileName: SubdirectoryRootManifestFileName, content: SubdirectoryRootManifestSource)
+	harness.writeCorpusFile(root, fileName: SubdirectoryRootMainFileName, content: SubdirectoryRootMainSource)
+	harness.writeCorpusFile(shared, fileName: SubdirectoryRootSharedFileName, content: SubdirectoryRootSharedSource)
+	harness.writeCorpusFile(project, fileName: SubdirectoryRootBesideFileName, content: SubdirectoryRootBesideSource)
+	var client = LspClient.start()
+	if let published = try subdirectoryRootPublishes(client, project: project) 'answered'
+		client.release()
+		harness.discardStagedDir(staged)
+		let (inRoot, beside) = published
+		expectTheSubdirectoryIsTheProject(inRoot, beside: beside)
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: a .maxproj describing a subdirectory makes that directory the project, and a file beside the .maxproj is not in it'
+
+function expectTheSubdirectoryIsTheProject(inRoot PublishedDiagnosticArray, beside PublishedDiagnosticArray) throws TestFailure
+	try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(inRoot.clone()), note: "`{SubdirectoryRootRootDirName}/{SubdirectoryRootMainFileName}` calls `shared.sharedAnswer`, which `{SubdirectoryRootRootDirName}/{SubdirectoryRootSharedDirName}/{SubdirectoryRootSharedFileName}` declares. The project file describes `{SubdirectoryRootRootDirName}` as the root, so `maxon build` compiles that directory and an editor reading the project must see it once the project file has been run.")
+	let besideNote = "`{SubdirectoryRootBesideFileName}` sits beside the project file, outside the described root `{SubdirectoryRootRootDirName}`, so it is not in the project but a program of its own, as `maxon check {SubdirectoryRootBesideFileName}` reads it: `src.shared.sharedAnswer` names nothing there, and nothing else is reported."
+	let only = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(beside.clone()), note: besideNote)
+	try Expect.equal(only.code.describe(), expected: SubdirectoryRootUndefinedCode, message: "{besideNote} {only.message}")
+end 'expectTheSubdirectoryIsTheProject'
+
+function subdirectoryRootPublishes(mutates client LspClient, project FilePath) returns (PublishedDiagnosticArray, PublishedDiagnosticArray) throws LspClientError
+	let rootUri = fileUriOf(project.join(SubdirectoryRootRootDirName).join(SubdirectoryRootMainFileName))
+	let besideUri = fileUriOf(project.join(SubdirectoryRootBesideFileName))
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	try client.openDocument(rootUri, content: SubdirectoryRootMainSource)
+	let inRoot = try client.awaitSettledProjectCheckSet(rootUri)
+	try client.openDocument(besideUri, content: SubdirectoryRootBesideSource)
+	let beside = try client.awaitPublishedDiagnostics(besideUri)
+	return (inRoot.items, beside.items)
+end 'subdirectoryRootPublishes'

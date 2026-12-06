@@ -1,0 +1,41 @@
+let BrandScopeDirName = "receiver-type-a-field-brand"
+
+let BrandScopeHelperFileName = "lib/helper.maxon"
+
+let BrandScopeLine = 4
+
+let BrandScopeMemberListCharacter = 22
+
+test 'receiver type: a field brand means its own files alias, not the readers'
+	let directory = stagedBesideMain(BrandScopeDirName, helperFileName: BrandScopeHelperFileName, helperSource: brandScopeHelperSource(), mainSource: brandScopeMainSource())
+	let labels = completionLabelsForAtUri(corpusMainUri(directory), source: brandScopeMainSource(), line: BrandScopeLine, character: BrandScopeMemberListCharacter, after: "`holder.items.`, where `items` is declared `as Bag` in `lib/helper.maxon` and BOTH modules declare a `typealias Bag` over different containers")
+	assertCompletionOffersEach(labels, wanted: ["push", "count"], after: "`holder.items.` — `lib/helper.maxon` declares `typealias Bag = Array with Tag` and that is the module whose field this is, so the element surface is `Array`'s")
+	Expect.isFalse(completionOffersLabel(labels, label: "upsert"), message: "completion after `holder.items.` offered `upsert`, which `Map` declares and `Array` does not. The field's recorded brand is `lib`'s `Bag`, so resolving that brand against the OPEN BUFFER's `typealias Bag = Map with (String, lib.Tag)` reads one module's name in another module's scope and offers a `Map`'s surface for an `Array`. A brand must be read in the scope that wrote it.")
+	harness.discardStagedDir(directory)
+end 'receiver type: a field brand means its own files alias, not the readers'
+
+function brandScopeHelperSource() returns String
+	return String.from(b"export typealias Tag = int(0 to u64.max)
+
+export typealias Bag = Array with Tag
+
+export type Holder
+	export var items as Bag
+
+	export static function create() returns Holder
+		return Holder{items: Bag.create(0)}
+	end 'create'
+end 'Holder'\n")
+end 'brandScopeHelperSource'
+
+function brandScopeMainSource() returns String
+	return String.from(b"typealias Bag = Map with (String, lib.Tag)
+
+function main() returns ExitCode
+	let holder = lib.Holder.create()
+	let n = holder.items.count()
+	var lookup = Bag.create()
+	lookup.upsert(\"a\", value: 1)
+	return 0 if n == 0 and lookup.count() == 1 else 1
+end 'main'\n")
+end 'brandScopeMainSource'

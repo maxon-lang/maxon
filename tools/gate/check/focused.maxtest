@@ -49,7 +49,7 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerFromSeedStep, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.duplicationLedgerStep, suites.lspTestsStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets"] 'named'
+	for name in ["real git tests", compilerFromSeedStep, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.duplicationLedgerStep, suites.serverTestsStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets"] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
@@ -71,8 +71,8 @@ end 'a change of the compiler alone selects its units and no case'
 // Any path of a unit selects it, a file of a project of tests of its own that is no case among them; a project of the corpus is a case
 // and no unit, and a path of no unit selects none.
 test 'a changed path selects the unit that holds it'
-	expectCases("tests/lsp/RelayHarness.maxon", host: "x64-windows", want: "unit tests/lsp")
-	expectCases("tests/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/lsp")
+	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "unit tests/servers")
+	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/servers")
 	expectCases("maxon-bin/backend/targets.tsv", host: "x64-windows", want: "unit maxon-bin")
 	expectCases("runtime/sched.maxon runtime/no-such-file.maxon", host: "x64-windows", want: "unit runtime")
 	expectCases("tools/envrun/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "unit tools/envrun; unit tools/gen")
@@ -86,10 +86,11 @@ test 'a program of the corpus is run, a project as a whole, and a fix case by it
 	expectCases("tests/fix/a-slice-is-re-branded-through-its-array.fixed tests/fix/a-slice-is-re-branded-through-its-array.fix", host: "x64-windows", want: "corpus tests/fix/a-slice-is-re-branded-through-its-array.fix")
 end 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
 
-// The corpus refuses the files of a project of its own below tests/, as tests/lsp/ is, as programs: its files of tests are its cases.
-test 'a source of a project of its own below tests is no case, and its tests run by name'
-	expectCases("tests/lsp/LspClient.maxon tests/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/lsp")
-end 'a source of a project of its own below tests is no case, and its tests run by name'
+// The corpus refuses the files of a project of its own below tests/, as tests/servers/ is, as programs: its files of tests are its
+// cases, and a source of it is a helper that any of them may call.
+test 'a source of a project of its own below tests is no program, and selects the tests of its project'
+	expectCases("tests/servers/harness/Spawn.maxon tests/servers/lsp/LspClient.maxon tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/harness/Spawn.maxon; test tests/servers/lsp/LspClient.maxon; test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/servers")
+end 'a source of a project of its own below tests is no program, and selects the tests of its project'
 
 // A program that names the host among the targets it does not run on is compiled for the others alone.
 test 'a program the host skips is compiled for the other targets'
@@ -126,6 +127,13 @@ end 'a test file is run as its directory, filtered to its own tests, one run for
 test 'a test file with no test of its own runs its directory whole'
 	expectTestRuns("maxon-bin/backend/golden.maxtest maxon-bin/backend/x64_golden_gen.maxtest", want: "test maxon-bin/backend")
 end 'a test file with no test of its own runs its directory whole'
+
+// A file of a project of its own below tests/ may name the project's other modules, which a run of its directory alone does not
+// compile: a file of tests runs its own tests, and a source, which declares none, every test of the project.
+test 'a file of a project of its own is run as its project'
+	expectTestRuns("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", want: "test tests/servers --filter=tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
+	expectTestRuns("tests/servers/harness/Spawn.maxon tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", want: "test tests/servers")
+end 'a file of a project of its own is run as its project'
 
 // A deleted spec file is selected, so that a recording run drops its rows; a deleted case of any other kind is no case.
 test 'a spec file is selected, a deleted one too, and a deleted program is not'
@@ -184,8 +192,8 @@ end 'the steps whose output is committed are chosen by the paths'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
-	let all = "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon specs/abs.md tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/bench/array-indexing.maxon tools/gate/check/check.maxon tools/convert/main.maxon maxon-bin/lsp/hover.maxon tests/lsp/hover-docs.maxtest"
-	for name in ["selftest", "corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}", suites.lspTestsStep] 'ci'
+	let all = "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon specs/abs.md tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/bench/array-indexing.maxon tools/gate/check/check.maxon tools/convert/main.maxon maxon-bin/lsp/hover.maxon tests/servers/lsp/hover-docs.maxtest"
+	for name in ["selftest", "corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}", suites.serverTestsStep] 'ci'
 		if chooses(all, step: name) then panic("the focused gate chose {name}")
 	end 'ci'
 end 'the whole-tree steps are left to CI'

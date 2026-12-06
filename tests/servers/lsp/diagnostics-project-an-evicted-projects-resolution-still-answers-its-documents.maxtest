@@ -1,0 +1,56 @@
+let EvictedWorkspaceDirName = "diagnostics-project-evicted-resolution"
+
+let EvictedProjectCount = 10
+
+let EvictedMainFileName = "main.maxon"
+
+let EvictedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+typealias EvictedProjectIndex = int(0 to 9)
+
+function evictedProjectDir(workspace FilePath, index EvictedProjectIndex) returns FilePath
+	return workspace.join("p{index}")
+end 'evictedProjectDir'
+
+function evictedMainUri(workspace FilePath, index EvictedProjectIndex) returns String
+	return fileUriOf(evictedProjectDir(workspace, index: index).join(EvictedMainFileName))
+end 'evictedMainUri'
+
+test 'project diagnostics: a project evicted while its project file runs still answers its documents'
+	let workspace = harness.freshOutsideCheckoutDir(EvictedWorkspaceDirName)
+	for index in 0 upto EvictedProjectCount 'eachProject'
+		let project = evictedProjectDir(workspace, index: index)
+		if not Directory.create(project) then panic("the test could not run: could not create {project}")
+		markedAsAProject(project)
+		if index == 0 then harness.writeCorpusFile(project, fileName: GatedManifestFileName, content: GatedManifestSource)
+		harness.writeCorpusFile(project, fileName: EvictedMainFileName, content: EvictedMainSource)
+	end 'eachProject'
+	let gated = evictedProjectDir(workspace, index: 0)
+	var client = LspClient.start()
+	if let answered = try gatedProjectAnswersAfterEviction(client, workspace: workspace) 'answered'
+		client.release()
+		releaseGatedManifest(gated)
+		harness.discardStagedDir(workspace)
+		expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(answered), note: "`p0` was opened and its project file was running, parked on a gate, when {EvictedProjectCount - 1} other projects were opened and resolved, which evicts `p0` from the projects the server holds. Once `p0`'s gate opens, its open document is checked against the answer.")
+	end 'answered' else (e) 'failed'
+		releaseGatedManifest(gated)
+		abandonedStagedSession(client, staged: workspace, failure: e, doing: "`p0`, whose project file was still running when {EvictedProjectCount - 1} other projects pushed it out of the held projects, never had its open document checked against the answer")
+	end 'failed'
+end 'project diagnostics: a project evicted while its project file runs still answers its documents'
+
+function gatedProjectAnswersAfterEviction(mutates client LspClient, workspace FilePath) returns PublishedDiagnosticArray throws LspClientError
+	let gated = evictedProjectDir(workspace, index: 0)
+	let gatedUri = evictedMainUri(workspace, index: 0)
+	_ = try client.initializeAtRoot(workspace)
+	try client.initialized()
+	try client.openDocument(gatedUri, content: EvictedMainSource)
+	try awaitGatedManifestRunning(gated)
+	for index in 1 upto EvictedProjectCount 'eachOtherProject'
+		let uri = evictedMainUri(workspace, index: index)
+		try client.openDocument(uri, content: EvictedMainSource)
+		_ = try client.awaitSettledProjectCheckSet(uri)
+	end 'eachOtherProject'
+	harness.writeCorpusFile(gated, fileName: GatedReleaseFileName, content: "go")
+	let settled = try client.awaitSettledProjectCheckSet(gatedUri)
+	return settled.items
+end 'gatedProjectAnswersAfterEviction'

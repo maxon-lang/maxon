@@ -3,8 +3,11 @@ TestCorporaJobs="corpora tools"
 TestCorporaDefaultJob="corpora"
 TestCorporaDefaultTimeoutMinutes=60
 
+# A corpus is a project of tests of its own, as the gate finds one (testProjectOf in tools/gate/suites/targetunits.maxon): the
+# outermost directory below tests/ that holds a project file, tests/modules/ left out, whose projects are cases of the corpus.
 test_corpora_discover() {
-	git ls-files -- tests | sed -n 's|^tests/\([^/]*\)/[^/]*\.maxtest$|\1|p' | LC_ALL=C sort -u
+	git ls-files -- 'tests/*.maxproj' | sed -n 's|^tests/\(.*\)/[^/]*\.maxproj$|\1|p' | LC_ALL=C sort -u |
+		awk '$0 !~ /^modules\// && (outer == "" || index($0, outer "/") != 1) { print; outer = $0 }'
 }
 
 test_corpus_declaration() {

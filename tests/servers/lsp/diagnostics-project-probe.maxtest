@@ -1,0 +1,302 @@
+// diagnostics-project-probe.maxtest — one scripted `publishDiagnostics` session driven against a
+// project STAGED ON DISK and initialized AT that project's root, for every `diagnostics-project-*` file.
+// It declares no tests.
+//
+// ⛔ `diagnostics-probe.maxtest` cannot express these cases: its `runSession` sends `rootUri: null`
+// and its document sits at a uri with no parent directory, so `workspaceRootOf` falls through to
+// `WorkspaceRoot.singleFile` and the session has NO project corpus at all — which is the very thing
+// a cross-file claim is about.
+//
+// The staging, the client, and the release discipline — why a session is driven into a VALUE before
+// anything is asserted — are `definition-corpus-probe.maxtest`'s and `LspClient.maxon`'s.
+
+union ProjectDiagnosticsProbe
+	published(items PublishedDiagnosticArray)
+	broke(detail String)
+end 'ProjectDiagnosticsProbe'
+
+let ProjectDiagnosticsBuildFileName = "app.maxproj"
+
+let ProjectDiagnosticsBuildFileContent = ""
+
+let GatedManifestFileName = "app.maxproj"
+
+let GatedReleaseFileName = "release.txt"
+
+let GatedStartedFileName = "started.txt"
+
+let GatedFinishedFileName = "finished.txt"
+
+let GatedManifestSource = "export function build() returns ExitCode\n\tlet gate = try FilePath.from(\"release.txt\") otherwise return 1\n\tlet started = try FilePath.from(\"started.txt\") otherwise return 1\n\tlet marker = try FilePath.from(\"finished.txt\") otherwise return 1\n\tvar polls = 0 as Count\n\ttry File.writeText(started, content: \"running\") otherwise return 1\n\twhile not File.exists(gate) and polls < 2400 'untilReleased'\n\t\tsleep(50)\n\t\tpolls = polls + 1\n\tend 'untilReleased'\n\ttry File.writeText(marker, content: \"done\") otherwise return 1\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
+
+let UngatedManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
+
+let GatedFinishBoundMs = 30000
+
+let GatedFinishPollMs = 200
+
+let GatedStartPollMs = 25
+
+function awaitGatedManifestRunning(project FilePath) throws LspClientError
+	let started = project.join(GatedStartedFileName)
+	let begun = Clock.nowMs()
+	while not File.exists(started) and Clock.elapsedMs(begun) < ProjectCheckPublishFailureBoundMs 'untilItRuns'
+		sleep(GatedStartPollMs)
+	end 'untilItRuns'
+	if not File.exists(started) 'neverRan'
+		throw LspClientError.transportFailed("the project file in {project} never started within {ProjectCheckPublishFailureBoundMs} ms")
+	end 'neverRan'
+end 'awaitGatedManifestRunning'
+
+function releaseGatedManifest(project FilePath)
+	harness.writeCorpusFile(project, fileName: GatedReleaseFileName, content: "go")
+	if not File.exists(project.join(GatedStartedFileName)) then return
+	let marker = project.join(GatedFinishedFileName)
+	let started = Clock.nowMs()
+	while not File.exists(marker) and Clock.elapsedMs(started) < GatedFinishBoundMs 'untilItFinishes'
+		sleep(GatedFinishPollMs)
+	end 'untilItFinishes'
+	sleep(GatedFinishPollMs)
+end 'releaseGatedManifest'
+
+function markedAsAProject(directory FilePath)
+	harness.writeCorpusFile(directory, fileName: ProjectDiagnosticsBuildFileName, content: ProjectDiagnosticsBuildFileContent)
+end 'markedAsAProject'
+
+// A staged project root with its own `.maxproj` marker, which is what stops the project-file climb there.
+function stagedProjectDiagnosticsRoot(dirName String) returns FilePath
+	let directory = harness.freshOutsideCheckoutDir(dirName)
+	markedAsAProject(directory)
+	return directory
+end 'stagedProjectDiagnosticsRoot'
+
+// Open `content` at `root`/`fileName` in a session rooted at `root`, and hand back the one publish that
+// arrives. The buffer text is what the server is told the document holds, whatever the file on disk says.
+function probeProjectDiagnostics(root FilePath, fileName String, content String) returns ProjectDiagnosticsProbe
+	var client = LspClient.start()
+	let probe = collectProjectDiagnostics(client, session: CorpusSessionRoot.clientRootUri(fileUriOf(root)), uri: fileUriOf(root.join(fileName)), content: content)
+	client.release()
+	return probe
+end 'probeProjectDiagnostics'
+
+function probeProjectDiagnosticsUnrooted(root FilePath, fileName String, content String) returns ProjectDiagnosticsProbe
+	var client = LspClient.start()
+	let probe = collectProjectDiagnostics(client, session: CorpusSessionRoot.unrooted, uri: fileUriOf(root.join(fileName)), content: content)
+	client.release()
+	return probe
+end 'probeProjectDiagnosticsUnrooted'
+
+function probeProjectDiagnosticsThroughEditorUris(root FilePath, fileName String, content String) returns ProjectDiagnosticsProbe
+	var client = LspClient.start()
+	let probe = collectProjectDiagnostics(client, session: CorpusSessionRoot.clientRootUri(editorUriOf(root)), uri: editorUriOf(root.join(fileName)), content: content)
+	client.release()
+	return probe
+end 'probeProjectDiagnosticsThroughEditorUris'
+
+function runtimeTierDocumentName(fileName String) returns String
+	return "{RuntimeTierDirName}/{fileName}"
+end 'runtimeTierDocumentName'
+
+function runtimeTierFileText(fileName String) returns String
+	let file = Directory.currentPath().join(runtimeTierDocumentName(fileName))
+	return try File.readText(file) otherwise panic("runtime tier diagnostics: could not read {file}, which an editor opening it would have sent as the buffer's text")
+end 'runtimeTierFileText'
+
+function probeRuntimeTierDiagnostics(fileName String, content String) returns ProjectDiagnosticsProbe
+	return probeProjectDiagnostics(Directory.currentPath(), fileName: runtimeTierDocumentName(fileName), content: content)
+end 'probeRuntimeTierDiagnostics'
+
+function collectProjectDiagnostics(mutates client LspClient, session CorpusSessionRoot, uri String, content String) returns ProjectDiagnosticsProbe
+	if let items = try openedDocumentDiagnostics(client, session: session, uri: uri, content: content) 'answered'
+		return ProjectDiagnosticsProbe.published(items)
+	end 'answered' else (e) 'failed'
+		return ProjectDiagnosticsProbe.broke(e.explained())
+	end 'failed'
+end 'collectProjectDiagnostics'
+
+function openedDocumentDiagnostics(mutates client LspClient, session CorpusSessionRoot, uri String, content String) returns PublishedDiagnosticArray throws LspClientError
+	try openCorpusSession(client, root: session)
+	try client.initialized()
+	try client.openDocument(uri, content: content)
+	let published = try client.awaitPublishedDiagnostics(uri)
+	return published.items
+end 'openedDocumentDiagnostics'
+
+typealias ProjectDiagnosticsProbeArray = Array with ProjectDiagnosticsProbe
+
+typealias ProjectPublishIndex = int(0 to 1)
+
+let ProjectDiagnosticsAtOpen = 0 as ProjectPublishIndex
+
+let ProjectDiagnosticsAfterTheEdit = 1 as ProjectPublishIndex
+
+let ProjectDiagnosticsEditedVersion = 2
+
+function probeProjectDiagnosticsAcrossAnEdit(root FilePath, fileName String, content String, editedContent String) returns ProjectDiagnosticsProbeArray
+	var client = LspClient.start()
+	let probes = collectProjectDiagnosticsAcrossAnEdit(client, root: root, uri: fileUriOf(root.join(fileName)), content: content, editedContent: editedContent)
+	client.release()
+	return probes
+end 'probeProjectDiagnosticsAcrossAnEdit'
+
+function collectProjectDiagnosticsAcrossAnEdit(mutates client LspClient, root FilePath, uri String, content String, editedContent String) returns ProjectDiagnosticsProbeArray
+	if let probes = try diagnosticsAcrossAnEdit(client, root: root, uri: uri, content: content, editedContent: editedContent) 'answered'
+		return probes
+	end 'answered' else (e) 'failed'
+		return brokenProjectDiagnosticsPair(e.explained())
+	end 'failed'
+end 'collectProjectDiagnosticsAcrossAnEdit'
+
+function diagnosticsAcrossAnEdit(mutates client LspClient, root FilePath, uri String, content String, editedContent String) returns ProjectDiagnosticsProbeArray throws LspClientError
+	var probes = ProjectDiagnosticsProbeArray.create(0)
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: content)
+	let atOpen = try client.awaitPublishedDiagnostics(uri)
+	probes.push(ProjectDiagnosticsProbe.published(atOpen.items))
+	try client.changeDocument(uri, content: editedContent, version: ProjectDiagnosticsEditedVersion)
+	let afterTheEdit = try client.awaitPublishedDiagnostics(uri)
+	probes.push(ProjectDiagnosticsProbe.published(afterTheEdit.items))
+	return probes
+end 'diagnosticsAcrossAnEdit'
+
+function brokenProjectDiagnosticsPair(detail String) returns ProjectDiagnosticsProbeArray
+	var probes = ProjectDiagnosticsProbeArray.create(0)
+	probes.push(ProjectDiagnosticsProbe.broke(detail.clone()))
+	probes.push(ProjectDiagnosticsProbe.broke(detail.clone()))
+	return probes
+end 'brokenProjectDiagnosticsPair'
+
+function probeProjectCheckAcrossAnEdit(root FilePath, fileName String, content String, diskEdits CorpusDiskEditArray, editedContent String) returns ProjectDiagnosticsProbeArray
+	var client = LspClient.start()
+	let probes = collectProjectCheckAcrossAnEdit(client, root: root, uri: fileUriOf(root.join(fileName)), content: content, diskEdits: diskEdits, editedContent: editedContent)
+	client.release()
+	return probes
+end 'probeProjectCheckAcrossAnEdit'
+
+function collectProjectCheckAcrossAnEdit(mutates client LspClient, root FilePath, uri String, content String, diskEdits CorpusDiskEditArray, editedContent String) returns ProjectDiagnosticsProbeArray
+	if let probes = try projectCheckAcrossAnEdit(client, root: root, uri: uri, content: content, diskEdits: diskEdits, editedContent: editedContent) 'answered'
+		return probes
+	end 'answered' else (e) 'failed'
+		return brokenProjectDiagnosticsPair(e.explained())
+	end 'failed'
+end 'collectProjectCheckAcrossAnEdit'
+
+function projectCheckAcrossAnEdit(mutates client LspClient, root FilePath, uri String, content String, diskEdits CorpusDiskEditArray, editedContent String) returns ProjectDiagnosticsProbeArray throws LspClientError
+	var probes = ProjectDiagnosticsProbeArray.create(0)
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: content)
+	let atOpen = try client.awaitProjectCheckPublish(uri)
+	probes.push(ProjectDiagnosticsProbe.published(atOpen.items))
+	applyCorpusDiskEdits(diskEdits)
+	try client.changeDocument(uri, content: editedContent, version: ProjectDiagnosticsEditedVersion)
+	let afterTheEdit = try client.awaitProjectCheckPublish(uri)
+	probes.push(ProjectDiagnosticsProbe.published(afterTheEdit.items))
+	return probes
+end 'projectCheckAcrossAnEdit'
+
+function projectDiagnosticsPublish(probes ProjectDiagnosticsProbeArray, index ProjectPublishIndex) returns ProjectDiagnosticsProbe throws TestFailure
+	return try probes.get(index as ElementIndex).clone() otherwise 'missing'
+		try Expect.fail("the session was driven open → publish → didChange → publish, and this assertion needs publish {index}, of which only {probes.count()} arrived. ⛔ A SERVER THAT PANICS ENDS THE PROCESS, so a missing publish here is a DEAD SESSION rather than a wrong count.")
+		panic("projectDiagnosticsPublish: `Expect.fail` always throws")
+	end 'missing'
+end 'projectDiagnosticsPublish'
+
+function expectNoProjectDiagnostics(probe ProjectDiagnosticsProbe, note String) throws TestFailure
+	let items = try projectDiagnosticItems(probe, note: note)
+	try Expect.equal(items.count(), expected: 0, message: "{note} The server published {items.count()}: {projectDiagnosticsRendering(items)}")
+end 'expectNoProjectDiagnostics'
+
+// The single diagnostic a fixture must publish. ⭐ The COUNT is asserted rather than the presence: a
+// second diagnostic is one a `maxon build` of the same project does not report, and reading element 0
+// alone would hide it.
+function onlyProjectDiagnostic(probe ProjectDiagnosticsProbe, note String) returns PublishedDiagnostic throws TestFailure
+	let items = try projectDiagnosticItems(probe, note: note)
+	try Expect.equal(items.count(), expected: 1, message: "{note} The server published {items.count()}: {projectDiagnosticsRendering(items)}")
+	return try items.get(0).clone() otherwise 'noItem'
+		try Expect.fail("the count above was 1, so element 0 exists.")
+		panic("onlyProjectDiagnostic: `Expect.fail` always throws")
+	end 'noItem'
+end 'onlyProjectDiagnostic'
+
+function expectProjectDiagnosticCodesAndLines(probe ProjectDiagnosticsProbe, expected String, note String) throws TestFailure
+	let items = try projectDiagnosticItems(probe, note: note)
+	var published = ""
+	for item in items 'eachItem'
+		published = "{published} {item.code.describe()}@{item.range.startLine}"
+	end 'eachItem'
+	try Expect.equal(published.trim(), expected: expected, message: "{note} The server published: {projectDiagnosticsRendering(items)}")
+end 'expectProjectDiagnosticCodesAndLines'
+
+type ProjectCheckSession
+	export let diagnostics as ProjectDiagnosticsProbe
+	export let reports as ProjectCheckReportArray
+
+	static function create(diagnostics ProjectDiagnosticsProbe, reports ProjectCheckReportArray) returns ProjectCheckSession
+		return Self{diagnostics: diagnostics.clone(), reports: reports.clone()}
+	end 'create'
+end 'ProjectCheckSession'
+
+function probeProjectCheckDiagnostics(root FilePath, fileName String, content String, edits StringArray) returns ProjectDiagnosticsProbe
+	return probeProjectCheckSession(root, fileName: fileName, content: content, edits: edits).diagnostics.clone()
+end 'probeProjectCheckDiagnostics'
+
+function probeProjectCheckSession(root FilePath, fileName String, content String, edits StringArray) returns ProjectCheckSession
+	return probeProjectCheckSessionRooted(CorpusSessionRoot.clientRoot(root.clone()), root: root, fileName: fileName, content: content, edits: edits)
+end 'probeProjectCheckSession'
+
+function probeProjectCheckSessionRooted(rooting CorpusSessionRoot, root FilePath, fileName String, content String, edits StringArray) returns ProjectCheckSession
+	var client = LspClient.start()
+	let session = collectProjectCheckSession(client, rooting: rooting, uri: fileUriOf(root.join(fileName)), content: content, edits: edits)
+	client.release()
+	return session
+end 'probeProjectCheckSessionRooted'
+
+function collectProjectCheckSession(mutates client LspClient, rooting CorpusSessionRoot, uri String, content String, edits StringArray) returns ProjectCheckSession
+	if let session = try projectCheckSession(client, rooting: rooting, uri: uri, content: content, edits: edits) 'answered'
+		return session
+	end 'answered' else (e) 'failed'
+		return ProjectCheckSession.create(ProjectDiagnosticsProbe.broke(e.explained()), reports: ProjectCheckReportArray.create(0))
+	end 'failed'
+end 'collectProjectCheckSession'
+
+function projectCheckSession(mutates client LspClient, rooting CorpusSessionRoot, uri String, content String, edits StringArray) returns ProjectCheckSession throws LspClientError
+	var sent = InitialDocumentVersion
+	try openCorpusSession(client, root: rooting)
+	try client.initialized()
+	try client.openDocument(uri, content: content)
+	var checked = try client.awaitProjectCheckPublish(uri)
+	for edit in edits 'eachEdit'
+		sent = try sent + 1 otherwise panic("out of range")
+		try client.changeDocument(uri, content: edit, version: sent)
+		checked = try client.awaitProjectCheckPublish(uri)
+	end 'eachEdit'
+	let reports = try client.awaitProjectCheckReports(uri, through: sent)
+	return ProjectCheckSession.create(ProjectDiagnosticsProbe.published(checked.items), reports: reports)
+end 'projectCheckSession'
+
+let OneOutcomePerVersion = 1
+
+let ProjectCheckPublished = "published"
+
+let ProjectCheckAbandoned = "abandoned"
+
+let ProjectCheckUnloadable = "unloadable"
+
+function expectOneProjectCheckOutcome(reports ProjectCheckReportArray, version DocumentVersion, outcome String, note String) throws TestFailure
+	var outcomes = StringArray.create(0)
+	for report in reports 'eachReport'
+		if report.version == "{version}" then outcomes.push(report.outcome.clone())
+	end 'eachReport'
+	try Expect.equal(outcomes.count(), expected: OneOutcomePerVersion, message: "{note} Every project-checked version reports exactly one outcome; version {version} reported {outcomes.count()}.")
+	try Expect.equal(try outcomes.get(0) otherwise panic("the count above is one"), expected: outcome, message: "{note} Version {version}'s project check outcome.")
+end 'expectOneProjectCheckOutcome'
+
+function projectDiagnosticItems(probe ProjectDiagnosticsProbe, note String) returns PublishedDiagnosticArray throws TestFailure
+	match probe 'probe'
+		published(items) then return items.clone()
+		broke(detail) then try Expect.fail("{note} The session broke before a publish arrived: {detail}. An editor learns about an error ONLY from this notification — there is no request it can send to ask.")
+	end 'probe'
+	panic("projectDiagnosticItems: the `broke` arm always throws, so this line is unreachable")
+end 'projectDiagnosticItems'

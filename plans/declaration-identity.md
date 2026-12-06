@@ -232,7 +232,7 @@ and pins the correct behaviour.
    - Area: `Compiler/Lsp/LspHover.maxon`.
    - Depends on: 5.
    - Discharges: #172.
-   - Shown by: a `tests/lsp` case hovering `Items` in `let items = Items from [..]` inside
+   - Shown by: a `tests/servers/lsp` case hovering `Items` in `let items = Items from [..]` inside
      `type Bag uses T` declaring `typealias Items = Array with T` shows the type argument.
 
 7. **A door refuses a name by the kind it resolved to.**

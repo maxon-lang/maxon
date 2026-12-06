@@ -1,0 +1,2488 @@
+// ============================================================================================
+// THE SUBJECT
+// ============================================================================================
+
+// The subcommand that starts a session. Both compilers spell it the same way, which is what lets these
+// tests run under either runner against one server.
+let LspServerCommandName = "lsp"
+
+// The flag that makes a server answer its session itself rather than decide on `initialize` whether to relay it.
+let RelayedServerFlag = "--relayed"
+
+let StagedTierDirName = "tier"
+
+// How long the server is given to exit once its stdin is closed or `exit` has been sent. It is well
+// under `maxon test`'s 5000 ms shard deadline on purpose: a server that hangs should be reported by this
+// client, naming the request, rather than by the harness killing the whole file.
+public let ServerExitDeadlineMs = 3000
+
+// ============================================================================================
+// DOMAIN TYPES
+// ============================================================================================
+
+// A zero-based LSP position component — a line, or a character offset within one. ONE alias for both
+// because they are one domain: LSP defines each as a zero-based index into the same document, and two
+// aliases would be the same bound written down twice.
+public typealias LspCoordinate = int(0 to i64.max)
+
+// A document's version as `didChange` carries it. LSP requires it to increase, not to start anywhere in
+// particular.
+public typealias DocumentVersion = int(0 to i64.max)
+
+// The `tabSize` formatting option. Zero is not a width, so it is not in the domain.
+public typealias TabWidth = int(1 to i64.max)
+
+// ⚠ **THE FOUR ALIASES BELOW CARRY THE JSON INTEGER'S OWN RANGE, DELIBERATELY.** Each names a value
+// that arrives from the SERVER, and every one of them has a narrower legal range in the specification —
+// `SymbolKind` is 1..26, a semantic-token index is bounded by the legend. Narrowing here would turn a
+// server sending a value outside its own specification into a range-check PANIC, which reports a crash
+// where the truth is a wrong answer this client should hand back for a test to fail on.
+public typealias JsonRpcErrorCode = int(i64.min to i64.max)
+
+public typealias SymbolKindCode = int(i64.min to i64.max)
+
+public typealias CompletionKindCode = int(i64.min to i64.max)
+
+public typealias SemanticTokenValue = int(i64.min to i64.max)
+
+public typealias DiagnosticSeverityCode = int(i64.min to i64.max)
+
+// An integer as the wire carries it, before a purpose is read into it or after one is written out.
+public typealias JsonInteger = int(i64.min to i64.max)
+
+// A spawned server's exit status.
+public typealias ProcessExitCode = int(i64.min to i64.max)
+
+// The `kind` a server may omit. LSP numbers both `SymbolKind` and `CompletionItemKind` from 1, so 0 is
+// outside either enumeration and cannot be mistaken for one of its members.
+public let UnspecifiedKind = 0 as JsonInt
+
+// LSP's `DiagnosticSeverity.Error`, the severity of every compiler `Diagnostic`: it carries no
+// severity field, and any diagnostic at all fails the build.
+let PublishedErrorSeverity = 1 as DiagnosticSeverityCode
+
+let PublishedInformationSeverity = 3 as DiagnosticSeverityCode
+
+public function abandonedSession(mutates client LspClient, failure LspClientError, doing String, afterwards String = "") throws TestFailure
+	client.release()
+	try failedWith(failure, doing: doing, afterwards: afterwards)
+end 'abandonedSession'
+
+public function abandonedStagedSession(mutates client LspClient, staged FilePath, failure LspClientError, doing String, afterwards String = "") throws TestFailure
+	client.release()
+	// A session that failed may leave the staged tree held, and that refusal must not hide the failure that caused it.
+	harness.requireNothingStays(harness.stagedRemoval(staged, reach: harness.StagedReach.tree), what: "the staged directory {staged}, after {doing}: {failure.explained()}{afterwards}")
+	try failedWith(failure, doing: doing, afterwards: afterwards)
+end 'abandonedStagedSession'
+
+function failedWith(failure LspClientError, doing String, afterwards String) throws TestFailure
+	try Expect.fail("{doing}: {failure.explained()}{afterwards}")
+end 'failedWith'
+
+public typealias CompletionItemArray = Array with CompletionItem
+
+public typealias TextEditArray = Array with TextEdit
+
+public typealias DocumentSymbolArray = Array with DocumentSymbol
+
+public typealias FoldingRangeArray = Array with FoldingRange
+
+public typealias CodeActionItemArray = Array with CodeActionItem
+
+public typealias LspRangeArray = Array with LspRange
+
+public typealias SemanticTokenValueArray = Array with SemanticTokenValue
+
+public typealias PublishedDiagnosticArray = Array with PublishedDiagnostic
+
+public typealias GenerateIrErrorArray = Array with GenerateIrError
+
+public typealias ProjectEntryArray = Array with ProjectEntry
+
+public typealias ProjectLoadingNoticeArray = Array with ProjectLoadingNotice
+
+public typealias WorkspaceFolderRootArray = Array with FilePath
+
+// A span of a document, flat rather than nested. LSP nests it as `{start: {…}, end: {…}}`, but `end` is
+// a Maxon keyword and cannot name a field — and the client contract already spells folding ranges and
+// code-action ranges flat, so one shape serves every range a test reads.
+public type LspRange
+	public var startLine as LspCoordinate
+	public var startCharacter as LspCoordinate
+	public var endLine as LspCoordinate
+	public var endCharacter as LspCoordinate
+
+	static function create(startLine LspCoordinate, startCharacter LspCoordinate, endLine LspCoordinate, endCharacter LspCoordinate) returns LspRange
+		return Self{startLine: startLine, startCharacter: startCharacter, endLine: endLine, endCharacter: endCharacter}
+	end 'create'
+
+	// The span a result carries when it names no location. Only ever read behind an `isPresent` that is
+	// false — every result carrying a range says separately whether it has one.
+	static function nowhere() returns LspRange
+		return Self{startLine: 0, startCharacter: 0, endLine: 0, endCharacter: 0}
+	end 'nowhere'
+end 'LspRange'
+
+public type TextEdit
+	public var range as LspRange
+	public var newText as String
+
+	static function create(range LspRange, newText String) returns TextEdit
+		return Self{range: range.clone(), newText: newText.clone()}
+	end 'create'
+end 'TextEdit'
+
+public type CompletionItem
+	public var label as String
+	public var kind as CompletionKindCode
+
+	static function create(label String, kind CompletionKindCode) returns CompletionItem
+		return Self{label: label.clone(), kind: kind}
+	end 'create'
+end 'CompletionItem'
+
+public type DocumentSymbol
+	public var name as String
+	public var kind as SymbolKindCode
+
+	static function create(name String, kind SymbolKindCode) returns DocumentSymbol
+		return Self{name: name.clone(), kind: kind}
+	end 'create'
+end 'DocumentSymbol'
+
+public type FoldingRange
+	public var startLine as LspCoordinate
+	public var endLine as LspCoordinate
+
+	static function create(startLine LspCoordinate, endLine LspCoordinate) returns FoldingRange
+		return Self{startLine: startLine, endLine: endLine}
+	end 'create'
+end 'FoldingRange'
+
+public type CodeActionItem
+	public var title as String
+	public var kind as CodeActionKindMember
+	public var diagnostics as RepairedDiagnosticArray
+	public var edits as TextEditArray
+	public var editedUris as StringArray
+
+	static function create(title String, kind CodeActionKindMember, diagnostics RepairedDiagnosticArray, edits TextEditArray, editedUris StringArray) returns CodeActionItem
+		return Self{title: title.clone(), kind: kind.clone(), diagnostics: diagnostics.clone(), edits: edits.clone(), editedUris: editedUris.clone()}
+	end 'create'
+end 'CodeActionItem'
+
+public union CodeActionKindMember
+	stated(value String)
+	absent
+
+	public function describe() returns String
+		return match self 'kind'
+			stated(value) gives value.clone()
+			absent gives AbsentCodeActionKindRendering
+		end 'kind'
+	end 'describe'
+end 'CodeActionKindMember'
+
+let AbsentCodeActionKindRendering = "no kind"
+
+public type RepairedDiagnostic
+	public var range as LspRange
+	public var code as PublishedDiagnosticCode
+	public var message as String
+
+	static function create(range LspRange, code PublishedDiagnosticCode, message String) returns RepairedDiagnostic
+		return Self{range: range.clone(), code: code.clone(), message: message.clone()}
+	end 'create'
+end 'RepairedDiagnostic'
+
+public typealias RepairedDiagnosticArray = Array with RepairedDiagnostic
+
+public union ServerIdentity
+	absent
+	reported(name String, version String)
+
+	public function serverName() returns String throws LspClientError
+		match self 'identity'
+			reported(name, _) then return name.clone()
+			absent then throw LspClientError.malformedResponse(AbsentServerInfoDetail)
+		end 'identity'
+	end 'serverName'
+
+	public function version() returns String throws LspClientError
+		match self 'identity'
+			reported(_, version) then return version.clone()
+			absent then throw LspClientError.malformedResponse(AbsentServerInfoDetail)
+		end 'identity'
+	end 'version'
+end 'ServerIdentity'
+
+let AbsentServerInfoDetail = "the initialize reply carries no `serverInfo`, so an editor has no way to tell a user which compiler is answering"
+
+// What the server advertised in its `initialize` response. A real multi-root client reads the two
+// `workspace.workspaceFolders` flags before it names a second folder or sends a folder change at all.
+public type InitializeResult
+	public var serverIdentity = ServerIdentity.absent
+	public var hasTextDocumentSync = false
+	public var hasHoverProvider = false
+	public var hasCompletionProvider = false
+	public var hasDefinitionProvider = false
+	public var hasFormattingProvider = false
+	public var hasDocumentSymbolProvider = false
+	public var hasFoldingRangeProvider = false
+	public var hasLinkedEditingRangeProvider = false
+	public var hasRenameProvider = false
+	public var hasCodeActionProvider = false
+	public var hasSemanticTokensProvider = false
+	public var hasWorkspaceFoldersSupported = false
+	public var hasWorkspaceFolderChangeNotifications = false
+	public var advertisedCodeActionKinds = StringArray.create(0)
+
+	static function create() returns InitializeResult
+		return Self{}
+	end 'create'
+end 'InitializeResult'
+
+// ⭐ **ABSENCE IS `isPresent`, NEVER A SENTINEL.** An empty-string uri meaning "nothing here" is a
+// sentinel inside its own domain: it fails silently the day a real result is empty. Both results that
+// can be absent say so the same way.
+public type HoverResult
+	public var isPresent = false
+	public var contents = ""
+
+	static function nothing() returns HoverResult
+		return Self{}
+	end 'nothing'
+
+	static function of(contents String) returns HoverResult
+		return Self{isPresent: true, contents: contents.clone()}
+	end 'of'
+end 'HoverResult'
+
+public type DefinitionResult
+	public var isPresent = false
+	public var uri = ""
+	public var range = LspRange.nowhere()
+
+	static function nothing() returns DefinitionResult
+		return Self{}
+	end 'nothing'
+
+	static function of(uri String, range LspRange) returns DefinitionResult
+		return Self{isPresent: true, uri: uri.clone(), range: range.clone()}
+	end 'of'
+end 'DefinitionResult'
+
+public type CompletionResult
+	public var items as CompletionItemArray
+
+	static function of(items CompletionItemArray) returns CompletionResult
+		return Self{items: items.clone()}
+	end 'of'
+end 'CompletionResult'
+
+public type FormattingResult
+	public var edits as TextEditArray
+
+	static function of(edits TextEditArray) returns FormattingResult
+		return Self{edits: edits.clone()}
+	end 'of'
+end 'FormattingResult'
+
+public type DocumentSymbolsResult
+	public var symbols as DocumentSymbolArray
+
+	static function of(symbols DocumentSymbolArray) returns DocumentSymbolsResult
+		return Self{symbols: symbols.clone()}
+	end 'of'
+end 'DocumentSymbolsResult'
+
+public type FoldingRangesResult
+	public var ranges as FoldingRangeArray
+
+	static function of(ranges FoldingRangeArray) returns FoldingRangesResult
+		return Self{ranges: ranges.clone()}
+	end 'of'
+end 'FoldingRangesResult'
+
+public type LinkedEditingRangesResult
+	public var ranges as LspRangeArray
+
+	static function of(ranges LspRangeArray) returns LinkedEditingRangesResult
+		return Self{ranges: ranges.clone()}
+	end 'of'
+end 'LinkedEditingRangesResult'
+
+public type RenameResult
+	public var edits as TextEditArray
+
+	static function of(edits TextEditArray) returns RenameResult
+		return Self{edits: edits.clone()}
+	end 'of'
+end 'RenameResult'
+
+public type CodeActionResult
+	public var actions as CodeActionItemArray
+
+	static function of(actions CodeActionItemArray) returns CodeActionResult
+		return Self{actions: actions.clone()}
+	end 'of'
+end 'CodeActionResult'
+
+public type SemanticTokensResult
+	public var data as SemanticTokenValueArray
+
+	static function of(data SemanticTokenValueArray) returns SemanticTokensResult
+		return Self{data: data.clone()}
+	end 'of'
+end 'SemanticTokensResult'
+
+// One diagnostic the server PUSHED. It carries every member this client asserts on and no more — the
+// range an editor underlines, the severity it colours by, the `E####` code an author greps for, the
+// source it groups by, and the sentence it shows.
+public type PublishedDiagnostic
+	public var range as LspRange
+	public var severity as DiagnosticSeverityCode
+	public var code as PublishedDiagnosticCode
+	public var source as String
+	public var message as String
+
+	static function create(range LspRange, severity DiagnosticSeverityCode, code PublishedDiagnosticCode, source String, message String) returns PublishedDiagnostic
+		return Self{range: range.clone(), severity: severity, code: code.clone(), source: source.clone(), message: message.clone()}
+	end 'create'
+end 'PublishedDiagnostic'
+
+public union PublishedDiagnosticCode
+	coded(value String)
+	absent
+
+	public function isAbsent() returns bool
+		return match self 'code'
+			coded gives false
+			absent gives true
+		end 'code'
+	end 'isAbsent'
+
+	public function describe() returns String
+		return match self 'code'
+			coded(value) gives value.clone()
+			absent gives AbsentDiagnosticCodeRendering
+		end 'code'
+	end 'describe'
+end 'PublishedDiagnosticCode'
+
+let AbsentDiagnosticCodeRendering = "no code"
+
+// One `textDocument/publishDiagnostics` notification.
+//
+// ⭐ **AN EMPTY `items` IS A PUBLISH THAT SAID "NOTHING IS WRONG", AND IT IS NOT THE SAME AS NO PUBLISH
+// AT ALL.** The second is what `awaitPublishedDiagnostics` throws on, because a server that stops
+// publishing leaves an editor showing whatever it last said.
+public type PublishedDiagnostics
+	public var uri as String
+	public var items as PublishedDiagnosticArray
+
+	static function of(uri String, items PublishedDiagnosticArray) returns PublishedDiagnostics
+		return Self{uri: uri.clone(), items: items.clone()}
+	end 'of'
+end 'PublishedDiagnostics'
+
+// One error `maxon/generateIR` reports. Line and column are ONE-based, as the Compiler Explorer panel shows
+// them to a reader, and carry the JSON integer's range for the reason the aliases above do.
+public type GenerateIrError
+	public var message as String
+	public var line as JsonInteger
+	public var column as JsonInteger
+
+	static function create(message String, line JsonInteger, column JsonInteger) returns GenerateIrError
+		return Self{message: message.clone(), line: line, column: column}
+	end 'create'
+end 'GenerateIrError'
+
+// What `maxon/generateIR` answered: the rendered IR, or the errors that prevented it.
+public type GenerateIrResult
+	public var ir as String
+	public var errors as GenerateIrErrorArray
+
+	static function of(ir String, errors GenerateIrErrorArray) returns GenerateIrResult
+		return Self{ir: ir.clone(), errors: errors.clone()}
+	end 'of'
+end 'GenerateIrResult'
+
+// One project `maxon/listProjects` reports: where it is rooted, whether that root is a lone file, and how
+// many source files it holds.
+public type ProjectEntry
+	public var rootPath as String
+	public var isSingleFile as bool
+	public var fileCount as JsonInteger
+
+	static function create(rootPath String, isSingleFile bool, fileCount JsonInteger) returns ProjectEntry
+		return Self{rootPath: rootPath.clone(), isSingleFile: isSingleFile, fileCount: fileCount}
+	end 'create'
+end 'ProjectEntry'
+
+// What `maxon/listProjects` answered: the projects the server holds.
+public type ListProjectsResult
+	public var projects as ProjectEntryArray
+
+	static function of(projects ProjectEntryArray) returns ListProjectsResult
+		return Self{projects: projects.clone()}
+	end 'of'
+end 'ListProjectsResult'
+
+public type ProjectCheckReport
+	public var version as String
+	public var outcome as String
+
+	static function create(version String, outcome String) returns ProjectCheckReport
+		return Self{version: version.clone(), outcome: outcome.clone()}
+	end 'create'
+end 'ProjectCheckReport'
+
+public typealias ProjectCheckReportArray = Array with ProjectCheckReport
+
+public type ProjectLoadingNotice
+	public var rootPath as String
+	public var loading as bool
+
+	static function create(rootPath String, loading bool) returns ProjectLoadingNotice
+		return Self{rootPath: rootPath.clone(), loading: loading}
+	end 'create'
+end 'ProjectLoadingNotice'
+
+typealias StashedNotificationArray = Array with JsonDoc
+
+typealias StashedNotificationTest = function(JsonDoc) returns bool
+
+public typealias AwaitedPublishTest = function(PublishedDiagnostics) returns bool
+
+typealias VersionPublishTally = int(0 to 64)
+
+let PublishesPerProjectDocumentVersion = 1 as VersionPublishTally
+
+// A failure bound and nothing else: the waits count publishes and outcome lines, so a passing case never
+// runs it out.
+let ProjectCheckPublishFailureBoundMs = 100000 as DurationMs
+
+let ProjectCheckPollPauseMs = 50
+
+let ProjectCheckPublishedOutcome = "published"
+
+union StashTake
+	first
+	every
+end 'StashTake'
+
+function stashTakeIsSatisfied(take StashTake, taken ElementIndex) returns bool
+	return match take 'take'
+		first gives taken > 0
+		every gives false
+	end 'take'
+end 'stashTakeIsSatisfied'
+
+// Whether a stashed publish for the asked-about uri was there to take.
+public union StashedPublish
+	found(published PublishedDiagnostics)
+	none
+end 'StashedPublish'
+
+// How a session can go wrong in a way that is the SERVER's answer rather than the harness's failure.
+//
+// ⛔ Nothing that merely prevents a test from running is in here — a missing binary and a failed spawn
+// PANIC, because a report that made them read like a wrong answer would send a reader looking for a
+// defect in the thing that never ran.
+public union LspClientError implements Error
+	// The framed stream broke: it ended mid-message, or a read or write failed.
+	transportFailed(detail String)
+	// A reply arrived that is not the shape LSP defines for the request it answers.
+	malformedResponse(detail String)
+	// A well-formed JSON-RPC error object. `-32601` is what an unimplemented method answers.
+	serverRefused(code JsonRpcErrorCode, message String)
+
+	public function explained() returns String
+		return match self 'error'
+			transportFailed(detail) gives "the framed stream broke — {detail}"
+			malformedResponse(detail) gives "a message was not the shape its method defines — {detail}"
+			serverRefused(code, message) gives "the server refused with {code}: {message}"
+		end 'error'
+	end 'explained'
+end 'LspClientError'
+
+// ============================================================================================
+// THE CLIENT
+// ============================================================================================
+
+// A request id. JSON-RPC admits any scalar; this client only ever sends integers, and it starts at 1 so
+// that "no request has been sent" is not a value it can produce.
+public typealias LspRequestIdNumber = int(1 to i64.max)
+
+let FirstRequestId = 1
+
+// How many messages addressed to somebody else may arrive before this client stops waiting. Server
+// notifications are legitimate and unbounded in principle; a budget turns a server that answers nothing
+// into a named failure instead of a hang.
+typealias SkippedMessageTally = int(0 to i64.max)
+
+let UnaddressedMessageBudget = 64 as SkippedMessageTally
+
+public type WatchRegistration
+	public let baseUri as String
+	public let pattern as String
+	public let kind as JsonInteger
+
+	static function create(baseUri String, pattern String, kind JsonInteger) returns WatchRegistration
+		return Self{baseUri: baseUri.clone(), pattern: pattern.clone(), kind: kind}
+	end 'create'
+end 'WatchRegistration'
+
+// Who answers a session. These tests run inside a checkout of the compiler, and a server that is not that checkout's own
+// build hands every session whose client names the checkout to the compiler the checkout's slot holds: another build than
+// the one under test, or none at all on a lane that runs a compiler built elsewhere. Only the relay's own cases are routed.
+public enum SessionRouting
+	answeredByTheSpawnedServer
+	routedOnInitialize
+end 'SessionRouting'
+
+public enum WatchedFileChange
+	created = 1
+	changed = 2
+	deleted = 3
+end 'WatchedFileChange'
+
+public type LspClient
+	var server as StreamingSubprocess
+	var replies as ChildOutputReader
+	var nextRequestId as LspRequestIdNumber
+	var watchesFiles as bool
+	// Every server-initiated request seen and not yet taken, in arrival order. Each is answered with a
+	// null result the moment it is read, as an editor that accepts a registration does.
+	var serverRequests as StringArray
+	// Every server-initiated notification seen and not yet taken, in arrival order. They arrive ahead
+	// of the next reply, so an `awaitReply` that discarded them would leave the messages tests assert
+	// on out of every test's reach.
+	var notifications as StringArray
+
+	//
+	// ⛔ Everything that would stop the session happening at all PANICS rather than throwing: neither a
+	// missing binary nor a refused spawn is the server answering wrongly.
+	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit, routing SessionRouting = SessionRouting.answeredByTheSpawnedServer) returns LspClient
+		var argv = StringArray.create(0)
+		argv.push(LspServerCommandName)
+		match routing 'routing'
+			answeredByTheSpawnedServer then argv.push(RelayedServerFlag)
+			routedOnInitialize then break
+		end 'routing'
+		var spawned = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(binary.clone()), arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath()), environment: environment) otherwise (e) 'spawnFailed'
+			panic("LspClient: the test could not run — `{binary} {LspServerCommandName}` did not spawn ({e.displayReason()}).")
+		end 'spawnFailed'
+		let replies = try spawned.takeStdout() otherwise (e) 'stdoutNotTaken'
+			spawned.release()
+			panic("LspClient: the test could not run — the server's stdout could not be taken ({e.displayReason()}).")
+		end 'stdoutNotTaken'
+		return Self{server: spawned, replies: replies, nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
+	end 'start'
+
+	public function declareNoFileWatching(mutates self)
+		self.watchesFiles = false
+	end 'declareNoFileWatching'
+
+	// End the session and free the OS handle. MUST be called on every path — a dropped
+	// `StreamingSubprocess` leaks, and a leak is exit 101.
+	//
+	// Closing stdin is what lets a server still in its read loop finish; the deadline then force-
+	// terminates one that does not, because a survivor holds the pipe and every later spawn in the run
+	// inherits a machine with one more orphan on it.
+	public function release(mutates self)
+		self.server.closeStdin()
+		try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
+			harness.requireDeadlineKill(failure, what: "the language server")
+		end 'notExited'
+		self.server.release()
+	end 'release'
+
+	// ----------------------------------------------------------------------------------------
+	// Lifecycle
+	// ----------------------------------------------------------------------------------------
+
+	public function initialize(mutates self) returns InitializeResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodInitialize)
+		var params = JsonObjectBuilder.create()
+		params.putNull(doc, key: ProcessIdKey)
+		params.putNull(doc, key: RootUriKey)
+		let capabilitiesNode = clientCapabilities(doc, declaresWorkspaceFolders: false, watchesFiles: self.watchesFiles)
+		params.putNode(doc, key: CapabilitiesKey, value: capabilitiesNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return try readAdvertised(replyDoc, result: result)
+	end 'initialize'
+
+	public function initializeAtRoot(mutates self, root FilePath) returns InitializeResult throws LspClientError
+		return try self.initializeAtRootUri(fileUriOf(root))
+	end 'initializeAtRoot'
+
+	public function initializeAtRootUri(mutates self, uri String) returns InitializeResult throws LspClientError
+		return try self.initializeRooted([uri.clone()], rootUri: InitializeRootUri.named(uri.clone()), declaresWorkspaceFolders: false, trust: WorkspaceTrustOption.unstated)
+	end 'initializeAtRootUri'
+
+	public function initializeAtRootUriOnly(mutates self, root FilePath) returns InitializeResult throws LspClientError
+		return try self.initializeRooted(StringArray.create(0), rootUri: InitializeRootUri.named(fileUriOf(root)), declaresWorkspaceFolders: false, trust: WorkspaceTrustOption.unstated)
+	end 'initializeAtRootUriOnly'
+
+	public function initializeAtWorkspaceFolder(mutates self, root FilePath) returns InitializeResult throws LspClientError
+		return try self.initializeRooted([fileUriOf(root)], rootUri: InitializeRootUri.absent, declaresWorkspaceFolders: false, trust: WorkspaceTrustOption.unstated)
+	end 'initializeAtWorkspaceFolder'
+
+	public function initializeAtWorkspaceFolders(mutates self, roots WorkspaceFolderRootArray) returns InitializeResult throws LspClientError
+		return try self.initializeRooted(folderUrisOf(roots), rootUri: InitializeRootUri.absent, declaresWorkspaceFolders: true, trust: WorkspaceTrustOption.unstated)
+	end 'initializeAtWorkspaceFolders'
+
+	public function initializeAtRootWithTrust(mutates self, root FilePath, trusted bool) returns InitializeResult throws LspClientError
+		let uri = fileUriOf(root)
+		return try self.initializeRooted([uri.clone()], rootUri: InitializeRootUri.named(uri), declaresWorkspaceFolders: false, trust: WorkspaceTrustOption.stated(trusted))
+	end 'initializeAtRootWithTrust'
+
+	public function grantWorkspaceTrust() throws LspClientError
+		try self.notifyWorkspaceTrust(true)
+	end 'grantWorkspaceTrust'
+
+	function notifyWorkspaceTrust(trusted bool) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodWorkspaceTrust)
+		var params = JsonObjectBuilder.create()
+		params.putBool(doc, key: TrustedKey, value: trusted)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'notifyWorkspaceTrust'
+
+	function initializeRooted(mutates self, folderUris StringArray, rootUri InitializeRootUri, declaresWorkspaceFolders bool, trust WorkspaceTrustOption) returns InitializeResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodInitialize)
+		var params = JsonObjectBuilder.create()
+		params.putNull(doc, key: ProcessIdKey)
+		match trust 'trustOption'
+			stated(trusted) then putTrustOptions(params, doc: doc, trusted: trusted)
+			unstated then break
+		end 'trustOption'
+		match rootUri 'alsoRootUri'
+			named(uri) then params.putString(doc, key: RootUriKey, value: uri)
+			absent then params.putNull(doc, key: RootUriKey)
+		end 'alsoRootUri'
+		if not folderUris.isEmpty() 'namesFolders'
+			let workspaceFoldersArray = JsonNode.arrayNode(workspaceFolderNodes(doc, uris: folderUris))
+			let workspaceFoldersNode = doc.add(workspaceFoldersArray)
+			params.putNode(doc, key: WorkspaceFoldersKey, value: workspaceFoldersNode)
+		end 'namesFolders'
+		let capabilitiesNode = clientCapabilities(doc, declaresWorkspaceFolders: declaresWorkspaceFolders, watchesFiles: self.watchesFiles)
+		params.putNode(doc, key: CapabilitiesKey, value: capabilitiesNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return try readAdvertised(replyDoc, result: result)
+	end 'initializeRooted'
+
+	public function changeWorkspaceFolders(added WorkspaceFolderRootArray, removed WorkspaceFolderRootArray) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodDidChangeWorkspaceFolders)
+		var event = JsonObjectBuilder.create()
+		let addedArray = JsonNode.arrayNode(workspaceFolderNodes(doc, uris: folderUrisOf(added)))
+		let addedNode = doc.add(addedArray)
+		event.putNode(doc, key: AddedKey, value: addedNode)
+		let removedArray = JsonNode.arrayNode(workspaceFolderNodes(doc, uris: folderUrisOf(removed)))
+		let removedNode = doc.add(removedArray)
+		event.putNode(doc, key: RemovedKey, value: removedNode)
+		var params = JsonObjectBuilder.create()
+		let eventNode = event.finish(doc)
+		params.putNode(doc, key: EventKey, value: eventNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'changeWorkspaceFolders'
+
+	public function initialized() throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodInitialized)
+		var jsonObjectBuilder = JsonObjectBuilder.create()
+		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'initialized'
+
+	public function shutdown(mutates self) throws LspClientError
+		var doc = JsonDoc.create()
+		// LSP defines `shutdown` as taking no params, and an absent member is not an empty object.
+		var message = beginMessage(doc, method: MethodShutdown)
+		let (_, _) = try self.sendRequest(doc, message: message)
+	end 'shutdown'
+
+	public function exit() throws LspClientError
+		var doc = JsonDoc.create()
+		var jsonObjectBuilder = beginMessage(doc, method: MethodExit)
+		try self.sendNotification(doc, message: jsonObjectBuilder)
+	end 'exit'
+
+	// Block until the server exits, and report how. A server that never exits is a defect this reports
+	// rather than a harness failure, so the deadline throws instead of panicking.
+	public function waitForExit() returns ProcessExitCode throws LspClientError
+		return try self.server.wait(MxWaitDeadline.within(ServerExitDeadlineMs)) otherwise (e) 'neverExited'
+			throw LspClientError.transportFailed("the server did not exit within {ServerExitDeadlineMs} ms: {e.displayReason()}")
+		end 'neverExited'
+	end 'waitForExit'
+
+	// ----------------------------------------------------------------------------------------
+	// Documents — full-text sync (kind 1): every change carries the whole document
+	// ----------------------------------------------------------------------------------------
+
+	public function openDocument(uri String, content String) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodDidOpen)
+		var item = JsonObjectBuilder.create()
+		item.putString(doc, key: UriKey, value: uri)
+		item.putString(doc, key: LanguageIdKey, value: MaxonLanguageId)
+		item.putInt(doc, key: VersionKey, value: InitialDocumentVersion as JsonInteger)
+		item.putString(doc, key: TextKey, value: content)
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = item.finish(doc)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'openDocument'
+
+	public function changeDocument(uri String, content String, version DocumentVersion) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodDidChange)
+		var identifier = JsonObjectBuilder.create()
+		identifier.putString(doc, key: UriKey, value: uri)
+		identifier.putInt(doc, key: VersionKey, value: version as JsonInteger)
+		var change = JsonObjectBuilder.create()
+		change.putString(doc, key: TextKey, value: content)
+		var changes = JsonNodeIdArray.create(0)
+		changes.push(change.finish(doc))
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = identifier.finish(doc)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let contentChangesNode = doc.add(JsonNode.arrayNode(changes))
+		params.putNode(doc, key: ContentChangesKey, value: contentChangesNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'changeDocument'
+
+	public function closeDocument(uri String) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodDidClose)
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = textDocumentIdentifier(doc, uri: uri)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'closeDocument'
+
+	// ----------------------------------------------------------------------------------------
+	// Notifications — pushed by the server, never asked for
+	// ----------------------------------------------------------------------------------------
+
+	// The next `textDocument/publishDiagnostics` for `uri`: taken from the stash if one has already
+	// arrived alongside some earlier reply, and otherwise read off the wire.
+	//
+	// ⭐ **TAKING IS WHAT MAKES A SECOND ASK SEE THE NEXT PUBLISH RATHER THAN THIS ONE AGAIN**, which is
+	// the whole of how a `didChange` is observed to REPUBLISH: open, take, change, take, and the two
+	// answers are two different notifications rather than one read twice.
+	//
+	// ⚠ The wait is bounded by the same budget `awaitReply` uses, and for the same reason: a server that
+	// never publishes must become a named failure rather than a hang the harness reports as a timeout.
+	public function awaitPublishedDiagnostics(mutates self, uri String) returns PublishedDiagnostics throws LspClientError
+		var waited = 0 as SkippedMessageTally
+		while waited < UnaddressedMessageBudget 'awaitPublish'
+			let stashed = try self.takeStashedPublish(uri)
+			match stashed 'arrived'
+				found(published) then return published.clone()
+				none then try self.stashFrame()
+			end 'arrived'
+			waited = waited + 1
+		end 'awaitPublish'
+		throw LspClientError.transportFailed("no textDocument/publishDiagnostics for {uri} arrived within {UnaddressedMessageBudget} messages")
+	end 'awaitPublishedDiagnostics'
+
+	public function awaitPublishWhilePolling(mutates self, uri String, polled String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
+		let started = Clock.nowMs()
+		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
+			_ = try self.documentSymbols(polled)
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+				let published = try readPublishedDiagnostics(doc, uri: uri)
+				if wanted(published) 'accepted'
+					return StashedPublish.found(published)
+				end 'accepted'
+			end 'eachPublish'
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilPublished'
+		return StashedPublish.none
+	end 'awaitPublishWhilePolling'
+
+	public function awaitProjectCheckPublish(mutates self, uri String, within DurationMs = ProjectCheckPublishFailureBoundMs) returns PublishedDiagnostics throws LspClientError
+		return try self.awaitPublishesOfThisVersion(uri, still: PublishesPerProjectDocumentVersion, within: within)
+	end 'awaitProjectCheckPublish'
+
+	function awaitPublishesOfThisVersion(mutates self, uri String, still VersionPublishTally, within DurationMs) returns PublishedDiagnostics throws LspClientError
+		let started = Clock.nowMs()
+		var arrived = 0 as VersionPublishTally
+		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		while Clock.elapsedMs(started) < within 'untilChecked'
+			// A request is what reads the wire: every notification that arrives ahead of its reply is stashed.
+			_ = try self.documentSymbols(uri)
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+				latest = try readPublishedDiagnostics(doc, uri: uri)
+				arrived = try arrived + 1 otherwise panic("out of range")
+			end 'eachPublish'
+			if arrived > still 'tooMany'
+				throw LspClientError.malformedResponse("{arrived} publishes for {uri} arrived where {still} were still owed for one document version: the server publishes once for each version it checks")
+			end 'tooMany'
+			if arrived == still 'checked'
+				return latest
+			end 'checked'
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilChecked'
+		throw LspClientError.transportFailed("{arrived} of the {still} publishes still owed for one version of {uri} arrived within {within} ms, so the project check's set never did; the last publish held {latest.items.count()} diagnostic(s)")
+	end 'awaitPublishesOfThisVersion'
+
+	// The OLDEST stashed publish for `uri`, and only that one: a later one belongs to a later version, which a
+	// later wait counts.
+	function takeStashedPublish(mutates self, uri String) returns StashedPublish throws LspClientError
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.first) 'eachPublish'
+			return StashedPublish.found(try readPublishedDiagnostics(doc, uri: uri))
+		end 'eachPublish'
+		return StashedPublish.none
+	end 'takeStashedPublish'
+
+	// Reads the stash alone. A load's notices arrive ahead of the diagnostics of the open or the reply
+	// to the request that caused it, and a held project sends none, so a read off the wire would wait
+	// for nothing.
+	public function takeProjectLoadingNotices(mutates self) returns ProjectLoadingNoticeArray throws LspClientError
+		var notices = ProjectLoadingNoticeArray.create(0)
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isNotificationOf(candidate, method: MethodProjectLoading), take: StashTake.every) 'eachNotice'
+			notices.push(try readProjectLoadingNotice(doc))
+		end 'eachNotice'
+		return notices
+	end 'takeProjectLoadingNotices'
+
+	public function takeLogMessages(mutates self, needle String) returns StringArray throws LspClientError
+		var messages = StringArray.create(0)
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isLogMessageContaining(candidate, needle: needle), take: StashTake.every) 'eachLog'
+			messages.push(try stringMember(doc, of: try memberNode(doc, of: doc.root, key: JsonRpcParamsKey), key: MessageKey))
+		end 'eachLog'
+		return messages
+	end 'takeLogMessages'
+
+	public function awaitLogMessage(mutates self, needle String, polled String) returns String throws LspClientError
+		let started = Clock.nowMs()
+		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilLogged'
+			for message in try self.takeLogMessages(needle) 'eachMessage'
+				return message.clone()
+			end 'eachMessage'
+			try self.pollForNotifications(polled)
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilLogged'
+		throw LspClientError.transportFailed("no log message containing `{needle}` arrived within {ProjectCheckPublishFailureBoundMs} ms")
+	end 'awaitLogMessage'
+
+	public function countLogMessagesWhilePolling(mutates self, needle String, polled String, forMs DurationMs) returns ElementIndex throws LspClientError
+		let started = Clock.nowMs()
+		var seen = 0 as ElementIndex
+		while Clock.elapsedMs(started) < forMs 'untilTime'
+			let tried1 = try self.takeLogMessages(needle)
+			seen = try seen + tried1.count() otherwise panic("out of range")
+			try self.pollForNotifications(polled)
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilTime'
+		let tried2 = try self.takeLogMessages(needle)
+		return try seen + tried2.count() otherwise panic("out of range")
+	end 'countLogMessagesWhilePolling'
+
+	function pollForNotifications(mutates self, polled String) throws LspClientError
+		_ = try self.documentSymbols(polled) otherwise (e) 'answered'
+			match e 'reason'
+				serverRefused then return
+				transportFailed or
+				malformedResponse then throw e
+			end 'reason'
+		end 'answered'
+	end 'pollForNotifications'
+
+	public function discardPublishes(mutates self, uri String) throws LspClientError
+		_ = try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every)
+	end 'discardPublishes'
+
+	public function discardProjectCheckReports(mutates self, uri String) throws LspClientError
+		_ = try self.takeProjectCheckReports(projectCheckReportPrefix(uri))
+	end 'discardProjectCheckReports'
+
+	public function awaitSettledProjectCheckSet(mutates self, uri String) returns PublishedDiagnostics throws LspClientError
+		let started = Clock.nowMs()
+		let prefix = projectCheckReportPrefix(uri)
+		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilChecked'
+			_ = try self.documentSymbols(uri)
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+				latest = try readPublishedDiagnostics(doc, uri: uri)
+			end 'eachPublish'
+			for report in try self.takeProjectCheckReports(prefix) 'eachReport'
+				if report.outcome == ProjectCheckPublishedOutcome 'checked'
+					return latest
+				end 'checked'
+			end 'eachReport'
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilChecked'
+		throw LspClientError.transportFailed("no project check set was published for {uri} within {ProjectCheckPublishFailureBoundMs} ms; the last publish held {latest.items.count()} diagnostic(s)")
+	end 'awaitSettledProjectCheckSet'
+
+	public function awaitPublishOfSize(mutates self, uri String, size ElementIndex) returns PublishedDiagnostics throws LspClientError
+		let started = Clock.nowMs()
+		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
+			_ = try self.documentSymbols(uri)
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+				latest = try readPublishedDiagnostics(doc, uri: uri)
+			end 'eachPublish'
+			if latest.items.count() == size 'sized'
+				return latest
+			end 'sized'
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilPublished'
+		throw LspClientError.transportFailed("no publish for {uri} held {size} diagnostic(s) within {ProjectCheckPublishFailureBoundMs} ms; the last held {latest.items.count()}")
+	end 'awaitPublishOfSize'
+
+	public function awaitProjectCheckReports(mutates self, uri String, through DocumentVersion) returns ProjectCheckReportArray throws LspClientError
+		let started = Clock.nowMs()
+		let prefix = projectCheckReportPrefix(uri)
+		let last = "{through}"
+		var reports = ProjectCheckReportArray.create(0)
+		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilReported'
+			_ = try self.documentSymbols(uri)
+			for report in try self.takeProjectCheckReports(prefix) 'eachReport'
+				reports.push(report.clone())
+			end 'eachReport'
+			for report in reports.clone() 'eachTaken'
+				if report.version == last 'reachedTheLastVersion'
+					return reports
+				end 'reachedTheLastVersion'
+			end 'eachTaken'
+			sleep(ProjectCheckPollPauseMs)
+		end 'untilReported'
+		throw LspClientError.transportFailed("no project check outcome for version {through} of {uri} arrived within {ProjectCheckPublishFailureBoundMs} ms; {reports.count()} outcome line(s) for earlier versions did")
+	end 'awaitProjectCheckReports'
+
+	// projectCheckHasPublished is whether the project check of uri had published by the time a request about the document at
+	// settled was answered, which reads every frame the server wrote before that answer.
+	public function projectCheckHasPublished(mutates self, uri String, settled String) returns bool throws LspClientError
+		_ = try self.documentSymbols(settled)
+		for report in try self.takeProjectCheckReports(projectCheckReportPrefix(uri)) 'eachReport'
+			if report.outcome == ProjectCheckPublishedOutcome 'published'
+				return true
+			end 'published'
+		end 'eachReport'
+		return false
+	end 'projectCheckHasPublished'
+
+	function takeProjectCheckReports(mutates self, prefix String) returns ProjectCheckReportArray throws LspClientError
+		var reports = ProjectCheckReportArray.create(0)
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isProjectCheckReport(candidate, prefix: prefix), take: StashTake.every) 'eachReport'
+			reports.push(try readProjectCheckReport(doc, prefix: prefix))
+		end 'eachReport'
+		return reports
+	end 'takeProjectCheckReports'
+
+	function takeStashedWhere(mutates self, wanted StashedNotificationTest, take StashTake) returns StashedNotificationArray throws LspClientError
+		var kept = StringArray.create(0)
+		var taken = StashedNotificationArray.create(0)
+		for body in self.notifications 'eachStashed'
+			let doc = try Json.parse(body) otherwise 'notJson'
+				throw LspClientError.malformedResponse("a stashed notification body is not valid JSON: {body}")
+			end 'notJson'
+			if wanted(doc) and not stashTakeIsSatisfied(take, taken: taken.count()) 'ours'
+				taken.push(doc)
+			end 'ours' else 'somebodyElse'
+				kept.push(body.clone())
+			end 'somebodyElse'
+		end 'eachStashed'
+		self.notifications = kept
+		return taken
+	end 'takeStashedWhere'
+
+	// ----------------------------------------------------------------------------------------
+	// Language features
+	// ----------------------------------------------------------------------------------------
+
+	// ⭐ **A METHOD THE SERVER WILL NEVER SERVE, so the refusal it draws is PERMANENT.**
+	// The smoke test needs one request that is refused, to prove the client decodes a JSON-RPC error
+	// object into `serverRefused` rather than mistaking it for a result. A real method the server merely
+	// has not implemented yet would expire the day it is implemented.
+	// ⇒ The durable subject is the PROTOCOL rule: LSP requires an unknown method to answer
+	// `-32601`. This name is reserved for that and is deliberately not an LSP method.
+	public function unservedMethodRefusal(mutates self, uri String) returns HoverResult throws LspClientError
+		let (doc, result) = try self.positionRequest(MethodNeverServed, uri: uri, line: DocumentStart, character: DocumentStart)
+		if isNull(doc, id: result) 'nothingHere'
+			return HoverResult.nothing()
+		end 'nothingHere'
+		return HoverResult.of(try renderHoverContents(doc, id: try memberNode(doc, of: result, key: ContentsKey)))
+	end 'unservedMethodRefusal'
+
+	// ⭐ **IS THIS METHOD SERVED AT ALL?** Sends `methodName` and reports only whether the server answered
+	// JSON-RPC's `method not found`. It exists because "served" is a property of the SERVER, not of any one
+	// typed method — so asking it ten times through ten typed signatures would be ten chances to ask a
+	// slightly different question.
+	// ⚠ Position params are sent whatever the method takes. A method that IS served but wants a different
+	// shape answers `-32602 invalid params`, which is still an ANSWER: the only thing this reports is the
+	// absence of `-32601`.
+	public function methodIsServed(mutates self, methodName String, uri String) returns bool throws LspClientError
+		let (_, _) = try self.positionRequest(methodName, uri: uri, line: DocumentStart, character: DocumentStart) otherwise (e) 'refusedOrBroke'
+			match e 'reason'
+				serverRefused(code, _) then return code != MethodNotFoundCode
+				transportFailed or
+				malformedResponse then throw e
+			end 'reason'
+		end 'refusedOrBroke'
+		return true
+	end 'methodIsServed'
+
+	public function hover(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns HoverResult throws LspClientError
+		let (doc, result) = try self.positionRequest(MethodHover, uri: uri, line: line, character: character)
+		if isNull(doc, id: result) 'nothingHere'
+			return HoverResult.nothing()
+		end 'nothingHere'
+		return HoverResult.of(try renderHoverContents(doc, id: try memberNode(doc, of: result, key: ContentsKey)))
+	end 'hover'
+
+	public function definition(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns DefinitionResult throws LspClientError
+		let (doc, result) = try self.positionRequest(MethodDefinition, uri: uri, line: line, character: character)
+		return try readDefinition(doc, id: result)
+	end 'definition'
+
+	public function completion(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns CompletionResult throws LspClientError
+		let (doc, result) = try self.positionRequest(MethodCompletion, uri: uri, line: line, character: character)
+		return try readCompletion(doc, id: result)
+	end 'completion'
+
+	// Completion as an editor raises it from a typed character rather than from an explicit invocation.
+	// The trigger kind is what tells the server which of the two happened.
+	public function completionWithTrigger(mutates self, uri String, line LspCoordinate, character LspCoordinate, triggerCharacter String) returns CompletionResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodCompletion)
+		var context = JsonObjectBuilder.create()
+		context.putInt(doc, key: TriggerKindKey, value: TriggerCharacterKind)
+		context.putString(doc, key: TriggerCharacterKey, value: triggerCharacter)
+		var params = positionParams(doc, uri: uri, line: line, character: character)
+		let contextNode = context.finish(doc)
+		params.putNode(doc, key: ContextKey, value: contextNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return try readCompletion(replyDoc, id: result)
+	end 'completionWithTrigger'
+
+	public function formatting(mutates self, uri String, tabSize TabWidth, insertSpaces bool) returns FormattingResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodFormatting)
+		var options = JsonObjectBuilder.create()
+		options.putInt(doc, key: TabSizeKey, value: tabSize as JsonInteger)
+		options.putBool(doc, key: InsertSpacesKey, value: insertSpaces)
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = textDocumentIdentifier(doc, uri: uri)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let optionsNode = options.finish(doc)
+		params.putNode(doc, key: OptionsKey, value: optionsNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return FormattingResult.of(try readTextEdits(replyDoc, id: result))
+	end 'formatting'
+
+	public function documentSymbols(mutates self, uri String) returns DocumentSymbolsResult throws LspClientError
+		let (doc, result) = try self.documentRequest(MethodDocumentSymbol, uri: uri)
+		var symbols = DocumentSymbolArray.create(0)
+		for element in try optionalElements(doc, id: result) 'eachSymbol'
+			symbols.push(DocumentSymbol.create(try stringMember(doc, of: element, key: NameKey), kind: optionalKind(doc, of: element) as SymbolKindCode))
+		end 'eachSymbol'
+		return DocumentSymbolsResult.of(symbols)
+	end 'documentSymbols'
+
+	public function foldingRange(mutates self, uri String) returns FoldingRangesResult throws LspClientError
+		let (doc, result) = try self.documentRequest(MethodFoldingRange, uri: uri)
+		var ranges = FoldingRangeArray.create(0)
+		for element in try optionalElements(doc, id: result) 'eachRange'
+			let startLine = try coordinateMember(doc, of: element, key: StartLineKey)
+			ranges.push(FoldingRange.create(startLine, endLine: try coordinateMember(doc, of: element, key: EndLineKey)))
+		end 'eachRange'
+		return FoldingRangesResult.of(ranges)
+	end 'foldingRange'
+
+	public function linkedEditingRange(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns LinkedEditingRangesResult throws LspClientError
+		let (doc, result) = try self.positionRequest(MethodLinkedEditingRange, uri: uri, line: line, character: character)
+		var ranges = LspRangeArray.create(0)
+		if isNull(doc, id: result) 'nothingHere'
+			return LinkedEditingRangesResult.of(ranges)
+		end 'nothingHere'
+		for element in try elementsOf(doc, id: try memberNode(doc, of: result, key: RangesKey)) 'eachRange'
+			ranges.push(try readRange(doc, id: element))
+		end 'eachRange'
+		return LinkedEditingRangesResult.of(ranges)
+	end 'linkedEditingRange'
+
+	public function rename(mutates self, uri String, line LspCoordinate, character LspCoordinate, newName String) returns RenameResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodRename)
+		var params = positionParams(doc, uri: uri, line: line, character: character)
+		params.putString(doc, key: NewNameKey, value: newName)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		return RenameResult.of(try readWorkspaceEdit(replyDoc, id: result, uri: uri))
+	end 'rename'
+
+	public function codeAction(mutates self, uri String, startLine LspCoordinate, startCharacter LspCoordinate, endLine LspCoordinate, endCharacter LspCoordinate, diagnostics PublishedDiagnosticArray = PublishedDiagnosticArray.create(0)) returns CodeActionResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodCodeAction)
+		var contextDiagnostics = JsonNodeIdArray.create(0)
+		for diagnostic in diagnostics 'eachDiagnostic'
+			contextDiagnostics.push(publishedDiagnosticNode(doc, diagnostic: diagnostic))
+		end 'eachDiagnostic'
+		// The context is required by LSP even when the client knows of no diagnostics at the range.
+		var context = JsonObjectBuilder.create()
+		let diagnosticsNode = doc.add(JsonNode.arrayNode(contextDiagnostics))
+		context.putNode(doc, key: DiagnosticsKey, value: diagnosticsNode)
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = textDocumentIdentifier(doc, uri: uri)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let rangeNode2 = rangeNode(doc, startLine: startLine, startCharacter: startCharacter, endLine: endLine, endCharacter: endCharacter)
+		params.putNode(doc, key: RangeKey, value: rangeNode2)
+		let contextNode = context.finish(doc)
+		params.putNode(doc, key: ContextKey, value: contextNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		var actions = CodeActionItemArray.create(0)
+		for element in try optionalElements(replyDoc, id: result) 'eachAction'
+			actions.push(try readCodeAction(replyDoc, id: element, uri: uri))
+		end 'eachAction'
+		return CodeActionResult.of(actions)
+	end 'codeAction'
+
+	public function semanticTokensFull(mutates self, uri String) returns SemanticTokensResult throws LspClientError
+		let (doc, result) = try self.documentRequest(MethodSemanticTokensFull, uri: uri)
+		var data = SemanticTokenValueArray.create(0)
+		if isNull(doc, id: result) 'noTokens'
+			return SemanticTokensResult.of(data)
+		end 'noTokens'
+		for element in try elementsOf(doc, id: try memberNode(doc, of: result, key: DataKey)) 'eachValue'
+			data.push(try integerAt(doc, id: element))
+		end 'eachValue'
+		return SemanticTokensResult.of(data)
+	end 'semanticTokensFull'
+
+	// The Compiler Explorer's own request: a source text rather than an open document, so nothing about it
+	// is a `textDocument/*` shape.
+	public function generateIr(mutates self, source String, filename String) returns GenerateIrResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodGenerateIr)
+		var params = JsonObjectBuilder.create()
+		params.putString(doc, key: SourceKey, value: source)
+		params.putString(doc, key: FilenameKey, value: filename)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		var errors = GenerateIrErrorArray.create(0)
+		for element in try elementsOf(replyDoc, id: try memberNode(replyDoc, of: result, key: ErrorsKey)) 'eachError'
+			let line = try integerMember(replyDoc, of: element, key: LineKey)
+			let column = try integerMember(replyDoc, of: element, key: ColumnKey)
+			errors.push(GenerateIrError.create(try stringMember(replyDoc, of: element, key: MessageKey), line: line, column: column))
+		end 'eachError'
+		return GenerateIrResult.of(try stringMember(replyDoc, of: result, key: IrKey), errors: errors)
+	end 'generateIr'
+
+	// The VS Code status bar's request: the projects the server holds, with no parameters of its own.
+	public function listProjects(mutates self) returns ListProjectsResult throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodListProjects)
+		var jsonObjectBuilder = JsonObjectBuilder.create()
+		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		var projects = ProjectEntryArray.create(0)
+		for element in try elementsOf(replyDoc, id: try memberNode(replyDoc, of: result, key: ProjectsKey)) 'eachProject'
+			let rootPath = try stringMember(replyDoc, of: element, key: RootPathKey)
+			let isSingleFile = try boolMember(replyDoc, of: element, key: IsSingleFileKey)
+			projects.push(ProjectEntry.create(rootPath, isSingleFile: isSingleFile, fileCount: try integerMember(replyDoc, of: element, key: FileCountKey)))
+		end 'eachProject'
+		return ListProjectsResult.of(projects)
+	end 'listProjects'
+
+	// ----------------------------------------------------------------------------------------
+	// Request plumbing
+	// ----------------------------------------------------------------------------------------
+
+	// The shape every `textDocument/*` request that names a cursor shares.
+	function positionRequest(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate) returns (JsonDoc, JsonNodeId) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: method)
+		var jsonObjectBuilder = positionParams(doc, uri: uri, line: line, character: character)
+		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		return try self.sendRequest(doc, message: message)
+	end 'positionRequest'
+
+	// The shape every request that names only a document shares.
+	function documentRequest(mutates self, method String, uri String) returns (JsonDoc, JsonNodeId) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: method)
+		var params = JsonObjectBuilder.create()
+		let textDocumentNode = textDocumentIdentifier(doc, uri: uri)
+		params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		return try self.sendRequest(doc, message: message)
+	end 'documentRequest'
+
+	// Address `message` with the next id, send it, and wait for the reply that carries that id back.
+	// The reply's document is handed back with the result node because the node is an index into it.
+	function sendRequest(mutates self, mutates doc JsonDoc, mutates message JsonObjectBuilder) returns (JsonDoc, JsonNodeId) throws LspClientError
+		return try self.awaitReply(try self.sendWithoutAwaiting(doc, message: message))
+	end 'sendRequest'
+
+	function sendWithoutAwaiting(mutates self, mutates doc JsonDoc, mutates message JsonObjectBuilder) returns LspRequestIdNumber throws LspClientError
+		let id = self.nextRequestId
+		self.nextRequestId = try id + 1 otherwise panic("out of range")
+		message.putInt(doc, key: JsonRpcIdKey, value: id as JsonInteger)
+		let root = message.finish(doc)
+		doc.root = root
+		try self.writeFrame(Json.stringify(doc))
+		return id
+	end 'sendWithoutAwaiting'
+
+	// A notification carries no id, and JSON-RPC forbids answering one — so nothing is read back.
+	function sendNotification(mutates doc JsonDoc, mutates message JsonObjectBuilder) throws LspClientError
+		let root = message.finish(doc)
+		doc.root = root
+		try self.writeFrame(Json.stringify(doc))
+	end 'sendNotification'
+
+	function stashFrame(mutates self) throws LspClientError
+		let frame = try self.readFrame()
+		self.notifications.push(frame)
+	end 'stashFrame'
+
+	function writeFrame(body String) throws LspClientError
+		try self.server.writeStdin(contentLengthFrame(body)) otherwise (e) 'writeFailed'
+			throw LspClientError.transportFailed("writing a {body.byteLength()}-byte message failed: {e.displayReason()}")
+		end 'writeFailed'
+	end 'writeFrame'
+
+	function readFrame(mutates self) returns String throws LspClientError
+		return try self.replies.readContentLengthFrame() otherwise (e) 'unframed'
+			throw LspClientError.transportFailed(e.displayReason())
+		end 'unframed'
+	end 'readFrame'
+
+	// Read messages until the one addressed to `id` arrives. Anything else — a notification, or a reply
+	// to some other request — is skipped, under a budget so that a server answering nothing becomes a
+	// named failure rather than a hang.
+	function awaitReply(mutates self, id LspRequestIdNumber) returns (JsonDoc, JsonNodeId) throws LspClientError
+		var skipped = 0 as SkippedMessageTally
+		while skipped < UnaddressedMessageBudget 'correlate'
+			let body = try self.readFrame()
+			var doc = try Json.parse(body) otherwise 'notJson'
+				throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
+			end 'notJson'
+			if addressesRequest(doc, id: id) 'ours'
+				return try replyOf(doc)
+			end 'ours'
+			try self.admit(body, doc: doc)
+			skipped = skipped + 1
+		end 'correlate'
+		throw LspClientError.transportFailed("no reply to request {id} arrived within {UnaddressedMessageBudget} messages addressed elsewhere")
+	end 'awaitReply'
+
+	// A message carrying no id at all is a NOTIFICATION and is kept for whoever asks; one carrying an id
+	// and a method is a REQUEST of the server's, kept and answered; one carrying somebody else's id and
+	// no method is a reply this client can do nothing with, and is dropped.
+	function admit(mutates self, body String, doc JsonDoc) throws LspClientError
+		if not hasMember(doc, of: doc.root, key: JsonRpcIdKey) 'aNotification'
+			self.notifications.push(body.clone())
+			return
+		end 'aNotification'
+		if hasMember(doc, of: doc.root, key: JsonRpcMethodKey) 'aServerRequest'
+			self.serverRequests.push(body.clone())
+			try self.answerServerRequest(doc)
+		end 'aServerRequest'
+	end 'admit'
+
+	function answerServerRequest(request JsonDoc) throws LspClientError
+		var reply = JsonDoc.create()
+		var message = JsonObjectBuilder.create()
+		message.putString(reply, key: JsonRpcVersionKey, value: JsonRpcVersion)
+		let idNode = request.get(try memberNode(request, of: request.root, key: JsonRpcIdKey))
+		match idNode.kind 'idShape'
+			jsonString then message.putString(reply, key: JsonRpcIdKey, value: idNode.stringValue)
+			jsonNumber then message.putInt(reply, key: JsonRpcIdKey, value: trunc(idNode.numberValue) as JsonInteger)
+			jsonNull or
+			jsonBool or
+			jsonArray or
+			jsonObject then throw LspClientError.malformedResponse("a request of the server's carries an id that is neither a string nor a number")
+		end 'idShape'
+		message.putNull(reply, key: JsonRpcResultKey)
+		let root = message.finish(reply)
+		reply.root = root
+		try self.writeFrame(Json.stringify(reply))
+	end 'answerServerRequest'
+
+	public function awaitWatchRegistration(mutates self) returns WatchRegistration throws LspClientError
+		var waited = 0 as SkippedMessageTally
+		while waited < UnaddressedMessageBudget 'untilRegistered'
+			match try self.takeWatchRegistration() 'search'
+				found(registration) then return registration.clone()
+				none then break
+			end 'search'
+			let body = try self.readFrame()
+			var doc = try Json.parse(body) otherwise 'notJson'
+				throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
+			end 'notJson'
+			try self.admit(body, doc: doc)
+			waited = waited + 1
+		end 'untilRegistered'
+		throw LspClientError.transportFailed("no client/registerCapability request for a file watcher arrived within {UnaddressedMessageBudget} messages")
+	end 'awaitWatchRegistration'
+
+	function takeWatchRegistration(mutates self) returns WatchRegistrationSearch throws LspClientError
+		for position in 0 upto self.serverRequests.count() 'eachRequest'
+			let body = try self.serverRequests.get(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count")
+			var doc = try Json.parse(body) otherwise 'notJson'
+				throw LspClientError.malformedResponse("a stashed request is not valid JSON: {body}")
+			end 'notJson'
+			let method = try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)
+			if method == MethodRegisterCapability 'aRegistration'
+				_ = try self.serverRequests.remove(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count")
+				return WatchRegistrationSearch.found(try readWatchRegistration(doc))
+			end 'aRegistration'
+		end 'eachRequest'
+		return WatchRegistrationSearch.none
+	end 'takeWatchRegistration'
+
+	public function notifyWatchedFileChanged(uri String, change WatchedFileChange) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodDidChangeWatchedFiles)
+		var entry = JsonObjectBuilder.create()
+		entry.putString(doc, key: UriKey, value: uri)
+		entry.putInt(doc, key: ChangeTypeKey, value: try change.rawValue as JsonInteger otherwise panic("out of range"))
+		var changes = JsonNodeIdArray.create(0)
+		changes.push(entry.finish(doc))
+		var params = JsonObjectBuilder.create()
+		let changesNode = doc.add(JsonNode.arrayNode(changes))
+		params.putNode(doc, key: ChangesKey, value: changesNode)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'notifyWatchedFileChanged'
+
+	public function startHover(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns LspRequestIdNumber throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodHover)
+		var jsonObjectBuilder = positionParams(doc, uri: uri, line: line, character: character)
+		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		return try self.sendWithoutAwaiting(doc, message: message)
+	end 'startHover'
+
+	public function startShutdown(mutates self) returns LspRequestIdNumber throws LspClientError
+		var doc = JsonDoc.create()
+		var jsonObjectBuilder = beginMessage(doc, method: MethodShutdown)
+		return try self.sendWithoutAwaiting(doc, message: jsonObjectBuilder)
+	end 'startShutdown'
+
+	public function awaitReplyTo(mutates self, id LspRequestIdNumber) throws LspClientError
+		_ = try self.awaitReply(id)
+	end 'awaitReplyTo'
+end 'LspClient'
+
+union WatchRegistrationSearch
+	found(registration WatchRegistration)
+	none
+end 'WatchRegistrationSearch'
+
+function readWatchRegistration(doc JsonDoc) returns WatchRegistration throws LspClientError
+	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
+	let registrations = try memberNode(doc, of: params, key: RegistrationsKey)
+	let registration = try arrayMember(doc, of: registrations, index: 0)
+	let options = try memberNode(doc, of: registration, key: RegisterOptionsKey)
+	let watchers = try memberNode(doc, of: options, key: WatchersKey)
+	let watcher = try arrayMember(doc, of: watchers, index: 0)
+	let glob = try memberNode(doc, of: watcher, key: GlobPatternKey)
+	let kind = try integerMember(doc, of: watcher, key: KindKey)
+	if doc.get(glob).kind == JsonKind.jsonString 'aPlainGlob'
+		return WatchRegistration.create("", pattern: doc.get(glob).stringValue, kind: kind)
+	end 'aPlainGlob'
+	return WatchRegistration.create(try stringMember(doc, of: glob, key: BaseUriKey), pattern: try stringMember(doc, of: glob, key: PatternKey), kind: kind)
+end 'readWatchRegistration'
+
+function arrayMember(doc JsonDoc, of JsonNodeId, index ElementIndex) returns JsonNodeId throws LspClientError
+	return try doc.arrayAt(of, index: index) otherwise 'absent'
+		throw LspClientError.malformedResponse("a request of the server's holds no element {index} where LSP defines one")
+	end 'absent'
+end 'arrayMember'
+
+function fileUriOf(file FilePath) returns String
+	let slashed = "{file}".replace(harness.WindowsPathSeparator, with: harness.PortablePathSeparator)
+	return "{FileUriScheme}{slashed}" if slashed.startsWith(harness.PortablePathSeparator) else "{FileUriScheme}{harness.PortablePathSeparator}{slashed}"
+end 'fileUriOf'
+
+function editorUriOf(file FilePath) returns String
+	let uri = fileUriOf(file)
+	let pieces = "{file}".split(DriveColon)
+	if pieces.count() < 2 'noDriveLetter'
+		return uri
+	end 'noDriveLetter'
+	let drive = pieces.get(0)
+	if drive.byteLength() != DriveLetterBytes 'notADriveLetter'
+		return uri
+	end 'notADriveLetter'
+	return uri.replaceFirst("{harness.PortablePathSeparator}{drive}{DriveColon}", with: "{harness.PortablePathSeparator}{drive.toLower()}{EditorEncodedDriveColon}")
+end 'editorUriOf'
+
+function lastUriSegment(uri String) returns String
+	var name = uri.clone()
+	for segment in uri.split(harness.PortablePathSeparator) 'eachSegment'
+		if not segment.isEmpty() 'named'
+			name = segment.clone()
+		end 'named'
+	end 'eachSegment'
+	return name
+end 'lastUriSegment'
+
+// ============================================================================================
+// BUILDING A MESSAGE
+// ============================================================================================
+
+// One JSON object under construction. `JsonNode.objectNode` takes parallel key and child arrays, and
+// keeping them in one place is what stops a caller pushing to one and forgetting the other. The document
+// travels with the builder because every value added is a node in that arena.
+type JsonObjectBuilder
+	var keys as StringArray
+	var children as JsonNodeIdArray
+
+	static function create() returns JsonObjectBuilder
+		return Self{keys: StringArray.create(0), children: JsonNodeIdArray.create(0)}
+	end 'create'
+
+	function putString(mutates self, mutates doc JsonDoc, key String, value String)
+		self.keys.push(key.clone())
+		self.children.push(doc.add(JsonNode.stringNode(value)))
+	end 'putString'
+
+	function putInt(mutates self, mutates doc JsonDoc, key String, value JsonInteger)
+		self.keys.push(key.clone())
+		self.children.push(doc.add(JsonNode.numberNode(value as JsonFloat)))
+	end 'putInt'
+
+	function putBool(mutates self, mutates doc JsonDoc, key String, value bool)
+		self.keys.push(key.clone())
+		self.children.push(doc.add(JsonNode.boolNode(value)))
+	end 'putBool'
+
+	function putNull(mutates self, mutates doc JsonDoc, key String)
+		self.keys.push(key.clone())
+		self.children.push(doc.add(JsonNode.nullNode()))
+	end 'putNull'
+
+	function putNode(mutates self, mutates doc JsonDoc, key String, value JsonNodeId)
+		self.keys.push(key.clone())
+		self.children.push(value)
+	end 'putNode'
+
+	function finish(mutates self, mutates doc JsonDoc) returns JsonNodeId
+		return doc.add(JsonNode.objectNode(self.keys, children: self.children))
+	end 'finish'
+end 'JsonObjectBuilder'
+
+// The envelope every message shares. The id belongs to requests only, so it is added by the sender.
+function beginMessage(mutates doc JsonDoc, method String) returns JsonObjectBuilder
+	var message = JsonObjectBuilder.create()
+	message.putString(doc, key: JsonRpcVersionKey, value: JsonRpcVersion)
+	message.putString(doc, key: JsonRpcMethodKey, value: method)
+	return message
+end 'beginMessage'
+
+function textDocumentIdentifier(mutates doc JsonDoc, uri String) returns JsonNodeId
+	var identifier = JsonObjectBuilder.create()
+	identifier.putString(doc, key: UriKey, value: uri)
+	return identifier.finish(doc)
+end 'textDocumentIdentifier'
+
+union InitializeRootUri
+	named(uri String)
+	absent
+end 'InitializeRootUri'
+
+union WorkspaceTrustOption
+	stated(trusted bool)
+	unstated
+end 'WorkspaceTrustOption'
+
+function putTrustOptions(mutates params JsonObjectBuilder, mutates doc JsonDoc, trusted bool)
+	var options = JsonObjectBuilder.create()
+	options.putBool(doc, key: TrustedWorkspaceKey, value: trusted)
+	let optionsNode = options.finish(doc)
+	params.putNode(doc, key: InitializationOptionsKey, value: optionsNode)
+end 'putTrustOptions'
+
+function workspaceFolderNodes(mutates doc JsonDoc, uris StringArray) returns JsonNodeIdArray
+	var folders = JsonNodeIdArray.create(0)
+	for uri in uris 'eachFolder'
+		var folder = JsonObjectBuilder.create()
+		folder.putString(doc, key: UriKey, value: uri)
+		folder.putString(doc, key: NameKey, value: lastUriSegment(uri))
+		folders.push(folder.finish(doc))
+	end 'eachFolder'
+	return folders
+end 'workspaceFolderNodes'
+
+function folderUrisOf(roots WorkspaceFolderRootArray) returns StringArray
+	var uris = StringArray.create(0)
+	for root in roots 'eachRoot'
+		uris.push(fileUriOf(root))
+	end 'eachRoot'
+	return uris
+end 'folderUrisOf'
+
+function positionNode(mutates doc JsonDoc, line LspCoordinate, character LspCoordinate) returns JsonNodeId
+	var position = JsonObjectBuilder.create()
+	position.putInt(doc, key: LineKey, value: line as JsonInteger)
+	position.putInt(doc, key: CharacterKey, value: character as JsonInteger)
+	return position.finish(doc)
+end 'positionNode'
+
+function rangeNode(mutates doc JsonDoc, startLine LspCoordinate, startCharacter LspCoordinate, endLine LspCoordinate, endCharacter LspCoordinate) returns JsonNodeId
+	var range = JsonObjectBuilder.create()
+	let startNode = positionNode(doc, line: startLine, character: startCharacter)
+	range.putNode(doc, key: StartKey, value: startNode)
+	let endNode = positionNode(doc, line: endLine, character: endCharacter)
+	range.putNode(doc, key: EndKey, value: endNode)
+	return range.finish(doc)
+end 'rangeNode'
+
+// The params of a `textDocument/*` request that names a cursor, left OPEN so that a caller carrying more
+// members — a completion context, a new name — adds them to the same object.
+function positionParams(mutates doc JsonDoc, uri String, line LspCoordinate, character LspCoordinate) returns JsonObjectBuilder
+	var params = JsonObjectBuilder.create()
+	let textDocumentNode = textDocumentIdentifier(doc, uri: uri)
+	params.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+	let positionNode2 = positionNode(doc, line: line, character: character)
+	params.putNode(doc, key: PositionKey, value: positionNode2)
+	return params
+end 'positionParams'
+
+// The set a real client sends, rather than `{}`, so that a session here is one an editor could have
+// opened. This server advertises out of `servedMethods()` and consults no client capability at all
+// (`LspServer.respondInitialize` owns that rule), so `declaresWorkspaceFolders` changes what the client
+// claims and never what the server answers.
+function clientCapabilities(mutates doc JsonDoc, declaresWorkspaceFolders bool, watchesFiles bool) returns JsonNodeId
+	var textDocument = JsonObjectBuilder.create()
+	for feature in declaredTextDocumentFeatures() 'eachFeature'
+		var declaration = JsonObjectBuilder.create()
+		declaration.putBool(doc, key: DynamicRegistrationKey, value: false)
+		let featureNode = declaration.finish(doc)
+		textDocument.putNode(doc, key: feature, value: featureNode)
+	end 'eachFeature'
+	var watching = JsonObjectBuilder.create()
+	watching.putBool(doc, key: DynamicRegistrationKey, value: watchesFiles)
+	watching.putBool(doc, key: RelativePatternSupportKey, value: watchesFiles)
+	var workspace = JsonObjectBuilder.create()
+	workspace.putBool(doc, key: WorkspaceFoldersKey, value: declaresWorkspaceFolders)
+	let didChangeWatchedFilesNode = watching.finish(doc)
+	workspace.putNode(doc, key: DidChangeWatchedFilesKey, value: didChangeWatchedFilesNode)
+	var capabilities = JsonObjectBuilder.create()
+	let textDocumentNode = textDocument.finish(doc)
+	capabilities.putNode(doc, key: TextDocumentKey, value: textDocumentNode)
+	let workspaceNode = workspace.finish(doc)
+	capabilities.putNode(doc, key: WorkspaceKey, value: workspaceNode)
+	return capabilities.finish(doc)
+end 'clientCapabilities'
+
+// Every text-document feature this client supports, spelled as LSP names them under
+// `capabilities.textDocument`. `synchronization` is what makes `didOpen` / `didChange` / `didClose`
+// legal; the rest are the requests the client exposes.
+function declaredTextDocumentFeatures() returns StringArray
+	return ["synchronization", "hover", "completion", "definition", "formatting", "documentSymbol", "foldingRange", "linkedEditingRange", "rename", "codeAction", "semanticTokens"]
+end 'declaredTextDocumentFeatures'
+
+// ============================================================================================
+// READING A REPLY
+// ============================================================================================
+
+// Strict correlation on the integer `id`. A notification carries none and a reply to another request
+// carries a different one; both are somebody else's message. A
+// `publishDiagnostics` notification does arrive ahead of the first reply.
+function addressesRequest(doc JsonDoc, id LspRequestIdNumber) returns bool
+	let idNode = try doc.getChild(doc.root, key: JsonRpcIdKey) otherwise return false
+	let node = doc.get(idNode)
+	if node.kind != JsonKind.jsonNumber 'notAnIntegerId'
+		return false
+	end 'notAnIntegerId'
+	return trunc(node.numberValue) == (id as FullRangeInt)
+end 'addressesRequest'
+
+// A JSON-RPC response carries exactly one of `result` and `error`, and WHICH one is the answer.
+function replyOf(doc JsonDoc) returns (JsonDoc, JsonNodeId) throws LspClientError
+	if hasMember(doc, of: doc.root, key: JsonRpcErrorKey) 'refused'
+		let failure = try memberNode(doc, of: doc.root, key: JsonRpcErrorKey)
+		let code = (try integerMember(doc, of: failure, key: JsonRpcErrorCodeKey)) as JsonRpcErrorCode
+		throw LspClientError.serverRefused(code, message: try stringMember(doc, of: failure, key: JsonRpcErrorMessageKey))
+	end 'refused'
+	return (doc.clone(), try memberNode(doc, of: doc.root, key: JsonRpcResultKey))
+end 'replyOf'
+
+// Whether an object carries `key`. `JsonDoc` answers the lookup only by throwing, and a reply is told
+// apart by WHICH member it has — so the presence question is asked of the node's own key list.
+function hasMember(doc JsonDoc, of JsonNodeId, key String) returns bool
+	let node = doc.get(of)
+	for name in node.keys 'eachKey'
+		if name == key 'found'
+			return true
+		end 'found'
+	end 'eachKey'
+	return false
+end 'hasMember'
+
+// A capability is advertised when the server named it and did not answer `false` or `null`. LSP allows
+// either a bare `true` or an options object, and both mean the same thing to a client that only asks
+// whether the request is worth sending.
+function advertises(doc JsonDoc, capabilities JsonNodeId, key String) returns bool
+	let declared = try doc.getChild(capabilities, key: key) otherwise return false
+	let node = doc.get(declared)
+	return match node.kind 'shape'
+		jsonNull gives false
+		jsonBool gives node.boolValue
+		jsonNumber or
+		jsonString or
+		jsonArray or
+		jsonObject gives true
+	end 'shape'
+end 'advertises'
+
+function readAdvertised(replyDoc JsonDoc, result JsonNodeId) returns InitializeResult throws LspClientError
+	let capabilities = try memberNode(replyDoc, of: result, key: CapabilitiesKey)
+	var advertised = InitializeResult.create()
+	if hasMember(replyDoc, of: result, key: ServerInfoKey) 'namesItself'
+		let info = try memberNode(replyDoc, of: result, key: ServerInfoKey)
+		advertised.serverIdentity = ServerIdentity.reported(try stringMember(replyDoc, of: info, key: NameKey), version: try stringMember(replyDoc, of: info, key: VersionKey))
+	end 'namesItself'
+	advertised.hasTextDocumentSync = advertises(replyDoc, capabilities: capabilities, key: TextDocumentSyncKey)
+	advertised.hasHoverProvider = advertises(replyDoc, capabilities: capabilities, key: HoverProviderKey)
+	advertised.hasCompletionProvider = advertises(replyDoc, capabilities: capabilities, key: CompletionProviderKey)
+	advertised.hasDefinitionProvider = advertises(replyDoc, capabilities: capabilities, key: DefinitionProviderKey)
+	advertised.hasFormattingProvider = advertises(replyDoc, capabilities: capabilities, key: FormattingProviderKey)
+	advertised.hasDocumentSymbolProvider = advertises(replyDoc, capabilities: capabilities, key: DocumentSymbolProviderKey)
+	advertised.hasFoldingRangeProvider = advertises(replyDoc, capabilities: capabilities, key: FoldingRangeProviderKey)
+	advertised.hasLinkedEditingRangeProvider = advertises(replyDoc, capabilities: capabilities, key: LinkedEditingRangeProviderKey)
+	advertised.hasRenameProvider = advertises(replyDoc, capabilities: capabilities, key: RenameProviderKey)
+	advertised.hasCodeActionProvider = advertises(replyDoc, capabilities: capabilities, key: CodeActionProviderKey)
+	advertised.hasSemanticTokensProvider = advertises(replyDoc, capabilities: capabilities, key: SemanticTokensProviderKey)
+	advertised.hasWorkspaceFoldersSupported = advertisesWorkspaceFolders(replyDoc, capabilities: capabilities, key: WorkspaceFoldersSupportedKey)
+	advertised.hasWorkspaceFolderChangeNotifications = advertisesWorkspaceFolders(replyDoc, capabilities: capabilities, key: WorkspaceFoldersChangeNotificationsKey)
+	advertised.advertisedCodeActionKinds = try readCodeActionKinds(replyDoc, capabilities: capabilities)
+	return advertised
+end 'readAdvertised'
+
+function readCodeActionKinds(doc JsonDoc, capabilities JsonNodeId) returns StringArray throws LspClientError
+	var kinds = StringArray.create(0)
+	let provider = try doc.getChild(capabilities, key: CodeActionProviderKey) otherwise return kinds
+	if doc.get(provider).kind != JsonKind.jsonObject or not hasMember(doc, of: provider, key: CodeActionKindsKey) 'noKindsListed'
+		return kinds
+	end 'noKindsListed'
+	let idNode = try memberNode(doc, of: provider, key: CodeActionKindsKey)
+	for element in try elementsOf(doc, id: idNode) 'eachKind'
+		let node = doc.get(element)
+		if node.kind != JsonKind.jsonString 'notAString'
+			throw LspClientError.malformedResponse("an entry of `codeActionProvider.codeActionKinds` is not a string")
+		end 'notAString'
+		kinds.push(node.stringValue)
+	end 'eachKind'
+	return kinds
+end 'readCodeActionKinds'
+
+function advertisesWorkspaceFolders(doc JsonDoc, capabilities JsonNodeId, key String) returns bool
+	let workspace = try doc.getChild(capabilities, key: WorkspaceKey) otherwise return false
+	let folders = try doc.getChild(workspace, key: WorkspaceFoldersKey) otherwise return false
+	return advertises(doc, capabilities: folders, key: key)
+end 'advertisesWorkspaceFolders'
+
+function isNull(doc JsonDoc, id JsonNodeId) returns bool
+	return doc.get(id).kind == JsonKind.jsonNull
+end 'isNull'
+
+// `stdlib/Json.maxon`'s access error is private to that file, so a walk here cannot propagate it. These
+// four translate it once into the error this client names, which is what lets every reader above use a
+// bare `try`.
+function memberNode(doc JsonDoc, of JsonNodeId, key String) returns JsonNodeId throws LspClientError
+	return try doc.getChild(of, key: key) otherwise 'absent'
+		throw LspClientError.malformedResponse("a reply is missing the '{key}' member LSP defines for it")
+	end 'absent'
+end 'memberNode'
+
+function stringMember(doc JsonDoc, of JsonNodeId, key String) returns String throws LspClientError
+	return try doc.getString(of, key: key) otherwise 'notAString'
+		throw LspClientError.malformedResponse("a reply's '{key}' member is missing or is not a string")
+	end 'notAString'
+end 'stringMember'
+
+function boolMember(doc JsonDoc, of JsonNodeId, key String) returns bool throws LspClientError
+	return try doc.getBool(of, key: key) otherwise 'notABool'
+		throw LspClientError.malformedResponse("a reply's '{key}' member is missing or is not true or false")
+	end 'notABool'
+end 'boolMember'
+
+function integerMember(doc JsonDoc, of JsonNodeId, key String) returns JsonInteger throws LspClientError
+	return try doc.getInt(of, key: key) otherwise 'notAnInteger'
+		throw LspClientError.malformedResponse("a reply's '{key}' member is missing or is not a number")
+	end 'notAnInteger'
+end 'integerMember'
+
+function integerAt(doc JsonDoc, id JsonNodeId) returns SemanticTokenValue throws LspClientError
+	let node = doc.get(id)
+	if node.kind != JsonKind.jsonNumber 'notANumber'
+		throw LspClientError.malformedResponse("an array this reply must answer with numbers holds something else")
+	end 'notANumber'
+	return trunc(node.numberValue)
+end 'integerAt'
+
+// A position component off the wire. LSP defines these as non-negative, so a negative one is a server
+// defect — reported, rather than turned into a range-check panic by an unchecked cast.
+function coordinateMember(doc JsonDoc, of JsonNodeId, key String) returns LspCoordinate throws LspClientError
+	let value = try integerMember(doc, of: of, key: key)
+	if value < 0 'negative'
+		throw LspClientError.malformedResponse("a reply's '{key}' is {value}, and LSP positions are zero-based")
+	end 'negative'
+	return value as LspCoordinate
+end 'coordinateMember'
+
+// A `kind` a server may leave out. LSP numbers both enumerations from 1, so the absent value is outside
+// either one and cannot be read as a member of it.
+function optionalKind(doc JsonDoc, of JsonNodeId) returns JsonInteger
+	return try doc.getInt(of, key: KindKey) otherwise UnspecifiedKind
+end 'optionalKind'
+
+// The elements of a JSON array node.
+function elementsOf(doc JsonDoc, id JsonNodeId) returns JsonNodeIdArray throws LspClientError
+	let count = try doc.arrayLength(id) otherwise 'notAnArray'
+		throw LspClientError.malformedResponse("a member this reply must answer with an array is not one")
+	end 'notAnArray'
+	var elements = JsonNodeIdArray.create(0)
+	for index in 0 upto count 'eachElement'
+		elements.push(try doc.arrayAt(id, index: index) otherwise panic("LspClient.elementsOf: index below the length just measured"))
+	end 'eachElement'
+	return elements
+end 'elementsOf'
+
+// The elements of a result that is an array, or none when the server answered `null`. Several requests
+// share exactly this shape: LSP lets each of them return `null` instead of an empty array.
+function optionalElements(doc JsonDoc, id JsonNodeId) returns JsonNodeIdArray throws LspClientError
+	if isNull(doc, id: id) 'nothingHere'
+		return JsonNodeIdArray.create(0)
+	end 'nothingHere'
+	return try elementsOf(doc, id: id)
+end 'optionalElements'
+
+function readRange(doc JsonDoc, id JsonNodeId) returns LspRange throws LspClientError
+	let start = try memberNode(doc, of: id, key: StartKey)
+	let finish = try memberNode(doc, of: id, key: EndKey)
+	let startLine = try coordinateMember(doc, of: start, key: LineKey)
+	let startCharacter = try coordinateMember(doc, of: start, key: CharacterKey)
+	let endLine = try coordinateMember(doc, of: finish, key: LineKey)
+	return LspRange.create(startLine, startCharacter: startCharacter, endLine: endLine, endCharacter: try coordinateMember(doc, of: finish, key: CharacterKey))
+end 'readRange'
+
+// The uri is compared too: a publish for another document stays stashed for whoever asks about it.
+function publishesFor(doc JsonDoc, uri String) returns bool
+	if not isNotificationOf(doc, method: MethodPublishDiagnostics) 'anotherNotification'
+		return false
+	end 'anotherNotification'
+	let params = try doc.getChild(doc.root, key: JsonRpcParamsKey) otherwise return false
+	return (try doc.getString(params, key: UriKey) otherwise "") == uri
+end 'publishesFor'
+
+function isNotificationOf(doc JsonDoc, method String) returns bool
+	let named = try doc.getString(doc.root, key: JsonRpcMethodKey) otherwise return false
+	return named == method
+end 'isNotificationOf'
+
+function projectCheckReportPrefix(uri String) returns String
+	return "{ProjectCheckReportLead} {uri} {ProjectCheckReportVersionWord} "
+end 'projectCheckReportPrefix'
+
+function isLogMessageContaining(doc JsonDoc, needle String) returns bool
+	if not isNotificationOf(doc, method: MethodLogMessage) 'otherNotification'
+		return false
+	end 'otherNotification'
+	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey) otherwise return false
+	let message = try doc.getString(params, key: MessageKey) otherwise return false
+	return message.contains(needle)
+end 'isLogMessageContaining'
+
+function isProjectCheckReport(doc JsonDoc, prefix String) returns bool
+	if not isNotificationOf(doc, method: MethodLogMessage) 'otherNotification'
+		return false
+	end 'otherNotification'
+	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey) otherwise return false
+	let message = try doc.getString(params, key: MessageKey) otherwise return false
+	return message.startsWith(prefix)
+end 'isProjectCheckReport'
+
+function readProjectCheckReport(doc JsonDoc, prefix String) returns ProjectCheckReport throws LspClientError
+	let ofArray = doc.root
+	let ofNode = try memberNode(doc, of: ofArray, key: JsonRpcParamsKey)
+	let message = try stringMember(doc, of: ofNode, key: MessageKey)
+	let words = message.replaceFirst(prefix, with: "").split(ReportWordSeparator)
+	if words.count() != ProjectCheckReportTailWords 'notVersionThenOutcome'
+		throw LspClientError.malformedResponse("a project check outcome line does not end in a version and one outcome: '{message}'")
+	end 'notVersionThenOutcome'
+	return ProjectCheckReport.create(words.get(0), outcome: words.get(1))
+end 'readProjectCheckReport'
+
+function readProjectLoadingNotice(doc JsonDoc) returns ProjectLoadingNotice throws LspClientError
+	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
+	let rootPath = try stringMember(doc, of: params, key: RootPathKey)
+	return ProjectLoadingNotice.create(rootPath, loading: try boolMember(doc, of: params, key: LoadingKey))
+end 'readProjectLoadingNotice'
+
+function readPublishedDiagnostics(doc JsonDoc, uri String) returns PublishedDiagnostics throws LspClientError
+	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
+	var items = PublishedDiagnosticArray.create(0)
+	let idNode = try memberNode(doc, of: params, key: DiagnosticsKey)
+	for element in try elementsOf(doc, id: idNode) 'eachDiagnostic'
+		let idNode2 = try memberNode(doc, of: element, key: RangeKey)
+		let range = try readRange(doc, id: idNode2)
+		let severity = (try integerMember(doc, of: element, key: SeverityKey)) as DiagnosticSeverityCode
+		let code = try readDiagnosticCode(doc, of: element)
+		let source = try stringMember(doc, of: element, key: SourceKey)
+		items.push(PublishedDiagnostic.create(range, severity: severity, code: code, source: source, message: try stringMember(doc, of: element, key: MessageKey)))
+	end 'eachDiagnostic'
+	return PublishedDiagnostics.of(uri, items: items)
+end 'readPublishedDiagnostics'
+
+function readDiagnosticCode(doc JsonDoc, of JsonNodeId) returns PublishedDiagnosticCode throws LspClientError
+	if not hasMember(doc, of: of, key: CodeKey) 'uncoded'
+		return PublishedDiagnosticCode.absent
+	end 'uncoded'
+	return PublishedDiagnosticCode.coded(try stringMember(doc, of: of, key: CodeKey))
+end 'readDiagnosticCode'
+
+function readTextEdits(doc JsonDoc, id JsonNodeId) returns TextEditArray throws LspClientError
+	var edits = TextEditArray.create(0)
+	for element in try optionalElements(doc, id: id) 'eachEdit'
+		let idNode = try memberNode(doc, of: element, key: RangeKey)
+		let range = try readRange(doc, id: idNode)
+		edits.push(TextEdit.create(range, newText: try stringMember(doc, of: element, key: NewTextKey)))
+	end 'eachEdit'
+	return edits
+end 'readTextEdits'
+
+// Hover contents in each of the three shapes LSP admits: a bare string, a `MarkupContent`, and a list of
+// either. The list is joined with newlines, which is how an editor stacks the sections it renders.
+function renderHoverContents(doc JsonDoc, id JsonNodeId) returns String throws LspClientError
+	let node = doc.get(id)
+	match node.kind 'shape'
+		jsonString then return node.stringValue
+		jsonObject then return try stringMember(doc, of: id, key: ValueKey)
+		jsonArray then return try renderHoverSections(doc, id: id)
+		default throws LspClientError.malformedResponse("a hover reply's contents is neither a string, a MarkupContent nor a list of either")
+	end 'shape'
+end 'renderHoverContents'
+
+function renderHoverSections(doc JsonDoc, id JsonNodeId) returns String throws LspClientError
+	var rendered = ""
+	var separator = ""
+	for element in try elementsOf(doc, id: id) 'eachSection'
+		rendered = "{rendered}{separator}{try renderHoverContents(doc, id: element)}"
+		separator = HoverSectionSeparator
+	end 'eachSection'
+	return rendered
+end 'renderHoverSections'
+
+// A definition answer in each of the three shapes LSP admits: `null`, one `Location` or `LocationLink`,
+// or a list of them. A list answers with its first entry, which is what an editor jumps to.
+function readDefinition(doc JsonDoc, id JsonNodeId) returns DefinitionResult throws LspClientError
+	if isNull(doc, id: id) 'nothingHere'
+		return DefinitionResult.nothing()
+	end 'nothingHere'
+	if doc.get(id).kind == JsonKind.jsonArray 'aList'
+		let candidates = try elementsOf(doc, id: id)
+		if candidates.isEmpty() 'noCandidate'
+			return DefinitionResult.nothing()
+		end 'noCandidate'
+		return try readDefinition(doc, id: candidates.get(0))
+	end 'aList'
+	// A `LocationLink` names the same two facts under different members.
+	if hasMember(doc, of: id, key: TargetUriKey) 'aLink'
+		let target = try stringMember(doc, of: id, key: TargetUriKey)
+		let idNode = try memberNode(doc, of: id, key: TargetRangeKey)
+		return DefinitionResult.of(target, range: try readRange(doc, id: idNode))
+	end 'aLink'
+	let uri = try stringMember(doc, of: id, key: UriKey)
+	let idNode2 = try memberNode(doc, of: id, key: RangeKey)
+	return DefinitionResult.of(uri, range: try readRange(doc, id: idNode2))
+end 'readDefinition'
+
+// A completion answer as either a bare list of items or a `CompletionList` wrapping one.
+function readCompletion(doc JsonDoc, id JsonNodeId) returns CompletionResult throws LspClientError
+	var items = CompletionItemArray.create(0)
+	if isNull(doc, id: id) 'nothingHere'
+		return CompletionResult.of(items)
+	end 'nothingHere'
+	let listed = id if doc.get(id).kind == JsonKind.jsonArray else try memberNode(doc, of: id, key: ItemsKey)
+	for element in try elementsOf(doc, id: listed) 'eachItem'
+		items.push(CompletionItem.create(try stringMember(doc, of: element, key: LabelKey), kind: optionalKind(doc, of: element) as CompletionKindCode))
+	end 'eachItem'
+	return CompletionResult.of(items)
+end 'readCompletion'
+
+// A `WorkspaceEdit` in either of the two shapes LSP admits, reduced to the edits that apply to `uri` —
+// which is the only document a rename test opened.
+function readWorkspaceEdit(doc JsonDoc, id JsonNodeId, uri String) returns TextEditArray throws LspClientError
+	if isNull(doc, id: id) 'noEdit'
+		return TextEditArray.create(0)
+	end 'noEdit'
+	if hasMember(doc, of: id, key: ChangesKey) 'byUri'
+		let changes = try memberNode(doc, of: id, key: ChangesKey)
+		if not hasMember(doc, of: changes, key: uri) 'untouched'
+			return TextEditArray.create(0)
+		end 'untouched'
+		let idNode = try memberNode(doc, of: changes, key: uri)
+		return try readTextEdits(doc, id: idNode)
+	end 'byUri'
+	var edits = TextEditArray.create(0)
+	let idNode2 = try memberNode(doc, of: id, key: DocumentChangesKey)
+	for element in try optionalElements(doc, id: idNode2) 'eachDocument'
+		let identifier = try memberNode(doc, of: element, key: TextDocumentKey)
+		if (try stringMember(doc, of: identifier, key: UriKey)) != uri 'otherDocument'
+			continue
+		end 'otherDocument'
+		let idNode3 = try memberNode(doc, of: element, key: EditsKey)
+		for edit in try readTextEdits(doc, id: idNode3) 'eachEdit'
+			edits.push(edit.clone())
+		end 'eachEdit'
+	end 'eachDocument'
+	return edits
+end 'readWorkspaceEdit'
+
+function readCodeAction(doc JsonDoc, id JsonNodeId, uri String) returns CodeActionItem throws LspClientError
+	let title = try stringMember(doc, of: id, key: TitleKey)
+	let kind = CodeActionKindMember.stated(try stringMember(doc, of: id, key: KindKey)) if hasMember(doc, of: id, key: KindKey) else CodeActionKindMember.absent
+	var repaired = RepairedDiagnosticArray.create(0)
+	if hasMember(doc, of: id, key: DiagnosticsKey) 'namesDiagnostics'
+		let idNode = try memberNode(doc, of: id, key: DiagnosticsKey)
+		for element in try elementsOf(doc, id: idNode) 'eachDiagnostic'
+			let idNode2 = try memberNode(doc, of: element, key: RangeKey)
+			let range = try readRange(doc, id: idNode2)
+			let code = try readDiagnosticCode(doc, of: element)
+			repaired.push(RepairedDiagnostic.create(range, code: code, message: try stringMember(doc, of: element, key: MessageKey)))
+		end 'eachDiagnostic'
+	end 'namesDiagnostics'
+	if not hasMember(doc, of: id, key: EditKey) 'noEdit'
+		return CodeActionItem.create(title, kind: kind, diagnostics: repaired, edits: TextEditArray.create(0), editedUris: StringArray.create(0))
+	end 'noEdit'
+	let edit = try memberNode(doc, of: id, key: EditKey)
+	let edits = try readWorkspaceEdit(doc, id: edit, uri: uri)
+	return CodeActionItem.create(title, kind: kind, diagnostics: repaired, edits: edits, editedUris: try workspaceEditUris(doc, id: edit))
+end 'readCodeAction'
+
+function workspaceEditUris(doc JsonDoc, id JsonNodeId) returns StringArray throws LspClientError
+	var uris = StringArray.create(0)
+	if isNull(doc, id: id) 'noEdit'
+		return uris
+	end 'noEdit'
+	if hasMember(doc, of: id, key: ChangesKey) 'byUri'
+		for key in doc.get(try memberNode(doc, of: id, key: ChangesKey)).keys 'eachUri'
+			uris.push(key.clone())
+		end 'eachUri'
+	end 'byUri'
+	if hasMember(doc, of: id, key: DocumentChangesKey) 'byDocument'
+		let idNode = try memberNode(doc, of: id, key: DocumentChangesKey)
+		for element in try optionalElements(doc, id: idNode) 'eachDocument'
+			let ofNode = try memberNode(doc, of: element, key: TextDocumentKey)
+			uris.push(try stringMember(doc, of: ofNode, key: UriKey))
+		end 'eachDocument'
+	end 'byDocument'
+	return uris
+end 'workspaceEditUris'
+
+function publishedDiagnosticNode(mutates doc JsonDoc, diagnostic PublishedDiagnostic) returns JsonNodeId
+	var node = JsonObjectBuilder.create()
+	let range = diagnostic.range.clone()
+	let rangeNode2 = rangeNode(doc, startLine: range.startLine, startCharacter: range.startCharacter, endLine: range.endLine, endCharacter: range.endCharacter)
+	node.putNode(doc, key: RangeKey, value: rangeNode2)
+	node.putInt(doc, key: SeverityKey, value: diagnostic.severity as JsonInteger)
+	match diagnostic.code 'code'
+		coded(value) then node.putString(doc, key: CodeKey, value: value)
+		absent then break
+	end 'code'
+	node.putString(doc, key: SourceKey, value: diagnostic.source)
+	node.putString(doc, key: MessageKey, value: diagnostic.message)
+	return node.finish(doc)
+end 'publishedDiagnosticNode'
+
+public function appliedEdits(text String, edits TextEditArray) returns String throws LspClientError
+	var resolved = ResolvedEditArray.create(0)
+	for edit in edits 'eachEdit'
+		let range = edit.range.clone()
+		let start = try byteOffsetOfPosition(text, line: range.startLine, character: range.startCharacter)
+		let finish = try byteOffsetOfPosition(text, line: range.endLine, character: range.endCharacter)
+		if finish < start 'backwards'
+			throw LspClientError.malformedResponse("an edit ends at {range.endLine}:{range.endCharacter}, before its start {range.startLine}:{range.startCharacter}")
+		end 'backwards'
+		resolved.push(ResolvedEdit.create(start, finish: finish, newText: edit.newText))
+	end 'eachEdit'
+	resolved.sortBy(function(a, b) gives a.start.compare(try b.start as FullRangeInt otherwise panic("out of range")))
+	let bytes = text.toByteArray()
+	var applied = ""
+	var copiedThrough = 0 as BytePos
+	for edit in resolved 'eachResolved'
+		if edit.start < copiedThrough 'overlapping'
+			throw LspClientError.malformedResponse("two edits of one change overlap at byte {edit.start}, and LSP requires a change's edits not to")
+		end 'overlapping'
+		applied = "{applied}{String.from(try bytes.slice(copiedThrough, endIndex: edit.start) otherwise panic("appliedEdits: both offsets were resolved inside this text"))}"
+		applied = "{applied}{edit.newText}"
+		copiedThrough = edit.finish
+	end 'eachResolved'
+	applied = "{applied}{String.from(try bytes.slice(copiedThrough, endIndex: bytes.count()) otherwise panic("appliedEdits: the last offset was resolved inside this text"))}"
+	return applied
+end 'appliedEdits'
+
+type ResolvedEdit
+	let start as BytePos
+	let finish as BytePos
+	let newText as String
+
+	static function create(start BytePos, finish BytePos, newText String) returns ResolvedEdit
+		return Self{start: start, finish: finish, newText: newText.clone()}
+	end 'create'
+end 'ResolvedEdit'
+
+typealias ResolvedEditArray = Array with ResolvedEdit
+
+function byteOffsetOfPosition(text String, line LspCoordinate, character LspCoordinate) returns BytePos throws LspClientError
+	var atLine = 0 as LspCoordinate
+	var atCharacter = 0 as LspCoordinate
+	var offset = 0 as BytePos
+	for codepoint in text.codepoints() 'eachCodepoint'
+		if atLine == line and atCharacter == character 'reached'
+			return offset
+		end 'reached'
+		if atLine == line and (atCharacter > character or codepoint == LineFeedCodepoint) 'missedOnItsLine'
+			throw LspClientError.malformedResponse("position {line}:{character} is not a UTF-16 boundary on its line")
+		end 'missedOnItsLine'
+		offset = try offset + utf8Width(codepoint) otherwise panic("out of range")
+		if codepoint == LineFeedCodepoint 'nextLine'
+			atLine = try atLine + 1 otherwise panic("out of range")
+			atCharacter = 0
+		end 'nextLine' else 'sameLine'
+			atCharacter = try atCharacter + utf16Width(codepoint) otherwise panic("out of range")
+		end 'sameLine'
+	end 'eachCodepoint'
+	if atLine == line and atCharacter == character 'atTheEnd'
+		return offset
+	end 'atTheEnd'
+	throw LspClientError.malformedResponse("position {line}:{character} lies outside the document")
+end 'byteOffsetOfPosition'
+
+function utf8Width(codepoint Codepoint) returns BytePos
+	if codepoint <= LastOneByteCodepoint 'oneByte'
+		return 1
+	end 'oneByte' else if codepoint <= LastTwoByteCodepoint 'twoBytes'
+		return 2
+	end 'twoBytes' else if codepoint <= LastBasicPlaneCodepoint 'threeBytes'
+		return 3
+	end 'threeBytes'
+	return 4
+end 'utf8Width'
+
+function utf16Width(codepoint Codepoint) returns LspCoordinate
+	return 1 if codepoint <= LastBasicPlaneCodepoint else 2
+end 'utf16Width'
+
+let LineFeedCodepoint = 10
+
+let LastOneByteCodepoint = 127
+
+let LastTwoByteCodepoint = 2047
+
+let LastBasicPlaneCodepoint = 65535
+
+// ============================================================================================
+// WIRE VOCABULARY
+// ============================================================================================
+
+let JsonRpcVersion = "2.0"
+
+let JsonRpcVersionKey = "jsonrpc"
+
+let JsonRpcIdKey = "id"
+
+let JsonRpcMethodKey = "method"
+
+let JsonRpcParamsKey = "params"
+
+let JsonRpcResultKey = "result"
+
+let JsonRpcErrorKey = "error"
+
+let JsonRpcErrorCodeKey = "code"
+
+let JsonRpcErrorMessageKey = "message"
+
+let MethodInitialize = "initialize"
+
+let MethodInitialized = "initialized"
+
+let MethodShutdown = "shutdown"
+
+let MethodExit = "exit"
+
+let MethodDidOpen = "textDocument/didOpen"
+
+let MethodDidChange = "textDocument/didChange"
+
+let MethodDidClose = "textDocument/didClose"
+
+let MethodHover = "textDocument/hover"
+
+let MethodDefinition = "textDocument/definition"
+
+let MethodCompletion = "textDocument/completion"
+
+let MethodFormatting = "textDocument/formatting"
+
+let MethodDocumentSymbol = "textDocument/documentSymbol"
+
+let MethodFoldingRange = "textDocument/foldingRange"
+
+let MethodLinkedEditingRange = "textDocument/linkedEditingRange"
+
+let MethodRename = "textDocument/rename"
+
+let MethodCodeAction = "textDocument/codeAction"
+
+let MethodSemanticTokensFull = "textDocument/semanticTokens/full"
+
+let MethodDidChangeWorkspaceFolders = "workspace/didChangeWorkspaceFolders"
+
+let MethodWorkspaceTrust = "maxon/workspaceTrust"
+
+let MethodGenerateIr = "maxon/generateIR"
+
+let MethodListProjects = "maxon/listProjects"
+
+// JSON-RPC's reserved code for a method the server does not implement. `methodIsServed` tests for it
+// by NUMBER rather than by message text, because the sentence is a server's to word and the code is
+// the protocol's.
+let MethodNotFoundCode = -32601
+
+// The probe's position. Any position does — the server refuses the METHOD before it reads the
+// params — so this is simply the document's first character.
+let DocumentStart = 0
+
+// ⛔ NOT an LSP method, and never to become one. `unservedMethodRefusal` sends it to draw a
+// `-32601` that no future implementation can take away. The `maxon/` prefix is the LSP convention
+// for a server's own extensions, so it cannot collide with anything the specification adds.
+let MethodNeverServed = "maxon/aMethodNoServerServes"
+
+let MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+let MethodProjectLoading = "maxon/projectLoading"
+
+let MethodLogMessage = "window/logMessage"
+
+let ProjectCheckReportLead = "maxon: project check"
+
+let ProjectCheckReportVersionWord = "version"
+
+let ReportWordSeparator = " "
+
+let ProjectCheckReportTailWords = 2
+
+let CapabilitiesKey = "capabilities"
+
+let ServerInfoKey = "serverInfo"
+
+let TextDocumentKey = "textDocument"
+
+let WorkspaceKey = "workspace"
+
+let WorkspaceFoldersKey = "workspaceFolders"
+
+let DynamicRegistrationKey = "dynamicRegistration"
+
+let RelativePatternSupportKey = "relativePatternSupport"
+
+let DidChangeWatchedFilesKey = "didChangeWatchedFiles"
+
+let MethodRegisterCapability = "client/registerCapability"
+
+let MethodDidChangeWatchedFiles = "workspace/didChangeWatchedFiles"
+
+let RegistrationsKey = "registrations"
+
+let RegisterOptionsKey = "registerOptions"
+
+let WatchersKey = "watchers"
+
+let GlobPatternKey = "globPattern"
+
+let BaseUriKey = "baseUri"
+
+let PatternKey = "pattern"
+
+let ChangeTypeKey = "type"
+
+let ProcessIdKey = "processId"
+
+let RootUriKey = "rootUri"
+
+let InitializationOptionsKey = "initializationOptions"
+
+let TrustedWorkspaceKey = "trustedWorkspace"
+
+let TrustedKey = "trusted"
+
+let FileUriScheme = "file://"
+
+let DriveColon = ":"
+
+let EditorEncodedDriveColon = "%3A"
+
+let DriveLetterBytes = 1
+
+let TextDocumentSyncKey = "textDocumentSync"
+
+let HoverProviderKey = "hoverProvider"
+
+let CompletionProviderKey = "completionProvider"
+
+let DefinitionProviderKey = "definitionProvider"
+
+let FormattingProviderKey = "documentFormattingProvider"
+
+let DocumentSymbolProviderKey = "documentSymbolProvider"
+
+let FoldingRangeProviderKey = "foldingRangeProvider"
+
+let LinkedEditingRangeProviderKey = "linkedEditingRangeProvider"
+
+let RenameProviderKey = "renameProvider"
+
+let CodeActionProviderKey = "codeActionProvider"
+
+let SemanticTokensProviderKey = "semanticTokensProvider"
+
+let WorkspaceFoldersSupportedKey = "supported"
+
+let WorkspaceFoldersChangeNotificationsKey = "changeNotifications"
+
+let UriKey = "uri"
+
+let TextKey = "text"
+
+let LanguageIdKey = "languageId"
+
+let VersionKey = "version"
+
+let ContentChangesKey = "contentChanges"
+
+let PositionKey = "position"
+
+let LineKey = "line"
+
+let CharacterKey = "character"
+
+let RangeKey = "range"
+
+let StartKey = "start"
+
+let EndKey = "end"
+
+let ContextKey = "context"
+
+let TriggerKindKey = "triggerKind"
+
+let TriggerCharacterKey = "triggerCharacter"
+
+let OptionsKey = "options"
+
+let TabSizeKey = "tabSize"
+
+let InsertSpacesKey = "insertSpaces"
+
+let NewNameKey = "newName"
+
+let NewTextKey = "newText"
+
+let DiagnosticsKey = "diagnostics"
+
+let SeverityKey = "severity"
+
+let CodeKey = "code"
+
+let SourceKey = "source"
+
+let MessageKey = "message"
+
+let ContentsKey = "contents"
+
+let ValueKey = "value"
+
+let ItemsKey = "items"
+
+let LabelKey = "label"
+
+let KindKey = "kind"
+
+let NameKey = "name"
+
+let TitleKey = "title"
+
+let RangesKey = "ranges"
+
+let DataKey = "data"
+
+let StartLineKey = "startLine"
+
+let EndLineKey = "endLine"
+
+let TargetUriKey = "targetUri"
+
+let TargetRangeKey = "targetRange"
+
+let ChangesKey = "changes"
+
+let DocumentChangesKey = "documentChanges"
+
+let EditsKey = "edits"
+
+let EditKey = "edit"
+
+let CodeActionKindsKey = "codeActionKinds"
+
+let FilenameKey = "filename"
+
+let IrKey = "ir"
+
+let ErrorsKey = "errors"
+
+let ColumnKey = "column"
+
+let ProjectsKey = "projects"
+
+let RootPathKey = "rootPath"
+
+let IsSingleFileKey = "isSingleFile"
+
+let FileCountKey = "fileCount"
+
+let LoadingKey = "loading"
+
+let EventKey = "event"
+
+let AddedKey = "added"
+
+let RemovedKey = "removed"
+
+// `CompletionTriggerKind.TriggerCharacter` — the client typed a character the server registered.
+let TriggerCharacterKind = 2
+
+// The language a `didOpen` announces, and the version a freshly opened document carries.
+let MaxonLanguageId = "maxon"
+
+public let InitialDocumentVersion = 1 as DocumentVersion
+
+// How hover sections are stacked when a server answers with a list.
+let HoverSectionSeparator = "\n"
+
+let RecordedProjectSubdirName = "proj"
+
+let RecordedCacheDirName = "cache"
+
+let RecordedManifestFileName = "app.maxproj"
+
+let RecordedManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let RecordedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+function recordedProjectOf(staged FilePath) returns FilePath
+	return staged.join(RecordedProjectSubdirName)
+end 'recordedProjectOf'
+
+function recordedCacheEnvironment(staged FilePath) returns Environment
+	return Environment.inheritUpdating([harness.CacheRootVariable: "{staged.join(RecordedCacheDirName)}"])
+end 'recordedCacheEnvironment'
+
+function stageRecordedProject(staged FilePath, recording String) returns FilePath throws TestFailure
+	let project = recordedProjectOf(staged)
+	if not Directory.create(project) 'couldNotCreate'
+		panic("the test could not run: could not create {project}")
+	end 'couldNotCreate'
+	harness.writeCorpusFile(project, fileName: RecordedManifestFileName, content: RecordedManifestSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: RecordedMainSource)
+	buildRecordedProject(staged)
+	let record = try harness.soleVersionRecordUnder(staged.join(RecordedCacheDirName))
+	harness.writeStagedFile(record, content: recording)
+	return record
+end 'stageRecordedProject'
+
+function buildRecordedProject(staged FilePath)
+	let project = recordedProjectOf(staged)
+	let built = harness.spawnCompiler([harness.BuildCommandName], staged: project, what: "`maxon {harness.BuildCommandName}` in {project}", environment: recordedCacheEnvironment(staged))
+	if built.exitCode() != 0 'buildFailed'
+		panic("the test could not run: `maxon {harness.BuildCommandName}` in {project} exited {built.exitCode()}, so no compiler-version record was written. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+	end 'buildFailed'
+end 'buildRecordedProject'
+
+function recordedDocumentUri(staged FilePath, fileName String) returns String
+	return fileUriOf(recordedProjectOf(staged).join(fileName))
+end 'recordedDocumentUri'
+
+function startedOverRecordedCache(staged FilePath) returns LspClient
+	return LspClient.start(environment: recordedCacheEnvironment(staged))
+end 'startedOverRecordedCache'
+
+function recordedManifestDiagnostics(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
+	let uri = fileUriOf(project.join(RecordedManifestFileName))
+	_ = try client.initializeAtRootWithTrust(project, trusted: true)
+	try client.initialized()
+	try client.openDocument(uri, content: RecordedManifestSource)
+	let published = try client.awaitPublishedDiagnostics(uri)
+	return published.items
+end 'recordedManifestDiagnostics'
+
+function expectBreakingChangeNotices(items PublishedDiagnosticArray) throws TestFailure
+	var notices = StringArray.create(0)
+	for item in items 'eachItem'
+		try Expect.notEqual(item.severity, expected: PublishedErrorSeverity, message: "a record of an older release is not an error: {item.message}")
+		if item.severity == PublishedInformationSeverity 'aNotice'
+			notices.push(item.message.clone())
+		end 'aNotice'
+	end 'eachItem'
+	let lastBuilt = "{harness.LastBuiltWording} {harness.OlderRelease}."
+	var expected = StringArray.create(0)
+	for change in try harness.expectedBreakingChangesSince(harness.OlderRelease) 'eachChange'
+		expected.push("{lastBuilt} {change.headline()} {change.fixLine()}")
+	end 'eachChange'
+	try Expect.equal(harness.terminatedLines(notices), expected: harness.terminatedLines(expected), message: "the `.maxproj` of a project last built by maxon {harness.OlderRelease} did not carry exactly one Information-severity notice per breaking change RELEASE_NOTES.md names since that release, newest first.")
+end 'expectBreakingChangeNotices'
+
+let MaxprojFileName = "app.maxproj"
+
+let MaxprojSource = "export function app() returns ExitCode\n\treturn projectHelper()\nend 'app'\n"
+
+let MaxprojMainFileName = "main.maxon"
+
+let MaxprojMainSource = "function main() returns ExitCode\n\treturn projectHelper()\nend 'main'\n\nexport function projectHelper() returns ExitCode\n\treturn 0\nend 'projectHelper'\n"
+
+let RuntimeTierDirName = "runtime"

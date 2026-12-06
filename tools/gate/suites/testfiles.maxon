@@ -1,6 +1,7 @@
 // The runs of named files of tests. A file of tests may call the helpers of its module's other files of tests, which
 // `maxon test <file.maxtest>` does not compile: it compiles the file alone with the module's source. A named file is run as its
-// directory, which compiles every file of tests there, filtered to the file's own tests.
+// directory, which compiles every file of tests there, filtered to the file's own tests; a file of a project of tests of its own
+// below tests/ is run as that project, whose other modules it may name and a run of its directory alone does not compile.
 
 let manualTestFileSuffix = ".manual.maxtest"
 
@@ -26,7 +27,7 @@ type TestRun
 	var files as StringArray
 	var manual as bool
 	// whole is a run of every test of the directory, which a named file that declares no test of its own asks for: what it
-	// changes is the tests of its module that call it.
+	// changes is the tests that may call it.
 	var whole as bool
 
 	static function of(dir String) returns TestRun
@@ -51,14 +52,14 @@ export function testFileRuns(files StringArray) returns TestRuns throws sys.Fail
 	var dirs = StringArray.create(0)
 	for file in files 'files'
 		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
-		let dir = directoryOfTestFile(file)
+		let dir = runDirectoryOf(file)
 		if not dirs.contains(dir) then dirs.push(dir)
 	end 'files'
 	var runs = TestRuns.create(0)
 	for dir in dirs 'dirs'
 		var run = TestRun.of(dir)
 		for file in files 'files'
-			if directoryOfTestFile(file) != dir then continue 'files'
+			if runDirectoryOf(file) != dir then continue 'files'
 			run.files.push(file.clone())
 			if file.endsWith(manualTestFileSuffix) then run.manual = true
 			if not try declaresTest(file) then run.whole = true
@@ -68,12 +69,16 @@ export function testFileRuns(files StringArray) returns TestRuns throws sys.Fail
 	return runs
 end 'testFileRuns'
 
-function directoryOfTestFile(file String) returns String
+function runDirectoryOf(file String) returns String
+	match testProjectOf(file) 'project'
+		some(root) then return root.clone()
+		none then break
+	end 'project'
 	var parts = file.split(pathSeparator)
 	_ = try parts.pop() otherwise panic("gate: a split path has a part")
 	if parts.count() == 0 then return workingDirectory
 	return parts.joined(separator: pathSeparator)
-end 'directoryOfTestFile'
+end 'runDirectoryOf'
 
 // declaresTest is whether the file of tests declares a test, found as `maxon test` finds one: a line that starts with testStart.
 function declaresTest(file String) returns bool throws sys.Failure

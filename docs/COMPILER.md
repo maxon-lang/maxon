@@ -225,7 +225,7 @@ and "Building on macOS"). In
 order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
 (`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`tools/gen/` built by the seed) and fails if a generated file
 (`*_gen.*`) changed; and then runs the
-suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests stdlib docs` (the Maxon blocks of the documents included), the samples of the documents (below), `maxon test tests/lsp` (the step `lsp tests`: the language server's own corpus, a project of its own whose cases start the compiler that runs them as `maxon lsp` (`TestCompiler`) and speak to it over its standard streams, on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
+suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests stdlib docs` (the Maxon blocks of the documents included), the samples of the documents (below), `maxon test tests/servers` (the step `server tests`: the corpus of the compiler's servers, a project of its own whose cases start the compiler that runs them as a server, `maxon lsp` (`TestCompiler`), and speak to it over its standard streams, on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
 input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
 counts; `behaviourWorkers` in `tools/gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
@@ -247,7 +247,7 @@ tree that a `#if os` branch can sit in, each a directory and the command that co
 (`selftest --compile-only --verify-ir`: x64's allocator once panicked on a file of tests that arm64 compiled), `runtime` (`check
 runtime`), `stdlib` (`check stdlib --codegen --verify-ir`), the tools by the names the host's steps use (`tools/gate`, `tools/gen`,
 `tools/convert`, `tools/envrun`, `tools/fuzzshards`, `tools/benchrun`, `tools/sampler`), and every project of tests of its own below
-`tests/` (a directory that holds a project file, `tests/lsp` among them, outside `tests/modules/`, whose projects are cases of the
+`tests/` (a directory that holds a project file, `tests/servers` among them, outside `tests/modules/`, whose projects are cases of the
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
 --compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
 `compiles for <target>` compiles every unit for each target whose executables the host does not run, and the landing's step `other
@@ -304,16 +304,16 @@ row that holds it, and nothing is inferred from a source file to the tests that 
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included | its tests, compiled with its directory's other files of tests (`test files`) |
+| a `.maxtest` file anywhere, `.manual.maxtest` included, or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own, whose other modules it may name; a file that declares no test runs every test of its directory, or of its project (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
-| any other `tests/**/*.maxon` but a file of a project of its own (`tests/lsp/`), `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
+| any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`) |
 | a deleted case of any other kind; any other path | no case |
 
 Besides its row, a path that a unit of the table of every target holds (above), whatever its kind and whether or not it is still
-there, selects that unit: `tests/lsp/RelayHarness.maxon`, which is no case, selects `tests/lsp`, and a path of `tests/modules/` selects
-none.
+there, selects that unit: `tests/servers/lsp/NOTES.md`, which is no case, selects `tests/servers`, and a path of `tests/modules/`
+selects none.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the
@@ -324,7 +324,8 @@ each selected unit by its command; `spec cases` is
 the rows scoped without `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
 `test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual`
 when one is a `.manual.maxtest`, since a file of tests may call the helpers of the other files of tests of its module, which
-`test <file>` does not compile. A filter is the file's path from the root, which no sibling's path holds (`golden.maxtest`'s selects
+`test <file>` does not compile; a file of a project of tests of its own is run as that project (`test tests/servers
+--filter=<file>...`), since it may name the project's other modules, which a run of its directory does not compile. A filter is the file's path from the root, which no sibling's path holds (`golden.maxtest`'s selects
 none of `x64_golden_gen.maxtest`'s), and a changed file that declares no test runs its directory with no filter, as what it changes
 is the tests that call it. `real git tests` runs its file the same way. A case step with no case prints
 `ran no case` and why. A missing case kind fails the gate's build, as a `match` over `PathKind` and `CaseStep` names every member.
@@ -346,7 +347,7 @@ that `npm ci` installs in `website/`, and fails naming the missing one and the c
 `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest`, the corpus, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
-the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `lsp tests`, the
+the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests`, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
@@ -448,7 +449,7 @@ in the table. The gate lowers its own priority class, as it does for every comma
   and in the focused gate when a source of `tools/gate/land/` or of what it merges and regenerates by changed, or the file itself (a case of `test files`).
 
 The suites (`tools/gate/suites`) group their steps in lanes that share nothing but the compiler and the checkout: `checks` (`selftest`, `check runtime`
-and `check stdlib`, `check maxon-bin` and the layout), `lsp` (`maxon test tests/lsp`, the language server's tests, which start the compiler under test as the server), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles of the corpus and of the units of the table of every target for the targets the host does not run, and the library's code generation for the others), `debug-info` (the debug info), `specs`, the
+and `check stdlib`, `check maxon-bin` and the layout), `servers` (`maxon test tests/servers`, the servers' tests, which start the compiler under test as the server), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles of the corpus and of the units of the table of every target for the targets the host does not run, and the library's code generation for the others), `debug-info` (the debug info), `specs`, the
 corpus of `native` and `x64-linux` (the `x64-linux` lane first runs `selftest` with the compiler built for
 its target, since the host's `selftest` runs the code of the host's target alone, under WSL on Windows), and the reruns of the programs that schedule behaviours of the first two
 (`*-behaviours`). `arm64-linux` has no lane of its own on an x64 host: its `selftest`, corpus and reruns run where arm64 is
@@ -501,7 +502,7 @@ Helpers that the tests of several modules use have one home, the lowest module t
 (`maxon-bin/table/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
 call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
-and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/lsp/`, the language server's corpus, is a project of its own run by `maxon test tests/lsp` (the step `lsp tests`); the
+and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
 
 Each `tests/**/*.maxon` is one program, except under `tests/modules/`, where each directory is a project and its files,
@@ -2042,8 +2043,11 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   `maxon lsp --relayed` of the compiler built in a trusted checkout (`relay.maxon`), replaying what it must know, so a
   change to the compiler is seen in the editor by the next build of it. Which compiler that is, and the wait while one is
   being written into the slot, are the `checkout` module's.
-- **Tests.** `tests/lsp/` is a project of its own whose tests start the compiler under test as the server and speak the
-  protocol to it (`maxon test tests/lsp`, the gate's step `lsp tests`). The compiler a test starts is the one that runs
+- **Tests.** `tests/servers/lsp/` is a module of the project `tests/servers/`, whose tests start the compiler under test as the
+  server and speak the protocol to it (`maxon test tests/servers`, the gate's step `server tests`). What a server's cases share
+  and that names nothing of the language server (spawning the compiler, staging a project outside the checkout, the facts of
+  the repository) is the module `harness`; the protocol client and the relay's fake slot compiler are the module `lsp`'s. The
+  compiler a test starts is the one that runs
   the tests: `maxon test` names its own executable to each test process in `MAXON_TEST_COMPILER`, which the library's
   `TestCompiler` reads, so the step runs on every CI host, arm64 Linux included, with no compiler built beside it.
 - **Loading.** `maxon/projectLoading` has one owner (`Loads` in `workspace.maxon`, announced from `Session.announceLoads`),
