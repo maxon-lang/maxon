@@ -4132,9 +4132,9 @@ logged streams and a branch. `logOpenFile` is `Logger.file`'s sink: the file ope
 the file's identity (device and inode by `fstat` on Linux and macOS, volume serial and file index by `GetFileInformationByHandle` on
 Windows, as Go's `os.SameFile` reads them), so two paths of one file are one sink, one descriptor and one lock; it is never ended,
 and the system closes it at exit. `logOpenRootFile` opens a sink of its own, which `logEnd` ends and closes. A log file is opened
-as Go's `O_APPEND|O_CREATE` opens it, read and write shared on Windows, and stays off the Linux writers' list: that list guards the
-run of a file the process wrote and closed while a cloned child still held it, and a log is never run. A panic writes without any
-lock, so its line may come between the bytes of a log record. A sink of a custom writer is `__LogSink with W`, a built-in type of
+as Go's `O_APPEND|O_CREATE` opens it, sharing reading, writing and deleting on Windows as every open of a file does, and stays
+off the Linux writers' list: that list guards the run of a file the process wrote and closed while a cloned child still held it,
+and a log is never run. A panic writes without any lock, so its line may come between the bytes of a log record. A sink of a custom writer is `__LogSink with W`, a built-in type of
 static functions over the sink's id that only the library tiers name: `open` moves the writer into a new sink (the runtime keeps its
 box), `take` ends the sink under its lock and gives the writer back as its writes left it, and `write` is lowered to
 `rt.log.enter`, a direct call of W's own `write` on the box it lends, and `rt.log.leave` (`maxon-bin/ir/logsinks.maxon`), so the writer

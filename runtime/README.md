@@ -205,7 +205,7 @@ The bracket is what keeps such a wait from holding a processor: the monitor hand
 and its exit may move the green thread to another thread or queue it for a processor, but runs no other coroutine of its
 strand. A close on a file system that waits is the same wait as a read or a write of that file, which Go, Rust's `OwnedFd`
 and C make in the call too: the runtime does not hand it to another thread, which would end the guarantee that the file is
-closed when the call returns (and that, on Windows, it opens again at once, since a writer shares nothing).
+closed when the call returns.
 
 ## The sync of an open file
 

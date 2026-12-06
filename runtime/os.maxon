@@ -25,8 +25,6 @@ let osBytesDataOffset = 16 as Count
 
 	let genericWrite = 0x40000000
 
-	let fileShareRead = 1
-
 	let noSharing = 0
 
 	let createNew = 1
@@ -37,9 +35,6 @@ let osBytesDataOffset = 16 as Count
 
 	// openAlways is OPEN_ALWAYS: the file opened, or made where it is not there.
 	let openAlways = 4
-
-	// fileShareReadWrite is FILE_SHARE_READ | FILE_SHARE_WRITE, the sharing of every file Go's syscall.Open opens.
-	let fileShareReadWrite = 3
 
 	// appendAccess is Go's access of an O_APPEND open: FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA |
 	// STANDARD_RIGHTS_WRITE | SYNCHRONIZE, GENERIC_WRITE's rights but FILE_WRITE_DATA, so the system writes each write at the end.
@@ -61,7 +56,10 @@ let osBytesDataOffset = 16 as Count
 	// moveFileWriteThrough is MOVEFILE_WRITE_THROUGH: MoveFileExW returns once the move is on the disk, as maxon's renameNew asks.
 	let moveFileWriteThrough = 8
 
-	// fileShareAll is FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: a handle that keeps no other one from the file.
+	// fileShareAll is FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: a handle that keeps no other one from the file. Every
+	// open of a file shares so, as maxon opens every file and as a POSIX open permits: a narrower sharing makes another process's
+	// open, delete or rename of the file a sharing violation for as long as the handle is open. A program that keeps others out
+	// of a file takes a FileLock.
 	let fileShareAll = 7
 
 	// noAccess asks CreateFileW for no access to the file, which opens one the process may not read for naming it alone.
@@ -1101,46 +1099,41 @@ let nanosPerFileTimeStep = 100 as Count
 	// openFile is the handle of a file that CreateFileW opened, or invalidHandle with the Win32 error stored at win32Address.
 	// The error is read before anything else runs, since another call would replace it, and before exitBlocking, which may
 	// move the green thread to another thread, whose last error is its own; every call that may block reads it so.
-	function openFile(path String, access Count, share Count, disposition Count, win32Address Count) returns Count
-		return openWide(widePathOf(path), access: access, share: share, disposition: disposition, flags: fileAttributeNormal, win32Address: win32Address)
+	function openFile(path String, access Count, disposition Count, win32Address Count) returns Count
+		return openWide(widePathOf(path), access: access, disposition: disposition, flags: fileAttributeNormal, win32Address: win32Address)
 	end 'openFile'
 
 	// openFileBytes is the HANDLE of an owned file handle (file.maxon), the file that the bytes of a path name opened in a way, which
-	// no child inherits; or it stores the Win32 error at osErrorAddress and gives 0. A file open to read shares reading, and one open
-	// to write shares nothing, as the whole-file reads and writes do.
+	// no child inherits; or it stores the Win32 error at osErrorAddress and gives 0.
 	function openFileBytes(path Count, length Count, how Count, osErrorAddress Count) returns Count
 		var access = genericWrite as Count
-		var share = noSharing as Count
 		var disposition = createAlways as Count
 		if how == openToRead 'read'
 			access = genericRead
-			share = fileShareRead
 			disposition = openExisting
 		end 'read' else if how == openToCreate 'create'
 			disposition = createNew
 		end 'create' else if how == openToAppend 'append'
 			// Go's syscall.Open for O_APPEND without O_TRUNC: every right of GENERIC_WRITE but FILE_WRITE_DATA, so each write goes to
-			// the end, read and write sharing, and the file made where it is not there.
+			// the end, and the file made where it is not there.
 			access = appendAccess
-			share = fileShareReadWrite
 			disposition = openAlways
 		end 'append' else if how == openToLock 'lock'
 			access = lockAccess
-			share = fileShareReadWrite
 			disposition = openAlways
 		end 'lock'
 		// A named pipe is opened overlapped, so that its reads and writes wait on the completion port (fileEntryOf).
 		let flags = fileFlagOverlapped if isPipePath(path, length: length) else fileAttributeNormal
-		let file = openWide(widePathOfBytes(path, length: length), access: access, share: share, disposition: disposition, flags: flags, win32Address: osErrorAddress)
+		let file = openWide(widePathOfBytes(path, length: length), access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
 		if file == invalidHandle then return 0
 		return file
 	end 'openFileBytes'
 
 	// openLogFile is the HANDLE of a log sink's file (logsinks.maxon), the file that the bytes of a path name opened to append and
-	// made where it is not there, as Go's syscall.Open for O_APPEND opens it, read and write shared, which no child inherits; or it
-	// stores the Win32 error at osErrorAddress and gives 0. It is never opened overlapped, since its writes are plain calls.
+	// made where it is not there, as Go's syscall.Open for O_APPEND opens it, which no child inherits; or it stores the Win32 error
+	// at osErrorAddress and gives 0. It is never opened overlapped, since its writes are plain calls.
 	function openLogFile(path Count, length Count, osErrorAddress Count) returns Count
-		let file = openWide(widePathOfBytes(path, length: length), access: appendAccess, share: fileShareReadWrite, disposition: openAlways, flags: fileAttributeNormal, win32Address: osErrorAddress)
+		let file = openWide(widePathOfBytes(path, length: length), access: appendAccess, disposition: openAlways, flags: fileAttributeNormal, win32Address: osErrorAddress)
 		if file == invalidHandle then return 0
 		return file
 	end 'openLogFile'
@@ -1314,9 +1307,9 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'unlockFileHandle'
 
 	// openWide is openFile of a zero-terminated UTF-16 path, which it frees.
-	function openWide(widePath Count, access Count, share Count, disposition Count, flags Count, win32Address Count) returns Count
+	function openWide(widePath Count, access Count, disposition Count, flags Count, win32Address Count) returns Count
 		enterBlocking()
-		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: access, arg3: share, arg4: noSecurity, arg5: disposition, arg6: flags, arg7: noTemplate)
+		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: access, arg3: fileShareAll, arg4: noSecurity, arg5: disposition, arg6: flags, arg7: noTemplate)
 		if file == invalidHandle then __Raw.storeWord(win32Address, offset: 0, value: win32Error())
 		exitBlocking()
 		free(widePath)
@@ -1346,7 +1339,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// gives the room, or sets the error word and gives nothing to use.
 	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
 		var win32 = 0 as Count
-		let file = openFile(path, access: genericRead, share: fileShareRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
+		let file = openFile(path, access: genericRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle 'open'
 			endWithError(errorAddress, osError: win32, table: readFailures())
 			return 0
@@ -1371,7 +1364,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// executable mode, so executable is not read, as maxon's is not.
 	function writeFile(path String, data Count, length Count, executable bool) returns Count
 		var win32 = 0 as Count
-		let file = openFile(path, access: genericWrite, share: noSharing, disposition: createAlways, win32Address: __Raw.addressOf(win32))
+		let file = openFile(path, access: genericWrite, disposition: createAlways, win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle then return win32
 		var done = 0 as Count
 		enterBlocking()
@@ -1506,7 +1499,7 @@ end 'osReadBinary'
 	function directoryResolve(path Count, errorAddress Count) returns Count
 		let wide = widePathOfBytes(__Raw.loadWord(path, offset: osBytesDataOffset), length: __Raw.loadWord(path, offset: osBytesLengthOffset))
 		var win32 = 0 as Count
-		let handle = openWide(wide, access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openWide(wide, access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			endWithError(errorAddress, osError: win32, table: resolveFailures())
 			return 0
@@ -1645,7 +1638,7 @@ end 'osReadBinary'
 			return
 		end 'range'
 		var win32 = 0 as Count
-		let handle = openWide(widePathOf(path), access: fileWriteAttributes, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openWide(widePathOf(path), access: fileWriteAttributes, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			freeUncounted(times)
 			endWithError(errorAddress, osError: win32, table: infoFailures())
@@ -1665,7 +1658,7 @@ end 'osReadBinary'
 	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
 		if not followLinks then return linkModeOf(path, errorAddress: errorAddress)
 		var win32 = 0 as Count
-		let handle = openWide(widePathOf(path), access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			endWithError(errorAddress, osError: win32, table: infoFailures())
 			return 0
@@ -1731,7 +1724,7 @@ end 'osReadBinary'
 	// reparse point, or one of another tag, is notALink.
 	function osReadLink(path String, errorAddress Count) returns String
 		var win32 = 0 as Count
-		let handle = openWide(widePathOf(path), access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			endWithError(errorAddress, osError: win32, table: linkFailures())
 			return noString()

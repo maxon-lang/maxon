@@ -2597,8 +2597,8 @@
   waits for a lock another holds, `FileLock.tryAcquire(path, kind:)` gives `FileLockAttempt.acquired(lock)` or `heldByAnother` at
   once, and `release()` (`destructs self`), its one destructor, gives the lock up and closes the file, so a lock is a linear
   value that every path releases or moves on (`E3919`); each throws `FileWriteError`. A `FileLockKind` is `exclusive` or `shared`.
-  The file is made where it is not there and never emptied (`O_RDWR|O_CREAT`, as Go's lockedfile opens one, shared for reading
-  and writing on Windows), and the lock is its open handle's: on Windows `LockFileEx` of every byte from offset 0 (Windows has no
+  The file is made where it is not there and never emptied (`O_RDWR|O_CREAT`, as Go's lockedfile opens one, sharing reading,
+  writing and deleting on Windows as every open of a file does), and the lock is its open handle's: on Windows `LockFileEx` of every byte from offset 0 (Windows has no
   lock of a file itself, and `UnlockFileEx` gives up only the range a lock took), on Linux and macOS `flock`, the lock of the open
   file description, which no close of another descriptor of the file gives up as a POSIX record lock of `fcntl` would, made again
   after `EINTR`. A try is `LOCKFILE_FAIL_IMMEDIATELY` or `LOCK_NB`, whose `ERROR_LOCK_VIOLATION` or `EWOULDBLOCK` is

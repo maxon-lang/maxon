@@ -586,8 +586,8 @@ What a case must pin:
   correct run prints, and an unpinned exit code is not checked. A case whose subject is ownership or memory
   pins ` ```exitcode ` 0, and a file claiming leak coverage pins it on every case.
 - The leak gate counts allocations, so exit 99 cannot see a leaked OS handle. A case about a resource that
-  is not memory pins an observable consequence instead: a live unclosed write handle makes a second open fail
-  with a sharing violation.
+  is not memory pins an observable consequence instead: a live unclosed handle keeps the lock it holds, so a
+  second `FileLock.tryAcquire` of its file is refused.
 - A case that exists to fail if a mechanism breaks must not rest on a missing feature: it goes silently inert
   the day the feature lands. Build its failure on a contradiction the program cannot outgrow.
 - A file can be green with its subject unimplemented: every case can observe behaviour that is identical

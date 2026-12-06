@@ -11,6 +11,16 @@ one `- ` bullet each: the change, then an indented `Fix:` line saying how to put
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 
+## Unreleased
+
+### Breaking changes
+
+- On Windows every open of a file shares reading, writing and deleting with every other open of it, as on Linux and macOS: to
+  read, write, create or append, a `FileLock`'s and a `Logger.file` sink's. `File.readText` of a file another handle is writing,
+  and `File.writeText` or `File.delete` of one another handle is reading, appending to, locking or logging to, succeed where
+  they threw `busy`.
+  Fix: a program that kept other processes out of a file by holding it open takes a `FileLock.acquire` on it instead.
+
 ## 0.6.0 — 2026-12-05
 
 This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of

@@ -1,0 +1,89 @@
+// A file one handle holds open is read whole, written whole and deleted through other opens, as on POSIX: on Windows every
+// open of a file shares reading, writing and deleting, as maxon's does, so no open of it is a sharing violation. A file held
+// open to append or to lock is deleted by another process (this program again).
+// native-only
+//> read while a writer holds it: held
+//> written while a reader holds it: rewritten
+//> deleted while a reader holds it: true
+//> deleted by another process while an appender holds it: true
+//> deleted by another process while a lock holds it: true
+function readWhileWritten(path FilePath) returns String throws FileWriteError
+	var writer = try FileWriter.open(path)
+	try writer.write("held".toByteArray()) otherwise (e) 'unwritten'
+		try writer.close() otherwise ignore
+		throw e
+	end 'unwritten'
+	let text = try File.readText(path) otherwise "refused"
+	try writer.close()
+	return text
+end 'readWhileWritten'
+
+function writtenWhileRead(path FilePath) returns String throws FileReadError
+	var reader = try File.openRead(path)
+	var outcome = "rewritten"
+	try File.writeText(path, content: "rewritten") otherwise 'refused'
+		outcome = "refused"
+	end 'refused'
+	try reader.source.close()
+	return outcome
+end 'writtenWhileRead'
+
+function deletedWhileRead(path FilePath) returns bool throws FileReadError
+	var reader = try File.openRead(path)
+	var deleted = true
+	try File.delete(path) otherwise 'refused'
+		deleted = false
+	end 'refused'
+	try reader.source.close()
+	return deleted and not File.exists(path)
+end 'deletedWhileRead'
+
+// deletedByAnother is whether a child, this program run with `delete` and the path, deleted the file.
+function deletedByAnother(path FilePath) returns bool
+	let own = try Process.executablePath() otherwise return false
+	var arguments = StringArray.create(0)
+	arguments.push("delete")
+	arguments.push(path.toString())
+	let result = try MxSubprocess.run(MxExecutable.path(own), arguments: arguments) otherwise return false
+	return result.exitCode() == 0
+end 'deletedByAnother'
+
+function deletedWhileAppended(path FilePath) returns bool throws FileWriteError
+	var appender = try FileWriter.openAppend(path)
+	try appender.write("appended".toByteArray()) otherwise (e) 'unwritten'
+		try appender.close() otherwise ignore
+		throw e
+	end 'unwritten'
+	let deleted = deletedByAnother(path)
+	try appender.close()
+	return deleted and not File.exists(path)
+end 'deletedWhileAppended'
+
+function deletedWhileLocked(path FilePath) returns bool throws FileWriteError
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive)
+	let deleted = deletedByAnother(path)
+	try lock.release()
+	return deleted and not File.exists(path)
+end 'deletedWhileLocked'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == "delete" 'child'
+		let held = try FilePath.from(args.get(2)) otherwise return 10
+		try File.delete(held) otherwise return 11
+		return 0
+	end 'child'
+	let path = try FilePath.from("minimaxon_shared_open_{Process.id()}.txt") otherwise return 1
+	let read = try readWhileWritten(path) otherwise return 2
+	print("read while a writer holds it: {read}\n")
+	let written = try writtenWhileRead(path) otherwise return 3
+	print("written while a reader holds it: {written}\n")
+	let deleted = try deletedWhileRead(path) otherwise return 4
+	print("deleted while a reader holds it: {deleted}\n")
+	let appended = try deletedWhileAppended(path) otherwise return 5
+	print("deleted by another process while an appender holds it: {appended}\n")
+	let locked = try deletedWhileLocked(path) otherwise return 6
+	print("deleted by another process while a lock holds it: {locked}\n")
+	if File.exists(path) then try File.delete(path) otherwise return 7
+	return 0
+end 'main'
