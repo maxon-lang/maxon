@@ -97,6 +97,11 @@ Apply these standards when writing or reviewing any code:
 - **`try/otherwise` that should never fail** must use `otherwise panic("reason")`.
 - **No skipped work** — look for comments implying something was skipped, deferred, or not fully
   implemented, and address them.
+- **No dropped tests** — the tests are how the rewritten compiler is known to work. A test, a spec case or
+  an assertion is never deleted, skipped, parked as manual or weakened because it fails, is slow, or
+  cannot be made deterministic. A case whose timing the test cannot control is a design problem: give
+  the test a way to hold the program at that point. A case goes only when what it pins no longer exists
+  in the compiler, and the commit message names it and says why.
 - **typealias names describe purpose**, not type — e.g. `BytePos` not `Offset`.
 - **Typed ranges should be as specific as possible** — e.g. `int(0 to 100)` instead of
   `int(0 to u64.max)`. Use the narrowest range correct for the domain. Wide ranges are fine when there
