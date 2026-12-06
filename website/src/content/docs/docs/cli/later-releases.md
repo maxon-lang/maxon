@@ -10,7 +10,6 @@ later release, and a command or option that is not here is refused, never ignore
 
 | What | Returns as | Until then |
 |------|-----------|------------|
-| Language server | `maxon lsp-server` | [Editor Support](/docs/cli/editor/): `maxon check` and `maxon fmt` from the editor |
 | Debug adapter | `maxon dap-server` | the command-line debugger of [Debugging and Profiling](/docs/cli/debugging/) |
 | MCP server | `maxon mcp-server` | [MCP Server](/docs/cli/mcp-server/): the same commands run directly |
 | Debugger on Linux and macOS | `maxon debug` | the debugger on x64 Windows; `--symbolize` and `--dump-info` everywhere |

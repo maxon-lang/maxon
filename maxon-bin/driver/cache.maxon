@@ -129,12 +129,16 @@ function compilerIdentity() returns table.Digest
 		some(id) then return id.clone()
 		none then break
 	end 'stamped'
-	let exe = try Process.executablePath() otherwise panic("driver: the compiler's own path is unavailable")
-	let bytes = try File.readText(exe) otherwise panic("driver: the compiler cannot read its own executable")
+	let bytes = try File.readText(ownExecutable()) otherwise panic("driver: the compiler cannot read its own executable")
 	var h = table.Hasher.new()
 	h.addText(bytes)
 	return h.digest()
 end 'compilerIdentity'
+
+// ownExecutable is the path of this compiler's executable.
+function ownExecutable() returns FilePath
+	return try Process.executablePath() otherwise panic("driver: the compiler's own path is unavailable")
+end 'ownExecutable'
 
 // buildIdField is the compiler's build ID's field: the link of the compiler's executable writes the hexadecimal digest of the
 // image in place of the zeros (backend.stampBuildId).
@@ -195,12 +199,12 @@ type CacheSetup
 	end 'enabled'
 end 'CacheSetup'
 
-// cacheSetupOf is how a compile of the modules of p from first on, with options, uses the cache. A compile that writes the IR
+// cacheSetupOf is how a compile of the modules of p compiled, with options, uses the cache. A compile that writes the IR
 // needs every module's, so it uses none. One that verifies the IR has entries of its own (the key holds Options.verifyIr), and
 // such an entry is written only after the verifier passed every function of its module: the lower's, the program's (holdProgram,
 // which every emit waits on) and the emit's checks, so a module that a verifying compile takes from the cache was verified as
 // it was made.
-function cacheSetupOf(p ast.Project, first Count, options Options) returns CacheSetup
+function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) returns CacheSetup
 	if options.cacheDir == "" or options.emitIr then return CacheSetup.off()
 	var h = table.Hasher.new()
 	h.addText(entryMagic)
@@ -213,7 +217,7 @@ function cacheSetupOf(p ast.Project, first Count, options Options) returns Cache
 	h.addBool(options.preemptsFast)
 	h.addBool(options.debugStream)
 	h.addBool(options.verifyIr)
-	if first > 0 and p.moduleAt(0).isRuntime then h.addDigest(p.moduleAt(0).sourceDigest)
+	if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).isRuntime then h.addDigest(p.moduleAt(0).sourceDigest)
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
 end 'cacheSetupOf'
 
@@ -440,10 +444,7 @@ end 'summaryOf'
 function keyOf(c Compile, p ast.Project, m Count, own ModuleDigests, summaries Summaries, shown Summaries, nameIds ast.NameIds) returns table.Digest
 	var h = unitKeyHasher(c.cache.base, path: p.moduleAt(m).path, source: own.source)
 	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
-	for i in 0 upto nameIds.names.count() 'names'
-		h.addText(nameIds.names.get(i))
-		h.addCount(nameIds.idAt(i))
-	end 'names'
+	addNameIds(h, nameIds: nameIds)
 	return h.digest()
 end 'keyOf'
 
@@ -466,15 +467,15 @@ function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m C
 	var alone = ast.ModuleIndexes.create(0)
 	ast.stageReads(p, m: m, reads: reads, shown: alone)
 	for d in reads 'deps'
-		if d >= c.first and d != m 'compiled'
+		if c.compiled.compiles(d) and d != m 'compiled'
 			h.addText(p.moduleAt(d).path)
-			h.addDigest(try summaries.get(c.slotOf(d)) otherwise panic("summaries: index out of range"))
+			h.addDigest(try summaries.get(c.compiled.slotOf(d)) otherwise panic("summaries: index out of range"))
 		end 'compiled'
 	end 'deps'
 	if alone.isEmpty() then return
 	h.addText(aliasedModulesMark)
 	for d in alone 'aliased'
-		if d >= c.first then h.addDigest(try shown.get(c.slotOf(d)) otherwise panic("driver: a module past the compiled ones"))
+		if c.compiled.compiles(d) then h.addDigest(try shown.get(c.compiled.slotOf(d)) otherwise panic("driver: a module past the compiled ones"))
 	end 'aliased'
 end 'addNamedSummaries'
 
@@ -608,37 +609,37 @@ type CachePlan
 	end 'make'
 end 'CachePlan'
 
-// planModules is, by place among the modules the compile compiles, what the order decides from the cache, in order, the
-// modules of p sorted each after the modules it names, of which reached are compiled past their resolve. A module is settled
-// when every module it names is and the cache holds an entry under its key, whose summary it then has. A module that is not
-// settled, and every module it names, directly or not, read what one another's check and lower made, since it may
-// instantiate a generic or inline a leaf of any of them: a settled one among them whose checked state the cache holds loads
-// it (Reach.restored), and the others are checked and lowered. A settled module that none of them reaches runs nothing after
-// its constants, and its emit links the entry's unit (Reach.loaded). A compile that verifies the cache checks and lowers
-// every module.
+// planModules is, by place among the modules the compile compiles, what the order decides from the cache, in order, the modules
+// of p sorted each after the modules it names, of which reached are compiled past their resolve; nameIds are by module
+// (nameIdsOf). A module is settled when every module it names is and the cache holds an entry under its key, whose summary it
+// then has. A module that is not settled, and every module it names, directly or not, read what one another's check and lower
+// made, since it may instantiate a generic or inline a leaf of any of them: a settled one among them whose checked state the
+// cache holds loads it (Reach.restored), and the others are checked and lowered. A settled module that none of them reaches
+// runs nothing after its constants, and its emit links the entry's unit (Reach.loaded). A compile that verifies the cache
+// checks and lowers every module.
 function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Known, reached Placed, nameIds Array with ast.NameIds) returns Array with CachePlan
 	var plans as Array with CachePlan
 	plans = Array.create(0)
-	for slot in 0 upto c.modules 'modules'
-		var reach = Reach.whole
-		if not (try reached.get(c.moduleOf(slot)) otherwise panic("reached: index out of range")) then reach = Reach.resolved
-		plans.push(CachePlan.make(reach))
+	for slot in 0 upto c.compiled.count() 'modules'
+		plans.push(CachePlan.make(reachOf(reached, m: c.compiled.moduleAt(slot))))
 	end 'modules'
 	if not c.cache.enabled() then return plans
 	var summaries = Summaries.create(0)
 	let shown = shownOf(known)
+	let checkedBase = checkedKeyBase(c, p: p, known: known)
 	var settled = Placed.create(0)
-	for _ in 0 upto c.modules 'none'
+	for _ in 0 upto c.compiled.count() 'none'
 		summaries.push(table.Digest.none())
 		settled.push(false)
 	end 'none'
 	for i in 0 upto order.count() 'probe'
 		let m = ast.modIndex(order.get(i))
-		let slot = c.slotOf(m)
+		if not c.compiled.compiles(m) then continue 'probe'
+		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			let key = keyOf(c, p: p, m: m, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, nameIds: try nameIds.get(slot) otherwise panic("nameIds: index out of range"))
+			let key = keyOf(c, p: p, m: m, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, nameIds: try nameIds.get(m) otherwise panic("nameIds: index out of range"))
 			(try plans.get(slot) otherwise panic("plans: index out of range")).key = key.clone()
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(c, p: p, m: m, key: key, known: known)
+			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(checkedBase, p: p, m: m, key: key)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, key: key)
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'hit'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
@@ -653,13 +654,13 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 	end 'probe'
 	var checked = Placed.create(0)
 	var pending = TaskIDs.create(0)
-	for slot in 0 upto c.modules 'unsettled'
-		let unsettled = (try reached.get(c.moduleOf(slot)) otherwise panic("reached: index out of range")) and not (try settled.get(slot) otherwise panic("settled: index out of range"))
+	for slot in 0 upto c.compiled.count() 'unsettled'
+		let unsettled = (try reached.get(c.compiled.moduleAt(slot)) otherwise panic("reached: index out of range")) and not (try settled.get(slot) otherwise panic("settled: index out of range"))
 		checked.push(unsettled or c.cache.verifies)
-		if unsettled then pending.push(c.moduleOf(slot))
+		if unsettled then pending.push(c.compiled.moduleAt(slot))
 	end 'unsettled'
 	markNamedClosure(c, p: p, marked: checked, pending: pending)
-	for slot in 0 upto c.modules 'loaded'
+	for slot in 0 upto c.compiled.count() 'loaded'
 		if (try settled.get(slot) otherwise panic("settled: index out of range")) and not (try checked.get(slot) otherwise panic("checked: index out of range")) 'ready'
 			(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.loaded
 		end 'ready' else if (try settled.get(slot) otherwise panic("settled: index out of range")) and not c.cache.verifies 'restored'
@@ -679,14 +680,20 @@ function markNamedClosure(c Compile, p ast.Project, mutates marked Placed, mutat
 	while pending.count() > 0 'closure'
 		let m = pending.pop()
 		for dep in p.resolutionAt(m).deps 'deps'
-			let d = ast.modIndex(dep.module)
-			if d >= c.first and not (try marked.get(c.slotOf(d)) otherwise panic("marked: index out of range")) 'new'
-				try marked.set(c.slotOf(d), value: true) otherwise panic("marked: index out of range")
-				pending.push(d)
-			end 'new'
+			markOnce(c, d: ast.modIndex(dep.module), marked: marked, pending: pending)
 		end 'deps'
 	end 'closure'
 end 'markNamedClosure'
+
+// markOnce marks module d in marked, by place among the modules the compile compiles, and adds it to pending, where the compile
+// compiles it and it is not marked yet.
+function markOnce(c Compile, d Count, mutates marked Placed, mutates pending TaskIDs)
+	if not c.compiled.compiles(d) then return
+	let slot = c.compiled.slotOf(d)
+	if (try marked.get(slot) otherwise panic("marked: index out of range")) then return
+	try marked.set(slot, value: true) otherwise panic("marked: index out of range")
+	pending.push(d)
+end 'markOnce'
 
 // namedSettled is whether every module that module m of p names, and the compile compiles, is settled, or is taken to make the
 // summary it made the last time.
@@ -695,7 +702,7 @@ function namedSettled(c Compile, p ast.Project, m Count, settled Placed, plans A
 	var alone = ast.ModuleIndexes.create(0)
 	ast.stageReads(p, m: m, reads: reads, shown: alone)
 	for d in reads 'deps'
-		if d >= c.first and d != m and not (try settled.get(c.slotOf(d)) otherwise panic("settled: index out of range")) and not (try plans.get(c.slotOf(d)) otherwise panic("plans: index out of range")).speculated then return false
+		if c.compiled.compiles(d) and d != m and not (try settled.get(c.compiled.slotOf(d)) otherwise panic("settled: index out of range")) and not (try plans.get(c.compiled.slotOf(d)) otherwise panic("plans: index out of range")).speculated then return false
 	end 'deps'
 	return true
 end 'namedSettled'
@@ -1032,26 +1039,58 @@ let checkedMagic = "maxon module cache checked state"
 
 let checkedFormat = 3 as Count
 
-// checkedKey is the key of the checked state of module m of p, whose key is key: the places of the modules that come before
-// the compiled ones and of m and every module it reaches, by their paths, and the source of each module the compile compiles
-// that m reaches, as its parse in known gave it; m's own is in key, and the base holds those before the compiled ones.
-function checkedKey(c Compile, p ast.Project, m Count, key table.Digest, known Known) returns table.Digest
+// CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
+// the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or
+// none for a kept one.
+type CheckedKeyBase
+	var kept as table.Digest
+	var sources as ModuleSources
+
+	static function make(consumes kept table.Digest, consumes sources ModuleSources) returns CheckedKeyBase
+		return CheckedKeyBase{kept: kept, sources: sources}
+	end 'make'
+end 'CheckedKeyBase'
+
+function checkedKeyBase(c Compile, p ast.Project, known Known) returns CheckedKeyBase
+	var h = table.Hasher.new()
+	var sources = ModuleSources.create(0)
+	for a in 0 upto p.modules.count() 'modules'
+		if not c.compiled.compiles(a) 'kept'
+			h.addText(p.moduleAt(a).path)
+			sources.push(table.Digest.none())
+		end 'kept' else 'compiled'
+			sources.push((try known.get(c.compiled.slotOf(a)) otherwise panic("known: index out of range")).digests.source.clone())
+		end 'compiled'
+	end 'modules'
+	return CheckedKeyBase.make(h.digest(), sources: sources)
+end 'checkedKeyBase'
+
+// checkedKey is the key of the checked state of module m of p, whose key is key: what base holds, and the reach part of m
+// (addReach).
+function checkedKey(base CheckedKeyBase, p ast.Project, m Count, key table.Digest) returns table.Digest
 	var h = table.Hasher.new()
 	h.addDigest(key)
 	h.addText(checkedMagic)
-	for a in 0 upto c.first 'earlier'
-		h.addText(p.moduleAt(a).path)
-	end 'earlier'
+	h.addDigest(base.kept)
+	addReach(h, p: p, m: m, sources: base.sources)
+	return h.digest()
+end 'checkedKey'
+
+// ModuleSources are the digests of the modules' sources, by module, or none where no parse made one.
+typealias ModuleSources = Array with table.Digest
+
+// addReach adds to h the reach part of the freshness of module m of p: the path and the index of m and of every module it
+// reaches, and the source of each (sources).
+function addReach(mutates h table.Hasher, p ast.Project, m Count, sources ModuleSources)
 	let reached = reachedFrom(p, m: m)
 	for d in 0 upto reached.count() 'reached'
 		if reached.get(d) 'named'
 			h.addText(p.moduleAt(d).path)
 			h.addCount(d)
-			if d >= c.first and d != m then addSourceDigest(h, source: (try known.get(c.slotOf(d)) otherwise panic("known: index out of range")).digests.source)
+			addSourceDigest(h, source: try sources.get(d) otherwise panic("sources: index out of range"))
 		end 'named'
 	end 'reached'
-	return h.digest()
-end 'checkedKey'
+end 'addReach'
 
 // addSourceDigest adds source to h, or a mark of its own where the module's parse made no digest: a compile of modules parsed
 // already (compileLoaded) has none.
@@ -1072,18 +1111,9 @@ function reachedFrom(p ast.Project, m Count) returns Placed
 		reached.push(false)
 	end 'none'
 	try reached.set(m, value: true) otherwise panic("reached: index out of range")
-	var pending = TaskIDs.create(0)
+	var pending = ast.SlotList.create(0)
 	pending.push(m)
-	while pending.count() > 0 'closure'
-		let at = pending.pop()
-		for dep in p.resolutionAt(at).deps 'deps'
-			let d = ast.modIndex(dep.module)
-			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
-				try reached.set(d, value: true) otherwise panic("reached: index out of range")
-				pending.push(d)
-			end 'new'
-		end 'deps'
-	end 'closure'
+	ast.closeReach(p, reached: reached, pending: pending)
 	return reached
 end 'reachedFrom'
 

@@ -24,7 +24,7 @@ in it.
 - [CLI Reference](/docs/cli/) — every `maxon` command and flag.
 - [Targets](/docs/cli/targets/) — the platforms Maxon compiles for, and cross-compiling.
 - [Debugging and Profiling](/docs/cli/debugging/) — the debugger on x64 Windows, debug info, the memory monitor and sampling.
-- [Editor Support](/docs/cli/editor/) — the language server and the VS Code extension, which return in a later release.
+- [Editor Support](/docs/cli/editor/) — the language server (`maxon lsp`), how it finds a file's project, and the VS Code extension.
 - [MCP Server](/docs/cli/mcp-server/) — returns in a later release.
 - [Returns in a Later Release](/docs/cli/later-releases/) — what the new compiler does not have yet.
 - [Process Management](/docs/stdlib/process-management/) and [Interrupts](/docs/stdlib/interrupts/) — listing, signalling and ending processes, and taking Ctrl-C.

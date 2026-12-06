@@ -20,9 +20,10 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 | `maxon upgrade [--dry-run]` | update the install this compiler runs from to the newest release, as maxon's `upgrade` does (`maxon-bin/driver/upgrade.maxon`): it runs the published install script again (`install.ps1` through Windows PowerShell under `SystemRoot`, `install.sh` downloaded by `curl` and run by `/bin/sh`, without touching `PATH`), with `MAXON_INSTALL` set to the install this executable sits in, `<root>/bin/maxon` beside `<root>/stdlib`; a container image (`MAXON_IMAGE`), a Homebrew keg and a checkout (the root holds `maxon-bin/`) are refused with the command that updates each, and so is any other layout, with the install command. `--dry-run` prints the root and the command and runs nothing |
 | `maxon <file>.maxon [args...]` | a first argument ending in `.maxon` runs that file as `execute` does, with the words after it as its arguments, maxon's form for a file whose first line is `#!/usr/bin/env maxon` |
 | `maxon execute <file\|dir>` | compile to the compiler's directory of the temporary directory (`minimaxon`, under `TEMP` on Windows and `TMPDIR`, or `/tmp` when that is unset or empty, elsewhere, where every executable the compiler and its tests build goes, so that a scanner can be told to leave that one directory alone), as `minimaxon-execute-<process id>-<name>.exe`, and run; exits with the program's code |
-| `maxon check [--tests] [--codegen [--verify-ir]] <file\|dir>` | diagnostics only, exit code 1 when there are any; `check runtime` checks the runtime's source and holds it to the functions the compiler calls (see "The runtime" in COMPILER.md); `--tests` checks every module's files of tests (`.maxtest`) with its source, and a project with a file of tests and no `main` is clean for it (a check makes no executable, so it owes no entry; one with neither a file of tests nor a `main` is `E3001`); a `.maxtest` file named as the path is checked as `test` compiles it, with the source of the project around its directory and no other file of tests (`--tests` adds none); `--codegen` also carries every function of the modules, and every instance of a generic they make, through lowering, the optimizer and code generation for the target, whether or not anything calls it, and links and writes nothing, as maxon's `check-stdlib` does for the library (a generic with no instance is checked against its bounds and compiled for none, as there); `--verify-ir` then verifies that code as `build`'s does |
+| `maxon check [--tests] [--codegen [--verify-ir]] <file\|dir>` | diagnostics only, exit code 1 when there are any; `check runtime` checks the runtime's source and holds it to the functions the compiler calls (see "The runtime" in COMPILER.md); `--tests` checks every module's files of tests (`.maxtest`) with its source, and a project with a file of tests and no `main` is clean for it (a check makes no executable, so it owes no entry; one with neither a file of tests nor a `main` is `E3001`); a `.maxtest` file named as the path is checked as `test` compiles it, with the source of the project around its directory and no other file of tests (`--tests` adds none); a project file (`<name>.maxproj`) named as the path is checked alone, as a program whose entry is its first target, as a build of that target compiles it, with every other exported function held to the shape of one, so it reports no `E3001` for want of a `main` (one that declares no target is checked with `main` as its entry; see "Project files" in COMPILER.md); `--codegen` also carries every function of the modules, and every instance of a generic they make, through lowering, the optimizer and code generation for the target, whether or not anything calls it, and links and writes nothing, as maxon's `check-stdlib` does for the library (a generic with no instance is checked against its bounds and compiled for none, as there); `--verify-ir` then verifies that code as `build`'s does |
 | `maxon corpus [--update-positions] [--behaviours] [--manual] [--slowest=N] [--repeat=N] [--worker-counts=N,N,...] [--env-runner=path] [--executables=N] [--target=<arch>-<os>] [dir\|file.maxon\|file.fix]...` | run the corpus (default: the nearest `tests` directory from the executable upward; see "Tests" in COMPILER.md), or the programs and projects that the paths take, compiled for the target and run through its runner: a directory takes every one within it, and a program's own path takes it, even one that says `// runs: manual`; several paths are one run of all they take, each once and sorted by path, each named by its path below the `tests` directory that holds it; `--repeat=N` runs each program N times as the jobs `file#1`..`file#N` that share one compile, side by side in the runner's window. The flags of the spec files (`--record-passed`, `--skip-passed`, `--require-passed`, `--save-results=`, `--replay-results=`, `--no-shared-library`, `--only-errors`, `--only=`, `--filter=` and `--shard=`) are refused |
 | `maxon spec-test [dir\|file.md] [--only=FILE.md]... [--filter=PATTERN]... [--shard=K/N] [--network] [--verbose] [--interpret] [--require-passed\|--skip-passed] [--record-passed] [--no-shared-library] [--only-errors] [--executables=N]` | run maxon's spec tests (see "Tests" in COMPILER.md), by default those of the nearest `specs` directory from the executable upward; `--only=FILE.md` (repeatable) runs only the spec files of the directory it names, by file name (`--only=strings.md`), and a name the directory does not hold is refused, except with `--record-passed`, where it names a deleted file whose rows the record drops; `--filter=PATTERN` (repeatable) runs only the tests whose label `<spec>/<test>` (the spec file's name without `.md`) holds a pattern, and a pattern that selects no test of the named files refuses the run; `--shard=K/N` runs the K-th of N parts of the spec files, a file being in part (H mod N) + 1 for H the first 64 bits, big-endian, of the SHA-256 of its name without `.md`, so every host cuts the same parts (the filters are judged before the cut), as maxon's `spec-test` does. A run that `--only=`, `--filter=` or `--shard=` selects is held, with `--require-passed`, to the rows of `specs/passed.txt` of the tests it selects that are unscoped or name the host; with `--record-passed` it rewrites the row of each test it ran, drops the rows of its tests that their files no longer hold, and writes every other row back as it was, scope included; it takes neither `--save-results=` nor `--replay-results=`, which keep the results of every test |
+| `maxon lsp` | serve the Language Server Protocol to an editor on standard input and standard output: JSON-RPC under `Content-Length` framing, full text synchronisation, and every diagnostic `maxon check` reports for the open documents' texts, each document checked in its project, with the compiler's quick fixes, hover, definition, completion, rename, semantic tokens, outline, folding, linked editing and formatting; exit 0 after `shutdown` then `exit`, 1 otherwise. An editor starts it; see [The language server](#the-language-server) |
 | `maxon run [<task> [args...]] [--output=<path>]` | run a task of the `.maxtasks` file of the working directory, or with no task list them, as maxon's `maxon run` does (see "Project files" in COMPILER.md); a task that describes a build has it built with the options of `build`, `--output=` among them |
 | `maxon test [target] [dir\|file.maxtest] [--filter=P]... [--list [--build]] [--json] [--no-timing] [--isolate] [--bail[=N]] [--timeout=MS] [--color=auto\|always\|never] [--debug-info] [--compile-only] [--manual] [--target=<arch>-<os>]` | maxon's `test`: run the tests of the modules under the directory (the working directory when none is named), or under the source root of the target of its `.maxproj` file, or of one file of tests (see "Project files" in COMPILER.md): the `test` declarations of their files of tests (`.maxtest`), staged with a dispatcher into one executable, which is run once for each file of tests (once for each test with `--isolate`), the files' processes at once, and reported test by test as PASS, FAIL, CRASHED, TIMED OUT, DID NOT RUN or LEAKED (see "Tests" in COMPILER.md); exit 0 when every selected test passed, 1 when one did not or nothing was selected, 2 for a command line it refuses. `--filter=P` (repeatable, comma-separated, case-insensitive) selects the tests whose name or file holds a pattern, and a pattern that selects nothing refuses the run; `--list` prints the selected tests and runs nothing (`--build` builds the executable too); `--json` prints the report as one JSON document; `--bail[=N]` claims no new process after N failures; `--timeout=MS` kills a process that runs longer (default 120000); `--compile-only` builds the executable for the target and runs nothing, and without it a target other than the host's is refused, as the executable runs only on the host |
 | `maxon selftest [--compile-only] [--manual]` | run the compiler's own tests: `test maxon-bin`, from the root of the repository; the files of tests named `*.manual.maxtest` are left out, and named under the summary, unless `--manual` |
@@ -125,6 +126,154 @@ products of the stages it waited on, as the executor of services gives it); the 
 `expect-error` whose code was reported at another place, and count the test as passed.
 
 
+### The language server
+
+`maxon lsp` speaks the Language Server Protocol over standard input and standard output: JSON-RPC messages with `Content-Length`
+headers. It takes no option but the unlisted `--relayed`, which the server passes to the compiler it starts for a checkout (below),
+and an editor starts it; the Claude Code plugin does too. The server answers from the compiler's checked state of the open texts,
+never from tokens: its diagnostics are what `maxon check` prints for the same texts, and hover, definition, rename, completion and
+semantic tokens read what the check resolved and typed.
+
+**Lifecycle.** `initialize` returns the server's capabilities and its `serverInfo`: `name` is `maxon`, and `version` is the line
+`maxon version` prints. It reads the workspace folders (`workspaceFolders`, or `rootUri` where none is named) and
+`initializationOptions.trustedWorkspace` (a client that sends none is trusted). `initialized`, `textDocument/didSave` and any other
+notification it has no handler for are accepted and ignored. `shutdown` answers `null`, and `exit` ends the process with code 0 after
+a `shutdown` and 1 otherwise, as it does when standard input ends or a message cannot be framed (a `Content-Length` that is not a
+run of digits, or a message past 64 MiB). A method that is not served is answered with error `-32601`. The capabilities are written
+from the one roster of methods that also dispatches them: full text synchronisation, workspace folders (with change notifications),
+`documentSymbolProvider`, `foldingRangeProvider`, `linkedEditingRangeProvider`, `definitionProvider`, `hoverProvider`,
+`renameProvider`, `documentFormattingProvider`, `codeActionProvider` (kind `quickfix`), `semanticTokensProvider` (`full`, with the
+legend below) and `completionProvider` (trigger character `.`).
+
+**Documents.** Text synchronisation is full: every `textDocument/didChange` carries the whole document, and the last change of a
+notification is its text. Positions are zero-based lines and UTF-16 characters. A document's uri may have any scheme: one that is
+not a `file:` uri, an unsaved buffer included, is a program of its own, checked with the library. Every open buffer is read in place
+of its file, so a name that only an unsaved buffer declares is seen by every other document of its project.
+
+**A document's project.** The server holds one project for each root its open documents lie in, and checks it as a whole, once
+for all of its open documents.
+
+- A document is rooted at the nearest directory above it, stopping at the workspace folder that holds it, that is a library tier
+  (the `runtime/` or `stdlib/` of a checkout of the compiler, which are read as `maxon check` reads them) or that holds a `.maxproj`
+  file. A client that names no folder gets the climb to the volume root; a folder added or removed with
+  `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again.
+- A document that no such directory roots is a program of its own, as `maxon check <file>` reads it.
+- A `.maxtest` file is checked in the project of its directory with the files of tests it names, as `maxon check --tests` reads it.
+- A project file (`<name>.maxproj`) belongs to the project it describes: opening one on its own lists and loads that project (the
+  first root its run names, or its directory where the workspace is untrusted, no target runs or the resolution names no root), and
+  `maxon/listProjects` names that project, never the file. Its own diagnostics and requests come from the check of the file, its
+  first target as the entry (see `check` above), so a project file with a `build` and no `main` is clean. A project file the disk
+  does not hold (an unsaved buffer) is a program of its own and is not run.
+- Where the `.maxproj` declares a target, the server runs the project file as `maxon test` does, each target in the order it is
+  declared, beside the session, and the project is the one source root that the build describes, not the directory: every distinct
+  root a target describes is a project, a document is in the first target's project, in declaration order, whose root holds it, and
+  a document under the project file's directory that no target's root holds is a program of its own. A project file that declares no
+  target leaves the project its directory.
+- **The server runs a project file only in a trusted workspace.** `maxon/workspaceTrust` (`{ "trusted": true }`) changes the trust for
+  the rest of the session and every open document is then placed and checked again. In an untrusted workspace the project is its
+  directory, and a project file that would run a target carries one diagnostic of severity Information at the start of the file,
+  with no code: `this project's source list applies once the workspace is trusted; until then the project is its directory`. It is
+  published beside the diagnostics of the check of the file, never in place of them.
+
+**While a project file runs.** The first run of a project file, and every run again after what it rested on moved (the project file,
+every project file it delegates to, and each file its description declares in `inputs`, an absent one included, by its bytes: a
+rewrite with the same bytes moves nothing), holds back every document under it: none is checked, and nothing is published from a
+source list the build may no longer use. A request about such a document is answered from the previous resolution, or, on the first
+run, waits for it. A file a run learns it rests on, which the run before it did not, is stamped only once the run ends: where it is
+absent then, or was modified or created after the run began, the run may have read other bytes, and the project file runs again. `maxon/projectLoading` is sent for every run, first or again, and one pair brackets one load of a project: `loading: true`
+when the run begins, `loading: false` when the first check of the project it describes ends, or when the project file settles where
+that project was loaded already (a run again). The run and that first check are one bracket on one path, the project file's
+directory. The project file's
+own code is checked first, and no target runs while that check finds an error. A refused run publishes its refusal on the project
+file, at the name of the target that was run, or at the start of the file where the whole file was refused, with no code and severity
+Error, and the diagnostics of the documents it held are cleared; a refusal that has a code of the compiler (a project file that does
+not lex, the runner's compile errors, `E2074` for a project file below another project's, `E1904` for one that cannot be read) is
+published with it. A target that describes no build is a refusal. The program a target starts runs with its standard input none,
+its standard output dropped and its standard error retained for the refusal, and it is ended when the session ends.
+
+**Diagnostics** are published with `textDocument/publishDiagnostics` for every document of a project after its check, and cleared on
+`didClose` and for a document that no project holds. Each has the error code (for example `E3005`) as `code`, `source: "maxon"`
+and severity Error, and is placed at the place `maxon check` names, to the end of the token there; the untrusted-workspace note
+above has severity Information and no code, and a refusal of a project file has none. A diagnostic that lies in a file no document
+holds is published for that file. The `version` of the publish is the document's last.
+
+Checks run beside the session, one at a time for each project and side by side for different projects. A change to a document
+supersedes the check of its project that is running: that check stops, what it found is dropped, and the project is checked again from
+the texts as they are. A check compiles again only the modules whose own text, or the text of a module they reach, changed, and
+the diagnostics are the same as a fresh `maxon check` of the same texts would print. Each check that covers a version sends one
+`window/logMessage` (`type` 4), `maxon: project check <uri> version <version> <outcome>`, where `<outcome>` is `published` (the
+version the check covers last, its diagnostics published), `unloadable` (a source of the project could not be read, which every
+document of the project shows at its start) or `abandoned` (an earlier version a later one's check covers).
+
+**Quick fixes.** A diagnostic that names a fix has it offered by `textDocument/codeAction`: `initialize` advertises
+`codeActionKinds` of `["quickfix"]`. The fix is the one `maxon fix` makes, computed with the diagnostic against the text the editor last
+sent. A request is answered from the diagnostics of the document's check as of its current text, and each diagnostic whose
+range touches the requested range, and has a fix, is one action: `kind` `quickfix`, a `title` of the code, what the fix changes and
+the message, `diagnostics` holding the diagnostic, and `edit`, a `WorkspaceEdit` whose `changes` are keyed by uri (a fix may edit
+another file of the project). The action is `isPreferred` where the fix is the only change that keeps what the program means, and a
+fix that is one of several choices is never preferred and never part of the action below. Where the document has two or more fixes that
+are each the only change, one more action, `Fix every problem of this file that has one repair`, applies them all in one edit; of two
+edits that overlap, the first is taken. No `source.fixAll` kind is advertised.
+
+**A buffer that does not parse.** A syntax error in a body refuses that body, and the check reads nothing of it; a declaration it
+abandons is read as far as its name. Hover, definition and rename at a position inside either answer the protocol's empty answer
+(`null`), never a guess from tokens, and everywhere else in the buffer they answer. The outline, the folds and the linked names are
+read from a parse of the text that recovers, so they answer meanwhile, and a block whose `end '…'` label is not typed yet is left
+out of the outline.
+
+**Requests served:**
+
+| Method | Result |
+|--------|--------|
+| `textDocument/hover` | Markdown: the declaration as written in a `maxon` code block, the `//` comment lines right above it, and what the declared state makes of it: a variable's type and the capability its holder has, a parameter's convention and what it asks of an argument, a type that cannot be dropped and the finalizers that end it, and, for a method, what a call does to its receiver. A name the compiler declares (a built-in type, method or field) is shown by the signature its tables give it; a built-in type's view (such as an array's `managed`) is shown as `name Type` with `View of` its owner. A keyword is described as one. |
+| `textDocument/definition` | The declaration of the name under the cursor, in the same document, another file of the project or the standard library, as the check resolved it; a name the compiler declares itself, a view of a built-in type and a name the check read nothing of answer `null`. A member resolves on the type of its receiver, and a declaration the open file may not name (by its visibility) answers `null`. |
+| `textDocument/completion` | After `.` or while a member name is being typed: the members of the receiver as the compiler types it, found by checking a copy of the buffer with the cursor's line read as `_ = receiver.__maxonComplete`, so `x.` offers its members although the buffer does not check. A value offers its fields and instance methods, a type's name its cases and static functions, a service handle its own calls, `clone` and the messages of its service, and each is offered only where the compiler lets the open file name it. A built-in type's views (`managed` of an array, `inner` of a promise) are offered only in a file of the library tiers. There is no completion of bare names. |
+| `textDocument/formatting` | One edit replacing the whole document with `maxon fmt`'s layout, an empty list where it is formatted already and `null` where `fmt` refuses the text. The client's formatting options are not read. |
+| `textDocument/documentSymbol` | The top-level declarations: functions, types, enums, unions, interfaces and extensions. |
+| `textDocument/foldingRange` | Every block closed on a later line than it opens. |
+| `textDocument/linkedEditingRange` | A block's opening name and its `end '…'` label, edited together. |
+| `textDocument/rename` | Writes the new name over every name of the document that the check resolved to the declaration under the cursor, and over the end label that repeats a declaration's name; for the label of a statement, the label and the end label that closes it. Other files are not renamed. |
+| `textDocument/codeAction` | The quick fixes above. |
+| `textDocument/semanticTokens/full` | Tokens with the legend `keyword`, `type`, `struct`, `enum`, `interface`, `function`, `method`, `variable`, `parameter`, `modifier`, `enumMember`, `property`, `string`, `number`, `comment`, `operator`, `capability`, `label` and no modifiers. A name is classed by what the check bound it to, a block label (after `end` always, and after an opener once an `end` of that name closes it) is a `label`, a capability word qualifying a type is a `capability`, and a document the check did not read is coloured by its tokens alone. |
+
+Hover, definition, rename, completion, semantic tokens and code actions are answered from the snapshot of the document's project as of the
+document's current text, so a request waits for the check that runs; the outline, the folds, the linked names and the formatting never
+wait.
+
+**`maxon/generateIR`** is a request that is not advertised. It compiles a source text in memory for the host and returns its Target IR,
+which the VS Code Compiler Explorer shows. Its params are `source` and `filename`, both required (otherwise `-32602`); the result is
+`{ "ir": "…", "errors": [ { "message": "…", "line": 1, "column": 1 } ] }`, where `ir` is the text `maxon build --emit-ir` writes and is empty
+when the compile fails, and `line` and `column` are 1-based.
+
+**`maxon/listProjects`** is a request that is not advertised and takes no params. It lists the projects of the open file documents,
+one entry for each distinct root:
+`{ "projects": [ { "rootPath": "/home/me/app", "isSingleFile": false, "fileCount": 12 } ] }`. `isSingleFile` is true where the
+document is a program of its own, and then `rootPath` is that file and `fileCount` 1; otherwise `fileCount` is the number of source files
+(no file of tests) the project's last check read below `rootPath`, and 0 for a project not held. A request waits for the first run of a
+project file that holds a document.
+
+**`maxon/projectLoading`** is a notification the server sends: `{ "rootPath": "…", "loading": true }` when a load of a project begins and
+`loading: false` when it ends, one bracket for each load. The first check of a project that is a directory is one load, ended whether or
+not a change superseded it. For a project a project file describes, the load is the project file's run and the first check of that
+project together: `true` when the run begins, `false` when that check ends, or when the run settles where the project was loaded
+already, and `rootPath` is the project file's directory even where a target describes a subdirectory. A program of its own is
+announced no loading. `rootPath` is spelled as `maxon/listProjects` spells it.
+
+**Serving a checkout.** When `initialize` names a workspace folder that is a checkout of the compiler (it holds `stdlib/`, `runtime/`
+and `maxon-bin/`) and the workspace is trusted, any server other than that checkout's own build passes the session to it: it starts
+`maxon-bin/.maxon/maxon lsp --relayed`, relays every message both ways and replays the session (`initialize`, `initialized`, the
+workspace notifications and every open document at the version the client last sent) whenever the compiler there is replaced. After
+`initialized` the server asks the client to watch that binary, with a `client/registerCapability` request for
+`workspace/didChangeWatchedFiles` (a relative pattern where the client declares `relativePatternSupport`, an absolute one
+otherwise). A client that does not declare dynamic registration of file watchers gets no hot reload, and is told so once, in a
+`window/logMessage`. Each request still waiting when the compiler is replaced is answered with error `-32801` (ContentModified), and while
+no compiler is built into the checkout every request is, and the server answers `initialize` itself. A compiler still open for writing
+when the server starts it is awaited, not reported as unstartable: the binary is checked again on a pause that doubles from about 10 ms
+to about 1 s, with no bound on the wait, and a wait of about 30 s is reported once in a `window/logMessage`. A compiler that cannot be
+started is reported once, and started again when the binary's size or modification time changes. What the relayed compiler writes to
+its standard error, up to a cap, is reported in a `window/logMessage` with the next message either side sends. Messages of the relay
+itself start `maxon lsp: `.
+
 ### Exit Codes
 
 | Code | Meaning |
@@ -165,6 +314,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | `MAXON_SECOND_STAGE` | `build` (project target) | Set to `1` for the program a build with `rebuild_with_output` runs; a build that finds it set ends at its own output. See [Building again with the written program](/docs/cli/project-structure/#building-again-with-the-written-program) |
 | `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes, and reaches each program it starts |
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](/docs/stdlib/testing/#testscratch) |
+| `MAXON_TEST_COMPILER` | `test` (written, not read) | Set for each test process to the executable of the `maxon` that runs the tests, read through [`TestCompiler`](/docs/stdlib/testing/#testcompiler): a test that starts the compiler starts the one under test |
 | `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
 
 **Read by a compiled program at run time:**
@@ -195,7 +345,7 @@ The old compiler had these; the compiler of `maxon-bin/` brings them back in a l
 flag is refused or absent.
 
 - `maxon lint` (#414) and `maxon check-scriptlib`, and scriptlib (`.maxon` scripts that import the compiler's script library) (#423).
-- The language server (`maxon lsp`, #405) and the VS Code extension's features that need it (#406); `vscode-extension.yml` stays off until it returns.
+- The VS Code extension's features that need the language server (#406); `vscode-extension.yml` stays off until the extension starts `maxon lsp`.
 - The MCP server (`maxon mcp`), and the agent instructions it served (#407).
 - The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409), and `dap-server` (#411).
 - WebAssembly output (#425), the sanitizer (#424), and coverage (#412).

@@ -1,0 +1,63 @@
+let BusyCheckDirName = "lifecycle-shutdown-while-a-project-check-runs"
+
+let BusyCheckBufferFileName = "main.maxon"
+
+let BusyCheckBufferSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let BusyCheckSiblingFileCount = 120
+
+let BusyCheckFunctionsPerSibling = 400
+
+let BusyCheckCleanExitCode = 0 as ProcessExitCode
+
+test 'shutdown while a project check runs exits promptly and clean'
+	let root = stagedBusyCheckProject(BusyCheckDirName)
+	var client = LspClient.start()
+	if let exited = try shutDownDuringTheCheck(client, root: root) 'exited'
+		let (code, during) = exited
+		client.release()
+		discardStagedDir(root)
+		try Expect.isTrue(during, message: "`shutdown` was answered after the first check of {BusyCheckSiblingFileCount} sibling files ended, so the case did not ask during it.")
+		Expect.equal(code, expected: BusyCheckCleanExitCode, message: "the server did not exit 0 after `shutdown` then `exit` sent while its project check of {BusyCheckSiblingFileCount} sibling files was running.")
+	end 'exited' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the shutdown sequence did not complete while a project check was running", afterwards: ". `waitForExit` gives the server {ServerExitDeadlineMs} ms, far less than the check takes, so a server that waits the check out before exiting fails here.")
+	end 'failed'
+end 'shutdown while a project check runs exits promptly and clean'
+
+// shutDownDuringTheCheck sends `shutdown` and `exit` behind the open, whose first check is then running, and gives the exit
+// code and whether the check still ran when `shutdown` was answered.
+function shutDownDuringTheCheck(mutates client LspClient, root FilePath) returns (ProcessExitCode, bool) throws LspClientError
+	let uri = fileUriOf(root.join(BusyCheckBufferFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: BusyCheckBufferSource)
+	try client.shutdown()
+	let during = try firstCheckRuns(client)
+	try client.exit()
+	return (try client.waitForExit(), during)
+end 'shutDownDuringTheCheck'
+
+// firstCheckRuns is whether the project's first load has begun and not ended, by the loading notices that arrived ahead of
+// the last reply.
+function firstCheckRuns(mutates client LspClient) returns bool throws LspClientError
+	let notices = try client.takeProjectLoadingNotices()
+	return notices.count() == 1 and notices.get(0).loading
+end 'firstCheckRuns'
+
+function stagedBusyCheckProject(dirName String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	for k in 0 upto BusyCheckSiblingFileCount 'eachSibling'
+		writeCorpusFile(root, fileName: "busy{k}.maxon", content: busyCheckSiblingSource(k))
+	end 'eachSibling'
+	writeCorpusFile(root, fileName: BusyCheckBufferFileName, content: BusyCheckBufferSource)
+	return root
+end 'stagedBusyCheckProject'
+
+function busyCheckSiblingSource(sibling Count) returns String
+	var source = ""
+	for i in 0 upto BusyCheckFunctionsPerSibling 'eachFunction'
+		if i > 0 then source = "{source}\n"
+		source = "{source}function busy{sibling}x{i}(n ExitCode) returns ExitCode\n\tvar total = n\n\tif total > 3 'big'\n\t\treturn 3\n\tend 'big'\n\ttotal = total + 1\n\treturn total\nend 'busy{sibling}x{i}'\n"
+	end 'eachFunction'
+	return source
+end 'busyCheckSiblingSource'

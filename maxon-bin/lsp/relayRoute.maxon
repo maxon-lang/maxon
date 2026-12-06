@@ -1,0 +1,143 @@
+let ParamsKey = "params"
+
+let InitializationOptionsKey = "initializationOptions"
+
+let TrustedWorkspaceKey = "trustedWorkspace"
+
+let WorkspaceFoldersKey = "workspaceFolders"
+
+let RootUriKey = "rootUri"
+
+let UriKey = "uri"
+
+let SlotDirName = ".maxon"
+
+let SlotStem = "maxon"
+
+let FileUriScheme = "file://"
+
+let PortableSeparator = "/"
+
+let WindowsSeparator = "\\"
+
+let PercentByte = 37 as Byte
+
+let HexDigits = "0123456789ABCDEF"
+
+let HexRadix = 16 as Byte
+
+let UnreservedPathBytes = "-._~/:"
+
+let DigitZeroByte = 48 as Byte
+
+let DigitNineByte = 57 as Byte
+
+let UpperAByte = 65 as Byte
+
+let UpperZByte = 90 as Byte
+
+let LowerAByte = 97 as Byte
+
+let LowerZByte = 122 as Byte
+
+typealias ClientRoots = Array with FilePath
+
+export union RelayRoute
+	stay
+	slot(path FilePath)
+end 'RelayRoute'
+
+export function relayRouteOf(doc JsonDoc) returns RelayRoute
+	if not isTrusted(doc) then return RelayRoute.stay
+	for root in clientRootsOf(doc) 'eachRoot'
+		if root.isAbsolute() and project.isCheckoutDirectory(root.toString()) then return routeToSlot(slotOf(root))
+	end 'eachRoot'
+	return RelayRoute.stay
+end 'relayRouteOf'
+
+function routeToSlot(slot FilePath) returns RelayRoute
+	if isRunningImage(slot) then return RelayRoute.stay
+	return RelayRoute.slot(slot.clone())
+end 'routeToSlot'
+
+function isTrusted(doc JsonDoc) returns bool
+	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return true
+	let options = try doc.getChild(params, key: InitializationOptionsKey) otherwise return true
+	return try doc.getBool(options, key: TrustedWorkspaceKey) otherwise true
+end 'isTrusted'
+
+function clientRootsOf(doc JsonDoc) returns ClientRoots
+	var roots = ClientRoots.create(0)
+	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return roots
+	for uri in clientRootUris(doc, params: params) 'roots'
+		pushRootAt(uri, into: roots)
+	end 'roots'
+	return roots
+end 'clientRootsOf'
+
+// clientRootUris are the uris of the directories an initialize's params name as the client's workspace: its workspace folders,
+// or its root where it names none.
+function clientRootUris(doc JsonDoc, params JsonNodeId) returns StringArray
+	var uris = folderUrisAt(doc, of: params, key: WorkspaceFoldersKey)
+	if not uris.isEmpty() then return uris
+	let root = try doc.getString(params, key: RootUriKey) otherwise return uris
+	if not root.isEmpty() then uris.push(root)
+	return uris
+end 'clientRootUris'
+
+// folderUrisAt are the uris of the workspace folders listed at key, a member of the object of.
+function folderUrisAt(doc JsonDoc, of JsonNodeId, key String) returns StringArray
+	var uris = StringArray.create(0)
+	let folders = try doc.getChild(of, key: key) otherwise return uris
+	let count = try doc.arrayLength(folders) otherwise return uris
+	for index in 0 upto count 'eachFolder'
+		let folder = try doc.arrayAt(folders, index: index) otherwise continue
+		let uri = try doc.getString(folder, key: UriKey) otherwise continue
+		if not uri.isEmpty() then uris.push(uri)
+	end 'eachFolder'
+	return uris
+end 'folderUrisAt'
+
+function pushRootAt(uri String, mutates into ClientRoots)
+	let root = try FilePath.from(uri) otherwise return
+	into.push(root)
+end 'pushRootAt'
+
+function slotOf(checkout FilePath) returns FilePath
+	return checkout.join(project.compilerDirName).join(SlotDirName).join("{SlotStem}{ast.executableSuffix(ast.Target.host().system)}")
+end 'slotOf'
+
+function isRunningImage(slot FilePath) returns bool
+	let running = try Process.executablePath() otherwise return false
+	let runningFile = try running.resolvedPhysically() otherwise return false
+	let slotFile = try slot.resolvedPhysically() otherwise return false
+	return runningFile.equals(slotFile)
+end 'isRunningImage'
+
+function fileUriOf(path FilePath) returns String
+	let slashed = "{path}".replace(WindowsSeparator, with: PortableSeparator)
+	let encoded = percentEncodedPath(slashed)
+	if encoded.startsWith(PortableSeparator) then return "{FileUriScheme}{encoded}"
+	return "{FileUriScheme}{PortableSeparator}{encoded}"
+end 'fileUriOf'
+
+function percentEncodedPath(text String) returns String
+	var encoded = ByteArray.create(0)
+	for pathByte in text.toByteArray() 'eachByte'
+		if isLiteralInPath(pathByte) 'literal'
+			encoded.push(pathByte)
+			continue
+		end 'literal'
+		encoded.push(PercentByte)
+		encoded.push(HexDigits.byteAt((pathByte / HexRadix) as Count))
+		encoded.push(HexDigits.byteAt((pathByte mod HexRadix) as Count))
+	end 'eachByte'
+	return String.from(encoded)
+end 'percentEncodedPath'
+
+function isLiteralInPath(pathByte Byte) returns bool
+	let isDigit = pathByte >= DigitZeroByte and pathByte <= DigitNineByte
+	let isUpper = pathByte >= UpperAByte and pathByte <= UpperZByte
+	let isLower = pathByte >= LowerAByte and pathByte <= LowerZByte
+	return isDigit or isUpper or isLower or UnreservedPathBytes.toByteArray().contains(pathByte)
+end 'isLiteralInPath'

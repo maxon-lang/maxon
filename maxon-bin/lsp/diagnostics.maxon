@@ -1,0 +1,193 @@
+let ErrorSeverity = 1 as JsonInt
+
+let DiagnosticSource = "maxon"
+
+let StartKey = "start"
+
+let EndKey = "end"
+
+let LineKey = "line"
+
+let CharacterKey = "character"
+
+let SeverityKey = "severity"
+
+let CodeKey = "code"
+
+let SourceKey = "source"
+
+let MessageKey = "message"
+
+let InformationSeverity = 3 as JsonInt
+
+let UntrustedNote = "this project's source list applies once the workspace is trusted; until then the project is its directory"
+
+// Finding is a diagnostic of a document, placed in its text: the bytes it underlines, the token it is at, its severity, and
+// the fix it names, its edits placed in the document's text. A finding of the server's state, not of the program, has no code.
+export type Finding
+	export var begin as Count
+	export var until as Count
+	export var severity as JsonInt
+	export var code as String
+	export var message as String
+	export var fix as diag.Fix
+
+	static function make(begin Count, until Count, error diag.CompileError) returns Finding
+		return Finding{begin: begin, until: until, severity: ErrorSeverity, code: error.code.clone(), message: error.message.clone(), fix: error.fix.clone()}
+	end 'make'
+
+	static function uncoded(at Count, text String, message String, severity JsonInt) returns Finding
+		return Finding{begin: at, until: tokenEndAt(text, at: at), severity: severity, code: "", message: message.clone(), fix: diag.Fix.none()}
+	end 'uncoded'
+
+	function sameAs(other Finding) returns bool
+		return begin == other.begin and code == other.code and message == other.message
+	end 'sameAs'
+end 'Finding'
+
+export typealias Findings = Array with Finding
+
+// addFinding adds finding to findings unless one the same is there: no diagnostic is published twice.
+function addFinding(mutates findings Findings, consumes finding Finding)
+	for held in findings 'held'
+		if held.sameAs(finding) then return
+	end 'held'
+	findings.push(finding)
+end 'addFinding'
+
+// projectFileFindings are the findings of the server's runs of a project file on its document: each refusal's text, uncoded,
+// at the byte it is shown at, and its compiler diagnostics that lie in the file at theirs; and, where the workspace is
+// untrusted and the project file would run a target, the note that its source list waits for trust. Each is added to
+// findings unless the check of the file found it already.
+export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, document Document)
+	let lines = document.lines()
+	for placed in refusals 'refusals'
+		if not placed.refusal.text.isEmpty() then addFinding(findings, finding: Finding.uncoded(placed.at, text: document.text, message: placed.refusal.text, severity: ErrorSeverity))
+		for error in placed.refusal.diagnostics 'diagnostics'
+			match shownAt(error, document: document, lines: lines) 'placed'
+				some(begin) then addFinding(findings, finding: Finding.make(begin, until: tokenEndAt(document.text, at: begin), error: error))
+				none then continue 'diagnostics'
+			end 'placed'
+		end 'diagnostics'
+	end 'refusals'
+	if untrustedRunner then addFinding(findings, finding: Finding.uncoded(0, text: document.text, message: UntrustedNote, severity: InformationSeverity))
+end 'addProjectFileFindings'
+
+// outsideFilesOf are the files, none of them open, that the snapshot's diagnostics lie in, each once, in the snapshot's order.
+export function outsideFilesOf(snapshot Snapshot, documents Documents) returns Folders
+	var files = Folders.create(0)
+	for error in snapshot.errors 'errors'
+		if not error.placed or not error.located or error.consequence then continue 'errors'
+		if not project.endsWithMaxon(error.file) and not project.isProjectFilePath(error.file) then continue 'errors'
+		if isOpenPath(documents, path: error.file) or holdsPath(files, path: error.file) then continue 'errors'
+		files.push(error.file.clone())
+	end 'errors'
+	return files
+end 'outsideFilesOf'
+
+function isOpenPath(documents Documents, path String) returns bool
+	for document in documents 'documents'
+		if project.samePath(document.path, b: path) then return true
+	end 'documents'
+	return false
+end 'isOpenPath'
+
+// findingsOf are the diagnostics of the snapshot that are in the document's file, in the snapshot's order.
+export function findingsOf(snapshot Snapshot, document Document) returns Findings
+	var findings = Findings.create(0)
+	let lines = document.lines()
+	for error in snapshot.errors 'errors'
+		match shownAt(error, document: document, lines: lines) 'placed'
+			some(begin) then findings.push(Finding.make(begin, until: tokenEndAt(document.text, at: begin), error: error))
+			none then continue 'errors'
+		end 'placed'
+	end 'errors'
+	return findings
+end 'findingsOf'
+
+// shownAt is the byte of the document's text the error is shown at, where it is shown on the document. A source that cannot be
+// read is no document's text, so every document of the project shows it at its start; a finding of a directory, as a module's
+// name is, shows at the start of every document below that directory.
+function shownAt(error diag.CompileError, document Document, lines LineIndex) returns Option with Count
+	if leavesUnloadable(error) then return Option.some(0)
+	if not error.placed or not error.located or error.consequence then return Option.none
+	if project.samePath(error.file, b: document.path) 'inFile'
+		let line = (error.line - 1) if error.line > 0 else 0
+		let column = (error.col - 1) if error.col > 0 else 0
+		return Option.some(lines.placeOf(line, column: column))
+	end 'inFile'
+	if project.isWithinPath(document.path, root: error.file) then return Option.some(0)
+	return Option.none
+end 'shownAt'
+
+// leavesUnloadable is whether error is a source of the project that cannot be read, which leaves the project unloadable.
+function leavesUnloadable(error diag.CompileError) returns bool
+	return error.code == diag.errSourceUnreadable
+end 'leavesUnloadable'
+
+// isUnloadable is whether the check of the snapshot found a source of its project that cannot be read.
+export function isUnloadable(snapshot Snapshot) returns bool
+	for error in snapshot.errors 'errors'
+		if leavesUnloadable(error) then return true
+	end 'errors'
+	return false
+end 'isUnloadable'
+
+// tokenEndAt is where the token that begins at the byte at ends: the line feed itself at the end of a line, and the end of
+// the word or the one character there otherwise.
+export function tokenEndAt(text String, at Count) returns Count
+	if at >= text.byteLength() then return text.byteLength()
+	if text.byteAt(at) == LineFeedByte then return at + 1
+	match lexedTokenAt(text, at: at) 'token'
+		some(token) then return token.endOffset()
+		none then break 'token'
+	end 'token'
+	let word = ast.wordEnd(text, at: at)
+	if word > at then return word
+	return at + 1
+end 'tokenEndAt'
+
+// documentTokens are the tokens of a document's text, lexed leniently, as an editor's half-typed text needs.
+function documentTokens(text String) returns syntax.Tokens throws syntax.SyntaxError
+	var errs = diag.ErrorList.create(0)
+	return try syntax.lexSource(syntax.sourceOf(text.clone(), path: ""), errs: errs, lenient: true)
+end 'documentTokens'
+
+// lexedTokenAt is the token of text that covers the byte at, where the text lexes.
+export function lexedTokenAt(text String, at Count) returns Option with syntax.Token
+	let tokens = try documentTokens(text) otherwise return Option.none
+	for token in tokens 'tokens'
+		if token.length == 0 then continue 'tokens'
+		if (token.start as Count) <= at and at < token.endOffset() then return Option.some(token.clone())
+	end 'tokens'
+	return Option.none
+end 'lexedTokenAt'
+
+// diagnosticsNode is the protocol's array of the findings in the document of lines.
+export function diagnosticsNode(findings Findings, lines LineIndex, mutates doc JsonDoc) returns JsonNodeId
+	var items = JsonNodeIdArray.create(0)
+	for finding in findings 'findings'
+		var item = jsonrpc.ObjectBuilder.create()
+		item.putNode(RangeKey, node: spanNode(lines.spanOf(finding.begin, until: finding.until), doc: doc))
+		item.putNumber(doc, key: SeverityKey, number: finding.severity)
+		if not finding.code.isEmpty() then item.putText(doc, key: CodeKey, text: finding.code)
+		item.putText(doc, key: SourceKey, text: DiagnosticSource)
+		item.putText(doc, key: MessageKey, text: finding.message)
+		items.push(item.finish(doc))
+	end 'findings'
+	return doc.add(JsonNode.arrayNode(items))
+end 'diagnosticsNode'
+
+export function positionNode(position TextPosition, mutates doc JsonDoc) returns JsonNodeId
+	var node = jsonrpc.ObjectBuilder.create()
+	node.putNumber(doc, key: LineKey, number: position.line as JsonInt)
+	node.putNumber(doc, key: CharacterKey, number: position.character as JsonInt)
+	return node.finish(doc)
+end 'positionNode'
+
+export function spanNode(span Span, mutates doc JsonDoc) returns JsonNodeId
+	var node = jsonrpc.ObjectBuilder.create()
+	node.putNode(StartKey, node: positionNode(span.start, doc: doc))
+	node.putNode(EndKey, node: positionNode(span.finish, doc: doc))
+	return node.finish(doc)
+end 'spanNode'

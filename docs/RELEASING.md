@@ -237,9 +237,11 @@ same with the platform it is built for.
 
 The swap replaces `bin/`, `stdlib/`, `runtime/`, `examples/` and `docs/` (a release that ships no `docs/`
 leaves none), and anything else in the install directory stays as it is. Claude Code's `maxon-lsp`
-plugin returns with the language server in a later release: until then neither script offers it, and
-both still accept `--claude-plugin` / `-ClaudePlugin` and `--no-claude-plugin` / `-NoClaudePlugin`, so
-command lines written for earlier releases (and the VS Code extension's) still run.
+plugin runs `maxon lsp`, which only a release that carries that command can serve, and the scripts install the
+newest release, so neither script offers the plugin: each says, when asked for it, that the plugin returns in a later
+release. Both accept `--claude-plugin` / `-ClaudePlugin` and `--no-claude-plugin` / `-NoClaudePlugin`, so
+command lines written for earlier releases (and the VS Code extension's) still run. The release that carries `maxon lsp`
+changes the scripts to offer the plugin, and the two assertions of `install-script.yml` that pin the message with them.
 
 `install-script.yml` runs both on every platform against the latest release. `release.yml` starts it
 once a release is published, and a push that touches either script runs it too.

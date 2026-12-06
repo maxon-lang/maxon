@@ -20,8 +20,7 @@ let derivedKind = "derived"
 // the place it names.
 export union Problem implements Error
 	unreadable(path String)
-	noKind(line Count, kind String)
-	columns(line Count, kind String, count Count)
+	shape(error tsv.ShapeError)
 	noLayer(line Count, module String)
 	notField(line Count, field String)
 	derivedTwice(line Count, field String)
@@ -43,8 +42,7 @@ export union Problem implements Error
 	export function text() returns String
 		return match self 'problem'
 			unreadable(path) gives "cannot read {path}"
-			noKind(line, kind) gives "{tablePath}:{line}: no kind of row {output.quoted(kind)}"
-			columns(line, kind, count) gives "{tablePath}:{line}: a {kind} row has {count} columns, not 3"
+			shape(error) gives "{tablePath}:{error.text()}"
 			noLayer(line, module) gives "{tablePath}:{line}: {module} is no module the generator reads"
 			notField(line, field) gives "{tablePath}:{line}: {field} is no module.Type.field"
 			derivedTwice(line, field) gives "{tablePath}:{line}: {field} is derived twice"
@@ -151,10 +149,11 @@ end 'readText'
 function readTable(src String) returns Table throws Problem
 	var roots = Roots.create(0)
 	var derived = Derived.create()
+	let shapes = [tsv.Shape.make(rootKind, columns: 3), tsv.Shape.make(derivedKind, columns: 3)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
-		if kind != rootKind and kind != derivedKind then throw Problem.noKind(row.line, kind: kind)
-		if row.count() != 3 then throw Problem.columns(row.line, kind: kind, count: row.count())
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw Problem.shape(error)
+		end 'shape'
 		let first = row.column(1)
 		if kind == rootKind 'root'
 			if not isLayer(first) then throw Problem.noLayer(row.line, module: first)

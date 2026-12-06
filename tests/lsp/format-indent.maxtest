@@ -1,0 +1,132 @@
+// format-indent.maxtest — `textDocument/formatting` on the INDENTATION rules: nesting, type fields,
+// else blocks and spaces-instead-of-tabs. Five of the fifteen formatting tests; the other ten
+// are in `format-preserves.maxtest`, `format-constructs.maxtest`, `format-literals.maxtest` and
+// `format-refuses-a-document-it-cannot-lay-out.maxtest`, and all four drive them through the entry
+// points this file exports.
+//
+// Release discipline — why every session is driven into a VALUE before anything is asserted — is
+// stated once, in `LspClient.maxon`'s hazard 1.
+//
+// ⭐⭐ **THE FIXTURE BYTES ARE THE WHOLE RISK IN THIS FILE.** Every assertion below is a hard-coded
+// COLUMN — `"\tvar x"`, `"\nend 'main'"`, `"\t]"` — so one added or trimmed newline, or one leading tab
+// that should not be there, shifts all of them at once and the red that follows names nothing. A `b"…"`
+// literal is byte-exact: a raw newline in one IS the byte it spells, indentation is neither stripped nor
+// added, and the closing quote sits immediately after the last source character so there is no trailing
+// newline. The fixtures below are therefore UNINDENTED in this file wherever the document they stand for
+// is unindented — which, since the formatter's job here is to ADD indentation, is nearly everywhere.
+
+// The one document every test here drives. Its uri never touches the filesystem: full-text sync
+// carries the content, so the server is told the text rather than asked to read it.
+let FormattingDocumentUri = "file:///test.maxon"
+
+// Every test here asks for a tab width of 4. Only `formatting uses spaces when insertSpaces is
+// true` asks for it to be spent on SPACES, which is why the width and the character are two arguments.
+let FormattingTabSize = 4
+
+typealias FormattingEditTally = int(0 to i64.max)
+
+// A formatter that changed nothing would legitimately answer with no edits — but every fixture here is
+// unindented source the formatter is required to change, so an empty edit list is a wrong answer and not
+// a no-op. It is stated rather than implied, because `edits[0]` would otherwise throw and blame the array.
+let MinimumFormattingEdits = 1 as FormattingEditTally
+
+// What one `textDocument/formatting` request answered, or why it could not be asked.
+union FormattingProbe
+	formatted(editCount FormattingEditTally, text String)
+	refused(code JsonRpcErrorCode, message String)
+	broke(detail String)
+end 'FormattingProbe'
+
+// The formatted document, or a failure naming why there is none to read.
+//
+// ⚠ LSP returns a LIST of edits, and flattening it to the first `newText` is done in one place here
+// rather than at each assertion: every assertion below is about
+// the whole-document edit, which is the first and only one a full-document format produces.
+function formattedDocumentText(source String, insertSpaces bool) returns String throws TestFailure
+	let probe = probeFormatting(source, insertSpaces: insertSpaces)
+	var text = ""
+	match probe 'probe'
+		formatted(editCount, newText) then text = try wholeDocumentEdit(editCount, newText: newText)
+		refused(code, message) then try Expect.fail(formattingRefusalSentence(code, message: message))
+		broke(detail) then try Expect.fail("the session broke before an answer arrived: {detail}")
+	end 'probe'
+	return text
+end 'formattedDocumentText'
+
+function formattingMakesNoEdit(source String) returns bool throws TestFailure
+	let probe = probeFormatting(source, insertSpaces: false)
+	var noEdit = false
+	match probe 'probe'
+		formatted(editCount, _) then noEdit = editCount == 0
+		refused(code, message) then try Expect.fail(formattingRefusalSentence(code, message: message))
+		broke(detail) then try Expect.fail("the session broke before an answer arrived: {detail}")
+	end 'probe'
+	return noEdit
+end 'formattingMakesNoEdit'
+
+function wholeDocumentEdit(editCount FormattingEditTally, newText String) returns String throws TestFailure
+	let observedEdits = editCount
+	let leastEdits = MinimumFormattingEdits
+	try Expect.atLeast(observedEdits, than: leastEdits, message: "the server answered `textDocument/formatting` with no edits at all. Every fixture in this file is unindented source the formatter has work to do on, so an empty edit list is a wrong answer rather than 'already formatted'.")
+	try Expect.isFalse(newText.isEmpty(), message: "the server answered with an edit whose replacement text is empty, which would delete the document rather than format it.")
+	return newText.clone()
+end 'wholeDocumentEdit'
+
+// Spawn, drive, release. The probe is a VALUE, so no assertion can run before the handle is freed.
+function probeFormatting(source String, insertSpaces bool) returns FormattingProbe
+	var client = LspClient.start()
+	let probe = collectFormatting(client, source: source, insertSpaces: insertSpaces)
+	client.release()
+	return probe
+end 'probeFormatting'
+
+function collectFormatting(mutates client LspClient, source String, insertSpaces bool) returns FormattingProbe
+	if let result = try formattingAnswer(client, source: source, insertSpaces: insertSpaces) 'answered'
+		return formattingProbeOf(result)
+	end 'answered' else (e) 'failed'
+		return formattingProbeOfFailure(e)
+	end 'failed'
+end 'collectFormatting'
+
+function formattingAnswer(mutates client LspClient, source String, insertSpaces bool) returns FormattingResult throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(FormattingDocumentUri, content: source)
+	return try client.formatting(FormattingDocumentUri, tabSize: FormattingTabSize, insertSpaces: insertSpaces)
+end 'formattingAnswer'
+
+function formattingProbeOfFailure(e LspClientError) returns FormattingProbe
+	return match e 'reason'
+		transportFailed or
+		malformedResponse gives FormattingProbe.broke(e.explained())
+		serverRefused(code, message) gives FormattingProbe.refused(code, message: message.clone())
+	end 'reason'
+end 'formattingProbeOfFailure'
+
+function formattingProbeOf(result FormattingResult) returns FormattingProbe
+	let editCount = result.edits.count()
+	if editCount == 0 then return FormattingProbe.formatted(0, text: "")
+	let firstEdit = try result.edits.get(0) otherwise panic("format-indent: the first edit of a non-empty edit list cannot be out of bounds")
+	return FormattingProbe.formatted(editCount as FormattingEditTally, text: firstEdit.newText.clone())
+end 'formattingProbeOf'
+
+// ⭐ `-32601` naming `textDocument/formatting` now means the handler STOPPED being served, so the
+// sentence says which
+// method was refused and what that means — a reader must not read it as a transport fault, and must not
+// answer it by editing the assertion.
+function formattingRefusalSentence(code JsonRpcErrorCode, message String) returns String
+	return "`textDocument/formatting` was refused with JSON-RPC {code}: {message}. The formatting handler IS served, so a refusal here is a REGRESSION — either `formattingServedMethods()` stopped naming the method, or the dispatcher stopped routing it."
+end 'formattingRefusalSentence'
+
+// ============================================================================================
+// THE TESTS
+// ============================================================================================
+
+test 'formatting an empty document answers no edit'
+	let probe = probeFormatting("", insertSpaces: false)
+	match probe 'probe'
+		formatted(editCount, _) then Expect.equal(editCount, expected: 0, message: "an empty document is already formatted, yet the server answered with an edit; applying it would write a newline into a file that holds nothing.")
+		refused(code, message) then Expect.fail(formattingRefusalSentence(code, message: message))
+		broke(detail) then Expect.fail("the session broke before an answer arrived: {detail}")
+	end 'probe'
+end 'formatting an empty document answers no edit'

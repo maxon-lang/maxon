@@ -7,7 +7,7 @@ for the standard library's API see [STDLIB_REFERENCE.md](STDLIB_REFERENCE.md).
 
 Before handing code back, run `maxon check <file or directory>` (and `maxon check --tests` for a project's tests) and
 `maxon fmt --check <path>`: every rule below is a diagnostic of the compiler, and the layout is part of the syntax
-(see [Layout](#layout)). `maxon lint`, the language server and the MCP server return in a later release; see
+(see [Layout](#layout)). `maxon lint` and the MCP server return in a later release; see
 [Not yet in this compiler](CLI_REFERENCE.md#commands).
 
 ---

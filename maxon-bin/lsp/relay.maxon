@@ -1,0 +1,1139 @@
+let MethodInitialize = "initialize"
+
+let MethodInitialized = "initialized"
+
+let MethodShutdown = "shutdown"
+
+let MethodExit = "exit"
+
+let MethodDidOpen = "textDocument/didOpen"
+
+let MethodDidChange = "textDocument/didChange"
+
+let MethodDidClose = "textDocument/didClose"
+
+let MethodDidChangeWorkspaceFolders = "workspace/didChangeWorkspaceFolders"
+
+let MethodWorkspaceTrust = "maxon/workspaceTrust"
+
+let MethodWatchedFilesChanged = "workspace/didChangeWatchedFiles"
+
+let MethodRegisterCapability = "client/registerCapability"
+
+let MethodLogMessage = "window/logMessage"
+
+let LogTypeKey = "type"
+
+let LogTypeLog = 4 as JsonInt
+
+let LogLead = "maxon lsp: "
+
+let TextDocumentKey = "textDocument"
+
+let LanguageIdKey = "languageId"
+
+let VersionKey = "version"
+
+let TextKey = "text"
+
+let ContentChangesKey = "contentChanges"
+
+let RangeKey = "range"
+
+let CapabilitiesKey = "capabilities"
+
+let WorkspaceKey = "workspace"
+
+let DidChangeWatchedFilesKey = "didChangeWatchedFiles"
+
+let DynamicRegistrationKey = "dynamicRegistration"
+
+let RelativePatternSupportKey = "relativePatternSupport"
+
+let RegistrationsKey = "registrations"
+
+let RegistrationIdKey = "id"
+
+let RegistrationMethodKey = "method"
+
+let RegisterOptionsKey = "registerOptions"
+
+let WatchersKey = "watchers"
+
+let GlobPatternKey = "globPattern"
+
+let BaseUriKey = "baseUri"
+
+let PatternKey = "pattern"
+
+let WatchKindKey = "kind"
+
+let WatchCreateOrChange = 3 as JsonInt
+
+let WatchRequestId = "maxon-relay-watch"
+
+let WatchRegistrationId = "maxon-relay-slot"
+
+let GlobMetacharacters = "[]\{\}*?"
+
+let GlobOpenByte = 91 as Byte
+
+let GlobCloseByte = 93 as Byte
+
+let NumberIdLead = "n"
+
+let TextIdLead = "s"
+
+let ChildExitDeadlineMs = 2000 as WaitDeadlineMs
+
+let ReapDeadlineMs = 3000 as DurationMs
+
+let FirstBusyPauseMs = 10 as DurationMs
+
+let LongestBusyPauseMs = 1000 as DurationMs
+
+let LongBusyReportMs = 30000 as DurationMs
+
+let StderrRetentionBytes = 16384 as Count
+
+let ChildOutputClosedReason = "its output closed"
+
+let ReplacedText = "the compiler serving this checkout was replaced; ask again"
+
+let DetachedText = "no compiler is built into this checkout's slot yet; ask again once it is"
+
+typealias Generation = int(0 to u64.max)
+
+typealias IdKeys = Array with String
+
+typealias RelayArrivals = Array with Promise with RelayArrival
+
+typealias RelayChildren = Array with RelayChild
+
+typealias InFlightRequests = Array with InFlightRequest
+
+typealias RelayDocuments = Array with RelayDocument
+
+typealias DocumentVersion = Option with JsonInt
+
+typealias WriteWait = Option with SlotWriteWait
+
+typealias Position = Option with ElementIndex
+
+enum KeyedList
+	documents
+	inFlight
+end 'KeyedList'
+
+union SessionEnd
+	ended(shutdownRequested bool)
+	broken(detail String)
+end 'SessionEnd'
+
+union FrameRead
+	framed(body String)
+	ended
+	broken(detail String)
+
+	static function of(consumes failure FrameError) returns FrameRead
+		return match consumes failure 'failure'
+			ended gives FrameRead.ended
+			malformed(detail) gives FrameRead.broken(detail)
+		end 'failure'
+	end 'of'
+end 'FrameRead'
+
+union ChildRead
+	framed(body String)
+	outputEnded
+	outputBroken(detail String)
+	errorLine(text String)
+	errorsEnded
+	errorsFailed(reason String)
+
+	static function ofOutput(consumes failure FrameError) returns ChildRead
+		return match consumes failure 'failure'
+			ended gives ChildRead.outputEnded
+			malformed(detail) gives ChildRead.outputBroken(detail)
+		end 'failure'
+	end 'ofOutput'
+end 'ChildRead'
+
+union RelayArrival
+	client(read FrameRead)
+	child(generation Generation, reader ChildOutputReader, read ChildRead)
+	recheck
+	reapDeadline
+end 'RelayArrival'
+
+union PumpTurn
+	goesOn
+	ends(outcome SessionEnd)
+end 'PumpTurn'
+
+union AttachOutcome
+	attached
+	detached
+	beingWritten
+	failed(reason String)
+end 'AttachOutcome'
+
+enum WatchSupport
+	unsupported
+	absolute
+	relative
+end 'WatchSupport'
+
+function clientArrival(consumes reply Promise with FrameRead) returns RelayArrival
+	return RelayArrival.client(await reply)
+end 'clientArrival'
+
+function readChildFrame(consumes reader ChildOutputReader, generation Generation) returns RelayArrival
+	var owned = reader
+	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
+		return RelayArrival.child(generation, reader: owned, read: ChildRead.ofOutput(failure))
+	end 'unframed'
+	return RelayArrival.child(generation, reader: owned, read: ChildRead.framed(body))
+end 'readChildFrame'
+
+function readChildLine(consumes reader ChildOutputReader, generation Generation) returns RelayArrival
+	var owned = reader
+	let read = try owned.readLineWithin(StreamMessageCap) otherwise (failure) 'unread'
+		return RelayArrival.child(generation, reader: owned, read: ChildRead.errorsFailed(failure.displayReason()))
+	end 'unread'
+	let line = match consumes read 'read'
+		line(text) gives ChildRead.errorLine(text)
+		ended gives ChildRead.errorsEnded
+		pastTheCap gives ChildRead.errorsFailed("a line ran past the reader's cap")
+	end 'read'
+	return RelayArrival.child(generation, reader: owned, read: line)
+end 'readChildLine'
+
+function arrivalAfter(pauseMs DurationMs, consumes arrival RelayArrival) returns RelayArrival
+	sleep(pauseMs as Milliseconds)
+	return arrival
+end 'arrivalAfter'
+
+function idKey(id jsonrpc.RequestId) returns String
+	return match id 'id'
+		number(value) gives "{NumberIdLead}{value}"
+		text(value) gives "{TextIdLead}{value}"
+		unaddressed panic("relay: only a message with an id is keyed")
+	end 'id'
+end 'idKey'
+
+function isWatchRequest(id jsonrpc.RequestId) returns bool
+	return match id 'id'
+		text(value) gives value == WatchRequestId
+		number or
+		unaddressed gives false
+	end 'id'
+end 'isWatchRequest'
+
+function responseIdOf(body String) returns Option with jsonrpc.RequestId
+	let parsed = jsonrpc.parse(body)
+	match consumes parsed 'parsed'
+		accepted(_, message) then return responseIdOfMessage(message)
+		refused then return Option.none
+	end 'parsed'
+end 'responseIdOf'
+
+function responseIdOfMessage(consumes message jsonrpc.Message) returns Option with jsonrpc.RequestId
+	match consumes message 'message'
+		result(id, _) then return Option.some(id)
+		failure(id, _) then return Option.some(id)
+		request or
+		notification then return Option.none
+	end 'message'
+end 'responseIdOfMessage'
+
+function logMessageText(text String) returns String
+	var doc = JsonDoc.create()
+	let params = textObject(doc, lead: LeadMember.number(LogTypeKey, value: LogTypeLog), key: MessageKey, text: text)
+	return jsonrpc.notificationText(MethodLogMessage, doc: doc, params: params)
+end 'logMessageText'
+
+function nullResultText(id jsonrpc.RequestId) returns String
+	var doc = JsonDoc.create()
+	let result = doc.add(JsonNode.nullNode())
+	return jsonrpc.resultResponseText(id, doc: doc, result: result)
+end 'nullResultText'
+
+function contentModifiedText(id jsonrpc.RequestId, text String) returns String
+	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.contentModified, text: text))
+end 'contentModifiedText'
+
+function listedAlone(mutates doc JsonDoc, key String, item JsonNodeId) returns JsonNodeId
+	var items = JsonNodeIdArray.create(0)
+	items.push(item)
+	var object = jsonrpc.ObjectBuilder.create()
+	object.put(doc, key: key, node: JsonNode.arrayNode(items))
+	return object.finish(doc)
+end 'listedAlone'
+
+function watchSupportOf(doc JsonDoc) returns WatchSupport
+	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return WatchSupport.unsupported
+	let capabilities = try doc.getChild(params, key: CapabilitiesKey) otherwise return WatchSupport.unsupported
+	let workspace = try doc.getChild(capabilities, key: WorkspaceKey) otherwise return WatchSupport.unsupported
+	let watched = try doc.getChild(workspace, key: DidChangeWatchedFilesKey) otherwise return WatchSupport.unsupported
+	let dynamic = try doc.getBool(watched, key: DynamicRegistrationKey) otherwise false
+	if not dynamic then return WatchSupport.unsupported
+	let relative = try doc.getBool(watched, key: RelativePatternSupportKey) otherwise false
+	return WatchSupport.relative if relative else WatchSupport.absolute
+end 'watchSupportOf'
+
+function globEscaped(text String) returns String
+	let metacharacters = GlobMetacharacters.toByteArray()
+	var escaped = ByteArray.create(0)
+	for textByte in text.toByteArray() 'eachByte'
+		if metacharacters.contains(textByte) 'metacharacter'
+			escaped.push(GlobOpenByte)
+			escaped.push(textByte)
+			escaped.push(GlobCloseByte)
+			continue
+		end 'metacharacter'
+		escaped.push(textByte)
+	end 'eachByte'
+	return String.from(escaped)
+end 'globEscaped'
+
+function spawnFoundTheSlotBusy(failure MxSubprocessError) returns bool
+	return match failure 'cause'
+		busy gives true
+		executableNotFound or
+		spawnFailed or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost gives false
+	end 'cause'
+end 'spawnFoundTheSlotBusy'
+
+function infoIsTransient(failure FileInfoError) returns bool
+	return match failure 'cause'
+		busy gives true
+		notFound or
+		accessDenied or
+		failed gives false
+	end 'cause'
+end 'infoIsTransient'
+
+function keyPosition(keys IdKeys, key String) returns Position
+	for (at, held) in keys.enumerated() 'eachKey'
+		if held == key then return Position.some(at)
+	end 'eachKey'
+	return Position.none
+end 'keyPosition'
+
+function statedVersion(doc JsonDoc, item JsonNodeId) returns DocumentVersion
+	let version = try doc.getInt(item, key: VersionKey) otherwise return DocumentVersion.none
+	return DocumentVersion.some(version)
+end 'statedVersion'
+
+type RelayDocument
+	var uri as String
+	var languageId as String
+	var text as String
+	var version as DocumentVersion
+
+	static function make(consumes uri String, consumes languageId String, consumes text String, consumes version DocumentVersion) returns RelayDocument
+		return Self{uri: uri, languageId: languageId, text: text, version: version}
+	end 'make'
+
+	function openedText() returns String
+		var doc = JsonDoc.create()
+		var item = jsonrpc.ObjectBuilder.create()
+		item.putText(doc, key: UriKey, text: self.uri)
+		item.putText(doc, key: LanguageIdKey, text: self.languageId)
+		match self.version 'version'
+			some(number) then item.putNumber(doc, key: VersionKey, number: number)
+			none then break
+		end 'version'
+		item.putText(doc, key: TextKey, text: self.text)
+		let itemNode = item.finish(doc)
+		var params = jsonrpc.ObjectBuilder.create()
+		params.putNode(TextDocumentKey, node: itemNode)
+		let paramsNode = params.finish(doc)
+		return jsonrpc.notificationText(MethodDidOpen, doc: doc, params: paramsNode)
+	end 'openedText'
+
+	function changedTo(mutates self, consumes newText String, consumes stated DocumentVersion)
+		self.text = newText
+		match consumes stated 'stated'
+			some(number) then self.version = DocumentVersion.some(number)
+			none then break
+		end 'stated'
+	end 'changedTo'
+end 'RelayDocument'
+
+type InFlightRequest
+	var id as jsonrpc.RequestId
+	var key as String
+	var method as String
+
+	static function make(id jsonrpc.RequestId, method String) returns InFlightRequest
+		return Self{id: id.clone(), key: idKey(id), method: method.clone()}
+	end 'make'
+end 'InFlightRequest'
+
+type SlotWriteWait
+	let since as InstantMs
+	var pause as DoublingPause
+	var toldLong as bool
+
+	static function begin() returns SlotWriteWait
+		return Self{since: Clock.nowMs(), pause: DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs), toldLong: false}
+	end 'begin'
+
+	function overstays() returns bool
+		return not self.toldLong and Clock.elapsedMs(self.since) >= LongBusyReportMs
+	end 'overstays'
+end 'SlotWriteWait'
+
+type RelayChild
+	let generation as Generation
+	var process as StreamingSubprocess
+	var stdoutOpen as bool
+	var stderrOpen as bool
+	var stderr as CappedRetention
+	var swallowed as IdKeys
+
+	static function make(generation Generation, consumes process StreamingSubprocess) returns RelayChild
+		return Self{generation: generation, process: process, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), swallowed: IdKeys.create(0)}
+	end 'make'
+
+	function drained() returns bool
+		return not self.stdoutOpen and not self.stderrOpen
+	end 'drained'
+
+	function takeSwallowed(mutates self, key String) returns bool
+		let found = keyPosition(self.swallowed, key: key)
+		match found 'found'
+			some(at) then _ = try self.swallowed.remove(at) otherwise panic("RelayChild.takeSwallowed: the id was just found")
+			none then return false
+		end 'found'
+		return true
+	end 'takeSwallowed'
+end 'RelayChild'
+
+type Relay
+	let input as ClientInput.handle
+	let slot as FilePath
+	let childArguments as StringArray
+	let initializeBody as String
+	let initializeId as jsonrpc.RequestId
+	let inProcessAnswer as String
+	let watch as WatchSupport
+	var initializeAnswered as bool
+	var initializedBody as Option with String
+	var stateNotices as StringArray
+	var documents as RelayDocuments
+	var inFlight as InFlightRequests
+	var children as RelayChildren
+	var current as Option with Generation
+	var nextGeneration as Generation
+	var attached as FileStamp
+	var spawnFailed as FileStamp
+	var unreadableTold as Option with String
+	var slotWrite as WriteWait
+	var recheckArmed as bool
+	var shutdownRequested as bool
+	var arrivals as RelayArrivals
+
+	static function make(input ClientInput.handle, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
+		return Self{input: input.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
+	end 'make'
+
+	function report(reason String)
+		writeContentLengthFrame(logMessageText("{LogLead}{reason}"))
+	end 'report'
+
+	function send(body String)
+		writeContentLengthFrame(body)
+	end 'send'
+
+	function initializeKey() returns String
+		return idKey(self.initializeId)
+	end 'initializeKey'
+
+	function begin(mutates self)
+		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
+			self.answerInitializeInProcess()
+			self.slotUnreadable(failure)
+			return
+		end 'unreadable'
+		match self.attach(stamp, initial: true) 'attachment'
+			attached then return
+			detached or
+			beingWritten then self.answerInitializeInProcess()
+			failed(reason) then self.answerInitializeThenReport(reason)
+		end 'attachment'
+	end 'begin'
+
+	function answerInitializeThenReport(mutates self, reason String)
+		self.answerInitializeInProcess()
+		self.report(reason)
+	end 'answerInitializeThenReport'
+
+	function run(mutates self) returns SessionEnd
+		self.listen()
+		while true 'pump'
+			let arrival = self.nextArrival()
+			let turn = self.arrived(arrival)
+			match consumes turn 'turn'
+				goesOn then continue 'pump'
+				ends(outcome) then return outcome
+			end 'turn'
+		end 'pump'
+		panic("Relay.run: the pump is left only by a return")
+	end 'run'
+
+	function nextArrival(mutates self) returns RelayArrival
+		let ready = self.arrivals.awaitAny()
+		let pending = try self.arrivals.remove(ready) otherwise panic("Relay.nextArrival: awaitAny gives an index of the arrivals")
+		return await pending
+	end 'nextArrival'
+
+	function arrived(mutates self, consumes arrival RelayArrival) returns PumpTurn
+		match consumes arrival 'arrival'
+			client(read) then return self.clientArrived(read)
+			child(generation, reader, read) then self.childRead(generation, reader: reader, read: read)
+			recheck then self.recheckDue()
+			reapDeadline panic("Relay.arrived: the reap deadline is armed only while the relay shuts down")
+		end 'arrival'
+		return PumpTurn.goesOn
+	end 'arrived'
+
+	function clientArrived(mutates self, consumes read FrameRead) returns PumpTurn
+		match consumes read 'read'
+			framed(body) then return self.clientFramed(body)
+			ended then return self.ends(SessionEnd.ended(self.shutdownRequested))
+			broken(detail) then return self.ends(SessionEnd.broken(detail))
+		end 'read'
+	end 'clientArrived'
+
+	// listen asks for the client's next frame. One is asked for only once the last has been taken in and the session goes
+	// on, so none is asked for when the relay ends.
+	function listen(mutates self)
+		self.arrivals.push(async clientArrival(try self.input.next() otherwise panic("Relay.listen: the service that reads the client ended before the relay")))
+	end 'listen'
+
+	function clientFramed(mutates self, body String) returns PumpTurn
+		if not self.clientFrame(body) then return self.ends(SessionEnd.ended(self.shutdownRequested))
+		self.listen()
+		return PumpTurn.goesOn
+	end 'clientFramed'
+
+	function ends(mutates self, consumes outcome SessionEnd) returns PumpTurn
+		self.shutDown()
+		return PumpTurn.ends(outcome)
+	end 'ends'
+
+	function recheckDue(mutates self)
+		self.recheckArmed = false
+		self.slotChanged()
+	end 'recheckDue'
+
+	function clientFrame(mutates self, body String) returns bool
+		self.forwardStderr()
+		let parsed = jsonrpc.parse(body)
+		match consumes parsed 'parsed'
+			refused(refusal) then self.send(refusal.responseText())
+			accepted(doc, message) then return self.clientMessage(body, doc: doc, message: message)
+		end 'parsed'
+		return true
+	end 'clientFrame'
+
+	function clientMessage(mutates self, body String, doc JsonDoc, consumes message jsonrpc.Message) returns bool
+		match consumes message 'message'
+			request(id, method, _) then self.call(body, id: id, method: method)
+			notification(method, params) then return self.notified(body, doc: doc, method: method, params: params)
+			result(id, _) then self.answeredByClient(body, id: id)
+			failure(id, failure) then self.refusedByClient(body, id: id, failure: failure)
+		end 'message'
+		return true
+	end 'clientMessage'
+
+	function call(mutates self, body String, id jsonrpc.RequestId, method String)
+		if method == MethodShutdown then self.shutdownRequested = true
+		match self.current 'child'
+			some(generation) then self.forwardCall(generation, body: body, id: id, method: method)
+			none then self.refuseWhileDetached(id, method: method)
+		end 'child'
+	end 'call'
+
+	function forwardCall(mutates self, generation Generation, body String, id jsonrpc.RequestId, method String)
+		self.inFlight.push(InFlightRequest.make(id, method: method))
+		self.sendTo(generation, body: body)
+	end 'forwardCall'
+
+	function answeredByClient(mutates self, body String, id jsonrpc.RequestId)
+		if isWatchRequest(id) 'ours'
+			self.slotChanged()
+			return
+		end 'ours'
+		self.forward(body)
+	end 'answeredByClient'
+
+	function refusedByClient(mutates self, body String, id jsonrpc.RequestId, failure jsonrpc.Failure)
+		if isWatchRequest(id) 'ours'
+			self.report("the client refused to watch {self.slot}, so a compiler built there after this session began is not picked up until the session restarts: {failure.text}")
+			return
+		end 'ours'
+		self.forward(body)
+	end 'refusedByClient'
+
+	function notified(mutates self, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
+		if method == MethodWatchedFilesChanged 'watched'
+			self.slotChanged()
+			return true
+		end 'watched'
+		self.remember(body, doc: doc, method: method, params: params)
+		self.forward(body)
+		if method == MethodExit then return false
+		if method == MethodInitialized then self.watchTheSlot()
+		return true
+	end 'notified'
+
+	function forward(body String)
+		match self.current 'child'
+			some(generation) then self.sendTo(generation, body: body)
+			none then return
+		end 'child'
+	end 'forward'
+
+	function refuseWhileDetached(id jsonrpc.RequestId, method String)
+		if method == MethodShutdown 'shutdown'
+			self.send(nullResultText(id))
+			return
+		end 'shutdown'
+		self.send(contentModifiedText(id, text: self.detachedText()))
+	end 'refuseWhileDetached'
+
+	function detachedText() returns String
+		return match self.slotWrite 'write'
+			some gives "the compiler at {self.slot} is still being written; ask again once it is"
+			none gives DetachedText
+		end 'write'
+	end 'detachedText'
+
+	function remember(mutates self, body String, doc JsonDoc, method String, params JsonNodeId)
+		if method == MethodDidOpen or method == MethodDidChange or method == MethodDidClose 'document'
+			try self.rememberDocument(doc, method: method, params: params) otherwise 'unrecordable'
+				self.reportUnrecordable(method)
+			end 'unrecordable'
+		end 'document' else if method == MethodInitialized 'initialized'
+			self.initializedBody = Option.some(body.clone())
+		end 'initialized' else if method == MethodDidChangeWorkspaceFolders or method == MethodWorkspaceTrust 'stateful'
+			self.stateNotices.push(body.clone())
+		end 'stateful'
+	end 'remember'
+
+	function reportUnrecordable(method String)
+		self.report("a {method} notification with malformed params was passed to the compiler but not recorded, so a replacement compiler will not be told of it")
+	end 'reportUnrecordable'
+
+	function rememberDocument(mutates self, doc JsonDoc, method String, params JsonNodeId) throws JsonAccessError
+		let named = try namedDocumentOf(doc, params: params)
+		if method == MethodDidOpen 'opened'
+			try self.rememberOpened(doc, named: named)
+		end 'opened' else if method == MethodDidChange 'changed'
+			try self.rememberChanged(doc, named: named, text: try changedTextOf(doc, params: params))
+		end 'changed' else if method == MethodDidClose 'closed'
+			if not self.removeKeyed(KeyedList.documents, key: named.uri) then throw JsonAccessError.missingKey
+		end 'closed' else 'other'
+			panic("Relay.rememberDocument: {method} is not a notice of a document")
+		end 'other'
+	end 'rememberDocument'
+
+	function rememberOpened(mutates self, doc JsonDoc, named NamedDocument) throws JsonAccessError
+		let languageId = try doc.getString(named.item, key: LanguageIdKey)
+		let text = try doc.getString(named.item, key: TextKey)
+		let document = RelayDocument.make(named.uri.clone(), languageId: languageId, text: text, version: statedVersion(doc, item: named.item))
+		for mutates held in self.documents 'eachDocument'
+			if held.uri == document.uri 'reopened'
+				held = document
+				return
+			end 'reopened'
+		end 'eachDocument'
+		self.documents.push(document)
+	end 'rememberOpened'
+
+	function rememberChanged(mutates self, doc JsonDoc, named NamedDocument, consumes text String) throws JsonAccessError
+		for mutates held in self.documents 'eachDocument'
+			if held.uri == named.uri 'changed'
+				held.changedTo(text, stated: statedVersion(doc, item: named.item))
+				return
+			end 'changed'
+		end 'eachDocument'
+		throw JsonAccessError.missingKey
+	end 'rememberChanged'
+
+	// removeKeyed removes the element of the list that the key names, and gives whether there was one.
+	function removeKeyed(mutates self, list KeyedList, key String) returns bool
+		match self.positionIn(list, key: key) 'found'
+			some(at) then self.removeAt(list, at: at)
+			none then return false
+		end 'found'
+		return true
+	end 'removeKeyed'
+
+	function removeAt(mutates self, list KeyedList, at ElementIndex)
+		match list 'list'
+			documents then _ = try self.documents.remove(at) otherwise panic("Relay.removeAt: the document was just found")
+			inFlight then _ = try self.inFlight.remove(at) otherwise panic("Relay.removeAt: the request was just found")
+		end 'list'
+	end 'removeAt'
+
+	function positionIn(list KeyedList, key String) returns Position
+		let count = match list 'list'
+			documents gives self.documents.count()
+			inFlight gives self.inFlight.count()
+		end 'list'
+		for at in 0 upto count 'eachElement'
+			if self.keyIs(list, at: at, key: key) then return Position.some(at)
+		end 'eachElement'
+		return Position.none
+	end 'positionIn'
+
+	function keyIs(list KeyedList, at ElementIndex, key String) returns bool
+		return match list 'list'
+			documents gives (try self.documents.get(at) otherwise panic("Relay.keyIs: a document past the end")).uri == key
+			inFlight gives (try self.inFlight.get(at) otherwise panic("Relay.keyIs: a request past the end")).key == key
+		end 'list'
+	end 'keyIs'
+
+	function watchTheSlot()
+		match self.watch 'support'
+			unsupported then self.report("the client does not support dynamic registration of file watchers, so a compiler built into {self.slot} after this session began is not picked up until the session restarts.")
+			absolute or
+			relative then self.send(self.watchRequestText())
+		end 'support'
+	end 'watchTheSlot'
+
+	function watchRequestText() returns String
+		var doc = JsonDoc.create()
+		let pattern = self.slotGlob(doc)
+		var watcher = jsonrpc.ObjectBuilder.create()
+		watcher.putNode(GlobPatternKey, node: pattern)
+		watcher.putNumber(doc, key: WatchKindKey, number: WatchCreateOrChange)
+		let watcherNode = watcher.finish(doc)
+		let optionsNode = listedAlone(doc, key: WatchersKey, item: watcherNode)
+		var registration = jsonrpc.ObjectBuilder.create()
+		registration.putText(doc, key: RegistrationIdKey, text: WatchRegistrationId)
+		registration.putText(doc, key: RegistrationMethodKey, text: MethodWatchedFilesChanged)
+		registration.putNode(RegisterOptionsKey, node: optionsNode)
+		let registrationNode = registration.finish(doc)
+		let paramsNode = listedAlone(doc, key: RegistrationsKey, item: registrationNode)
+		return jsonrpc.requestText(jsonrpc.RequestId.text(WatchRequestId), method: MethodRegisterCapability, doc: doc, params: paramsNode)
+	end 'watchRequestText'
+
+	function slotGlob(mutates doc JsonDoc) returns JsonNodeId
+		match self.watch 'support'
+			relative then return self.relativeSlotGlob(doc)
+			absolute then return doc.add(JsonNode.stringNode(globEscaped("{self.slot}".replace(WindowsSeparator, with: PortableSeparator))))
+			unsupported panic("Relay.slotGlob: a client that cannot register a watcher is sent no registration")
+		end 'support'
+	end 'slotGlob'
+
+	function relativeSlotGlob(mutates doc JsonDoc) returns JsonNodeId
+		let directory = try self.slot.parent() otherwise panic("Relay.relativeSlotGlob: a slot is a file inside a checkout, so it has a parent directory")
+		var pattern = jsonrpc.ObjectBuilder.create()
+		pattern.putText(doc, key: BaseUriKey, text: fileUriOf(directory))
+		pattern.putText(doc, key: PatternKey, text: globEscaped(self.slot.filename()))
+		return pattern.finish(doc)
+	end 'relativeSlotGlob'
+
+	function slotChanged(mutates self)
+		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
+			self.slotUnreadable(failure)
+			return
+		end 'unreadable'
+		self.unreadableTold = Option.none
+		if stamp.exists() and stamp.changedSince(self.attached) and stamp.changedSince(self.spawnFailed) 'replaced'
+			match self.attach(stamp, initial: false) 'attachment'
+				beingWritten then return
+				attached or
+				detached then break
+				failed(reason) then self.report(reason)
+			end 'attachment'
+		end 'replaced'
+		self.slotWrite = Option.none
+	end 'slotChanged'
+
+	function slotUnreadable(mutates self, failure FileInfoError)
+		self.tellUnreadable(failure)
+		if self.slotWrite.isSome() or infoIsTransient(failure) then self.awaitTheWrite()
+	end 'slotUnreadable'
+
+	function tellUnreadable(mutates self, failure FileInfoError)
+		let reason = "could not read the compiler's file at {self.slot}: {failure.name}"
+		if self.hasTold(reason) then return
+		self.unreadableTold = Option.some(reason.clone())
+		self.report(reason)
+	end 'tellUnreadable'
+
+	function hasTold(reason String) returns bool
+		return match self.unreadableTold 'told'
+			some(text) gives text == reason
+			none gives false
+		end 'told'
+	end 'hasTold'
+
+	function awaitTheWrite(mutates self)
+		let held = exchange(self.slotWrite, value: WriteWait.none)
+		var wait = match consumes held 'write'
+			some(underway) gives underway
+			none gives SlotWriteWait.begin()
+		end 'write'
+		if wait.overstays() 'overstayed'
+			wait.toldLong = true
+			self.report("the compiler at {self.slot} is still open for writing; it will be started when the write finishes.")
+		end 'overstayed'
+		if not self.recheckArmed 'arm'
+			self.recheckArmed = true
+			let pauseMs = wait.pause.take()
+			self.arrivals.push(async arrivalAfter(pauseMs, arrival: RelayArrival.recheck))
+		end 'arm'
+		self.slotWrite = Option.some(wait)
+	end 'awaitTheWrite'
+
+	function attach(mutates self, stamp FileStamp, initial bool) returns AttachOutcome
+		if not stamp.exists() then return AttachOutcome.detached
+		var process = try StreamingSubprocess.spawn(MxExecutable.path(self.slot.clone()), arguments: self.childArguments) otherwise (failure) 'unspawned'
+			if spawnFoundTheSlotBusy(failure) 'beingWritten'
+				self.awaitTheWrite()
+				return AttachOutcome.beingWritten
+			end 'beingWritten'
+			self.spawnFailed = stamp.clone()
+			return AttachOutcome.failed("could not start the compiler at {self.slot}: {failure.displayReason()}")
+		end 'unspawned'
+		let stdout = try process.takeStdout() otherwise panic("Relay.attach: the output of a child just spawned is not taken yet")
+		let stderr = try process.takeStderr() otherwise panic("Relay.attach: the error output of a child just spawned is not taken yet")
+		self.nextGeneration = try self.nextGeneration + 1 otherwise panic("Relay.attach: more children than a word counts")
+		let generation = self.nextGeneration
+		self.children.push(RelayChild.make(generation, process: process))
+		self.retireCurrent()
+		self.current = Option.some(generation)
+		self.attached = stamp.clone()
+		self.arrivals.push(async readChildFrame(stdout, generation: generation))
+		self.arrivals.push(async readChildLine(stderr, generation: generation))
+		self.replay(generation)
+		if not initial then self.report("now served by the compiler at {self.slot}")
+		return AttachOutcome.attached
+	end 'attach'
+
+	function replay(mutates self, generation Generation)
+		if self.initializeAnswered 'swallowed'
+			self.swallow(generation, key: self.initializeKey())
+		end 'swallowed' else 'forwarded'
+			_ = self.removeKeyed(KeyedList.inFlight, key: self.initializeKey())
+			self.inFlight.push(InFlightRequest.make(self.initializeId, method: MethodInitialize))
+		end 'forwarded'
+		self.sendTo(generation, body: self.initializeBody)
+		match self.initializedBody 'initialized'
+			some(body) then self.sendTo(generation, body: body)
+			none then break
+		end 'initialized'
+		for notice in self.stateNotices 'eachNotice'
+			self.sendTo(generation, body: notice)
+		end 'eachNotice'
+		for document in self.documents 'eachDocument'
+			self.sendTo(generation, body: document.openedText())
+		end 'eachDocument'
+	end 'replay'
+
+	function swallow(mutates self, generation Generation, key String)
+		for mutates child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				child.swallowed.push(key.clone())
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.swallow: the relay holds every child it replays to")
+	end 'swallow'
+
+	function serves(generation Generation) returns bool
+		return match self.current 'child'
+			some(live) gives live == generation
+			none gives false
+		end 'child'
+	end 'serves'
+
+	function sendTo(generation Generation, body String)
+		for child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				try child.process.writeStdin(contentLengthFrame(body)) otherwise return
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.sendTo: the relay holds every child it writes to")
+	end 'sendTo'
+
+	function retireCurrent(mutates self)
+		match self.current 'child'
+			some(generation) then self.retire(generation, sparesInitialize: true)
+			none then return
+		end 'child'
+	end 'retireCurrent'
+
+	function retire(mutates self, generation Generation, sparesInitialize bool)
+		self.failInFlight(sparesInitialize)
+		self.current = Option.none
+		self.endChild(generation)
+	end 'retire'
+
+	function endChild(generation Generation)
+		for child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				self.reportUnended(child.process.endTree())
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.endChild: the relay holds every child it ends")
+	end 'endChild'
+
+	function reportUnended(consumes ending TreeEnd)
+		match ending 'ended'
+			ended then return
+			survived or
+			unconfirmed then self.report("the compiler at {self.slot} could not be ended: {ending.displayReason()}")
+		end 'ended'
+	end 'reportUnended'
+
+	function failInFlight(mutates self, sparesInitialize bool)
+		let initializeKey = self.initializeKey()
+		var spared = InFlightRequests.create(0)
+		for request in self.inFlight 'eachRequest'
+			if sparesInitialize and request.key == initializeKey 'spared'
+				spared.push(request.clone())
+				continue
+			end 'spared'
+			if request.method == MethodShutdown 'shutdown'
+				self.send(nullResultText(request.id))
+				continue
+			end 'shutdown'
+			self.send(contentModifiedText(request.id, text: ReplacedText))
+		end 'eachRequest'
+		self.inFlight = spared
+	end 'failInFlight'
+
+	function answerInitializeInProcess(mutates self)
+		if self.initializeAnswered then return
+		_ = self.removeKeyed(KeyedList.inFlight, key: self.initializeKey())
+		self.initializeAnswered = true
+		self.send(self.inProcessAnswer)
+	end 'answerInitializeInProcess'
+
+	function childRead(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read ChildRead)
+		match consumes read 'read'
+			framed(body) then self.childFramed(generation, reader: reader, body: body)
+			outputEnded then self.childEnded(generation, reason: ChildOutputClosedReason)
+			outputBroken(detail) then self.childEnded(generation, reason: detail)
+			errorLine(text) then self.childErrorLine(generation, reader: reader, text: text)
+			errorsEnded then self.childErrorsEnded(generation)
+			errorsFailed(reason) then self.childErrorsFailed(generation, reason: reason)
+		end 'read'
+	end 'childRead'
+
+	function childFramed(mutates self, generation Generation, consumes reader ChildOutputReader, body String)
+		self.forwardStderr()
+		self.arrivals.push(async readChildFrame(reader, generation: generation))
+		if not self.serves(generation) then return
+		if self.answersAReplay(generation, body: body) then return
+		self.send(body)
+	end 'childFramed'
+
+	function answersAReplay(mutates self, generation Generation, body String) returns bool
+		let response = responseIdOf(body)
+		match consumes response 'response'
+			some(id) then return self.settled(generation, id: id)
+			none then return false
+		end 'response'
+	end 'answersAReplay'
+
+	function settled(mutates self, generation Generation, id jsonrpc.RequestId) returns bool
+		let key = idKey(id)
+		if self.takeSwallowed(generation, key: key) then return true
+		_ = self.removeKeyed(KeyedList.inFlight, key: key)
+		if key == self.initializeKey() then self.initializeAnswered = true
+		return false
+	end 'settled'
+
+	function takeSwallowed(mutates self, generation Generation, key String) returns bool
+		for mutates child in self.children 'eachChild'
+			if child.generation == generation then return child.takeSwallowed(key)
+		end 'eachChild'
+		panic("Relay.takeSwallowed: the relay holds every child it reads")
+	end 'takeSwallowed'
+
+	function childEnded(mutates self, generation Generation, reason String)
+		self.forwardStderr()
+		self.closeOutput(generation)
+		if self.serves(generation) 'serving'
+			self.answerInitializeInProcess()
+			self.report("the compiler at {self.slot} ended ({reason}); the checkout is not served until it is rebuilt.")
+			self.retire(generation, sparesInitialize: false)
+		end 'serving'
+		self.reapIfDrained(generation)
+	end 'childEnded'
+
+	function closeOutput(mutates self, generation Generation)
+		for mutates child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				child.stdoutOpen = false
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.closeOutput: the relay holds every child it reads")
+	end 'closeOutput'
+
+	function closeErrors(mutates self, generation Generation)
+		for mutates child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				child.stderrOpen = false
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.closeErrors: the relay holds every child it reads")
+	end 'closeErrors'
+
+	function childErrorLine(mutates self, generation Generation, consumes reader ChildOutputReader, text String)
+		for mutates child in self.children 'eachChild'
+			if child.generation == generation then child.stderr.keep(text)
+		end 'eachChild'
+		self.arrivals.push(async readChildLine(reader, generation: generation))
+	end 'childErrorLine'
+
+	function childErrorsEnded(mutates self, generation Generation)
+		self.closeErrors(generation)
+		self.reapIfDrained(generation)
+	end 'childErrorsEnded'
+
+	function childErrorsFailed(mutates self, generation Generation, reason String)
+		self.closeErrors(generation)
+		self.report("the error output of the compiler at {self.slot} could not be read: {reason}")
+		self.reapIfDrained(generation)
+	end 'childErrorsFailed'
+
+	function reapIfDrained(mutates self, generation Generation)
+		if self.serves(generation) then return
+		let found = self.drainedPosition(generation)
+		match found 'found'
+			some(at) then self.release(try self.children.remove(at) otherwise panic("Relay.reapIfDrained: the child was just found"))
+			none then return
+		end 'found'
+	end 'reapIfDrained'
+
+	function drainedPosition(generation Generation) returns Position
+		for (at, child) in self.children.enumerated() 'eachChild'
+			if child.generation == generation and child.drained() then return Position.some(at)
+		end 'eachChild'
+		return Position.none
+	end 'drainedPosition'
+
+	function release(consumes child RelayChild)
+		var held = child
+		self.reportStderr(held.stderr.take())
+		held.process.release()
+	end 'release'
+
+	function forwardStderr(mutates self)
+		var texts = StringArray.create(0)
+		for mutates child in self.children 'eachChild'
+			texts.push(child.stderr.take())
+		end 'eachChild'
+		for text in texts 'eachText'
+			self.reportStderr(text)
+		end 'eachText'
+	end 'forwardStderr'
+
+	function reportStderr(text String)
+		if text.isEmpty() then return
+		self.report("the compiler at {self.slot} wrote to its error output:\n{text}")
+	end 'reportStderr'
+
+	function shutDown(mutates self)
+		match self.current 'child'
+			some(generation) then self.endGracefully(generation)
+			none then break
+		end 'child'
+		self.inFlight = InFlightRequests.create(0)
+		self.reapChildren()
+		self.releaseChildren()
+	end 'shutDown'
+
+	function endGracefully(mutates self, generation Generation)
+		self.awaitExit(generation)
+		self.current = Option.none
+		self.endChild(generation)
+	end 'endGracefully'
+
+	function awaitExit(generation Generation)
+		for child in self.children 'eachChild'
+			if child.generation == generation 'found'
+				child.process.closeStdin()
+				_ = try child.process.wait(MxWaitDeadline.within(ChildExitDeadlineMs)) otherwise (failure) 'notExited'
+					self.report("the compiler at {self.slot} did not end when its input closed: {failure.displayReason()}")
+					return
+				end 'notExited'
+				return
+			end 'found'
+		end 'eachChild'
+		panic("Relay.awaitExit: the relay holds every child it ends")
+	end 'awaitExit'
+
+	function reapChildren(mutates self)
+		self.arrivals.push(async arrivalAfter(ReapDeadlineMs, arrival: RelayArrival.reapDeadline))
+		while self.children.count() > 0 'reaping'
+			let arrival = self.nextArrival()
+			if not self.reaped(arrival) then return
+		end 'reaping'
+	end 'reapChildren'
+
+	function reaped(mutates self, consumes arrival RelayArrival) returns bool
+		match consumes arrival 'arrival'
+			child(generation, reader, read) then self.childRead(generation, reader: reader, read: read)
+			recheck then self.recheckArmed = false
+			reapDeadline then return false
+			client panic("Relay.reaped: the client is not read once the relay shuts down")
+		end 'arrival'
+		return true
+	end 'reaped'
+
+	function releaseChildren(mutates self)
+		while self.arrivals.count() > 0 'cancelling'
+			let pending = self.arrivals.pop()
+			pending.cancel()
+		end 'cancelling'
+		while self.children.count() > 0 'releasing'
+			let child = self.children.pop()
+			self.release(child)
+		end 'releasing'
+	end 'releaseChildren'
+end 'Relay'
+
+function relaySession(input ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+	let parsed = jsonrpc.parse(initializeBody)
+	match consumes parsed 'parsed'
+		accepted(doc, message) then return relayAccepted(input, slot: slot, initializeBody: initializeBody, doc: doc, message: message, inProcessAnswer: inProcessAnswer, childArguments: childArguments)
+		refused panic("relaySession: the session routes only an initialize request it has parsed")
+	end 'parsed'
+end 'relaySession'
+
+function relayAccepted(input ClientInput.handle, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+	var relay = Relay.make(input, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc))
+	relay.begin()
+	return relay.run()
+end 'relayAccepted'
+
+function requestIdOf(consumes message jsonrpc.Message) returns jsonrpc.RequestId
+	match consumes message 'message'
+		request(id, _, _) then return id
+		notification or
+		result or
+		failure panic("relaySession: the session routes only an initialize request, which has an id")
+	end 'message'
+end 'requestIdOf'

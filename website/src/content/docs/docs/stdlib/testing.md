@@ -97,3 +97,14 @@ enum TestScratchError implements Error
 	unavailable
 end 'TestScratchError'
 ```
+
+## TestCompiler
+
+`TestCompiler` names the compiler that runs the tests: `maxon test` names its own executable to each test process it
+starts, so that a test that runs the compiler (a language server, a build) runs the one under test and not another that
+the machine has.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `TestCompiler.path()` | `FilePath` | `TestScratchError.unavailable` | The path of the `maxon` executable whose `maxon test` started this process. It throws `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as a path. |
+| `TestCompiler.variable` | `String` | — | `MAXON_TEST_COMPILER`, the variable that names it. |

@@ -1,0 +1,504 @@
+let UntitledStem = "untitled"
+
+let MaxonExtension = ".maxon"
+
+// Document is a document the client has open: its text, the version the client last stated, and the path a check reads its
+// text at, which is its file's path for a `file:` uri and a path of its own in no directory for any other.
+export type Document
+	export var uri as String
+	export var text as String
+	export var version as JsonInt
+	export var path as String
+	export var isFile as bool
+	// unchecked are the versions the client stated since the last check that published this document, oldest first.
+	export var unchecked as Versions
+	// published is the text of the diagnostics last published for it, and checkedVersion the version that publish was of.
+	export var published as Option with String
+	export var checkedVersion as JsonInt
+
+	export static function opened(uri String, consumes text String, version JsonInt) returns Document
+		let isFile = uri.startsWith(FileUriScheme)
+		var unchecked = Versions.create(0)
+		unchecked.push(version)
+		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version}
+	end 'opened'
+
+	export function lines() returns LineIndex
+		return LineIndex.of(text)
+	end 'lines'
+end 'Document'
+
+export typealias Documents = Array with Document
+
+export typealias Versions = Array with JsonInt
+
+// documentPathOf is the path a check reads the document of uri at: the file a `file:` uri names, and for any other a path of
+// its own beside no file, named after the uri so that two such documents are two programs.
+function documentPathOf(uri String) returns String
+	if uri.startsWith(FileUriScheme) 'file'
+		let path = try FilePath.from(uri) otherwise return untitledPathOf(uri)
+		return project.absolutePath(path.toString())
+	end 'file'
+	return untitledPathOf(uri)
+end 'documentPathOf'
+
+function untitledPathOf(uri String) returns String
+	var stem = ByteArray.create(0)
+	for b in uri.toByteArray() 'bytes'
+		if ast.isIdentByte(b) then stem.push(b)
+	end 'bytes'
+	let base = project.joinPath(Directory.currentPath().toString(), name: UntitledStem)
+	return "{base}{String.from(stem)}{MaxonExtension}"
+end 'untitledPathOf'
+
+// Folders are the client's workspace folders, each a directory a document's search for its project stops at.
+export typealias Folders = Array with String
+
+// Climb is where the search for a document's project ends: the nearest directory, from the document's own upward and stopping
+// at the workspace folder that holds it, that is a library tier of a checkout or holds a project file, or neither.
+export union Climb
+	tier(dir String)
+	projectFile(dir String, path String)
+	unrooted
+end 'Climb'
+
+// climbOf is the climb of the file document. A project file's climb ends at itself where the disk holds it: one the disk does not
+// hold marks no project, as for `maxon build`.
+export function climbOf(document Document, folders Folders) returns Climb
+	if project.isProjectFilePath(document.path) then return projectFileClimbOf(document.path)
+	let ceiling = ceilingOf(document.path, folders: folders)
+	var dir = project.parentDir(document.path)
+	while true 'climb'
+		if isLibraryTier(dir) then return Climb.tier(dir)
+		let found = project.projectFilesIn(dir)
+		if found.count() > 0 then return Climb.projectFile(dir, path: found.get(0).clone())
+		let atCeiling = match ceiling 'ceiling'
+			some(top) gives project.samePath(dir, b: top)
+			none gives false
+		end 'ceiling'
+		if atCeiling then break 'climb'
+		let above = project.parentDir(dir)
+		if above == dir or above == "" or above == "." then break 'climb'
+		dir = above
+	end 'climb'
+	return Climb.unrooted
+end 'climbOf'
+
+function projectFileClimbOf(path String) returns Climb
+	let dir = project.parentDir(path)
+	for found in project.projectFilesIn(dir) 'files'
+		if project.samePath(found, b: path) then return Climb.projectFile(dir, path: path.clone())
+	end 'files'
+	return Climb.unrooted
+end 'projectFileClimbOf'
+
+// Placement is where a document stands: checked in the project of a root; a project file, checked as a program of its own (the
+// store's check of it, as `maxon check <file>.maxproj` reads it) and in the project it describes, which none is while its
+// first run is in progress; waiting for the first run of its project file; or in no project, where its project file's
+// resolution was refused.
+export union Placement
+	checked(root ProjectRoot)
+	projectFile(path String, project Option with ProjectRoot)
+	waiting(projectFile String)
+	cleared
+
+	// root is the root the document is checked in, whose check publishes its diagnostics and answers its requests.
+	export function root() returns Option with ProjectRoot
+		return match self 'placement'
+			checked(root) gives Option.some(root.clone())
+			projectFile(path, _) gives Option.some(ProjectRoot.single(path.clone()))
+			waiting or
+			cleared gives Option.none
+		end 'placement'
+	end 'root'
+
+	// project is the project the document belongs to, which a listing of the projects names.
+	export function project() returns Option with ProjectRoot
+		return match self 'placement'
+			checked(root) gives Option.some(root.clone())
+			projectFile(_, project) gives project.clone()
+			waiting or
+			cleared gives Option.none
+		end 'placement'
+	end 'project'
+
+	// awaited is the project file whose first run in progress decides the project the document belongs to.
+	export function awaited() returns Option with String
+		return match self 'placement'
+			projectFile(path, project) gives Option.none if project.isSome() else Option.some(path.clone())
+			waiting(projectFile) gives Option.some(projectFile.clone())
+			checked or
+			cleared gives Option.none
+		end 'placement'
+	end 'awaited'
+
+	// holds is whether the document is checked in the project of root or belongs to it.
+	export function holds(root ProjectRoot) returns bool
+		return heldBy(self.root(), root: root) or heldBy(self.project(), root: root)
+	end 'holds'
+end 'Placement'
+
+function heldBy(placed Option with ProjectRoot, root ProjectRoot) returns bool
+	return match placed 'placed'
+		some(held) gives held.sameAs(root)
+		none gives false
+	end 'placed'
+end 'heldBy'
+
+// placementOf is the one place that decides where the document stands: a document that is no file is a program of its own; one
+// in a library tier is in the tier's directory; a project file the disk holds is in the project it describes (describedIn),
+// and a document under one is in the project its resolution describes, or in the project file's directory, as `maxon check
+// <directory>` reads it, where the workspace is untrusted or the project file runs no target (runsTargets); any other is a
+// program of its own.
+export function placementOf(document Document, folders Folders, files ProjectFiles, trusted bool) returns Placement
+	if not document.isFile then return Placement.checked(ProjectRoot.single(document.path.clone()))
+	return match consumes climbOf(document, folders: folders) 'climb'
+		tier(dir) gives Placement.checked(directoryRootOf(document, dir: dir))
+		projectFile(dir, path) gives placementUnder(document, dir: dir, projectFile: path, files: files, trusted: trusted)
+		unrooted gives Placement.checked(ProjectRoot.single(document.path.clone()))
+	end 'climb'
+end 'placementOf'
+
+function placementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool) returns Placement
+	let placed = resolvedPlacementUnder(document, dir: dir, projectFile: projectFile, files: files, trusted: trusted)
+	if not project.samePath(document.path, b: projectFile) then return placed
+	return Placement.projectFile(projectFile.clone(), project: describedIn(placed, dir: dir))
+end 'placementUnder'
+
+// describedIn is the project a project file in dir describes, which its resolution placed it in: that of dir where its
+// resolution names no root, and none while its first run is awaited.
+function describedIn(placed Placement, dir String) returns Option with ProjectRoot
+	return match placed 'placed'
+		checked(root) gives Option.some(root.clone())
+		waiting gives Option.none
+		cleared gives Option.some(ProjectRoot.directory(dir.clone()))
+		projectFile panic("describedIn: a resolution placed a project file as a project file")
+	end 'placed'
+end 'describedIn'
+
+// resolvedPlacementUnder is where the resolution of the project file places the document under it.
+function resolvedPlacementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool) returns Placement
+	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir))
+	var at = 0 as Count
+	match projectFileAt(files, path: projectFile) 'held'
+		some(found) then at = found
+		none then return Placement.waiting(projectFile.clone())
+	end 'held'
+	let entry = try files.get(at) otherwise panic("resolvedPlacementUnder: the project file was just found")
+	return match entry.settled 'settled'
+		some(settled) gives settled.placementOf(document)
+		none gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir)
+	end 'settled'
+end 'resolvedPlacementUnder'
+
+// projectFileAt is the place of the project file at path among files.
+export function projectFileAt(files ProjectFiles, path String) returns Option with Count
+	for (i, entry) in files.enumerated() 'files'
+		if project.samePath(entry.path, b: path) then return Option.some(i as Count)
+	end 'files'
+	return Option.none
+end 'projectFileAt'
+
+// rosterPlacement is where a document under a project file stands whose run nothing waits for: in no project where its
+// targets could not be read, and in its directory where it declares none.
+function rosterPlacement(roster projectfile.Roster, document Document, dir String) returns Placement
+	return match roster 'roster'
+		refused gives Placement.cleared
+		noProjectFile or
+		declared gives Placement.checked(directoryRootOf(document, dir: dir))
+	end 'roster'
+end 'rosterPlacement'
+
+// runsTargets is the one predicate of whether the server runs a project file of the roster: it declares a target. Where the
+// workspace is untrusted, the same answer decides that the project file gets the note that its source list waits for trust.
+export function runsTargets(roster projectfile.Roster) returns bool
+	return match roster 'roster'
+		declared(_, targets) gives targets.count() > 0
+		noProjectFile or
+		refused gives false
+	end 'roster'
+end 'runsTargets'
+
+// directoryRootOf is the project of dir that a document in it is checked in: the selection with tests for a file of tests.
+function directoryRootOf(document Document, dir String) returns ProjectRoot
+	if project.endsWithMaxtest(document.path) then return ProjectRoot.withTests(dir.clone())
+	return ProjectRoot.directory(dir.clone())
+end 'directoryRootOf'
+
+// InputStamp is a file a resolution rested on and its stamp, none where it was absent, with the digest of its bytes, none
+// where they could not be read.
+export type InputStamp
+	export var path as String
+	export var stamp as Option with FileStamp
+	export var bytes as Option with table.Digest
+
+	export static function now(path String) returns InputStamp
+		return InputStamp{path: path.clone(), stamp: stampOf(path), bytes: bytesDigestOf(path)}
+	end 'now'
+
+	// moved is whether the file is not as it was stamped: gone, come, or changed in its bytes. A stamp that differs while the
+	// bytes are the same is no move, as a rewrite of the same bytes changes no answer; a stamp that agrees is trusted without
+	// reading the file.
+	export function moved() returns bool
+		return match stampOf(path) 'now'
+			some(now) gives match stamp 'was'
+				some(was) gives now.changedSince(was) and self.bytesMoved()
+				none gives true
+			end 'was'
+			none gives stamp.isSome()
+		end 'now'
+	end 'moved'
+
+	function bytesMoved() returns bool
+		return match bytes 'was'
+			some(was) gives match bytesDigestOf(path) 'now'
+				some(now) gives not now.equals(was)
+				none gives true
+			end 'now'
+			none gives true
+		end 'was'
+	end 'bytesMoved'
+
+	// untouchedSince is whether the stamp shows the file present, and neither modified nor created at or after began.
+	export function untouchedSince(began Timestamp) returns bool
+		return match stamp 'stamp'
+			some(held) gives presentFromBefore(held, began: began)
+			none gives false
+		end 'stamp'
+	end 'untouchedSince'
+end 'InputStamp'
+
+function presentFromBefore(stamp FileStamp, began Timestamp) returns bool
+	return match stamp 'stamp'
+		present(_, modifiedTime, createdTime) gives isBefore(modifiedTime, began: began) and createdBefore(createdTime, began: began)
+		absent gives false
+	end 'stamp'
+end 'presentFromBefore'
+
+// createdBefore is whether the file was created before began, which a system that reports no creation time cannot refute.
+function createdBefore(created FileCreatedTime, began Timestamp) returns bool
+	return match created 'created'
+		time(value) gives isBefore(value, began: began)
+		notReported gives true
+	end 'created'
+end 'createdBefore'
+
+function isBefore(time Timestamp, began Timestamp) returns bool
+	return match time.compare(began) 'order'
+		lessThan gives true
+		equalTo or
+		greaterThan gives false
+	end 'order'
+end 'isBefore'
+
+export typealias InputStamps = Array with InputStamp
+
+function bytesDigestOf(path String) returns Option with table.Digest
+	return match consumes project.readTextFile(path) 'read'
+		some(text) gives Option.some(textDigestOf(text))
+		none gives Option.none
+	end 'read'
+end 'bytesDigestOf'
+
+function textDigestOf(text String) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(text)
+	return h.digest()
+end 'textDigestOf'
+
+// stampOf is the stamp of the file at path, or none where it cannot be read.
+export function stampOf(path String) returns Option with FileStamp
+	let at = try FilePath.from(path) otherwise return Option.none
+	let stamp = try FileStamp.of(at) otherwise return Option.none
+	return Option.some(stamp)
+end 'stampOf'
+
+// anyMoved is whether a file of stamps is not as it was stamped.
+export function anyMoved(stamps InputStamps) returns bool
+	for stamp in stamps 'stamps'
+		if stamp.moved() then return true
+	end 'stamps'
+	return false
+end 'anyMoved'
+
+// stampOfPath is the stamp of path among stamps, or, for a path none holds, its stamp now.
+export function stampOfPath(stamps InputStamps, path String) returns InputStamp
+	for stamp in stamps 'stamps'
+		if project.samePath(stamp.path, b: path) then return stamp.clone()
+	end 'stamps'
+	return InputStamp.now(path)
+end 'stampOfPath'
+
+// PlacedRefusal is a refusal of a project file's run, at the byte of the project file it is shown at: the name of the target
+// that was run, or the file's start for a refusal of the whole file.
+export type PlacedRefusal
+	export var at as Count
+	export var refusal as projectfile.Refusal
+
+	export static function make(at Count, consumes refusal projectfile.Refusal) returns PlacedRefusal
+		return PlacedRefusal{at: at, refusal: refusal}
+	end 'make'
+end 'PlacedRefusal'
+
+export typealias PlacedRefusals = Array with PlacedRefusal
+
+// Settlement is the last resolution of a project file that ended: the root that each of its targets describes, in the
+// roster's order, the refusals, and the stamps of what it rested on.
+export type Settlement
+	export var roots as Folders
+	export var refusals as PlacedRefusals
+	export var stamps as InputStamps
+
+	export static function make(consumes roots Folders, consumes refusals PlacedRefusals, consumes stamps InputStamps) returns Settlement
+		return Settlement{roots: roots, refusals: refusals, stamps: stamps}
+	end 'make'
+
+	// placementOf is the project of the first root, in the roster's order, that holds the document, and for the project file the
+	// project of its first root; a document no root holds is a program of its own, and in no project where every target was
+	// refused.
+	export function placementOf(document Document) returns Placement
+		let first = try roots.get(0) otherwise return Placement.cleared
+		if project.isProjectFilePath(document.path) then return Placement.checked(describedRootOf(first))
+		for root in roots 'roots'
+			if root.endsWith(MaxonExtension) 'file'
+				if project.samePath(root, b: document.path) then return Placement.checked(ProjectRoot.single(root.clone()))
+			end 'file' else if project.isWithinPath(document.path, root: root) 'dir'
+				return Placement.checked(directoryRootOf(document, dir: root))
+			end 'dir'
+		end 'roots'
+		return Placement.checked(ProjectRoot.single(document.path.clone()))
+	end 'placementOf'
+end 'Settlement'
+
+function describedRootOf(root String) returns ProjectRoot
+	if root.endsWith(MaxonExtension) then return ProjectRoot.single(root.clone())
+	return ProjectRoot.directory(root.clone())
+end 'describedRootOf'
+
+// RunBaseline is what a run of a project file settles against: the moment it began, and the stamps taken then of the project
+// file and of what its last resolution rested on. A file the run learns of has no stamp from before it, and its stamp is taken
+// after the run read it, so only a file present with both its times before the run began is known to be as the run read it.
+export type RunBaseline
+	export var began as Timestamp
+	export var stamps as InputStamps
+
+	export static function make(consumes began Timestamp, consumes stamps InputStamps) returns RunBaseline
+		return RunBaseline{began: began, stamps: stamps}
+	end 'make'
+
+	// learnedMoved is whether a file of stamps that the baseline holds no stamp of may not be as the run read it: it is gone, or
+	// it was modified or created since the run began. One absent throughout costs one more run, whose baseline then holds it.
+	export function learnedMoved(rested InputStamps) returns bool
+		for stamp in rested 'stamps'
+			if holdsStampOf(self.stamps, path: stamp.path) then continue 'stamps'
+			if not stamp.untouchedSince(began) then return true
+		end 'stamps'
+		return false
+	end 'learnedMoved'
+end 'RunBaseline'
+
+function holdsStampOf(stamps InputStamps, path String) returns bool
+	for stamp in stamps 'stamps'
+		if project.samePath(stamp.path, b: path) then return true
+	end 'stamps'
+	return false
+end 'holdsStampOf'
+
+// ProjectFileRun is a run of a project file's targets in progress: its ident, the request that stops it, and its baseline.
+export type ProjectFileRun
+	export var ident as Count
+	export var stop as projectfile.StopRequest.handle
+	export var baseline as RunBaseline
+
+	export static function make(ident Count, consumes stop projectfile.StopRequest.handle, consumes baseline RunBaseline) returns ProjectFileRun
+		return ProjectFileRun{ident: ident, stop: stop, baseline: baseline}
+	end 'make'
+end 'ProjectFileRun'
+
+// ProjectFileEntry is a project file the session runs: the targets it declares, its last settled resolution, and the run in
+// progress.
+export type ProjectFileEntry
+	export var path as String
+	export var roster as projectfile.Roster
+	export var settled as Option with Settlement
+	export var run as Option with ProjectFileRun
+
+	// unrun is the entry of the project file at path, which has not run.
+	export static function unrun(path String) returns ProjectFileEntry
+		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: Option.none, run: Option.none}
+	end 'unrun'
+
+	// runs is whether the run ident is this project file's run in progress.
+	export function runs(ident Count) returns bool
+		return match run 'run'
+			some(held) gives held.ident == ident
+			none gives false
+		end 'run'
+	end 'runs'
+
+	// describes is whether the last settled resolution names root.
+	export function describes(root String) returns bool
+		return match settled 'settled'
+			some(held) gives holdsPath(held.roots, path: root)
+			none gives false
+		end 'settled'
+	end 'describes'
+end 'ProjectFileEntry'
+
+export typealias ProjectFiles = Array with ProjectFileEntry
+
+// Loads are the projects the client was last told load (maxon/projectLoading), by the path each notice names. It is the one
+// place that tells the client a load began or ended, so that a client sees one bracket per load.
+export type Loads
+	var announced as Folders
+
+	export static function none() returns Loads
+		return Loads{announced: Folders.create(0)}
+	end 'none'
+
+	// announce makes loading the paths the client is told load: each announced load that loading no longer holds ends, then
+	// each that it newly holds begins.
+	export function announce(mutates self, consumes loading Folders)
+		for path in announced 'ended'
+			if not holdsPath(loading, path: path) then notifyLoading(path, loading: false)
+		end 'ended'
+		for path in loading 'began'
+			if not holdsPath(announced, path: path) then notifyLoading(path, loading: true)
+		end 'began'
+		announced = loading
+	end 'announce'
+end 'Loads'
+
+// uriOfPath is the `file:` uri of the file at the absolute path, which a session read from a uri or a diagnostic.
+export function uriOfPath(path String) returns String
+	return fileUriOf(try FilePath.from(path) otherwise panic("uriOfPath: a path the session holds is no file path"))
+end 'uriOfPath'
+
+// isLibraryTier is whether dir is the runtime's or the standard library's directory of a checkout, which `maxon check` reads
+// whole as the tier, with no project file.
+function isLibraryTier(dir String) returns bool
+	let name = project.lastComponent(dir)
+	if name != project.runtimeDirName and name != project.libraryDirName then return false
+	return project.isCheckoutDirectory(project.parentDir(dir))
+end 'isLibraryTier'
+
+// ceilingOf is the innermost workspace folder that holds path, where one does.
+function ceilingOf(path String, folders Folders) returns Option with String
+	var found as Option with String
+	found = Option.none
+	var foundLength = 0 as Count
+	for folder in folders 'folders'
+		if project.isWithinPath(path, root: folder) and folder.byteLength() >= foundLength 'within'
+			found = Option.some(folder.clone())
+			foundLength = folder.byteLength()
+		end 'within'
+	end 'folders'
+	return found
+end 'ceilingOf'
+
+// folderPathOf is the directory a workspace folder's uri names.
+export function folderPathOf(uri String) returns Option with String
+	if uri.isEmpty() then return Option.none
+	let path = try FilePath.from(uri) otherwise return Option.none
+	return Option.some(project.absolutePath(path.toString()))
+end 'folderPathOf'

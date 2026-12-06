@@ -1,0 +1,112 @@
+// hover-docs.maxtest — hover over what a symbol is DOCUMENTED as, and over the static call whose
+// rendering is the least like a bare name.
+//
+// Four of the twenty-four recovered hover tests. `hover-types.maxtest` holds the four that hover over
+// a composite type or over a call's result; the harness is in `hover-probe.maxtest`.
+//
+// ⚠ **THIS FILE PINS LIVE CONTENT, ON PURPOSE.** The doc comment above the stdlib's `Array.sort` and the
+// signature the compiler declares for `String.from`. A frozen fixture copy would make both pass forever
+// while testing nothing; pinned to the real tree they go red the day one of them moves — which is
+// exactly the day an editor's hover changes, and therefore worth being told about.
+
+test 'hover shows doc comment for function'
+	// "add" starts at column 11
+	let document = documentedAddDocument()
+	let rendering = hoverRendering(document, line: 6, character: 8)
+	Expect.contains(rendering, needle: "function", message: "a call hovers as the function it resolves to.")
+	Expect.contains(rendering, needle: "add", message: "the rendering names that function.")
+	// The doc text comes from the FIXTURE, so this test is independent of `stdlib/` — unlike the `sort`
+	// case below, which is the same claim pinned to a live tree.
+	Expect.contains(rendering, needle: "Adds two numbers together", message: "a `///` doc comment above a declaration reaches the hover, without its `/// ` prefix. That is the only reason to write one.")
+end 'hover shows doc comment for function'
+
+test 'hover shows doc comment for method'
+	// "increment" starts at column 6
+	//
+	// ⚠ The fixture carries TWO blank lines — after `var count int` and after `end 'Counter'`. Line 11 is
+	// `    c.increment()` only if both survive byte-exact.
+	let document = documentedCounterDocument()
+	let rendering = hoverRendering(document, line: 15, character: 3)
+	Expect.contains(rendering, needle: "increment", message: "a method call hovers as the method it resolves to.")
+	Expect.contains(rendering, needle: "Increments the counter by one", message: "a `///` doc comment on a METHOD reaches the hover too. A doc-comment scanner that only walked top-level declarations would pass the function case and fail here.")
+end 'hover shows doc comment for method'
+
+test 'hover shows array sort method with doc comment'
+	// One of the header's live `stdlib/` pins: the `///` lines directly above `public function sort` in
+	// the stdlib's `Array` extensions.
+	let document = sortedArrayDocument()
+	let rendering = hoverRendering(document, line: 2, character: 6)
+	Expect.contains(rendering, needle: "sort", message: "a method call into `stdlib/` hovers as that method.")
+	Expect.contains(rendering, needle: "Stable: equal elements keep their relative order.", message: "the doc comment above `sort` in the stdlib reaches the hover. Doc comments that only worked inside the open document would pass every fixture-local case and fail here — and the stdlib is where an editor user reads them most.")
+end 'hover shows array sort method with doc comment'
+
+test 'hover shows static method signature'
+	// Line 2: "    var name = String.from(bytes)"
+	//          0         1         2
+	//          0123456789012345678901234567
+	//
+	// The other live pin: the compiler declares `String.from`. The recovered ruler stops at 27 while the
+	// position is 22; it is still the derivation, so it is reproduced as-is.
+	let document = staticMethodDocument()
+	let rendering = hoverRendering(document, line: 2, character: 19)
+	Expect.contains(rendering, needle: "static function from(bytes ByteArray) returns String", message: "a STATIC method call hovers as that method with its declared signature. A resolver that only handled instance receivers would answer for `String` here, or for nothing.")
+end 'hover shows static method signature'
+
+// ⚠ Every fixture below is a `b"…"` byte literal, closing quote IMMEDIATELY after the last source
+// character: byte-exact, no indentation stripped or added, no trailing newline. The four-space
+// indentation is the recovered source's own, and every position above is a column counted against it —
+// adding or trimming one byte silently shifts them all. `arrayDocument` is shared with
+// `hover-declarations.maxtest` and lives in `hover-probe.maxtest`.
+
+function documentedAddDocument() returns String
+	return String.from(b"/// Adds two numbers together
+function add(x Addend, y Addend) returns Sum
+	return x + y
+end 'add'
+
+function main() returns ExitCode
+	return add(1, y: 2) as ExitCode
+end 'main'
+
+typealias Addend = int(0 to 100)
+
+typealias Sum = int(0 to 200)\n")
+end 'documentedAddDocument'
+
+function documentedCounterDocument() returns String
+	return String.from(b"type Counter
+	var count as Tally
+
+	/// Increments the counter by one
+	function increment(mutates self)
+		if self.count < 100 then self.count = self.count + 1
+	end 'increment'
+
+	static function start() returns Self
+		return Self{count: 0}
+	end 'start'
+end 'Counter'
+
+function main() returns ExitCode
+	var c = Counter.start()
+	c.increment()
+	return c.count as ExitCode
+end 'main'
+
+typealias Tally = int(0 to 100)\n")
+end 'documentedCounterDocument'
+
+function sortedArrayDocument() returns String
+	return String.from(b"function main() returns ExitCode
+	var arr = [3 as Count, 1, 2]
+	arr.sort()
+	return 0
+end 'main'\n")
+end 'sortedArrayDocument'
+
+function staticMethodDocument() returns String
+	return String.from(b"function test()
+	var bytes = \"hello\".toByteArray()
+	var name = String.from(bytes)
+end 'test'\n")
+end 'staticMethodDocument'

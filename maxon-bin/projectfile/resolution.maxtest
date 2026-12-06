@@ -8,6 +8,9 @@ let failingRunnerCode = 3 as ExitCode
 
 let inputlessRunnerCode = 5 as ExitCode
 
+// A stopped run's program would run a minute; its stop ends it at once, well inside this bound.
+let stoppedRunBoundNanos = 20000000000 as Count
+
 function pathOf(text String) returns FilePath
 	return try FilePath.from(text) otherwise panic("{text} is not a path")
 end 'pathOf'
@@ -47,8 +50,21 @@ function scriptRequest(windowsScript StringArray, posixScript StringArray) retur
 end 'scriptRequest'
 
 function capturedStep(request RunRequest) returns Step
-	return stepAfterRun(request, runner: scriptRunnerOf(request), streams: ProgramStreams.captured)
+	let stop = spawn StopRequest.create()
+	let step = stepAfterRun(request, runner: scriptRunnerOf(request), streams: ProgramStreams.captured(stop.handle))
+	stop.handle.shutdown()
+	stop.wait()
+	return step
 end 'capturedStep'
+
+// stoppedStep is the step after a captured run whose stop was asked for before its program ran.
+function stoppedStep(request RunRequest) returns Step
+	let stop = spawn StopRequest.create()
+	let handle = stop.handle.clone()
+	handle.shutdown()
+	stop.wait()
+	return stepAfterRun(request, runner: scriptRunnerOf(request), streams: ProgramStreams.captured(handle))
+end 'stoppedStep'
 
 // Refused is a refused step's refusal and what the resolution rested on.
 type Refused
@@ -173,6 +189,14 @@ test 'a captured run reads its standard input as none'
 	let refused = refusedOf(capturedStep(scriptRequest(["set /p line= || exit /b 5"], posixScript: ["read line || exit 5"])))
 	requireCode(refused.refusal, expected: inputlessRunnerCode)
 end 'a captured run reads its standard input as none'
+
+test 'a captured run whose stop is asked for ends its program rather than waiting for it'
+	let started = Clock.nowNanos()
+	let refused = refusedOf(stoppedStep(scriptRequest(["ping -n 60 127.0.0.1 >nul"], posixScript: ["sleep 60"])))
+	if not refused.refusal.text.contains("was stopped") then panic("the refusal does not say the run was stopped: '{refused.refusal.text}'")
+	if Clock.nowNanos() - started > stoppedRunBoundNanos then panic("the stopped run waited for its program to end")
+	table.assertEqStr(joined(refused.basis.projectFiles), expected: "app.maxproj", label: "the project files the refusal rested on")
+end 'a captured run whose stop is asked for ends its program rather than waiting for it'
 
 test 'a project file that cannot be read is refused as a source that cannot be read'
 	let path = project.joinPath("maxon-bin/projectfile", name: "no-such.maxproj")

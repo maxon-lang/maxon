@@ -1,0 +1,103 @@
+// A Content-Length frame is `Content-Length: <bytes>\r\n\r\n<body>`: the count is the body's bytes, the name is read whatever its
+// case, other header fields are skipped, and a body split across reads, or a header split across them, is one message. A stream
+// that ends before a message's headers is `ended`, and every other fault of the framing is `malformed` with the reason, so a
+// caller can tell a client that left from a stream it cannot follow.
+typealias ByteArrays = Array with ByteArray
+
+type Chunks implements ByteSource
+	var pieces as ByteArrays
+	var next as Count
+
+	static function over(consumes pieces ByteArrays) returns Chunks
+		return Self{pieces: pieces, next: 0}
+	end 'over'
+
+	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let at = self.next
+		if at >= self.pieces.count() then return ByteArray.create(0)
+		self.next = at + 1
+		return self.pieces.get(at).clone()
+	end 'readSome'
+end 'Chunks'
+
+typealias ChunkReader = StreamReader with Chunks
+
+function readerOf(first String, second String) returns ChunkReader
+	var pieces = ByteArrays.create(0)
+	pieces.push(first.toByteArray())
+	if not second.isEmpty() then pieces.push(second.toByteArray())
+	return StreamReader.over(Chunks.over(pieces))
+end 'readerOf'
+
+function outcome(mutates reader ChunkReader) returns String
+	let body = try reader.readContentLengthFrame() otherwise (failure) 'failed'
+		match failure 'kind'
+			ended then return "ended"
+			malformed(detail) then return "malformed: {detail}"
+		end 'kind'
+	end 'failed'
+	return "frame: <{body}>"
+end 'outcome'
+
+function show(label String, first String, second String)
+	var reader = readerOf(first, second: second)
+	print("{label}: {outcome(reader)}\n")
+end 'show'
+
+function main() returns ExitCode
+	let framed = contentLengthFrame("héllo")
+	print("framed: {framed.replace("\r", with: "<CR>").replace("\n", with: "<LF>")}\n")
+	show("round trip", first: framed, second: "")
+	show("body split across reads", first: "Content-Length: 5\r\n\r\nab", second: "cde")
+	show("header split across reads", first: "Content-Le", second: "ngth: 3\r\n\r\nxyz")
+	show("name in lower case", first: "content-length: 2\r\n\r\nok", second: "")
+	show("other fields are skipped", first: "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 2\r\n\r\nok", second: "")
+	show("spaces around the count", first: "Content-Length:   4  \r\n\r\nwxyz", second: "")
+	show("an empty body", first: "Content-Length: 0\r\n\r\n", second: "")
+	show("the count is repeated", first: "Content-Length: 2\r\nContent-Length: 2\r\n\r\nok", second: "")
+	show("the count is repeated with another value", first: "Content-Length: 2\r\nContent-Length: 3\r\n\r\nok", second: "")
+	show("no count", first: "X-Other: 1\r\n\r\nok", second: "")
+	show("a line that is not a field", first: "garbage\r\n\r\nok", second: "")
+	show("a field with no name", first: ": 4\r\n\r\nwxyz", second: "")
+	show("a name with a space", first: "Content Length: 4\r\n\r\nwxyz", second: "")
+	show("a count that is not a number", first: "Content-Length: abc\r\n\r\n", second: "")
+	show("a count that is negative", first: "Content-Length: -5\r\n\r\n", second: "")
+	show("a count that is empty", first: "Content-Length:\r\n\r\n", second: "")
+	show("a count past the limit", first: "Content-Length: 99999999999999999999999\r\n\r\n", second: "")
+	show("a body cut short", first: "Content-Length: 10\r\n\r\nabc", second: "")
+	show("an empty stream", first: "", second: "")
+	show("a stream cut after a header", first: "Content-Length: 3\r\n", second: "")
+	let spaces = " ".repeated(9000)
+	show("a header line past its limit", first: "Content-Length: 3{spaces}\r\n\r\nabc", second: "")
+	var two = readerOf("Content-Length: 3\r\n\r\none", second: "Content-Length: 3\r\n\r\ntwo")
+	print("first of two: {outcome(two)}\n")
+	print("second of two: {outcome(two)}\n")
+	print("after two: {outcome(two)}\n")
+	return 0
+end 'main'
+
+//> framed: Content-Length: 6<CR><LF><CR><LF>héllo
+//> round trip: frame: <héllo>
+//> body split across reads: frame: <abcde>
+//> header split across reads: frame: <xyz>
+//> name in lower case: frame: <ok>
+//> other fields are skipped: frame: <ok>
+//> spaces around the count: frame: <wxyz>
+//> an empty body: frame: <>
+//> the count is repeated: frame: <ok>
+//> the count is repeated with another value: malformed: message header block is malformed: a field line is not a valid `name: value`, is folded, or repeats a header that may not be repeated
+//> no count: malformed: message header carries no Content-Length
+//> a line that is not a field: malformed: message header block is malformed: a field line is not a valid `name: value`, is folded, or repeats a header that may not be repeated
+//> a field with no name: malformed: message header block is malformed: a field line is not a valid `name: value`, is folded, or repeats a header that may not be repeated
+//> a name with a space: malformed: message header block is malformed: a field line is not a valid `name: value`, is folded, or repeats a header that may not be repeated
+//> a count that is not a number: malformed: Content-Length is not a byte count: 'abc'
+//> a count that is negative: malformed: Content-Length is not a byte count: '-5'
+//> a count that is empty: malformed: Content-Length is not a byte count: ''
+//> a count past the limit: malformed: a message was announced past the 67108864-byte limit on one
+//> a body cut short: malformed: stream ended after 3 of 10 body bytes
+//> an empty stream: ended
+//> a stream cut after a header: ended
+//> a header line past its limit: malformed: a header line ran past the 8192-byte limit
+//> first of two: frame: <one>
+//> second of two: frame: <two>
+//> after two: ended

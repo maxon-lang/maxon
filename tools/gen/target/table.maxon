@@ -266,8 +266,7 @@ end 'Table'
 
 // TableError is a row of the table that it cannot read, at its line.
 export union TableError implements Error
-	kind(line Count, kind String)
-	columns(line Count, kind String, want Count, found Count)
+	shape(error tsv.ShapeError)
 	word(line Count, word String, want String)
 	number(line Count, text String)
 	twice(line Count, kind String, name String)
@@ -280,8 +279,7 @@ export union TableError implements Error
 
 	export function text() returns String
 		return match self 'error'
-			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row: write os, facility, target, registers, list, system or convention"
-			columns(line, kind, want, found) gives "{tablePath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			shape(error) gives "{tablePath}:{error.text()}"
 			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
 			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
 			twice(line, kind, name) gives "{tablePath}:{line}: the {kind} {name} is declared twice"
@@ -372,11 +370,6 @@ function registerList(row tsv.Row, at Count, target String, lists NamedLists) re
 	return out
 end 'registerList'
 
-// expectColumns refuses a row of a kind that does not have its columns.
-function expectColumns(row tsv.Row, kind String, want Count) throws TableError
-	if row.count() != want then throw TableError.columns(row.line, kind: kind.clone(), want: want, found: row.count())
-end 'expectColumns'
-
 // expectTarget refuses a row whose target has no target row above it.
 function expectTarget(row tsv.Row, targets Targets) throws TableError
 	let name = row.column(1)
@@ -404,10 +397,12 @@ function parseTable(src String) returns Table throws TableError
 	var targets = Targets.create(0)
 	var lists = NamedLists.create(0)
 	var rows = Rows.empty()
+	let shapes = [tsv.Shape.make(osKind, columns: osColumns), tsv.Shape.make(facilityKind, columns: facilityColumns), tsv.Shape.make(targetKind, columns: targetColumns), tsv.Shape.make(registersKind, columns: registersColumns), tsv.Shape.make(listKind, columns: listColumns), tsv.Shape.make(systemKind, columns: systemColumns), tsv.Shape.make(conventionKind, columns: conventionColumns)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw TableError.shape(error)
+		end 'shape'
 		if kind == osKind 'os'
-			try expectColumns(row, kind: kind, want: osColumns)
 			let o = try Os.fromRow(row)
 			for known in oses 'known'
 				if known.name == o.name then throw TableError.twice(row.line, kind: kind.clone(), name: o.name.clone())
@@ -416,12 +411,10 @@ function parseTable(src String) returns Table throws TableError
 			continue 'rows'
 		end 'os'
 		if kind == facilityKind 'facility'
-			try expectColumns(row, kind: kind, want: facilityColumns)
 			facilities.push(try Facility.fromRow(row, oses: oses))
 			continue 'rows'
 		end 'facility'
 		if kind == targetKind 'target'
-			try expectColumns(row, kind: kind, want: targetColumns)
 			let t = try Target.fromRow(row)
 			for known in targets 'known'
 				if known.name == t.name then throw TableError.twice(row.line, kind: kind.clone(), name: t.name.clone())
@@ -430,7 +423,6 @@ function parseTable(src String) returns Table throws TableError
 			continue 'rows'
 		end 'target'
 		if kind == registersKind 'registers'
-			try expectColumns(row, kind: kind, want: registersColumns)
 			try expectTarget(row, targets: targets)
 			let vector = not (try choice(row, at: 2, first: generalWord, second: vectorWord))
 			for name in words(row, at: 3) 'names'
@@ -439,13 +431,11 @@ function parseTable(src String) returns Table throws TableError
 			continue 'rows'
 		end 'registers'
 		if kind == listKind 'list'
-			try expectColumns(row, kind: kind, want: listColumns)
 			try expectTarget(row, targets: targets)
 			lists.push(NamedList.fromRow(row))
 			continue 'rows'
 		end 'list'
 		if kind == systemKind 'system'
-			try expectColumns(row, kind: kind, want: systemColumns)
 			try expectTarget(row, targets: targets)
 			let s = try System.fromRow(row, oses: oses)
 			for known in rows.systems 'known'
@@ -455,7 +445,6 @@ function parseTable(src String) returns Table throws TableError
 			continue 'rows'
 		end 'system'
 		if kind == conventionKind 'convention'
-			try expectColumns(row, kind: kind, want: conventionColumns)
 			try expectTarget(row, targets: targets)
 			let c = try Convention.fromRow(row, systems: rows.systems, lists: lists)
 			for known in rows.conventions 'known'
@@ -464,7 +453,7 @@ function parseTable(src String) returns Table throws TableError
 			rows.conventions.push(c)
 			continue 'rows'
 		end 'convention'
-		throw TableError.kind(row.line, kind: kind.clone())
+		panic("target: a row of the shape {kind}, which no reading takes")
 	end 'rows'
 	if oses.count() == 0 or targets.count() == 0 then throw TableError.noRows
 	var assembled = Targets.create(0)

@@ -27,6 +27,8 @@ let fixExtension = ".fix"
 
 let fixedExtension = ".fixed"
 
+let projectFileExtension = ".maxproj"
+
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
 export enum PathKind
@@ -35,7 +37,8 @@ export enum PathKind
 	project
 	testFile
 	benchmark
-	// program is any other program of the corpus, or a fix case, whose .fix file is the case.
+	// program is any other program of the corpus, or a fix case, whose .fix file is the case; a file of a project of its own below
+	// tests/ is none.
 	program
 	// passedRows is the list of passes, whose changed rows select their spec files.
 	passedRows
@@ -63,7 +66,7 @@ export function classify(path String) returns PathKind
 		return PathKind.noCase
 	end 'benchmark'
 	if path.startsWith(corpusDirectory) and (path.endsWith(programExtension) or path.endsWith(fixExtension) or path.endsWith(fixedExtension)) 'program'
-		if present(programCase(path)) then return PathKind.program
+		if present(programCase(path)) and not inProjectOfItsOwn(path) then return PathKind.program
 		return PathKind.noCase
 	end 'program'
 	if path == passedListPath then return PathKind.passedRows
@@ -76,6 +79,27 @@ function present(path String) returns bool
 	let p = try sys.pathOf(path) otherwise return false
 	return File.exists(p) or Directory.isDirectory(p)
 end 'present'
+
+// inProjectOfItsOwn is whether a directory below tests/ that holds a project file holds the path, as tests/lsp/ does: the corpus
+// refuses such a project's files as programs (directoryRole in maxon-bin/driver/test.maxon), and its files of tests are its cases.
+function inProjectOfItsOwn(path String) returns bool
+	var dir = ""
+	for part in path.split("/") 'parts'
+		if dir.startsWith(corpusDirectory) and holdsProjectFile(dir) then return true
+		dir = "{dir}/{part}" if dir != "" else part.clone()
+	end 'parts'
+	return false
+end 'inProjectOfItsOwn'
+
+function holdsProjectFile(dir String) returns bool
+	let at = try sys.pathOf(dir) otherwise panic("gate: {dir} is not a path")
+	if not Directory.isDirectory(at) then return false
+	let listed = try Directory.list(at) otherwise panic("gate: cannot list {dir}")
+	for entry in listed 'entries'
+		if entry.filename().endsWith(projectFileExtension) then return true
+	end 'entries'
+	return false
+end 'holdsProjectFile'
 
 // projectOf is the project of tests/modules/ that a path below it belongs to.
 function projectOf(path String) returns String

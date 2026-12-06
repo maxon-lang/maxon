@@ -1,0 +1,232 @@
+let MethodDocumentSymbol = "textDocument/documentSymbol"
+
+let MethodFoldingRange = "textDocument/foldingRange"
+
+let MethodLinkedEditingRange = "textDocument/linkedEditingRange"
+
+let KindKey = "kind"
+
+let SelectionRangeKey = "selectionRange"
+
+let StartLineKey = "startLine"
+
+let EndLineKey = "endLine"
+
+let RangesKey = "ranges"
+
+let PositionKey = "position"
+
+// The protocol's SymbolKind numbers for the declarations an outline names.
+let NamespaceSymbolKind = 3 as JsonInt
+
+let EnumSymbolKind = 10 as JsonInt
+
+let InterfaceSymbolKind = 11 as JsonInt
+
+let FunctionSymbolKind = 12 as JsonInt
+
+let StructSymbolKind = 23 as JsonInt
+
+// addLanguageMethods adds the methods that answer about a document: the outline, the folds and the linked names from a parse
+// of its text, which never waits for a check, and the rest from its project's snapshot.
+function addLanguageMethods(mutates methods SessionMethods)
+	methods.add(flaggedRequest(MethodDocumentSymbol, provider: "documentSymbolProvider", handler: answerDocumentSymbol))
+	methods.add(flaggedRequest(MethodFoldingRange, provider: "foldingRangeProvider", handler: answerFoldingRange))
+	methods.add(flaggedRequest(MethodLinkedEditingRange, provider: "linkedEditingRangeProvider", handler: answerLinkedEditingRange))
+	methods.add(flaggedRequest(MethodDefinition, provider: "definitionProvider", handler: answerDefinition))
+	methods.add(flaggedRequest(MethodHover, provider: "hoverProvider", handler: answerHover))
+	methods.add(flaggedRequest(MethodRename, provider: "renameProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.rename)))
+	methods.add(SessionMethod.request(MethodCodeAction, capability: jsonrpc.Capability.options(CodeActionProviderKey, json: CodeActionCapability), handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.codeAction)))
+	methods.add(SessionMethod.request(MethodSemanticTokens, capability: jsonrpc.Capability.options(SemanticTokensProviderKey, json: SemanticTokensCapability), handler: answerSemanticTokens))
+	methods.add(SessionMethod.request(MethodCompletion, capability: jsonrpc.Capability.options(CompletionProviderKey, json: CompletionCapability), handler: answerCompletion))
+end 'addLanguageMethods'
+
+typealias SessionRequestHandler = function(mutates Session, jsonrpc.Call) returns jsonrpc.Reply
+
+// flaggedRequest is the method of a request whose capability is the provider's flag alone.
+function flaggedRequest(method String, provider String, consumes handler SessionRequestHandler) returns SessionMethod
+	return SessionMethod.request(method.clone(), capability: jsonrpc.Capability.flag(provider.clone()), handler: handler)
+end 'flaggedRequest'
+
+// ReadRequest is a request whose answer reads params beyond the document it names.
+enum ReadRequest
+	codeAction
+	rename
+	generateIr
+end 'ReadRequest'
+
+// answerReading answers a request that reads params, or refuses the call whose params it cannot read.
+function answerReading(mutates session Session, call jsonrpc.Call, request ReadRequest) returns jsonrpc.Reply
+	return try readAnswerOf(session, call: call, request: request) otherwise jsonrpc.Reply.invalidParams(call)
+end 'answerReading'
+
+function readAnswerOf(mutates session Session, call jsonrpc.Call, request ReadRequest) returns jsonrpc.Reply throws JsonAccessError
+	match request 'request'
+		codeAction then return try codeActionsOf(session, call: call)
+		rename then return try renameAnswerOf(session, call: call)
+		generateIr then return try generatedIrOf(session, call: call)
+	end 'request'
+end 'readAnswerOf'
+
+// Asked is a request about an open document, with the snapshot of its project as of its current text.
+type Asked
+	var document as Document
+	var snapshot as frozen with Snapshot
+
+	static function of(consumes document Document, consumes snapshot frozen with Snapshot) returns Asked
+		return Asked{document: document, snapshot: snapshot}
+	end 'of'
+end 'Asked'
+
+extension Session
+	// asked is the open document the request names, checked as it stands.
+	function asked(mutates self, call jsonrpc.Call) returns Option with Asked
+		return match requestedDocument(call) 'open'
+			some(at) gives Option.some(askedAt(at))
+			none gives Option.none
+		end 'open'
+	end 'asked'
+
+	function askedAt(mutates self, at Count) returns Asked
+		let snapshot = snapshotOf(at)
+		return Asked.of(openedAt(at), snapshot: snapshot)
+	end 'askedAt'
+
+	// opened is the open document the request names, as it stands, for a request its text answers without a check.
+	function opened(call jsonrpc.Call) returns Option with Document
+		return match requestedDocument(call) 'open'
+			some(at) gives Option.some(openedAt(at))
+			none gives Option.none
+		end 'open'
+	end 'opened'
+
+	// openedAt is the open document a request found at the index.
+	function openedAt(at Count) returns Document
+		return (try documents.get(at) otherwise panic("Session.openedAt: a document the request found is open")).clone()
+	end 'openedAt'
+end 'Session'
+
+// A flat outline of the declarations at the top of the document that their end labels close.
+function answerDocumentSymbol(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	return answerDocumentList(session, call: call, list: DocumentList.symbols)
+end 'answerDocumentSymbol'
+
+// DocumentList is what a request answers with a list drawn from the open document it names.
+union DocumentList
+	symbols
+	foldingRanges
+	codeActions(start TextPosition, finish TextPosition)
+end 'DocumentList'
+
+// answerDocumentList answers the list drawn from the document, which a document that is not open has none of.
+function answerDocumentList(mutates session Session, call jsonrpc.Call, list DocumentList) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var items = JsonNodeIdArray.create(0)
+	match session.requestedDocument(call) 'open'
+		some(at) then pushDocumentList(session, at: at, list: list, into: items, doc: doc)
+		none then break 'open'
+	end 'open'
+	return listReply(doc, items: items)
+end 'answerDocumentList'
+
+function pushDocumentList(mutates session Session, at Count, list DocumentList, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	match list 'list'
+		symbols then pushSymbols(session.openedAt(at), into: into, doc: doc)
+		foldingRanges then pushFoldingRanges(session.openedAt(at), into: into, doc: doc)
+		codeActions(start, finish) then pushActions(session, at: at, start: start, finish: finish, into: into, doc: doc)
+	end 'list'
+end 'pushDocumentList'
+
+function pushSymbols(document Document, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	let lines = document.lines()
+	for block in blocksOf(document) 'blocks'
+		if not block.topLevel or block.kind == BlockKind.labelled then continue 'blocks'
+		match block.closer 'closer'
+			some(at) then into.push(symbolNode(block, closer: at, lines: lines, doc: doc))
+			none then continue 'blocks'
+		end 'closer'
+	end 'blocks'
+end 'pushSymbols'
+
+// symbolNode is the outline's entry of a declaration: the whole block from its first line to past the quote that closes its
+// end label, and its name.
+function symbolNode(block Block, closer Count, lines LineIndex, mutates doc JsonDoc) returns JsonNodeId
+	let blockStart = lines.lineStart(lines.lineOf(block.opener))
+	let blockEnd = try closer + block.name.byteLength() + 1 otherwise panic("symbolNode: an end label past the protocol's counts")
+	var symbol = jsonrpc.ObjectBuilder.create()
+	symbol.putText(doc, key: NameKey, text: block.name)
+	symbol.putNumber(doc, key: KindKey, number: symbolKindOf(block.kind))
+	symbol.putNode(RangeKey, node: spanNode(lines.spanOf(blockStart, until: blockEnd), doc: doc))
+	symbol.putNode(SelectionRangeKey, node: spanNode(lines.spanOf(block.nameAt, until: block.nameEnd()), doc: doc))
+	return symbol.finish(doc)
+end 'symbolNode'
+
+function symbolKindOf(kind BlockKind) returns JsonInt
+	return match kind 'kind'
+		function gives FunctionSymbolKind
+		type gives StructSymbolKind
+		// The protocol has no kind for a union; an enum is the closed set of cases it is nearest to.
+		enumeration or
+		union gives EnumSymbolKind
+		interface gives InterfaceSymbolKind
+		extension gives NamespaceSymbolKind
+		labelled panic("symbolKindOf: a labelled statement declares nothing an outline names")
+	end 'kind'
+end 'symbolKindOf'
+
+// Every block closed on a later line than it opens folds, nested ones too.
+function answerFoldingRange(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	return answerDocumentList(session, call: call, list: DocumentList.foldingRanges)
+end 'answerFoldingRange'
+
+function pushFoldingRanges(document Document, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	let lines = document.lines()
+	for block in blocksOf(document) 'blocks'
+		let startLine = lines.lineOf(block.opener)
+		let endLine = match block.closer 'closer'
+			some(at) gives lines.lineOf(at)
+			none gives startLine
+		end 'closer'
+		if endLine <= startLine then continue 'blocks'
+		var range = jsonrpc.ObjectBuilder.create()
+		range.putNumber(doc, key: StartLineKey, number: jsonCount(startLine))
+		range.putNumber(doc, key: EndLineKey, number: jsonCount(endLine))
+		into.push(range.finish(doc))
+	end 'blocks'
+end 'pushFoldingRanges'
+
+// The name that opens a block and the name inside its end label are edited together.
+function answerLinkedEditingRange(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
+	match consumes session.opened(call) 'opened'
+		some(document) then return linkedRangesAt(document, position: position)
+		none then return jsonrpc.Reply.nothing()
+	end 'opened'
+end 'answerLinkedEditingRange'
+
+function linkedRangesAt(document Document, position TextPosition) returns jsonrpc.Reply
+	let lines = document.lines()
+	let at = lines.byteOf(position)
+	for block in blocksOf(document) 'blocks'
+		if block.isNamedAt(at) then return linkedPair(block, lines: lines)
+	end 'blocks'
+	return jsonrpc.Reply.nothing()
+end 'linkedRangesAt'
+
+function linkedPair(block Block, lines LineIndex) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var ranges = JsonNodeIdArray.create(0)
+	ranges.push(spanNode(lines.spanOf(block.nameAt, until: block.nameEnd()), doc: doc))
+	let closer = match block.closer 'closer'
+		some(at) gives at
+		none panic("linkedPair: only a block its end label closes is named twice")
+	end 'closer'
+	ranges.push(spanNode(lines.spanOf(closer, until: endOfName(closer, name: block.name)), doc: doc))
+	let node = doc.add(JsonNode.arrayNode(ranges))
+	return keyedReply(doc, key: RangesKey, node: node)
+end 'linkedPair'
+
+// positionOf is the position a request about a place in a document names.
+function positionOf(call jsonrpc.Call) returns TextPosition throws JsonAccessError
+	return try positionAt(call.doc, of: call.params, key: PositionKey)
+end 'positionOf'

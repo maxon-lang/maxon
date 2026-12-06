@@ -1,0 +1,280 @@
+let VersionMember = "jsonrpc"
+
+let VersionValue = "2.0"
+
+let IdMember = "id"
+
+let MethodMember = "method"
+
+let ParamsMember = "params"
+
+let ResultMember = "result"
+
+let ErrorMember = "error"
+
+let CodeMember = "code"
+
+let MessageMember = "message"
+
+let ParseErrorText = "Parse error - request body is not valid JSON"
+
+export enum ErrorCode
+	parseError = -32700
+	invalidRequest = -32600
+	methodNotFound = -32601
+	invalidParams = -32602
+	internalError = -32603
+	serverNotInitialized = -32002
+	requestCancelled = -32800
+	contentModified = -32801
+end 'ErrorCode'
+
+export union RequestId
+	number(value JsonInt)
+	text(value String)
+	unaddressed
+end 'RequestId'
+
+export type Failure
+	export var code as JsonInt
+	export var text as String
+
+	export static function of(code ErrorCode, text String) returns Failure
+		return Self{code: code.rawValue as JsonInt, text: text.clone()}
+	end 'of'
+
+	export static function received(code JsonInt, text String) returns Failure
+		return Self{code: code, text: text.clone()}
+	end 'received'
+
+	export function is(kind ErrorCode) returns bool
+		return self.code == (kind.rawValue as JsonInt)
+	end 'is'
+end 'Failure'
+
+export union Refusal implements Error
+	refused(id RequestId, failure Failure)
+
+	export static function of(id RequestId, code ErrorCode, text String) returns Refusal
+		return Refusal.refused(id.clone(), failure: Failure.of(code, text: text))
+	end 'of'
+
+	export function responseText() returns String
+		return match self 'refusal'
+			refused(id, failure) gives errorResponseText(id, failure: failure)
+		end 'refusal'
+	end 'responseText'
+end 'Refusal'
+
+export union Message
+	request(id RequestId, method String, params JsonNodeId)
+	notification(method String, params JsonNodeId)
+	result(id RequestId, value JsonNodeId)
+	failure(id RequestId, failure Failure)
+end 'Message'
+
+export union Parsed
+	accepted(doc JsonDoc, message Message)
+	refused(refusal Refusal)
+end 'Parsed'
+
+union IdRead
+	absent
+	valid(id RequestId)
+	unusable
+
+	function addressed() returns RequestId
+		return match self 'read'
+			valid(id) gives id.clone()
+			absent or
+			unusable gives RequestId.unaddressed
+		end 'read'
+	end 'addressed'
+end 'IdRead'
+
+export type ObjectBuilder
+	var keys as StringArray
+	var children as JsonNodeIdArray
+
+	export static function create() returns ObjectBuilder
+		return Self{keys: StringArray.create(0), children: JsonNodeIdArray.create(0)}
+	end 'create'
+
+	export function has(key String) returns bool
+		return self.keys.contains(key)
+	end 'has'
+
+	export function putNode(mutates self, key String, node JsonNodeId)
+		if self.has(key) then panic("jsonrpc: the object has the member '{key}' twice")
+		self.keys.push(key.clone())
+		self.children.push(node)
+	end 'putNode'
+
+	export function put(mutates self, mutates doc JsonDoc, key String, node JsonNode)
+		self.putNode(key, node: doc.add(node))
+	end 'put'
+
+	export function putText(mutates self, mutates doc JsonDoc, key String, text String)
+		self.put(doc, key: key, node: JsonNode.stringNode(text))
+	end 'putText'
+
+	export function putNumber(mutates self, mutates doc JsonDoc, key String, number JsonInt)
+		self.put(doc, key: key, node: JsonNode.numberNode(number as JsonFloat))
+	end 'putNumber'
+
+	export function putBool(mutates self, mutates doc JsonDoc, key String, flag bool)
+		self.put(doc, key: key, node: JsonNode.boolNode(flag))
+	end 'putBool'
+
+	export function finish(mutates self, mutates doc JsonDoc) returns JsonNodeId
+		return doc.add(JsonNode.objectNode(self.keys, children: self.children))
+	end 'finish'
+end 'ObjectBuilder'
+
+export function copyNode(source JsonDoc, node JsonNodeId, mutates into JsonDoc) returns JsonNodeId
+	let original = source.get(node)
+	var children = JsonNodeIdArray.create(0)
+	for child in original.children 'children'
+		children.push(copyNode(source, node: child, into: into))
+	end 'children'
+	var copy = original.clone()
+	copy.children = children
+	return into.add(copy)
+end 'copyNode'
+
+export function parse(text String) returns Parsed
+	var doc = try Json.parse(text) otherwise return Parsed.refused(Refusal.of(RequestId.unaddressed, code: ErrorCode.parseError, text: ParseErrorText))
+	let message = try messageOf(doc) otherwise (refusal) 'refused'
+		return Parsed.refused(refusal)
+	end 'refused'
+	return Parsed.accepted(doc, message: message)
+end 'parse'
+
+function messageOf(mutates doc JsonDoc) returns Message throws Refusal
+	if doc.rootKind() != JsonKind.jsonObject then throw invalidRequest(RequestId.unaddressed, problem: "not a JSON object")
+	let read = idOf(doc)
+	let replyId = read.addressed()
+	if not (try versionIs(doc) otherwise false) then throw invalidRequest(replyId, problem: "'jsonrpc' is not \"2.0\"")
+	match consumes read 'read'
+		unusable then throw invalidRequest(RequestId.unaddressed, problem: "'id' is neither a number nor a string")
+		absent then return try bodyOf(doc, id: RequestId.unaddressed, addressed: false)
+		valid(id) then return try bodyOf(doc, id: id, addressed: true)
+	end 'read'
+end 'messageOf'
+
+function versionIs(doc JsonDoc) returns bool throws JsonAccessError
+	return try doc.getString(doc.root, key: VersionMember) == VersionValue
+end 'versionIs'
+
+function idOf(doc JsonDoc) returns IdRead
+	let idNode = try doc.getChild(doc.root, key: IdMember) otherwise return IdRead.absent
+	let node = doc.get(idNode)
+	return match node.kind 'kind'
+		jsonNumber gives IdRead.valid(RequestId.number(trunc(node.numberValue) as JsonInt))
+		jsonString gives IdRead.valid(RequestId.text(node.stringValue.clone()))
+		jsonNull or
+		jsonBool or
+		jsonArray or
+		jsonObject gives IdRead.unusable
+	end 'kind'
+end 'idOf'
+
+function bodyOf(mutates doc JsonDoc, id RequestId, addressed bool) returns Message throws Refusal
+	let root = doc.root
+	if doc.hasChild(root, key: MethodMember) then return try callOf(doc, id: id, addressed: addressed)
+	if not addressed then throw invalidRequest(RequestId.unaddressed, problem: NoMethodProblem)
+	if doc.hasChild(root, key: ErrorMember) then return try failureOf(doc, id: id)
+	if doc.hasChild(root, key: ResultMember) then return Message.result(id.clone(), value: try doc.getChild(root, key: ResultMember) otherwise panic("a result member was just found"))
+	throw invalidRequest(id, problem: NoMethodProblem)
+end 'bodyOf'
+
+let NoMethodProblem = "no 'method' member"
+
+function invalidRequest(id RequestId, problem String) returns Refusal
+	return Refusal.of(id, code: ErrorCode.invalidRequest, text: "Invalid Request - {problem}")
+end 'invalidRequest'
+
+function callOf(mutates doc JsonDoc, id RequestId, addressed bool) returns Message throws Refusal
+	let method = try doc.getString(doc.root, key: MethodMember) otherwise throw invalidRequest(id, problem: "'method' is not a string")
+	let params = try paramsOf(doc) otherwise throw invalidRequest(id, problem: "'params' is neither an object nor an array")
+	if addressed then return Message.request(id.clone(), method: method.clone(), params: params)
+	return Message.notification(method.clone(), params: params)
+end 'callOf'
+
+function paramsOf(mutates doc JsonDoc) returns JsonNodeId throws JsonAccessError
+	if not doc.hasChild(doc.root, key: ParamsMember) then return doc.add(JsonNode.nullNode())
+	let params = try doc.getChild(doc.root, key: ParamsMember)
+	return match doc.get(params).kind 'kind'
+		jsonObject or
+		jsonArray gives params
+		jsonNull or
+		jsonBool or
+		jsonNumber or
+		jsonString throws JsonAccessError.wrongType
+	end 'kind'
+end 'paramsOf'
+
+function failureOf(doc JsonDoc, id RequestId) returns Message throws Refusal
+	let error = try doc.getChild(doc.root, key: ErrorMember) otherwise panic("an error member was just found")
+	let code = try doc.getInt(error, key: CodeMember) otherwise throw invalidRequest(id, problem: "the error has no integer 'code'")
+	let text = try doc.getString(error, key: MessageMember) otherwise throw invalidRequest(id, problem: "the error has no 'message'")
+	return Message.failure(id.clone(), failure: Failure.received(code, text: text))
+end 'failureOf'
+
+export function errorResponseText(id RequestId, failure Failure) returns String
+	var doc = JsonDoc.create()
+	var error = ObjectBuilder.create()
+	error.putNumber(doc, key: CodeMember, number: failure.code)
+	error.putText(doc, key: MessageMember, text: failure.text)
+	let payload = error.finish(doc)
+	return enveloped(doc, id: id, member: ErrorMember, payload: payload)
+end 'errorResponseText'
+
+export function resultResponseText(id RequestId, consumes doc JsonDoc, result JsonNodeId) returns String
+	var held = doc
+	return enveloped(held, id: id, member: ResultMember, payload: result)
+end 'resultResponseText'
+
+export function notificationText(method String, consumes doc JsonDoc, params JsonNodeId) returns String
+	var held = doc
+	var envelope = versioned(held)
+	envelope.putText(held, key: MethodMember, text: method)
+	envelope.putNode(ParamsMember, node: params)
+	return stringified(held, envelope: envelope)
+end 'notificationText'
+
+export function requestText(id RequestId, method String, consumes doc JsonDoc, params JsonNodeId) returns String
+	var held = doc
+	var envelope = versioned(held)
+	envelope.put(held, key: IdMember, node: idNode(id))
+	envelope.putText(held, key: MethodMember, text: method)
+	envelope.putNode(ParamsMember, node: params)
+	return stringified(held, envelope: envelope)
+end 'requestText'
+
+function enveloped(mutates doc JsonDoc, id RequestId, member String, payload JsonNodeId) returns String
+	var envelope = versioned(doc)
+	envelope.put(doc, key: IdMember, node: idNode(id))
+	envelope.putNode(member, node: payload)
+	return stringified(doc, envelope: envelope)
+end 'enveloped'
+
+function versioned(mutates doc JsonDoc) returns ObjectBuilder
+	var envelope = ObjectBuilder.create()
+	envelope.putText(doc, key: VersionMember, text: VersionValue)
+	return envelope
+end 'versioned'
+
+function stringified(mutates doc JsonDoc, mutates envelope ObjectBuilder) returns String
+	let root = envelope.finish(doc)
+	doc.root = root
+	return Json.stringify(doc)
+end 'stringified'
+
+function idNode(id RequestId) returns JsonNode
+	return match id 'id'
+		number(value) gives JsonNode.numberNode(value as JsonFloat)
+		text(value) gives JsonNode.stringNode(value)
+		unaddressed gives JsonNode.nullNode()
+	end 'id'
+end 'idNode'

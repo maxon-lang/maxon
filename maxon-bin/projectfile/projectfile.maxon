@@ -4,9 +4,6 @@
 // compile, which the driver does: a build of a project file is a series of Steps, each a run the driver compiles the program
 // of, until one is the build the project file describes or a Refusal, which is a value this module never prints.
 
-// The extension of a project file, maxon's ProjectFileExtension.
-let projectFileExtension = ".maxproj"
-
 // A target is declared at the left margin: without the column test a type's exported methods would be offered.
 let topLevelColumnStart = 0 as Count
 
@@ -77,16 +74,16 @@ end 'Refusal'
 
 // DeclaredTarget is a target or a task that a driver file declares: the name of its function, and the byte offset of that name
 // in the file's text.
-type DeclaredTarget
-	var name as String
-	var offset as Count
+export type DeclaredTarget
+	export var name as String
+	export var offset as Count
 
 	static function make(consumes name String, offset Count) returns DeclaredTarget
 		return DeclaredTarget{name: name, offset: offset}
 	end 'make'
 end 'DeclaredTarget'
 
-typealias DeclaredTargets = Array with DeclaredTarget
+export typealias DeclaredTargets = Array with DeclaredTarget
 
 // declares is whether one of targets is the function name.
 function declares(targets DeclaredTargets, name String) returns bool
@@ -107,7 +104,7 @@ end 'entryWordsOf'
 
 // Roster is the targets or tasks that the driver file of a directory declares, or that the directory holds none, or the
 // refusal of a file whose targets could not be read.
-union Roster
+export union Roster
 	noProjectFile
 	declared(projectFile String, targets DeclaredTargets)
 	refused(refusal Refusal)
@@ -123,14 +120,16 @@ function rosterIn(dir String, extension String) returns Roster
 	end 'search'
 end 'rosterIn'
 
-// rosterOf is the targets that the project file at path declares, read off its tokens. A file that cannot be read is refused
-// as the compile refuses a source it cannot read.
-function rosterOf(path String) returns Roster
+// rosterOf is the targets that the project file at path declares, in their order, read off its tokens. A file that cannot be
+// read is refused as the compile refuses a source it cannot read, and one below another project is refused before anything of
+// it runs, whichever command or session reads it.
+export function rosterOf(path String) returns Roster
+	var errs = diag.ErrorList.create(0)
+	if project.reportNestedBelow(path, dir: project.parentDir(path), errs: errs) then return Roster.refused(Refusal.coded(errs, text: ""))
 	match consumes project.readTextFile(path) 'read'
 		some(text) then return rosterOfText(text, path: path)
 		none then break
 	end 'read'
-	var errs = diag.ErrorList.create(0)
 	project.pushUnreadableSource(errs, path: path)
 	return Roster.refused(Refusal.coded(errs, text: ""))
 end 'rosterOf'
@@ -149,6 +148,28 @@ function rosterOfText(consumes text String, path String) returns Roster
 	if not lexed then return Roster.refused(Refusal.coded(errs, text: ""))
 	return Roster.declared(path.clone(), targets: targetsAmong(tokens, text: src.text))
 end 'rosterOfText'
+
+// checkedEntryOf is the function a check of the program at path holds it to start in, its text read from files: in a project
+// file the first target it declares, as a build of that target compiles it, with every other target held to the same shape;
+// in any other program, and in a project file that declares no target, `main`.
+export function checkedEntryOf(path String, files project.SourceFiles) returns ast.ProgramEntry
+	if not project.isProjectFilePath(path) then return ast.ProgramEntry.main()
+	// An unreadable project file declares nothing here: the check reports it unreadable.
+	let text = match consumes files.readText(path) 'read'
+		some(read) gives read
+		none gives ""
+	end 'read'
+	return match consumes rosterOfText(text, path: path) 'roster'
+		declared(_, targets) gives firstTargetEntry(targets)
+		noProjectFile or
+		refused gives ast.ProgramEntry.main()
+	end 'roster'
+end 'checkedEntryOf'
+
+function firstTargetEntry(targets DeclaredTargets) returns ast.ProgramEntry
+	if targets.isEmpty() then return ast.ProgramEntry.main()
+	return ast.ProgramEntry.ofProjectFile(targets.get(0).name.clone())
+end 'firstTargetEntry'
 
 // targetsAmong is the functions that the tokens declare `export` or `public` at the left margin, but those whose name starts
 // with reservedEntryPrefix, in their order: `export function name(`, four tokens in a row.
@@ -225,7 +246,7 @@ export function buildNamingOf(words ast.StringList, dir String) returns BuildNam
 	if words.count() == 0 then return BuildNaming.byProject
 	if words.count() != 1 then return BuildNaming.byPaths
 	let word = words.first()
-	return match consumes rosterIn(dir, extension: projectFileExtension) 'roster'
+	return match consumes rosterIn(dir, extension: project.projectFileExtension) 'roster'
 		noProjectFile gives BuildNaming.byPaths
 		declared(projectFile, targets) gives namingOfWord(entryNameOf(word), projectFile: projectFile, targets: targets)
 		refused(refusal) gives BuildNaming.refused(refusal)
@@ -290,8 +311,8 @@ end 'Step'
 // Basis is what a resolution of a project file rested on, as far as it got: the project files it ran, along the chain of
 // delegations in order, and every input that their descriptions declared.
 export type Basis
-	var projectFiles as ast.StringList
-	var inputs as ast.StringList
+	export var projectFiles as ast.StringList
+	export var inputs as ast.StringList
 
 	static function none() returns Basis
 		return Basis{projectFiles: ast.StringList.create(0), inputs: ast.StringList.create(0)}
@@ -341,7 +362,7 @@ export union DirectoryCommand
 
 	function extension() returns String
 		return match self 'command'
-			build gives projectFileExtension
+			build gives project.projectFileExtension
 			run gives taskFileExtension
 		end 'command'
 	end 'extension'
@@ -349,7 +370,7 @@ export union DirectoryCommand
 	// usage is the refusal of the command in a directory that holds no file of its kind.
 	function usage() returns String
 		return match self 'command'
-			build gives "Usage: {commandline.programName} build <file|directory|target> [{commandline.outputFlag}<output>] [--emit-ir] [{commandline.targetFlag}<arch>-<os>]\n\nWith no path, `{commandline.programName} build` builds a target of the `{projectFileExtension}` file in the current directory. There is none here.\n"
+			build gives "Usage: {commandline.programName} build <file|directory|target> [{commandline.outputFlag}<output>] [--emit-ir] [{commandline.targetFlag}<arch>-<os>]\n\nWith no path, `{commandline.programName} build` builds a target of the `{project.projectFileExtension}` file in the current directory. There is none here.\n"
 			run gives "Usage: {commandline.programName} run [<task> [args...]]\n\nA task is an exported function of no parameters returning ExitCode, declared in the `{taskFileExtension}` file in the current directory. There is none here.\n"
 		end 'command'
 	end 'usage'
@@ -425,8 +446,8 @@ end 'TestPlan'
 // testPlan is what the tests of the directory dir are: those under the source root of its project file's target that word
 // names, or of its one target where word is "".
 export function testPlan(dir String, word String) returns TestPlan
-	return match consumes rosterIn(dir, extension: projectFileExtension) 'roster'
-		noProjectFile gives TestPlan.walk if word == "" else TestPlan.refused(Refusal.saying("error: {dir} holds no `{projectFileExtension}` file, so `{word}` names no target\n"))
+	return match consumes rosterIn(dir, extension: project.projectFileExtension) 'roster'
+		noProjectFile gives TestPlan.walk if word == "" else TestPlan.refused(Refusal.saying("error: {dir} holds no `{project.projectFileExtension}` file, so `{word}` names no target\n"))
 		declared(projectFile, targets) gives declaredTestPlan(projectFile, targets: targets, word: word, dir: dir)
 		refused(refusal) gives TestPlan.refused(refusal)
 	end 'roster'
@@ -435,23 +456,30 @@ end 'testPlan'
 function declaredTestPlan(projectFile String, targets DeclaredTargets, word String, dir String) returns TestPlan
 	if word != "" 'named'
 		let name = entryNameOf(word)
-		if declares(targets, name: name) then return TestPlan.sources(testedTargetStep(projectFile, target: name, dir: dir))
+		if declares(targets, name: name) then return TestPlan.sources(sourcesStep(projectFile, target: name, dir: dir))
 		return TestPlan.refused(Refusal.listing("error: {projectFile} declares no target `{word}`.\n", targets: targets))
 	end 'named'
 	if targets.count() == 0 then return TestPlan.walk
 	if targets.count() > 1 then return TestPlan.refused(Refusal.listing("error: {project.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets))
 	let target = targets.first()
-	return TestPlan.sources(testedTargetStep(projectFile, target: target.name, dir: dir))
+	return TestPlan.sources(sourcesStep(projectFile, target: target.name, dir: dir))
 end 'declaredTestPlan'
 
-function testedTargetStep(projectFile String, target String, dir String) returns Step
+// sourcesStep is the first step of a resolution of the sources that the target of the project file describes, run in dir, the
+// project file's directory: what `test` compiles and the language server checks.
+export function sourcesStep(projectFile String, target String, dir String) returns Step
 	return Step.run(RunRequest.make(projectFile.clone(), entry: target.clone(), base: ManifestBase.directory(dir.clone()), depth: 0, kind: RunKind.sources, basis: Basis.none()))
-end 'testedTargetStep'
+end 'sourcesStep'
 
 // sourceOf is the one source root of the described build.
 export function sourceOf(described DescribedBuild) returns String
 	return described.source.clone()
 end 'sourceOf'
+
+// basisOf is what the resolution of the described build rested on.
+export function basisOf(described DescribedBuild) returns Basis
+	return described.basis.clone()
+end 'basisOf'
 
 // TargetChoice is the target a project file's roster gives where no word names one, or nothing, with the refusal.
 union TargetChoice
@@ -623,71 +651,218 @@ let forwardSpeaker = "build"
 
 // The most of a captured run's standard error that is retained: enough for any refusal a person reads, and a bound on what a
 // program that writes without end costs.
-let capturedErrorLimit = 1048576 as ByteLimit
+let capturedErrorLimit = 1048576 as Count
+
+// How much of a captured run's standard output one read takes, to drop it.
+let droppedOutputChunk = 65536 as Count
+
+// The two streams of a captured run that are drained until the program closes them.
+let drainedStreams = 2 as Count
+
+// StopRequest is a service that runs nothing: its owner makes one for each check or captured run and ends it to ask that work
+// to stop. A running check holds its checker, and a captured run its program, so the owner cannot ask either itself.
+export service StopRequest
+	var unused as bool
+
+	export static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+end 'StopRequest'
+
+// isRequested is whether the stop was asked for: the service has ended.
+export function isRequested(stop StopRequest.handle) returns bool
+	let ended = stop.stopped()
+	let requested = ended.isComplete()
+	ended.cancel()
+	return requested
+end 'isRequested'
 
 // ProgramStreams is where the standard streams of a program the compiler runs go, as its caller says: forwarded, its standard
 // output and error the compiler's own and its standard input from input, as maxon's spawnForwarding; or captured, its standard
 // input none, its standard output dropped and its standard error retained up to capturedErrorLimit, so that nothing is
-// written to or read from the compiler's own streams.
+// written to or read from the compiler's own streams, and ended by ending the program once stop is.
 export union ProgramStreams
 	forwarded(input InputSource)
-	captured
+	captured(stop StopRequest.handle)
 
 	function forwardsOutput() returns bool
 		return match self 'streams'
 			forwarded(_) gives true
-			captured gives false
+			captured(_) gives false
 		end 'streams'
 	end 'forwardsOutput'
-
-	function standardInput() returns InputSource
-		return match self 'streams'
-			forwarded(input) gives input.clone()
-			captured gives InputSource.none
-		end 'streams'
-	end 'standardInput'
-
-	function standardOutput() returns OutputDestination
-		return match self 'streams'
-			forwarded(_) gives OutputDestination.inherit
-			captured gives OutputDestination.discard
-		end 'streams'
-	end 'standardOutput'
-
-	function standardError() returns OutputDestination
-		return match self 'streams'
-			forwarded(_) gives OutputDestination.inherit
-			captured gives OutputDestination.collect(capturedErrorLimit)
-		end 'streams'
-	end 'standardError'
 end 'ProgramStreams'
 
 // ProgramExit is what a run of a program gave: its exit code, with what it wrote on standard error where its streams were
-// captured, or the refusal of a program that could not be started or that a signal killed.
+// captured, or the refusal of a program that could not be started, that a signal killed or that a stop ended.
 export union ProgramExit
 	exited(code ExitCode, retained String)
 	refused(refusal Refusal)
 end 'ProgramExit'
 
 // runProgram runs the program at path with the arguments, under the compiler's environment and the overrides, in the
-// directory, with its standard streams where streams says; what the compiler says of it starts with speaker.
+// directory, with its standard streams where streams says; what the compiler says of it starts with speaker. A captured
+// program is spawned and waited for rather than run whole, since its stop must reach it while it runs.
 export function runProgram(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, streams ProgramStreams, speaker String) returns ProgramExit
 	let program = try FilePath.from(path) otherwise panic("manifest: the program {path} is no path")
-	var config = Configuration.create(MxExecutable.path(program))
+	let environment = Environment.inheritUpdating(overrides.clone())
+	return match streams 'streams'
+		forwarded(input) gives forwardedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, input: input, speaker: speaker)
+		captured(stop) gives capturedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, stop: stop, speaker: speaker)
+	end 'streams'
+end 'runProgram'
+
+function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input InputSource, speaker String) returns ProgramExit
+	var config = Configuration.create(MxExecutable.path(program.clone()))
 	config.arguments = arguments.clone()
-	config.environment = Environment.inheritUpdating(overrides.clone())
+	config.environment = environment
 	config.workingDirectory = directory
-	config.standardInput = streams.standardInput()
-	config.standardOutput = streams.standardOutput()
-	config.standardError = streams.standardError()
+	config.standardInput = input.clone()
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
 	let ran = try config.run() otherwise (e) 'unspawnable'
-		return ProgramExit.refused(Refusal.saying("{speaker}: could not run {path} ({e.displayReason()})\n"))
+		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
 	return match ran.status 'status'
-		exited(code) gives ProgramExit.exited(code as ExitCode, retained: ran.stderr.clone())
-		signalled(signal) gives ProgramExit.refused(Refusal.make("{speaker}: {path} was killed by signal {signal}\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: ran.stderr.clone()))
+		exited(code) gives ProgramExit.exited(code as ExitCode, retained: "")
+		signalled(signal) gives ProgramExit.refused(Refusal.saying("{speaker}: {path} was killed by signal {signal}\n"))
 	end 'status'
-end 'runProgram'
+end 'forwardedRun'
+
+function unrunnable(path String, reason String, speaker String) returns Refusal
+	return Refusal.saying("{speaker}: could not run {path} ({reason})\n")
+end 'unrunnable'
+
+// CapturedArrival is what a captured run waits for: the end of one of its program's output streams, with what was retained
+// of it, or its stop.
+union CapturedArrival
+	drained(retained String)
+	stopped
+end 'CapturedArrival'
+
+typealias CapturedArrivals = Array with Promise with CapturedArrival
+
+// RunStop is a captured run's own stop, which the run watches in place of its caller's: it ends itself once the caller's stop
+// ends, and the run ends it once its program's streams have ended. A cancel never ends a coroutine's await of a watch, so a
+// watch of the caller's stop, which the run cannot end, would hold the run until that stop ended.
+service RunStop
+	var unused as bool
+
+	static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+
+	export function asked(mutates self)
+		self.stop()
+	end 'asked'
+end 'RunStop'
+
+// capturedRun runs the program with its standard input closed, its standard output drained and dropped and its standard error
+// retained, beside a watch of its RunStop, which ends the program's whole tree once the caller's stop ends. The streams are
+// read to their end before the program is waited for: a program blocked on a full pipe would never exit.
+function capturedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, stop StopRequest.handle, speaker String) returns ProgramExit
+	var child = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment) otherwise (e) 'unspawnable'
+		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
+	end 'unspawnable'
+	child.closeStdin()
+	let output = try child.takeStdout() otherwise panic("manifest: the output of a program just spawned is taken")
+	let errors = try child.takeStderr() otherwise panic("manifest: the error output of a program just spawned is taken")
+	let own = spawn RunStop.create()
+	stop.notifyStopped(own.handle.post(RunStop.Message.asked))
+	var arrivals = CapturedArrivals.create(0)
+	arrivals.push(async droppedOutput(output))
+	arrivals.push(async retainedErrors(errors))
+	arrivals.push(async stopAsked(own.handle.clone()))
+	var state = CapturedState.make()
+	while state.drained < drainedStreams and not state.outlivedItsStop() 'running'
+		let at = arrivals.awaitAny() as Count
+		let arrival = try arrivals.remove(at) otherwise panic("manifest: an arrival past the captured run's")
+		match consumes await arrival 'arrival'
+			drained(text) then state.streamEnded(text)
+			stopped then state.stopEnded(treeEndedBy(child.endTree(), path: path, speaker: speaker))
+		end 'arrival'
+	end 'running'
+	// The run's own stop ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
+	// finishes where the program ended first.
+	own.handle.shutdown()
+	own.wait()
+	arrivals = CapturedArrivals.create(0)
+	let waited = try child.wait() otherwise (e) 'unwaited'
+		child.release()
+		return ProgramExit.refused(Refusal.make("{speaker}: {path} could not be waited for ({e.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained))
+	end 'unwaited'
+	child.release()
+	return match state.stoppedBy 'stop'
+		some(unended) gives ProgramExit.refused(Refusal.make("{speaker}: {path} was stopped\n{unended}", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained))
+		none gives ProgramExit.exited(waited as ExitCode, retained: state.retained)
+	end 'stop'
+end 'capturedRun'
+
+// CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop
+// was asked for, the sentence that says its program's tree outlived the stop, or "" where it did not.
+type CapturedState
+	var drained as Count
+	var retained as String
+	var stoppedBy as Option with String
+
+	static function make() returns CapturedState
+		return CapturedState{drained: 0, retained: "", stoppedBy: Option.none}
+	end 'make'
+
+	function streamEnded(mutates self, text String)
+		drained = try drained + 1 otherwise panic("manifest: a captured run drains two streams")
+		retained = "{retained}{text}"
+	end 'streamEnded'
+
+	function stopEnded(mutates self, consumes unended String)
+		stoppedBy = Option.some(unended)
+	end 'stopEnded'
+
+	// outlivedItsStop is whether the stop could not end the program's tree, whose streams then may never end.
+	function outlivedItsStop() returns bool
+		return match stoppedBy 'stop'
+			some(unended) gives unended != ""
+			none gives false
+		end 'stop'
+	end 'outlivedItsStop'
+end 'CapturedState'
+
+// treeEndedBy is the sentence that says the stop of a captured run could not end the tree of its program, or "" where it did.
+function treeEndedBy(ending TreeEnd, path String, speaker String) returns String
+	return match ending 'ending'
+		ended gives ""
+		unconfirmed(reason) gives "{speaker}: the end of {path} is unconfirmed ({reason})\n"
+		survived(osError) gives "{speaker}: {path} outlived its stop (os error {osError})\n"
+	end 'ending'
+end 'treeEndedBy'
+
+function droppedOutput(consumes reader ChildOutputReader) returns CapturedArrival
+	var owned = reader
+	while true 'draining'
+		let chunk = try owned.readBytes(droppedOutputChunk as BytePos) otherwise break 'draining'
+		if chunk.count() == 0 then break 'draining'
+	end 'draining'
+	return CapturedArrival.drained("")
+end 'droppedOutput'
+
+function retainedErrors(consumes reader ChildOutputReader) returns CapturedArrival
+	var owned = reader
+	var retention = CappedRetention.create(capturedErrorLimit)
+	while true 'draining'
+		let read = try owned.readLineWithin(capturedErrorLimit as LineCap) otherwise break 'draining'
+		match consumes read 'read'
+			line(text) then retention.keep(text)
+			ended then break 'draining'
+			pastTheCap then retention.keep(String.from(try owned.readBytes(capturedErrorLimit as BytePos) otherwise break 'draining'))
+		end 'read'
+	end 'draining'
+	return CapturedArrival.drained(retention.take())
+end 'retainedErrors'
+
+function stopAsked(consumes stop RunStop.handle) returns CapturedArrival
+	await stop.stopped()
+	return CapturedArrival.stopped
+end 'stopAsked'
 
 // forwarded runs the program at path with the arguments as though it had been started by name, as maxon's `execute` runs one:
 // the compiler's environment, working directory and standard streams are its own, and its exit code is the compiler's.
@@ -932,7 +1107,7 @@ function resolveDelegated(description Description, fields DescribedFields, depth
 end 'resolveDelegated'
 
 function delegatedWith(key String, manifest String) returns Refusal
-	return Refusal.saying("error: {project.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
+	return Refusal.saying("error: {project.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
 end 'delegatedWith'
 
 // resolveDelegation runs the target that word names of the project file of directory, or its one target where word is empty,
@@ -942,8 +1117,8 @@ function resolveDelegation(directory String, word String, manifest String, base 
 	if depth >= maxDelegationDepth then return Step.refused(Refusal.saying("error: {file} delegates more than {maxDelegationDepth} deep, which is a cycle.\n"), basis: basis)
 	let stated = rebasedOnManifest(directory, base: base)
 	if not isPathText(stated) then return Step.refused(Refusal.saying("error: {file}'s `{directoryKey}` holds `{directory}`, which is not a path\n"), basis: basis)
-	return match consumes rosterIn(stated, extension: projectFileExtension) 'roster'
-		noProjectFile gives Step.refused(Refusal.saying("error: {file} delegates to `{directory}`, which holds no `{projectFileExtension}` file\n"), basis: basis)
+	return match consumes rosterIn(stated, extension: project.projectFileExtension) 'roster'
+		noProjectFile gives Step.refused(Refusal.saying("error: {file} delegates to `{directory}`, which holds no `{project.projectFileExtension}` file\n"), basis: basis)
 		refused(refusal) gives Step.refused(refusal, basis: basis)
 		declared(projectFile, targets) gives resolveDelegatedTarget(projectFile, targets: targets, word: word, directory: stated, depth: depth + 1, kind: kind, basis: basis)
 	end 'roster'
@@ -1011,7 +1186,7 @@ end 'buildOf'
 function statedOrDefaultOutput(stated String, manifest String) returns String
 	if stated != "" then return stated.clone()
 	let file = project.lastComponent(manifest)
-	let stem = file.sliceBytes(0, endPos: try file.byteLength() - projectFileExtension.byteLength() otherwise panic("manifest: a project file's name is shorter than its extension"))
+	let stem = file.sliceBytes(0, endPos: try file.byteLength() - project.projectFileExtension.byteLength() otherwise panic("manifest: a project file's name is shorter than its extension"))
 	return "{projectProductsDir}{portableSeparator}{stem}"
 end 'statedOrDefaultOutput'
 

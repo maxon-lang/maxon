@@ -1,0 +1,184 @@
+function expectText(actual String, expected String, what String)
+	if actual != expected then panic("{what}: expected {expected}, got {actual}")
+end 'expectText'
+
+function expectTrue(holds bool, what String)
+	if not holds then panic("{what} does not hold")
+end 'expectTrue'
+
+function portable(path FilePath) returns String
+	return "{path}".replace(WindowsSeparator, with: PortableSeparator)
+end 'portable'
+
+function routeText(route RelayRoute) returns String
+	return match route 'route'
+		stay gives "stay"
+		slot(path) gives "slot {portable(path)}"
+	end 'route'
+end 'routeText'
+
+function initializeWith(params String) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{params}\}"
+end 'initializeWith'
+
+// initializeDocOf is the document of the initialize request whose params are params.
+function initializeDocOf(params String) returns JsonDoc
+	return match consumes jsonrpc.parse(initializeWith(params)) 'parsed'
+		accepted(doc, _) gives doc
+		refused(refusal) panic("the initialize request is refused: {refusal.responseText()}")
+	end 'parsed'
+end 'initializeDocOf'
+
+function expectRoute(params String, expected String, what String)
+	expectText(routeText(relayRouteOf(initializeDocOf(params))), expected: expected, what: what)
+end 'expectRoute'
+
+function folderParams(uri String) returns String
+	return "\"workspaceFolders\":[\{\"uri\":\"{uri}\",\"name\":\"w\"\}]"
+end 'folderParams'
+
+function rootParams(uri String) returns String
+	return "\"rootUri\":\"{uri}\""
+end 'rootParams'
+
+function scratchRoot(test String) returns FilePath
+	let root = try FilePath.from(ast.temporaryPath("lsp-relay-{Process.id()}-{test}")) otherwise panic("the scratch directory of {test} is not a path")
+	Directory.removeTree(root)
+	if not Directory.create(root) then panic("the directory {root} cannot be made")
+	return root
+end 'scratchRoot'
+
+function makeDirectory(path FilePath)
+	if not Directory.create(path) then panic("the directory {path} cannot be made")
+end 'makeDirectory'
+
+function checkoutIn(test String) returns FilePath
+	let root = scratchRoot(test)
+	makeDirectory(root.join(project.libraryDirName))
+	makeDirectory(root.join(project.runtimeDirName))
+	makeDirectory(root.join(project.compilerDirName))
+	return root
+end 'checkoutIn'
+
+function slotText(checkout FilePath) returns String
+	return "slot {portable(slotOf(checkout))}"
+end 'slotText'
+
+function watchOf(capabilities String) returns WatchSupport
+	return watchSupportOf(initializeDocOf("\{\"capabilities\":{capabilities}\}"))
+end 'watchOf'
+
+function responseIdText(body String) returns String
+	return match responseIdOf(body) 'id'
+		some(id) gives idKey(id)
+		none gives "none"
+	end 'id'
+end 'responseIdText'
+
+test 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
+	let checkout = checkoutIn("folder")
+	expectRoute("\{{folderParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a workspace folder")
+	expectRoute("\{{rootParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a root uri")
+	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":true\},{rootParams(fileUriOf(checkout))}\}", expected: slotText(checkout), what: "a workspace said to be trusted")
+	Directory.removeTree(checkout)
+end 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
+
+test 'an untrusted workspace, or one with no checkout among its roots, stays in process'
+	let checkout = checkoutIn("untrusted")
+	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":false\},{rootParams(fileUriOf(checkout))}\}", expected: "stay", what: "an untrusted checkout")
+	expectRoute("\{\}", expected: "stay", what: "no roots")
+	expectRoute("\{\"rootUri\":null\}", expected: "stay", what: "a null root")
+	let plain = scratchRoot("plain")
+	makeDirectory(plain.join(project.libraryDirName))
+	makeDirectory(plain.join(project.runtimeDirName))
+	expectRoute("\{{rootParams(fileUriOf(plain))}\}", expected: "stay", what: "a directory with no compiler")
+	Directory.removeTree(plain)
+	Directory.removeTree(checkout)
+end 'an untrusted workspace, or one with no checkout among its roots, stays in process'
+
+test 'the workspace folders are asked before the root uri and the first checkout among them wins'
+	let checkout = checkoutIn("first")
+	let other = checkoutIn("second")
+	let plain = scratchRoot("neither")
+	let folders = "\"workspaceFolders\":[\{\"uri\":\"{fileUriOf(plain)}\",\"name\":\"a\"\},\{\"uri\":\"{fileUriOf(checkout)}\",\"name\":\"b\"\},\{\"uri\":\"{fileUriOf(other)}\",\"name\":\"c\"\}]"
+	expectRoute("\{{folders},{rootParams(fileUriOf(other))}\}", expected: slotText(checkout), what: "folders before the root")
+	expectRoute("\{\"workspaceFolders\":[],{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "no folders")
+	expectRoute("\{\"workspaceFolders\":null,{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "null folders")
+	Directory.removeTree(plain)
+	Directory.removeTree(other)
+	Directory.removeTree(checkout)
+end 'the workspace folders are asked before the root uri and the first checkout among them wins'
+
+test 'only the running image is the running image'
+	let running = try Process.executablePath() otherwise panic("the running image has no path")
+	expectTrue(isRunningImage(running), what: "the running image")
+	let plain = scratchRoot("image")
+	expectTrue(not isRunningImage(slotOf(plain)), what: "a slot with nothing built into it")
+	Directory.removeTree(plain)
+end 'only the running image is the running image'
+
+test 'a file uri encodes what a uri path cannot hold'
+	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")
+	expectText(fileUriOf(path), expected: "file:///a%20b/c%25d/%23e", what: "an absolute path")
+	let back = try FilePath.from(fileUriOf(path)) otherwise panic("the uri is not a path")
+	expectText(portable(back), expected: "/a b/c%d/#e", what: "a round trip")
+end 'a file uri encodes what a uri path cannot hold'
+
+test 'the slot pause doubles from ten milliseconds and holds at one second'
+	var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
+	var taken = ""
+	for _ in 0 upto 9 'eachPause'
+		taken = "{taken}{pause.take()} "
+	end 'eachPause'
+	expectText(taken, expected: "10 20 40 80 160 320 640 1000 1000 ", what: "the pauses")
+	var short = DoublingPause.from(LongestBusyPauseMs, longestMs: FirstBusyPauseMs)
+	expectText("{short.take()} {short.take()}", expected: "10 10", what: "a first pause past the longest")
+end 'the slot pause doubles from ten milliseconds and holds at one second'
+
+test 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
+	expectTrue(spawnFoundTheSlotBusy(MxSubprocessError.busy), what: "a busy spawn")
+	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.spawnFailed("denied")), what: "a failed spawn")
+	expectTrue(not spawnFoundTheSlotBusy(MxSubprocessError.executableNotFound("maxon")), what: "a missing slot")
+	expectTrue(infoIsTransient(FileInfoError.busy), what: "a busy read")
+	expectTrue(not infoIsTransient(FileInfoError.accessDenied), what: "a denied read")
+	expectTrue(not infoIsTransient(FileInfoError.notFound), what: "a missing slot")
+	let wait = SlotWriteWait.begin()
+	expectTrue(not wait.overstays(), what: "a wait just begun is not long")
+end 'a slot being written is waited on, and only a busy spawn or a busy read counts as one'
+
+test 'a glob escapes each metacharacter as a one-character class'
+	expectText(globEscaped("a[b]\{c\}*?.exe"), expected: "a[[]b[]][\{]c[\}][*][?].exe", what: "the metacharacters")
+	expectText(globEscaped("maxon.exe"), expected: "maxon.exe", what: "a plain name")
+end 'a glob escapes each metacharacter as a one-character class'
+
+test 'the client tells the relay how it may watch the slot'
+	expectTrue(watchOf("\{\}") == WatchSupport.unsupported, what: "no workspace capabilities")
+	expectTrue(watchOf("\{\"workspace\":\{\"didChangeWatchedFiles\":\{\"dynamicRegistration\":false\}\}\}") == WatchSupport.unsupported, what: "no dynamic registration")
+	expectTrue(watchOf("\{\"workspace\":\{\"didChangeWatchedFiles\":\{\"dynamicRegistration\":true\}\}\}") == WatchSupport.absolute, what: "absolute patterns")
+	expectTrue(watchOf("\{\"workspace\":\{\"didChangeWatchedFiles\":\{\"dynamicRegistration\":true,\"relativePatternSupport\":true\}\}\}") == WatchSupport.relative, what: "relative patterns")
+end 'the client tells the relay how it may watch the slot'
+
+test 'a request id keys by its kind as well as its value'
+	expectText(idKey(jsonrpc.RequestId.number(7)), expected: "n7", what: "a number")
+	expectText(idKey(jsonrpc.RequestId.text("7")), expected: "s7", what: "a text")
+	expectTrue(isWatchRequest(jsonrpc.RequestId.text(WatchRequestId)), what: "the watch registration")
+	expectTrue(not isWatchRequest(jsonrpc.RequestId.number(1)), what: "a number id")
+	expectText(responseIdText("\{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null\}"), expected: "n3", what: "a result")
+	expectText(responseIdText("\{\"jsonrpc\":\"2.0\",\"id\":\"w\",\"error\":\{\"code\":-32601,\"message\":\"no\"\}\}"), expected: "sw", what: "a failure")
+	expectText(responseIdText("\{\"jsonrpc\":\"2.0\",\"method\":\"m\"\}"), expected: "none", what: "a notification")
+	expectText(responseIdText("\{"), expected: "none", what: "no message")
+end 'a request id keys by its kind as well as its value'
+
+test 'the relay answers for a child it replaced'
+	expectText(nullResultText(jsonrpc.RequestId.number(2)), expected: "\{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null\}", what: "a shutdown")
+	expectText(contentModifiedText(jsonrpc.RequestId.text("h"), text: ReplacedText), expected: "\{\"jsonrpc\":\"2.0\",\"id\":\"h\",\"error\":\{\"code\":-32801,\"message\":\"{ReplacedText}\"\}\}", what: "a request in flight")
+	expectText(logMessageText("{LogLead}hello"), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":\{\"type\":4,\"message\":\"maxon lsp: hello\"\}\}", what: "a report")
+end 'the relay answers for a child it replaced'
+
+test 'a replayed document is opened with its last text and version'
+	var document = RelayDocument.make("file:///a.maxon", languageId: "maxon", text: "one", version: DocumentVersion.some(1))
+	document.changedTo("two", stated: DocumentVersion.some(5))
+	expectText(document.openedText(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":5,\"text\":\"two\"\}\}\}", what: "a changed document")
+	document.changedTo("three", stated: DocumentVersion.none)
+	expectText(document.openedText(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":5,\"text\":\"three\"\}\}\}", what: "a change with no version")
+end 'a replayed document is opened with its last text and version'

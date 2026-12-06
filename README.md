@@ -67,17 +67,19 @@ statically-typed, compiled language:
   failure and correct itself.
 - **Self-hosting** — Maxon compiles Maxon, and the compiler is a fixed point of itself: the gate builds it
   with itself twice and requires the two binaries to be byte-identical.
-- **Tooling** — a formatter, a debugger, a test runner and a VS Code extension; the Language Server returns in a later release.
+- **Tooling** — a formatter, a debugger, a test runner, a language server (`maxon lsp`) and a VS Code extension.
 
 ## Project components
 
 - **Compiler (`maxon-bin`)** — the Maxon compiler, written in Maxon, which builds to
   `maxon-bin/.maxon/maxon`. It emits standalone executables for every target it supports, with no
   external runtime — see [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for the current list.
-- **Language Server (LSP)**, **Model Context Protocol (MCP)** server and **Debug Adapter (DAP)** — return in a later
-  release of the compiler (`docs/CLI_REFERENCE.md`, "Not yet in this compiler"); the debugger runs on x64 Windows meanwhile.
-- **VS Code extension** (`vscode-extension/`) and **Claude Code plugin** — syntax highlighting now; their language-server
-  features come back with the LSP.
+- **Language Server (LSP)** — `maxon lsp` (`maxon-bin/lsp/`), which the Claude Code plugin starts; see
+  [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md), "The language server".
+- **Model Context Protocol (MCP)** server and **Debug Adapter (DAP)** — return in a later release of the compiler
+  (`docs/CLI_REFERENCE.md`, "Not yet in this compiler"); the debugger runs on x64 Windows meanwhile.
+- **VS Code extension** (`vscode-extension/`) and **Claude Code plugin** — the plugin gives Claude Code the language
+  server; the extension gives syntax highlighting, and its language-server features come back when it starts `maxon lsp`.
 
 ## Install
 

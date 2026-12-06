@@ -4,38 +4,30 @@
 // in the way its test is about.
 
 function moduleFile(group String, module String, text String) returns project.SourceFile
-	let dir = project.joinPath(project.joinPath(fixtureLibrary, name: group), name: module)
-	return fixtureFile(project.joinPath(dir, name: "{module}.maxon"), text: text)
+	return libraryFile(project.joinPath(group, name: module), file: "{module}.maxon", text: text)
 end 'moduleFile'
 
 function groupedFiles(body String) returns project.SourceFiles
-	var files = project.SourceFiles.create(0)
-	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: "function main() returns ExitCode\n{body}\treturn 0\nend 'main'\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "core"), name: "Core.maxon"), text: "export let One = 1\n"))
-	files.push(moduleFile("crypto", module: "chacha", text: "public function sealed() returns Count\n\treturn 7\nend 'sealed'\n"))
-	files.push(moduleFile("crypto", module: "box", text: "public function boxedByLeaf() returns Count\n\treturn chacha.sealed()\nend 'boxedByLeaf'\n\npublic function boxedByPath() returns Count\n\treturn crypto.chacha.sealed()\nend 'boxedByPath'\n"))
-	files.push(moduleFile("net", module: "net", text: "public function netUp() returns Count\n\treturn 1\nend 'netUp'\n"))
-	files.push(moduleFile("net", module: "http", text: "public function httpUp() returns Count\n\treturn 2\nend 'httpUp'\n"))
-	files.push(moduleFile("crypto", module: "mix", text: "public function viaLeaf() returns Count\n\treturn net.netUp()\nend 'viaLeaf'\n\npublic function viaGroup() returns Count\n\treturn net.http.httpUp()\nend 'viaGroup'\n"))
-	files.push(moduleFile("left", module: "shared", text: "public function leftShared() returns Count\n\treturn 3\nend 'leftShared'\n"))
-	files.push(moduleFile("right", module: "shared", text: "public function rightShared() returns Count\n\treturn 4\nend 'rightShared'\n"))
-	files.push(moduleFile("crypto", module: "shy", text: "public function byPath() returns Count\n\treturn left.shared.leftShared()\nend 'byPath'\n"))
-	files.push(moduleFile("crypto", module: "vague", text: "public function byLeaf() returns Count\n\treturn shared.leftShared()\nend 'byLeaf'\n"))
+	var files = fixtureProgramFiles("function main() returns ExitCode\n{body}\treturn 0\nend 'main'\n")
+	files.files.push(coreFile())
+	files.files.push(moduleFile("crypto", module: "chacha", text: "public function sealed() returns Count\n\treturn 7\nend 'sealed'\n"))
+	files.files.push(moduleFile("crypto", module: "box", text: "public function boxedByLeaf() returns Count\n\treturn chacha.sealed()\nend 'boxedByLeaf'\n\npublic function boxedByPath() returns Count\n\treturn crypto.chacha.sealed()\nend 'boxedByPath'\n"))
+	files.files.push(moduleFile("net", module: "net", text: "public function netUp() returns Count\n\treturn 1\nend 'netUp'\n"))
+	files.files.push(moduleFile("net", module: "http", text: "public function httpUp() returns Count\n\treturn 2\nend 'httpUp'\n"))
+	files.files.push(moduleFile("crypto", module: "mix", text: "public function viaLeaf() returns Count\n\treturn net.netUp()\nend 'viaLeaf'\n\npublic function viaGroup() returns Count\n\treturn net.http.httpUp()\nend 'viaGroup'\n"))
+	files.files.push(moduleFile("left", module: "shared", text: "public function leftShared() returns Count\n\treturn 3\nend 'leftShared'\n"))
+	files.files.push(moduleFile("right", module: "shared", text: "public function rightShared() returns Count\n\treturn 4\nend 'rightShared'\n"))
+	files.files.push(moduleFile("crypto", module: "shy", text: "public function byPath() returns Count\n\treturn left.shared.leftShared()\nend 'byPath'\n"))
+	files.files.push(moduleFile("crypto", module: "vague", text: "public function byLeaf() returns Count\n\treturn shared.leftShared()\nend 'byLeaf'\n"))
 	return files
 end 'groupedFiles'
 
 test 'a library module is named by the last name of its path, or by its whole path, where the last name is no other'
-	let errs = compileWithLibrary(groupedFiles("\tlet a = boxedByLeaf()\n\tlet b = boxedByPath()\n\tlet c = byPath()\n"))
-	for e in errs 'failed'
-		panic("a library that names a module by its last name and by its path: {e.format()}")
-	end 'failed'
+	requireClean(compileWithLibrary(groupedFiles("\tlet a = boxedByLeaf()\n\tlet b = boxedByPath()\n\tlet c = byPath()\n")), what: "a library that names a module by its last name and by its path")
 end 'a library module is named by the last name of its path, or by its whole path, where the last name is no other'
 
 test 'a module that has the name of its group is named by it, and its group is named by a module below'
-	let errs = compileWithLibrary(groupedFiles("\tlet a = viaLeaf()\n\tlet b = viaGroup()\n"))
-	for e in errs 'failed'
-		panic("a library that names net.net as net and net.http by its group: {e.format()}")
-	end 'failed'
+	requireClean(compileWithLibrary(groupedFiles("\tlet a = viaLeaf()\n\tlet b = viaGroup()\n")), what: "a library that names net.net as net and net.http by its group")
 end 'a module that has the name of its group is named by it, and its group is named by a module below'
 
 test 'a last name that two library modules have is refused where it stands, with the whole paths that say which is meant'

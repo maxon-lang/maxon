@@ -225,7 +225,7 @@ and "Building on macOS"). In
 order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
 (`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`tools/gen/` built by the seed) and fails if a generated file
 (`*_gen.*`) changed; and then runs the
-suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` for each target, `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests stdlib docs` (the Maxon blocks of the documents included), the samples of the documents (below), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
+suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` for each target, `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `fmt --check maxon-bin runtime tests stdlib docs` (the Maxon blocks of the documents included), the samples of the documents (below), `maxon test tests/lsp` (the step `lsp tests`: the language server's own corpus, a project of its own whose cases start the compiler that runs them as `maxon lsp` (`TestCompiler`) and speak to it over its standard streams, on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
 input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
 counts; `behaviourWorkers` in `tools/gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
@@ -294,7 +294,7 @@ row that holds it, and nothing is inferred from a source file to the tests that 
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
 | a `.maxtest` file anywhere, `.manual.maxtest` included | its tests, compiled with its directory's other files of tests (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
-| any other `tests/**/*.maxon`, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
+| any other `tests/**/*.maxon` but a file of a project of its own (`tests/lsp/`), `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`) |
 | a deleted case of any other kind; any other path | no case |
@@ -327,8 +327,8 @@ that `npm ci` installs in `website/`, and fails naming the missing one and the c
 `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest`, the corpus, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
-the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, the converter, the
-fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
+the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `lsp tests`, the
+converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
 run (the newest that succeeded or failed; a cancelled one is passed over) as a NOTE when it is red (a red main with a known owner
@@ -429,7 +429,7 @@ in the table. The gate lowers its own priority class, as it does for every comma
   and in the focused gate when a source of `tools/gate/land/` or of what it merges and regenerates by changed, or the file itself (a case of `test files`).
 
 The suites (`tools/gate/suites`) group their steps in lanes that share nothing but the compiler and the checkout: `checks` (`selftest`, `check runtime`
-and `check stdlib`, `check maxon-bin` and the layout), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles for the targets the host does not run, and the library's code generation for every target), `debug-info` (the debug info), `specs`, the
+and `check stdlib`, `check maxon-bin` and the layout), `lsp` (`maxon test tests/lsp`, the language server's tests, which start the compiler under test as the server), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles for the targets the host does not run, and the library's code generation for every target), `debug-info` (the debug info), `specs`, the
 corpus of `native` and `x64-linux` (the `x64-linux` lane first runs `selftest` with the compiler built for
 its target, since the host's `selftest` runs the code of the host's target alone, under WSL on Windows), and the reruns of the programs that schedule behaviours of the first two
 (`*-behaviours`). `arm64-linux` has no lane of its own on an x64 host: its `selftest`, corpus and reruns run where arm64 is
@@ -482,7 +482,7 @@ Helpers that the tests of several modules use have one home, the lowest module t
 (`maxon-bin/table/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
 call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
-and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`); the
+and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/lsp/`, the language server's corpus, is a project of its own run by `maxon test tests/lsp` (the step `lsp tests`); the
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
 
 Each `tests/**/*.maxon` is one program, except under `tests/modules/`, where each directory is a project and its files,
@@ -728,7 +728,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   and the tests under the source root it describes are run; several are listed and refused. A lone word that names a target of
   the working directory's project file is that target, any other is a path; a target word with a `.maxtest` file, a path that
   is neither a directory nor a `.maxtest` file, and a third word are refused with exit 2, and a `.maxtest` file runs its own
-  tests alone. The corpus holds the cases of maxon's `tests/buildManifest` and of its `run` and `test` commands that apply as
+  tests alone. `check <file>.maxproj` checks the project file as a build of its first target compiles it (that target
+  the entry, every other exported function held to the shape of one: `projectfile.checkedEntryOf`), so a project file that
+  compiles as a build runs reports no `E3001` for want of a `main`; one that declares no target is checked with `main` as
+  its entry. The language server reads the same roster, runs the targets of a trusted workspace's project file
+  and takes the sources each describes (see "The language server"). The corpus holds the cases of maxon's `tests/buildManifest` and of its `run` and `test` commands that apply as
   `tests/modules` cases whose files say `// build: [words]`, `// run: [words]` or `// test: [words]` (see "Tests").
 - **Another module's names are always qualified**, by the module's path read from the root: `geometry.area()`,
   `7 as geometry.Length`, `net.http.parse()`, `geometry.Shape.circle(2)`. The root module's own declarations are
@@ -764,9 +768,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
 
   Files of maxon's library with no module of their own here: `Print.maxon` and `PrintError.maxon`, since `print` and
   `printError` are built in (see "The subset" in SUBSET.md); `helpers/string/views.maxon`, since `ByteView`, `CodepointView` and `UTF16View`
-  are built-in records (`maxon-bin/ast/builtins_types.tsv`); `OwnerLatch.maxon`, a close flag over a `SharedValue`, which goes with
-  it (see "There is no `SharedValue`"); and `helpers/stream/contentLengthFrame.maxon`, the Content-Length framing of a
-  stream that maxon's language server reads, which comes with the language server (#405).
+  are built-in records (`maxon-bin/ast/builtins_types.tsv`); and `OwnerLatch.maxon`, a close flag over a `SharedValue`, which goes with
+  it (see "There is no `SharedValue`").
+
+  The Content-Length framing of a stream, which the language server reads and writes, is the library's
+  `stdlib/system/stream/contentLengthFrame.maxon`.
 
   **A group directory is a namespace for naming and nothing else.** A module of the library is named, by the library's own
   code, by the last name of its path (`chacha` for `stdlib/crypto/chacha`: `chacha.Key`) wherever no other module of the
@@ -906,7 +912,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   TLS helpers of `net/tls` graduated after it, the seventeen files of maxon's `helpers/tls` at once, and the rules that only
   they needed went with them (the trust store's `dropTlsSessions`, `requireServiceOfTlsInterfaces`,
   `orderSuitesByHardware`, `addHandshakeEntropy` and `addLibraryVerifyErrors`); `tools/convert/tls.maxon` keeps the spec conversion's
-  `pinMaxonSuites`. `testing/Testing.maxon` graduated last: it keeps `TestFailure`, `AssertedReal`, `Tolerance` and `Expect`, which minimaxon's tests use, and `TestScratch` and `TestScratchError`, which `maxon test` gives its directories to, and has none of `__TestReport` and the cown torture, which speak to `maxon test`'s runner, where minimaxon's writes its protocol itself; `providedDeclarations` went with it, and with it every file of `stdlib/files.txt` has graduated. `SharedMemory.maxon` (`system/sharedmemory`) came in graduated, converted and finished by hand in one change (a segment has no `close()` and is released by its drop, see "The OS" in SUBSET.md), and so did `Build.maxon` (`system/build`), converted and finished by hand in one change (its text is built by interpolation, as a String has no `append`), and so did `CommandLine.maxon` (`system/commandline`), which the conversion leaves empty since `CommandLine` is a built-in record: its option helpers are an `extension CommandLine` written from it. The conversion of a `StringBuilder` that only gathers text into a String (`tools/convert/builders.maxon`) stays
+  `pinMaxonSuites`. `testing/Testing.maxon` graduated last: it keeps `TestFailure`, `AssertedReal`, `Tolerance` and `Expect`, which minimaxon's tests use, and `TestScratch`, `TestCompiler` and `TestScratchError`, which `maxon test` gives its directories and its own executable to, and has none of `__TestReport` and the cown torture, which speak to `maxon test`'s runner, where minimaxon's writes its protocol itself; `providedDeclarations` went with it, and with it every file of `stdlib/files.txt` has graduated. `SharedMemory.maxon` (`system/sharedmemory`) came in graduated, converted and finished by hand in one change (a segment has no `close()` and is released by its drop, see "The OS" in SUBSET.md), and so did `Build.maxon` (`system/build`), converted and finished by hand in one change (its text is built by interpolation, as a String has no `append`), and so did `CommandLine.maxon` (`system/commandline`), which the conversion leaves empty since `CommandLine` is a built-in record: its option helpers are an `extension CommandLine` written from it. The conversion of a `StringBuilder` that only gathers text into a String (`tools/convert/builders.maxon`) stays
   for the spec conversion.
   `Debuggee.maxon` (`system/debuggee`) and `Sampler.maxon` (`system/sampler`) graduated last, so every file of the listing
   has: `Debuggee.maxon` is maxon's debugger surface, `ScratchPages`, `RegisterBlock`, `DebugPort` (the Win32 debug API), `ProcessTrace`
@@ -1019,7 +1025,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `__Builtins.readStdin` and runs a test's executable with `__Builtins.runWithInput`, what maxon's `Configuration` with an
   `InputSource.bytes` runs, until maxon's Subprocess converts); anywhere else each is `E3185` at the door, in maxon's words, with
   what a program uses instead (`Process.id()` for `__Builtins.currentProcessId()`, the `Array` methods for `.managed`),
-  as a table of the built-ins says. A refused type stops the declaration that names it, so its body reports nothing
+  as a table of the built-ins says. An array's `.managed` and a promise's `.inner` are rows of that table's `view` kind
+  (`maxon-bin/ast/builtins_types.tsv`), whose `read` column says how the member is read: `asType` is the same value as an
+  instance of another type at the owner's type arguments (`.managed`), and `promiseHandle` is a handle the runtime reads out of
+  the value (`.inner`); the checker and the language server's completion read the one table, so a view is offered, and refused,
+  where the table says. A refused type stops the declaration that names it, so its body reports nothing
   more of it. `__Raw` is narrower still: the runtime's alone (`E3152`). A raw buffer has an element type here, so the
   library's `__ManagedMemory.create(capacity, elementSize:)`, maxon's empty buffer with room for `capacity`, takes it from
   the call, a typealias of the instance or where the result goes, where maxon's buffer has none and is laid out by
@@ -1095,8 +1105,10 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `debugger` | the debugger, maxon's (`maxon-bin/Debug/`): the Windows host over the debug port (`host_windows.maxon`), the engine that plants traps, runs, steps and walks lines (`engine.maxon`), where the sidecar places code and the frames of a stopped thread (`symbols.maxon`), values (`values.maxon`), the commands (`commands.maxon`), the answers and their JSON events (`replies.maxon`) and the batch session (`batch.maxon`) | `mxdbg`, `table` |
 | `dupescan` | finding duplicated and near-duplicated code for the `dupescan` command: the corpus of every file's tokens laid end to end (`corpus.maxon`), the seeds, runs of tokens of the same kinds that two places share, found through winnowed fingerprints of the runs (`seeds.maxon`), the seeds chained into region pairs across the gaps an edited statement makes and grown at both ends (`regions.maxon`), the alignment of two regions, the longest common subsequence of their kinds in a band around the diagonal, ties going to tokens written alike and in the same place on their lines (`align.maxon`), the region pairs that verify joined into groups of places with the lines and the texts each place writes differently (`groups.maxon`), and the declarations a place is in, from each file's recovering parse with every `#if` branch kept (`scopes.maxon`) | `ast`, `diag`, `syntax`, `table` |
 | `commandline` | the command line's surface, maxon's (`maxon-bin/Main.maxon`): the roster of the commands, the roster of the options with the commands that take each, their spellings, the refusals of a command line before its command runs and the list of the commands they print; the reference that `help` prints, each command's description and each option's, and `version` (`reference.maxon`) | — |
-| `projectfile` | a project's `.maxproj` file, maxon's `Run/ProjectDescription.maxon`, `init`, which makes a project (`init.maxon`), and the defines of a build (`defines.maxon`): the project file of a directory, the targets its tokens declare and the one a build names, running a target's program (which the driver compiles) under `MAXON_BUILD_DESCRIPTION` and `MAXON_COMPILER` through the library's `Configuration`, and reading the build it describes with the library's `Json`, delegations and the refusals included, into the source root, output and settings the driver compiles, and the second stage of a build that asks to build again with its output (`repeatedWithOutput`); the tasks of a `.maxtasks` file that `run` runs (`directoryStep`) and the sources a `test` of a project tests (`testPlan`). A build of a project file is a series of `Step`s: a run of a target or a task, which the driver compiles and hands back, until one is the described build or a `Refusal`, a value that carries its sentences, its listed target words, its exit code and the compiler's diagnostics, which the driver prints in one place (`printRefusal`), with what the resolution rested on (the project files run and the inputs declared). A program runs through one function (`runProgram`) whose caller says where its streams go: forwarded, the compiler's own, or captured, its standard input none, its standard output dropped and its standard error retained up to a cap for the refusal | `ast`, `commandline`, `diag`, `project`, `syntax`, `table` |
-| `driver` | the commands (`driver.maxon` reads the command line and dispatches it); `compile.maxon` runs the pipeline as the task graph of `graph.maxon`; `cache.maxon` is the build cache, `unittests.maxon` the compile of a module's tests; the corpus and spec runners, `interp`, `fuzz`, `fmt`, `dupescan`, `rewrite`, `qualify`, `rename` and `update_positions` | all of the above |
+| `projectfile` | a project's `.maxproj` file, maxon's `Run/ProjectDescription.maxon`, `init`, which makes a project (`init.maxon`), and the defines of a build (`defines.maxon`): the project file of a directory, the targets its tokens declare and the one a build names, running a target's program (which the driver compiles) under `MAXON_BUILD_DESCRIPTION` and `MAXON_COMPILER` through the library's `Configuration`, and reading the build it describes with the library's `Json`, delegations and the refusals included, into the source root, output and settings the driver compiles, and the second stage of a build that asks to build again with its output (`repeatedWithOutput`); the tasks of a `.maxtasks` file that `run` runs (`directoryStep`) and the sources a `test` of a project tests (`testPlan`). A build of a project file is a series of `Step`s: a run of a target or a task, which the driver compiles and hands back, until one is the described build or a `Refusal`, a value that carries its sentences, its listed target words, its exit code and the compiler's diagnostics, which the driver prints in one place (`printRefusal`), with what the resolution rested on (the project files run and the inputs declared). A program runs through one function (`runProgram`) whose caller says where its streams go: forwarded, the compiler's own, or captured, its standard input none, its standard output dropped and its standard error retained up to a cap for the refusal; a captured run can be stopped, by the `StopRequest` service its caller holds (`isRequested` asks it), which the language server uses to end a run that a newer change made stale. What a driver file declares is read off its tokens, with no run: `rosterOf` lists its targets in order, each with the offset of its name (`DeclaredTarget`, so a refusal can be placed at the name), `checkedEntryOf` is the entry a check of a project file holds it to (its first target, as a build compiles it, with every other exported function held to the shape of one; `main` where none is declared), and `sourcesStep` is the step that resolves the one source root a target describes, which `test` and the language server both take | `ast`, `commandline`, `diag`, `project`, `syntax`, `table` |
+| `jsonrpc` | JSON-RPC 2.0 messages and their errors (`message.maxon`) and the registry of methods (`registry.maxon`): one table of each method's name, kind (request or notification), the capability it advertises and its handler, which both builds the `initialize` answer's capabilities and dispatches a call, so a method cannot be answered without being advertised or advertised without being answered. It names no module of the compiler | — |
+| `lsp` | the language server, `maxon lsp` (see "The language server"): the session and its lifecycle (`server.maxon`), reading the client's frames on a thread of its own (`input.maxon`), the workspace and where each document's project is (`workspace.maxon`), what a check gives and what the server asks of the compiler (`Snapshot`, `Checker`, `Compiler`, `Resolver`, `checker.maxon`), the diagnostics and their positions (`diagnostics.maxon`, `positions.maxon`, UTF-16 as the protocol counts), the quick fixes (`actions.maxon`), the capabilities and the answers of the language (`language.maxon`, `hover.maxon`, `definition.maxon`, `completion.maxon`, `rename.maxon`, `tokens.maxon`, `blocks.maxon`), and the relay a trusted checkout's session runs through (`relay.maxon`, `relayRoute.maxon`) | `ast`, `commandline`, `diag`, `jsonrpc`, `project`, `projectfile`, `syntax`, `table` |
+| `driver` | the commands (`driver.maxon` reads the command line and dispatches it); `compile.maxon` runs the pipeline as the task graph of `graph.maxon`; `cache.maxon` is the build cache, `store.maxon` the checked-state store and `serve.maxon` the compiler a language server session runs in (`LspCompiler`, which implements `lsp.Compiler`, and `LspResolver`, which runs a project file's target for it), `unittests.maxon` the compile of a module's tests; the corpus and spec runners, `interp`, `fuzz`, `fmt`, `dupescan`, `rewrite`, `qualify`, `rename` and `update_positions` | all of the above |
 
 `main.maxon`, in the root module, runs `driver.run`. Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `tools/gen/`, the gate is another, `tools/gate/`, `tools/sampler/` is the profiler, a Maxon program of its own, and the converter is a Maxon program of its own, `tools/convert/` (see
 "Use"); so is `tools/envrun/`, which the runners start every executable through (`--env-runner`) to set its environment for it
@@ -1964,11 +1976,59 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
 What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the front of every
 module and the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
 `check`'s check and lower need those of `ast`, `diag` and `table` again; an export added to `diag` 1.83 s, everything. `test
-maxon-bin/ir` takes 1.1 s with an empty cache and 0.34 s warm. What is not cached yet is a module's checked state and lowered IR: with
-them, a module that an unsettled one names would load its check and lower instead of running them, so an edit in a middle module
-would cost its own module and no more. A language server needs the same: a module's products kept while it does not change (its
-tables are indexed by `NodeID`, which depends only on its text), its diagnostics under its key, and its summary to tell whether
-the modules that name it have to be looked at again.
+maxon-bin/ir` takes 1.1 s with an empty cache and 0.34 s warm. The language server does not read this cache: it keeps the
+checked state of its projects in memory (see "The language server").
+
+## The language server
+
+`maxon lsp` serves the Language Server Protocol on standard input and output. What a client sees of it is in
+CLI_REFERENCE.md ("The language server"); this is how it is built. The server is `maxon-bin/lsp/` over `maxon-bin/jsonrpc/`,
+and the compiler's side of it, which the server asks for a check, is `driver/serve.maxon` over the checked-state store
+`driver/store.maxon`; `lsp` is below `driver` in the layers: it asks for an `lsp.Compiler`, which `driver` implements.
+
+- **Transport.** Messages are JSON-RPC 2.0 under the Content-Length framing of the library
+  (`stdlib/system/stream/contentLengthFrame.maxon`). The client's frames are read on a green thread of their own
+  (`ClientInput`), because a read of standard input blocks the thread that makes it, and the session's own strand, whose
+  coroutines run the checks and read the children's pipes, asks for the next frame and awaits the reply. A position is a
+  line and a UTF-16 offset, as the protocol counts, and the text a document is synchronised as is the whole of it.
+- **One registry.** Every method the server answers is one entry of a `jsonrpc.Registry`, with its kind, the capability it
+  advertises and its handler, and that one table makes both the capabilities of the `initialize` answer and the dispatcher,
+  so no method is answered that is not advertised, nor advertised that is not answered. A request for a method that is not
+  in it is answered with the error `Method not found - <method>` (-32601), and a notification of one is dropped.
+- **A check is the compile `maxon check` runs.** The server never makes diagnostics of its own: a check compiles the project
+  as `maxon check` does, over `project.SourceFiles` that say where each file's text is read from (`whole`: every file from
+  memory; `overDisk`: the open documents' texts over the disk's; `disk`: the disk alone), so the diagnostics are `maxon check`'s
+  for the same texts. A run of the store uses no build cache.
+- **The store keeps what a check found.** Each module of the project is *fresh* when its reach part (the path, the index and the
+  source digest of the module and of every module it reaches) is the one it was checked under, and its check ran whole. The
+  next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran
+  (`KeptChecks`) instead of running again, and it holds each kept module's order part (`CheckInputs.orderPart`: what the
+  modules before it in the order made of it) to the one it was checked under. Where one changed, the compile ends at that
+  order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
+  one compile, or two. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
+  stay valid beside a compiled neighbour's.
+- **A snapshot is frozen.** What a check leaves is a `Snapshot`: the project with each module's tree, resolution and typing, the
+  diagnostics, placed and in their order, and the modules compiled again. Every request is answered from the last
+  whole check's snapshot, so a request reads one version of the texts whatever check runs next. A change to a project while
+  its check runs supersedes it: the check is stopped (its `StopRequest`), what it found is dropped and the project is checked
+  again, so a stale diagnostic is never published.
+- **Project files run in the session.** A trusted workspace's project file is run, target by target, as `maxon test` runs it,
+  its program's streams captured and its run stoppable (`projectfile.runProgram`, `sourcesStep`), through
+  `lsp.Resolver` (`LspResolver` in `driver/serve.maxon`), and the source root each target describes is a project of the
+  session. The roster that names the targets is read off the file's tokens, with no run (`projectfile.rosterOf`), so a refusal
+  is placed at the name of its target. A project file is checked before its targets run, and no target runs if that check
+  finds errors.
+- **A checkout is served by its own build.** A session of a server that is not the checkout's own passes the session to the
+  `maxon lsp --relayed` of the compiler built in a trusted checkout (`relay.maxon`), replaying what it must know, so a
+  change to the compiler is seen in the editor by the next build of it.
+- **Tests.** `tests/lsp/` is a project of its own whose tests start the compiler under test as the server and speak the
+  protocol to it (`maxon test tests/lsp`, the gate's step `lsp tests`). The compiler a test starts is the one that runs
+  the tests: `maxon test` names its own executable to each test process in `MAXON_TEST_COMPILER`, which the library's
+  `TestCompiler` reads, so the step runs on every CI host, arm64 Linux included, with no compiler built beside it.
+- **Loading.** `maxon/projectLoading` has one owner (`Loads` in `workspace.maxon`, announced from `Session.announceLoads`),
+  which sends `false` for each load that ended and then `true` for each that began, so that a project file's run and the
+  first check of the project it describes are one bracket on the project file's directory.
+
 ## Debug info
 
 The debugger is commands of the compiler, as maxon's is (`maxon debug`): it reads a sidecar that the build writes

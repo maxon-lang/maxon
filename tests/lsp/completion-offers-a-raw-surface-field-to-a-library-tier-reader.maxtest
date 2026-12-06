@@ -1,0 +1,83 @@
+let LibraryReaderStdlibDirName = "stdlib"
+
+let LibraryReaderStdlibFileName = "net/url/URL.maxon"
+
+let LibraryReaderRuntimeDirName = "runtime"
+
+let LibraryReaderRuntimeFileName = "timers.maxon"
+
+// The cursor follows `arr.` on the third line of the reader, which is appended to the tier file's own text: a library module
+// that no word reaches is never compiled (libscan), so the file keeps what reaches it.
+let LibraryReaderPushLine = 2
+
+let LibraryReaderCharacter = 5
+
+let LibraryPromiseReaderPushLine = 6
+
+let LibraryPromiseReaderCharacter = 9
+
+test 'completion in a stdlib file offers a promise its raw handle'
+	let labels = libraryReaderLabels(LibraryReaderStdlibDirName, fileName: LibraryReaderStdlibFileName, fixture: libraryPromiseReaderFixture(), pushLine: LibraryPromiseReaderPushLine, character: LibraryPromiseReaderCharacter)
+	Expect.isTrue(completionOffersLabel(labels, label: "inner"), message: "completion after `pending.` in a function appended to `{LibraryReaderStdlibDirName}/{LibraryReaderStdlibFileName}` did not offer `inner`. The library tier reads a promise's green-thread handle (E3185 refuses it only outside `stdlib/` and `runtime/`), so a reader there is offered the view `inner` the compiler gives `Promise`.")
+	Expect.isTrue(completionOffersLabel(labels, label: "isComplete"), message: "completion after `pending.` did not offer `isComplete`, so the check above is passing on an empty list rather than on the views.")
+end 'completion in a stdlib file offers a promise its raw handle'
+
+test 'a stdlib file reads a promise raw handle as a Count with no diagnostic'
+	let tier = try FilePath.from(LibraryReaderStdlibDirName) otherwise panic("library tier reader: '{LibraryReaderStdlibDirName}' is not a spellable path")
+	let root = tier.resolve(Directory.currentPath())
+	let own = try File.readText(root.join(LibraryReaderStdlibFileName)) otherwise panic("library tier reader: '{LibraryReaderStdlibDirName}/{LibraryReaderStdlibFileName}' is a file the tree holds")
+	let probe = probeProjectDiagnostics(root, fileName: LibraryReaderStdlibFileName, content: "{own}\n{libraryPromiseHandleFixture()}")
+	try expectNoProjectDiagnostics(probe, note: "a function appended to `{LibraryReaderStdlibDirName}/{LibraryReaderStdlibFileName}` returns `pending.inner` as a `Count`. The library tier reads a promise's green-thread handle (E3185 refuses it only outside `stdlib/` and `runtime/`), which the compiler types as a `Count`, so the read is no error.")
+end 'a stdlib file reads a promise raw handle as a Count with no diagnostic'
+
+test 'completion in a stdlib file offers a raw surface field'
+	let labels = libraryReaderLabels(LibraryReaderStdlibDirName, fileName: LibraryReaderStdlibFileName, fixture: libraryReaderFixture(), pushLine: LibraryReaderPushLine, character: LibraryReaderCharacter)
+	Expect.isTrue(completionOffersLabel(labels, label: "managed"), message: "completion after `arr.` in a function appended to `{LibraryReaderStdlibDirName}/{LibraryReaderStdlibFileName}` did not offer `managed`. The library tier reads the raw surface (E3185 refuses it only outside `stdlib/` and `runtime/`), so a reader there is offered the view `managed` the compiler gives `Array`.")
+end 'completion in a stdlib file offers a raw surface field'
+
+test 'completion in a runtime tier file offers a raw surface field'
+	let labels = libraryReaderLabels(LibraryReaderRuntimeDirName, fileName: LibraryReaderRuntimeFileName, fixture: libraryReaderFixture(), pushLine: LibraryReaderPushLine, character: LibraryReaderCharacter)
+	Expect.isTrue(completionOffersLabel(labels, label: "managed"), message: "completion after `arr.` in a function appended to `{LibraryReaderRuntimeDirName}/{LibraryReaderRuntimeFileName}` did not offer `managed`. The runtime tier reads the raw surface (E3185 refuses it only outside `stdlib/` and `runtime/`), so a reader there is offered the view `managed` the compiler gives `Array`.")
+end 'completion in a runtime tier file offers a raw surface field'
+
+function libraryReaderLabels(dirName String, fileName String, fixture String, pushLine LspCoordinate, character LspCoordinate) returns StringArray throws TestFailure
+	let tier = try FilePath.from(dirName) otherwise panic("library tier reader: '{dirName}' is not a spellable path")
+	let file = tier.resolve(Directory.currentPath()).join(fileName)
+	let own = try File.readText(file) otherwise panic("library tier reader: '{dirName}/{fileName}' is a file the tree holds")
+	let readerLine = own.split("\n").count() as LspCoordinate
+	let line = try readerLine + pushLine otherwise panic("library tier reader: the reader's line is past the coordinates")
+	return try completionLabelsForAtUri(fileUriOf(file), source: "{own}\n{fixture}", line: line, character: character, after: "the receiver's dot, in a function appended to {dirName}/{fileName}")
+end 'libraryReaderLabels'
+
+function libraryPromiseHandleFixture() returns String
+	return String.from(b"function libraryPromiseHandleWork() returns Count
+	return 8
+end 'libraryPromiseHandleWork'
+
+function libraryPromiseHandleReader() returns Count
+	let pending = async libraryPromiseHandleWork()
+	let handle = pending.inner
+	_ = await pending
+	return handle
+end 'libraryPromiseHandleReader'\n")
+end 'libraryPromiseHandleFixture'
+
+function libraryPromiseReaderFixture() returns String
+	return String.from(b"function libraryPromiseWork() returns Count
+	return 8
+end 'libraryPromiseWork'
+
+function libraryPromiseReader() returns Count
+	let pending = async libraryPromiseWork()
+	pending.isComplete()
+	return await pending
+end 'libraryPromiseReader'\n")
+end 'libraryPromiseReaderFixture'
+
+function libraryReaderFixture() returns String
+	return String.from(b"function libraryReader() returns Count
+	var arr = [1 as Count, 2, 3]
+	arr.push(4)
+	return 0
+end 'libraryReader'\n")
+end 'libraryReaderFixture'

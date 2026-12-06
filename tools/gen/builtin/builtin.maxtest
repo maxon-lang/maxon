@@ -1,6 +1,6 @@
 // The table of the built-in types read and refused on small tables, and the reader of a type or a parameter cell.
 
-let smallTable = "prim\tByte\tb.byteTy\nbuiltin\tArray\tArray\tElement\t-\tmanaged\t-\t-\t-\t-\t-\nbuiltin\tManagedMemory\t__ManagedMemory\tT\tArray\tmanaged\t-\tthe raw buffer type is nameable\tuse 'Array'\t-\t-\ntypealias\tByteArray\tArray with Byte\tbyteArrayBrand\nrecord\tKeyRange\tKeyRange\tK\t-\t-\nfield\tKeyRange\tprivate let start K\nunion\tWaitDeadline\tWaitDeadline\t-\ncase\tWaitDeadline\tnone\tWaitDeadlineNone\ncase\tWaitDeadline\twithin\tWaitDeadlineWithin\npayload\tWaitDeadline\twithin\ttimeoutMs Count\nenum\tCastError\tCastError\ncase\tCastError\totherType\tErrorCastOtherType\nview\tArray\tmanaged\tManagedMemory\ta raw buffer is reachable\tuse the 'Array' methods\ncapability\tCopyable\n"
+let smallTable = "prim\tByte\tb.byteTy\nbuiltin\tArray\tArray\tElement\t-\tmanaged\t-\t-\t-\t-\t-\nbuiltin\tManagedMemory\t__ManagedMemory\tT\tArray\tmanaged\t-\tthe raw buffer type is nameable\tuse 'Array'\t-\t-\ntypealias\tByteArray\tArray with Byte\tbyteArrayBrand\nrecord\tKeyRange\tKeyRange\tK\t-\t-\nfield\tKeyRange\tprivate let start K\nunion\tWaitDeadline\tWaitDeadline\t-\ncase\tWaitDeadline\tnone\tWaitDeadlineNone\ncase\tWaitDeadline\twithin\tWaitDeadlineWithin\npayload\tWaitDeadline\twithin\ttimeoutMs Count\nenum\tCastError\tCastError\ncase\tCastError\totherType\tErrorCastOtherType\nview\tArray\tmanaged\tasType\tManagedMemory\ta raw buffer is reachable\tuse the 'Array' methods\ncapability\tCopyable\n"
 
 // tableProblem is the refusal of a table's text, or empty where it is read and checked.
 function tableProblem(src String) returns String
@@ -52,7 +52,7 @@ test 'a small table is read with its nested rows'
 end 'a small table is read with its nested rows'
 
 test 'a row the table cannot read is refused at its line'
-	expectProblem(smallWith("capability\t", new: "capabilities\t"), want: "{tablePath}:14: \"capabilities\" is no kind of row", what: "a kind")
+	expectProblem(smallWith("capability\t", new: "capabilities\t"), want: "{tablePath}:14: \"capabilities\" is no kind of row: write prim, rawPrim, library, threadBound, nativeDrop, absent, ranged, extraField, builtin, typealias, record, field, view, union, enum, case, payload, capability or marker", what: "a kind")
 	expectProblem(smallWith("capability\tCopyable", new: "capability\tCopyable\tDroppable"), want: "{tablePath}:14: a capability row has 2 tab-separated columns, found 3", what: "the columns")
 	expectProblem(smallWith("field\tKeyRange", new: "field\tKeyRanges"), want: "{tablePath}:6: a field of KeyRanges, which is not the record above it", what: "a field")
 	expectProblem(smallWith("case\tCastError", new: "case\tWaitDeadline"), want: "{tablePath}:12: a case of WaitDeadline, which is not the union or enum above it", what: "a case")
@@ -72,9 +72,19 @@ test 'a native drop is of a library type'
 	expectProblem("{smallTable}nativeDrop\t__ManagedPages\tPagesDrop\n", want: "the native drop of __ManagedPages names no type of a library row", what: "a drop of no library type")
 end 'a native drop is of a library type'
 
+let managedViewRow = "view\tArray\tmanaged\tasType\tManagedMemory"
+
+let viewRefusal = "a view is of a generic built-in type, as another built-in type of as many parameters (asType) or as a prim of the table (promiseHandle)"
+
 test 'a view is of a generic built-in type as another of as many parameters'
-	expectProblem(smallWith("view\tArray\tmanaged\tManagedMemory", new: "view\tArray\tmanaged\tByte"), want: "view Array.managed: a view is of a generic built-in type, as another built-in type of as many parameters", what: "a view of a prim")
+	expectProblem(smallWith(managedViewRow, new: "view\tArray\tmanaged\tasType\tByte"), want: "view Array.managed: {viewRefusal}", what: "a view of a prim")
 end 'a view is of a generic built-in type as another of as many parameters'
+
+test 'a view that reads a promise handle gives a prim'
+	expectProblem(smallWith(managedViewRow, new: "view\tArray\tinner\tpromiseHandle\tByte"), want: "", what: "a handle of a prim")
+	expectProblem(smallWith(managedViewRow, new: "view\tArray\tinner\tpromiseHandle\tManagedMemory"), want: "view Array.inner: {viewRefusal}", what: "a handle of a type that is no prim")
+	expectProblem(smallWith(managedViewRow, new: "view\tArray\tmanaged\tvalue\tManagedMemory"), want: "{tablePath}:13: \"value\" is neither asType nor promiseHandle", what: "an unknown read")
+end 'a view that reads a promise handle gives a prim'
 
 test 'a library file declares the functions and types its rows name'
 	if declaredFunctions("type T\n\tpublic static function make(x Count) returns T\n\tfunction count() returns Count\nfunction top()\n\texport function  spaced (\n") != ["make", "count"] then panic("the declared functions")
@@ -157,8 +167,8 @@ test 'the runtime entries are read with their functions in the order of the entr
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
-	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is no kind of row")
-	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: a entry row has 7 tab-separated columns, found 6")
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is no kind of row: write unit, entry or function")
+	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 7 tab-separated columns, found 6")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
 	expectEntriesProblem("\tcall\tread", new: "\tcall\treads", want: "entry Write says \"reads\" of the arrays it is given, which is none of [read write change]")

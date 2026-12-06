@@ -1,0 +1,639 @@
+let MethodDefinition = "textDocument/definition"
+
+// Place is where a declaration's name is: its module, and the offset in the module's text where the name starts.
+type Place
+	var module as diag.ModuleID
+	var at as Count
+
+	static function of(module diag.ModuleID, at Count) returns Place
+		return Place{module: module, at: at}
+	end 'of'
+
+	function sameAs(other Place) returns bool
+		return module == other.module and at == other.at
+	end 'sameAs'
+end 'Place'
+
+// Referent is what a name of a document stands for, as the check resolved it: a declaration the tree holds by its node, a
+// local of a function, or a function, a type, a field or a case of a type that the tables hold, or a view of the built-in
+// table (index into ast.Builtins.views) read on a value of owner as a value of viewed.
+union Referent
+	declaration(module diag.ModuleID, node ast.NodeID)
+	local(module diag.ModuleID, local ast.LocalID)
+	function(func ast.FuncID)
+	type(type ast.TypeID)
+	field(owner ast.TypeID, index Count)
+	caseOf(owner ast.TypeID, index Count)
+	view(owner ast.TypeID, index Count, viewed ast.TypeID)
+
+	function isCase() returns bool
+		return match self 'referent'
+			caseOf(_, _) gives true
+			declaration(_, _) gives false
+			local(_, _) gives false
+			function(_) gives false
+			type(_) gives false
+			field(_, _) gives false
+			view(_, _, _) gives false
+		end 'referent'
+	end 'isCase'
+end 'Referent'
+
+// NameSite is a name that the tree of a module holds: the node it is part of, the bytes of the module's text it takes, and
+// what it stands for.
+type NameSite
+	var node as ast.NodeID
+	var at as Count
+	var until as Count
+	var referent as Referent
+
+	static function make(node ast.NodeID, at Count, until Count, consumes referent Referent) returns NameSite
+		return NameSite{node: node, at: at, until: until, referent: referent}
+	end 'make'
+
+	// covers is whether a cursor at the offset is on the name, its end included.
+	function covers(offset Count) returns bool
+		return offset >= at and offset <= until
+	end 'covers'
+end 'NameSite'
+
+typealias NameSites = Array with NameSite
+
+// ModuleFile is the file of a document as a module of the snapshot holds it: the module, and where the file's text is in the
+// module's.
+type ModuleFile
+	var module as Count
+	var start as Count
+	var finish as Count
+
+	static function of(module Count, start Count, finish Count) returns ModuleFile
+		return ModuleFile{module: module, start: start, finish: finish}
+	end 'of'
+
+	function holds(offset Count) returns bool
+		return offset >= start and offset < finish
+	end 'holds'
+
+	// offsetOf is the offset in the module's text of the byte at of the file.
+	function offsetOf(at Count) returns Count
+		return try start + at otherwise panic("ModuleFile.offsetOf: a byte past the module's text")
+	end 'offsetOf'
+
+	// byteOf is the byte of the file that the module's offset is.
+	function byteOf(offset Count) returns Count
+		return try offset - start otherwise panic("ModuleFile.byteOf: an offset before the file")
+	end 'byteOf'
+end 'ModuleFile'
+
+// moduleFileOf is the module file of the snapshot that the document's path is, where the check read it.
+function moduleFileOf(snapshot Snapshot, path String) returns Option with ModuleFile
+	for (m, module) in snapshot.project.modules.enumerated() 'modules'
+		for file in module.files 'files'
+			if project.samePath(file.path, b: path) then return Option.some(ModuleFile.of(m as Count, start: file.start as Count, finish: file.endOff as Count))
+		end 'files'
+	end 'modules'
+	return Option.none
+end 'moduleFileOf'
+
+// ReadAt is a byte of a document that the check read: the module file the document is, and the byte's offset in the module.
+type ReadAt
+	var file as ModuleFile
+	var offset as Count
+
+	static function of(file ModuleFile, offset Count) returns ReadAt
+		return ReadAt{file: file.clone(), offset: offset}
+	end 'of'
+end 'ReadAt'
+
+// readAt is the byte at the position of the asked document, where the check read it. The check read nothing inside a body that
+// a syntax error refused, or inside a declaration that one abandoned, so there is no byte to answer about there.
+function readAt(asked Asked, position TextPosition) returns Option with ReadAt
+	var file as ModuleFile
+	match consumes moduleFileOf(asked.snapshot, path: asked.document.path) 'file'
+		some(found) then file = found
+		none then return Option.none
+	end 'file'
+	let offset = file.offsetOf(asked.document.lines().byteOf(position))
+	if isUnread(asked.snapshot.project.moduleAt(file.module), offset: offset) then return Option.none
+	return Option.some(ReadAt.of(file, offset: offset))
+end 'readAt'
+
+// siteAt is the name at the byte read, as the check resolved it.
+function siteAt(asked Asked, read ReadAt) returns Option with NameSite
+	let sites = sitesOf(asked.snapshot.project, module: read.file.module, file: read.file)
+	var found = false
+	var best = 0 as Count
+	var bestUntil = 0 as Count
+	for (i, site) in sites.enumerated() 'sites'
+		if not site.covers(read.offset) then continue 'sites'
+		// A cursor between two names is on the one it is inside, or the one that starts there, before the one that ends there.
+		if found and not (read.offset < site.until and bestUntil == read.offset) then continue 'sites'
+		found = true
+		best = i as Count
+		bestUntil = site.until
+	end 'sites'
+	if not found then return Option.none
+	let site = try sites.get(best) otherwise panic("siteAt: the name was just found")
+	return Option.some(site.clone())
+end 'siteAt'
+
+// isUnread is whether the offset of the module is inside a function body that a syntax error refused, or inside a
+// declaration that one abandoned: the check read nothing of either.
+function isUnread(module ast.Module, offset Count) returns bool
+	for id in module.tree.refusedBodies 'refused'
+		if spansOffset(module, id: id, offset: offset) then return true
+	end 'refused'
+	for id in module.tree.abandoned 'abandoned'
+		if spansOffset(module, id: id, offset: offset) then return true
+	end 'abandoned'
+	return false
+end 'isUnread'
+
+// spansOffset is whether the declaration id spans the offset: from its start to the end of its end label, or, for one its
+// file leaves open, to the start of the next declaration of the module after it.
+function spansOffset(module ast.Module, id ast.NodeID, offset Count) returns bool
+	let start = module.tree.startOf(id) as Count
+	if offset < start then return false
+	return offset < declarationEnd(module, id: id, start: start)
+end 'spansOffset'
+
+function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns Count
+	let endRef = endRefOf(module, id: id)
+	if endRef != NoNode 'closed'
+		let ref = ast.endLabelNameRef(module.tree, id: endRef)
+		if ref != 0 then return ast.wordEnd(module.tree.text, at: (ref - 1) as Count)
+	end 'closed'
+	var next = module.tree.text.byteLength()
+	for decl in module.decls 'decls'
+		let at = module.tree.startOf(decl.nodeID()) as Count
+		if at > start and at < next then next = at
+	end 'decls'
+	return next
+end 'declarationEnd'
+
+// endRefOf is the end label of the declaration id, of the module's top or a method, or none.
+function endRefOf(module ast.Module, id ast.NodeID) returns ast.NodeID
+	for decl in module.decls 'decls'
+		if decl.nodeID() == id then return declEndRef(decl)
+		for method in methodsOf(decl) 'methods'
+			if method.id == id then return method.endRef
+		end 'methods'
+	end 'decls'
+	return NoNode
+end 'endRefOf'
+
+function declEndRef(decl ast.Decl) returns ast.NodeID
+	return match decl 'decl'
+		funcDecl(f) gives f.endRef
+		typeDecl(t) gives t.endRef
+		enumDecl(e) gives e.endRef
+		unionDecl(u) gives u.endRef
+		interfaceDecl(i) gives i.endRef
+		extensionDecl(x) gives x.endRef
+		constDecl or
+		aliasDecl gives NoNode
+	end 'decl'
+end 'declEndRef'
+
+// sitesOf are the names of the module's tree in the file, each with what the check resolved it to; a name the check resolved
+// to nothing is left out. The check writes a node in place of one it rewrites (a bare call of a method is `self.method()`),
+// after the parser's nodes, so of two names at one span the later is the one the check read, and the earlier is left out.
+function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
+	let m = p.moduleAt(module)
+	let tree = share(m.tree)
+	let typing = p.typingAt(module)
+	let resolution = p.resolutionAt(module)
+	let callees = calleesOf(tree)
+	var sites = NameSites.create(0)
+	var lastAtStart = SiteIndexes.new()
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("sitesOf: a tree larger than its node handles")
+		if not file.holds(tree.startOf(id) as Count) then continue 'records'
+		var start as Count
+		match consumes siteNameStart(tree, id: id) 'name'
+			some(at) then start = at
+			none then continue 'records'
+		end 'name'
+		let until = ast.wordEnd(tree.text, at: start)
+		if until <= start then continue 'records'
+		match consumes referentOf(p, m: m, typing: typing, resolution: resolution, callees: callees, id: id) 'referent'
+			some(referent) then sites.push(NameSite.make(id, at: start, until: until, referent: referent))
+			none then continue 'records'
+		end 'referent'
+		lastAtStart.insert(start, value: sites.count() - 1)
+	end 'records'
+	var read = NameSites.create(0)
+	for (i, site) in sites.enumerated() 'sites'
+		let lastIndex = lastAtStart.expect(site.at, what: "the last site that starts where a site does")
+		let last = try sites.get(lastIndex) otherwise panic("sitesOf: the last site at a start was just pushed")
+		if i == lastIndex or last.until != site.until then read.push(site.clone())
+	end 'sites'
+	return read
+end 'sitesOf'
+
+// SiteIndexes are, by the offset a name starts at, the index of the last site found there.
+typealias SiteIndexes = table.IntMap with Count
+
+// siteNameStart is where the name a node of the tree writes starts, none for a node that writes none a reader names.
+function siteNameStart(tree ast.Tree, id ast.NodeID) returns Option with Count
+	let kind = tree.kindOf(id)
+	if kind == ast.NodeKind.nameExpr then return ast.textStart(ast.nameExprNameRef(tree, id: id))
+	if kind == ast.NodeKind.memberExpr then return ast.textStart(ast.memberExprNameRef(tree, id: id))
+	if kind == ast.NodeKind.typeRef then return ast.textStart(ast.typeRefNameRef(tree, id: id))
+	if kind == ast.NodeKind.structLitExpr then return ast.textStart(ast.structLitExprTypeNameRef(tree, id: id))
+	if kind == ast.NodeKind.letStmt then return ast.textStart(ast.letStmtNameRef(tree, id: id))
+	if kind == ast.NodeKind.bindName then return ast.textStart(ast.bindNameNameRef(tree, id: id))
+	if kind == ast.NodeKind.forStmt then return ast.textStart(ast.forStmtVarRef(tree, id: id))
+	if kind == ast.NodeKind.closureParam then return ast.textStart(ast.closureParamNameRef(tree, id: id))
+	if isNamedDeclaration(kind) then return Option.some(tree.declNameStart(id) as Count)
+	return Option.none
+end 'siteNameStart'
+
+// isNamedDeclaration is whether a node of the kind declares the name that follows its modifiers and its keyword.
+function isNamedDeclaration(kind ast.NodeKind) returns bool
+	return kind == ast.NodeKind.funcDecl or kind == ast.NodeKind.param or kind == ast.NodeKind.constDecl or kind == ast.NodeKind.typeDecl or kind == ast.NodeKind.fieldDecl or kind == ast.NodeKind.enumDecl or kind == ast.NodeKind.enumCaseDecl or kind == ast.NodeKind.unionDecl or kind == ast.NodeKind.unionCaseDecl or kind == ast.NodeKind.aliasDecl or kind == ast.NodeKind.interfaceDecl or kind == ast.NodeKind.funcSig
+end 'isNamedDeclaration'
+
+// Callees are, by the node of the callee of each call of a tree, the call.
+typealias Callees = table.IntMap with ast.NodeID
+
+function calleesOf(tree ast.Tree) returns Callees
+	var callees = Callees.new()
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("calleesOf: a tree larger than its node handles")
+		if tree.kindOf(id) == ast.NodeKind.callExpr then callees.insert(ast.callExprCallee(tree, id: id) as Count, value: id)
+	end 'records'
+	return callees
+end 'calleesOf'
+
+// referentOf is what the name the node id writes stands for, as the module's resolve and check recorded it.
+function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees Callees, id ast.NodeID) returns Option with Referent
+	let kind = m.tree.kindOf(id)
+	let key = id as Count
+	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
+		var slot as Count
+		if callees.find(key, slot: slot) 'called'
+			let called = calledReferent(typing, call: callees.valueAt(slot))
+			if called.isSome() then return called
+		end 'called'
+		if kind == ast.NodeKind.nameExpr then return namedReferent(p, m: m, typing: typing, resolution: resolution, id: id)
+		return memberReferent(p, tree: m.tree, typing: typing, id: id)
+	end 'used'
+	if kind == ast.NodeKind.typeRef or kind == ast.NodeKind.structLitExpr then return typeReferent(p, typing: typing, resolution: resolution, id: id)
+	return Option.some(declaredReferent(m, typing: typing, id: id))
+end 'referentOf'
+
+function calledReferent(typing ast.Typing, call ast.NodeID) returns Option with Referent
+	var slot as Count
+	if not typing.calls.find(call as Count, slot: slot) then return Option.none
+	let info = typing.calls.valueAt(slot)
+	if info.kind == ast.CallKind.callUnionCtor then return Option.some(Referent.caseOf(info.unionTy, index: info.unionCase))
+	if info.fn != ast.noFunc then return Option.some(Referent.function(info.fn))
+	if info.method != ast.noFunc then return Option.some(Referent.function(info.method))
+	return Option.none
+end 'calledReferent'
+
+function namedReferent(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
+	let key = id as Count
+	var slot as Count
+	if typing.names.find(key, slot: slot) 'named'
+		let info = typing.names.valueAt(slot)
+		match info.kind 'kind'
+			nameLocal then return Option.some(Referent.local(m.id, local: info.local))
+			nameConst then return declRefReferent(p, ref: info.decl)
+			nameFunc then return Option.some(Referent.function(info.func))
+			nameSelfField then return selfFieldReferent(typing, info: info)
+			nameUnresolved then return Option.none
+		end 'kind'
+	end 'named'
+	let declared = resolvedReferent(p, resolution: resolution, key: key)
+	if declared.isSome() then return declared
+	return typedReferent(typing, key: key)
+end 'namedReferent'
+
+// selfFieldReferent is the field of the receiver that a bare name reads, which the receiver's local types.
+function selfFieldReferent(typing ast.Typing, info ast.NameInfo) returns Option with Referent
+	if info.local != ast.noLocal then return Option.some(Referent.field(typing.localType(info.local), index: info.fieldIndex))
+	for local in typing.locals 'locals'
+		if local.isSelf or local.name == ast.receiverName then return Option.some(Referent.field(local.ty, index: info.fieldIndex))
+	end 'locals'
+	return Option.none
+end 'selfFieldReferent'
+
+function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.NodeID) returns Option with Referent
+	let key = id as Count
+	var slot as Count
+	if typing.members.find(key, slot: slot) 'member'
+		let info = typing.members.valueAt(slot)
+		if info.hasMethod then return Option.some(Referent.function(info.method))
+		if info.kind == ast.MemberKind.memberField then return Option.some(Referent.field(info.ownerTy, index: info.fieldIndex))
+		if info.kind == ast.MemberKind.memberEnumCase or info.kind == ast.MemberKind.memberUnionCase then return Option.some(Referent.caseOf(info.ownerTy, index: info.enumCase))
+		if info.kind == ast.MemberKind.memberView then return Option.some(viewReferent(p, tree: tree, typing: typing, id: id, owner: info.ownerTy))
+		return Option.none
+	end 'member'
+	let typed = typing.types.at(key)
+	if typed != ast.noType then return Option.some(Referent.type(typed))
+	return Option.none
+end 'memberReferent'
+
+// viewReferent is the view of the built-in table that the member read id names on a value of owner, which the check read only
+// where the module may (E3185).
+function viewReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.NodeID, owner ast.TypeID) returns Referent
+	return match ast.builtinViewAt(p.builtins, owner: ast.originOf(ast.TypeSlot.none(), reads: p.types, t: owner), name: ast.memberExprName(tree, id: id)) 'view'
+		some(index) gives Referent.view(owner, index: index, viewed: typing.types.at(id as Count))
+		none panic("viewReferent: the check read a view that the built-in table does not list")
+	end 'view'
+end 'viewReferent'
+
+function typeReferent(p ast.Project, typing ast.Typing, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
+	let key = id as Count
+	var slot as Count
+	if typing.structLits.find(key, slot: slot) then return Option.some(Referent.type(typing.structLits.valueAt(slot).ty))
+	let typed = typedReferent(typing, key: key)
+	if typed.isSome() then return typed
+	return resolvedReferent(p, resolution: resolution, key: key)
+end 'typeReferent'
+
+function typedReferent(typing ast.Typing, key Count) returns Option with Referent
+	let typed = typing.types.at(key)
+	if typed != ast.noType then return Option.some(Referent.type(typed))
+	return Option.none
+end 'typedReferent'
+
+function resolvedReferent(p ast.Project, resolution ast.Resolution, key Count) returns Option with Referent
+	var declSlot as Count
+	if resolution.decls.find(key, slot: declSlot) then return declRefReferent(p, ref: resolution.decls.valueAt(declSlot))
+	return Option.none
+end 'resolvedReferent'
+
+// declRefReferent is the declaration that a reference of the resolve names, which a declaration of the compiler's own has
+// no node of.
+function declRefReferent(p ast.Project, ref ast.DeclRef) returns Option with Referent
+	if ref.module == diag.stdlibID then return Option.none
+	let m = moduleOf(p, id: ref.module)
+	let ordinal = ref.ordinal as Count
+	if ordinal >= m.decls.count() then return Option.none
+	return Option.some(Referent.declaration(ref.module, node: m.decls.get(ordinal).nodeID()))
+end 'declRefReferent'
+
+// declaredReferent is what a declaration's own name stands for: the local it binds, where it binds one, the member of a
+// type it declares, or the declaration.
+function declaredReferent(m ast.Module, typing ast.Typing, id ast.NodeID) returns Referent
+	var slot as Count
+	if typing.nodeLocals.find(id as Count, slot: slot) then return Referent.local(m.id, local: typing.nodeLocals.valueAt(slot))
+	for (at, local) in typing.locals.enumerated() 'locals'
+		if local.definedAt == id and not local.isSelf and local.name != ast.receiverName then return Referent.local(m.id, local: try at as ast.LocalID otherwise panic("declaredReferent: more locals than their handles"))
+	end 'locals'
+	match consumes declaredMemberReferent(m, id: id) 'member'
+		some(member) then return member
+		none then return Referent.declaration(m.id, node: id)
+	end 'member'
+end 'declaredReferent'
+
+// declaredMemberReferent is the field, or the case, of a type of the module that the node id declares.
+function declaredMemberReferent(m ast.Module, id ast.NodeID) returns Option with Referent
+	let kind = m.tree.kindOf(id)
+	let field = kind == ast.NodeKind.fieldDecl
+	if not field and kind != ast.NodeKind.enumCaseDecl and kind != ast.NodeKind.unionCaseDecl then return Option.none
+	for (at, decl) in m.decls.enumerated() 'decls'
+		for (index, node) in memberNodesOf(decl, fields: field).enumerated() 'members'
+			if node != id then continue 'members'
+			match m.tables.declType(try at as ast.DeclOrdinal otherwise panic("declaredMemberReferent: more declarations than their ordinals")) 'owner'
+				some(owner) then return Option.some(Referent.field(owner, index: index as Count) if field else Referent.caseOf(owner, index: index as Count))
+				none then return Option.none
+			end 'owner'
+		end 'members'
+	end 'decls'
+	return Option.none
+end 'declaredMemberReferent'
+
+// placeOf is where the referent is declared, which a declaration of the compiler's own is not.
+function placeOf(p ast.Project, referent Referent) returns Option with Place
+	return match referent 'referent'
+		declaration(module, node) gives Option.some(Place.of(module, at: nameStartOf(moduleOf(p, id: module).tree, id: node)))
+		local(module, local) gives Option.some(Place.of(module, at: nameStartOf(moduleOf(p, id: module).tree, id: p.typingAt(moduleIndex(module)).localAt(local as Count).definedAt)))
+		function(func) gives functionPlace(p, func: func)
+		type(t) gives typePlace(p, t: t)
+		field(owner, index) gives memberPlace(p, owner: owner, index: index, field: true)
+		caseOf(owner, index) gives memberPlace(p, owner: owner, index: index, field: false)
+		view gives Option.none
+	end 'referent'
+end 'placeOf'
+
+// nameStartOf is where the name that the node id declares starts.
+function nameStartOf(tree ast.Tree, id ast.NodeID) returns Count
+	return match consumes siteNameStart(tree, id: id) 'name'
+		some(at) gives at
+		none gives tree.startOf(id) as Count
+	end 'name'
+end 'nameStartOf'
+
+function functionPlace(p ast.Project, func ast.FuncID) returns Option with Place
+	if func == ast.noFunc then return Option.none
+	let entry = funcEntryOf(p, func: func)
+	let origin = entry.genericOrigin
+	if origin != ast.noFunc and origin != func then return functionPlace(p, func: origin)
+	if entry.module == diag.stdlibID or entry.nodeID == NoNode then return Option.none
+	return Option.some(Place.of(entry.module, at: nameStartOf(moduleOf(p, id: entry.module).tree, id: entry.nodeID)))
+end 'functionPlace'
+
+// typeEntryOf is the entry of the declared type that t is, or is an instance of.
+function typeEntryOf(p ast.Project, t ast.TypeID) returns ast.TypeEntry
+	let entry = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: t).clone()
+	if entry.origin != ast.noType and entry.origin != t then return typeEntryOf(p, t: entry.origin)
+	return entry
+end 'typeEntryOf'
+
+// declOfType is the declaration of the type t, where the project's source declares it.
+function declOfType(p ast.Project, t ast.TypeID) returns Option with ast.Decl
+	if t == ast.noType then return Option.none
+	let entry = typeEntryOf(p, t: t)
+	if not entry.hasDecl or entry.decl.module == diag.stdlibID then return Option.none
+	let m = moduleOf(p, id: entry.decl.module)
+	let ordinal = entry.decl.ordinal as Count
+	if ordinal >= m.decls.count() then return Option.none
+	return Option.some(m.decls.get(ordinal).clone())
+end 'declOfType'
+
+function typePlace(p ast.Project, t ast.TypeID) returns Option with Place
+	match declOfType(p, t: t) 'decl'
+		some(decl) then return Option.some(Place.of(typeEntryOf(p, t: t).decl.module, at: moduleOf(p, id: typeEntryOf(p, t: t).decl.module).tree.declNameStart(decl.nodeID()) as Count))
+		none then return Option.none
+	end 'decl'
+end 'typePlace'
+
+// memberPlace is where the field, or the case, at index of the type owner is declared.
+function memberPlace(p ast.Project, owner ast.TypeID, index Count, field bool) returns Option with Place
+	var nodes = MemberNodes.create(0)
+	match declOfType(p, t: owner) 'decl'
+		some(decl) then nodes = memberNodesOf(decl, fields: field)
+		none then return Option.none
+	end 'decl'
+	if index >= nodes.count() then return Option.none
+	let module = typeEntryOf(p, t: owner).decl.module
+	return Option.some(Place.of(module, at: moduleOf(p, id: module).tree.declNameStart(nodes.get(index)) as Count))
+end 'memberPlace'
+
+typealias MemberNodes = Array with ast.NodeID
+
+// memberNodesOf are the nodes of the fields, or of the cases, that the declaration of a type declares, in order.
+function memberNodesOf(decl ast.Decl, fields bool) returns MemberNodes
+	var nodes = MemberNodes.create(0)
+	match decl 'decl'
+		typeDecl(t) then pushFieldNodes(t.fields, wanted: fields, into: nodes)
+		enumDecl(e) then pushEnumCaseNodes(e.cases, wanted: not fields, into: nodes)
+		unionDecl(u) then pushUnionCaseNodes(u.cases, wanted: not fields, into: nodes)
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl then return nodes
+	end 'decl'
+	return nodes
+end 'memberNodesOf'
+
+function pushFieldNodes(fields ast.FieldDeclList, wanted bool, mutates into MemberNodes)
+	if not wanted then return
+	for f in fields 'fields'
+		into.push(f.id)
+	end 'fields'
+end 'pushFieldNodes'
+
+function pushEnumCaseNodes(cases ast.EnumCaseDeclList, wanted bool, mutates into MemberNodes)
+	if not wanted then return
+	for c in cases 'cases'
+		into.push(c.id)
+	end 'cases'
+end 'pushEnumCaseNodes'
+
+function pushUnionCaseNodes(cases ast.UnionCaseDeclList, wanted bool, mutates into MemberNodes)
+	if not wanted then return
+	for c in cases 'cases'
+		into.push(c.id)
+	end 'cases'
+end 'pushUnionCaseNodes'
+
+// Located is a place as the protocol names it: the uri of its document, and the range of its name there.
+type Located
+	var uri as String
+	var span as Span
+
+	static function of(consumes uri String, consumes span Span) returns Located
+		return Located{uri: uri, span: span}
+	end 'of'
+end 'Located'
+
+// locatedOf is the place in the document that holds it: the open document of its file where one is open, so that a client
+// meets the uri it named, and its file otherwise.
+function locatedOf(session Session, p ast.Project, place Place) returns Option with Located
+	let m = moduleOf(p, id: place.module)
+	let fileIndex = ast.findFileIndex(m.files, offset: try place.at as diag.U32 otherwise panic("locatedOf: a place past the protocol's offsets"))
+	if fileIndex >= m.files.count() then return Option.none
+	let file = m.files.get(fileIndex)
+	let start = file.start as Count
+	let text = m.tree.text.sliceBytes(start, endPos: file.endOff as Count)
+	let lines = LineIndex.of(text)
+	let at = try place.at - start otherwise panic("locatedOf: a place before its file")
+	let until = ast.wordEnd(text, at: at)
+	let span = lines.spanOf(at, until: until)
+	for document in session.documents 'documents'
+		if project.samePath(document.path, b: file.path) then return Option.some(Located.of(document.uri.clone(), span: span))
+	end 'documents'
+	return Option.some(Located.of(fileUriOf(try FilePath.from(file.path) otherwise return Option.none), span: span))
+end 'locatedOf'
+
+// PositionAnswer answers a request about the position of an open document, from the snapshot of its project.
+typealias PositionAnswer = function(Session, Asked, TextPosition) returns jsonrpc.Reply
+
+// answerAtPosition answers a request that names a position of a document, which one that is not open has nothing at.
+function answerAtPosition(mutates session Session, call jsonrpc.Call, answer PositionAnswer) returns jsonrpc.Reply
+	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
+	return answerAt(session, call: call, position: position, answer: answer)
+end 'answerAtPosition'
+
+// answerAt answers a request about the position of a document its params named, which one that is not open has nothing at.
+function answerAt(mutates session Session, call jsonrpc.Call, position TextPosition, answer PositionAnswer) returns jsonrpc.Reply
+	match consumes session.asked(call) 'asked'
+		some(asked) then return answer(session, asked, position)
+		none then return jsonrpc.Reply.nothing()
+	end 'asked'
+end 'answerAt'
+
+function answerDefinition(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	return answerAtPosition(session, call: call, answer: definitionAt)
+end 'answerDefinition'
+
+function definitionAt(session Session, asked Asked, position TextPosition) returns jsonrpc.Reply
+	match consumes referentAt(asked, position: position) 'referent'
+		some(referent) then return definitionOf(session, p: asked.snapshot.project, referent: referent)
+		none then return jsonrpc.Reply.nothing()
+	end 'referent'
+end 'definitionAt'
+
+function definitionOf(session Session, p ast.Project, referent Referent) returns jsonrpc.Reply
+	var place as Place
+	match consumes placeOf(p, referent: referent) 'place'
+		some(found) then place = found
+		none then return jsonrpc.Reply.nothing()
+	end 'place'
+	match consumes locatedOf(session, p: p, place: place) 'located'
+		some(located) then return locationReply(located)
+		none then return jsonrpc.Reply.nothing()
+	end 'located'
+end 'definitionOf'
+
+// referentAt is what the name at the position of the asked document stands for, where the check read it.
+function referentAt(asked Asked, position TextPosition) returns Option with Referent
+	match consumes readAt(asked, position: position) 'read'
+		some(read) then return referentOfSite(siteAt(asked, read: read))
+		none then return Option.none
+	end 'read'
+end 'referentAt'
+
+function referentOfSite(consumes site Option with NameSite) returns Option with Referent
+	return match consumes site 'site'
+		some(found) gives Option.some(found.referent.clone())
+		none gives Option.none
+	end 'site'
+end 'referentOfSite'
+
+function locationReply(located Located) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var location = jsonrpc.ObjectBuilder.create()
+	location.putText(doc, key: UriKey, text: located.uri)
+	location.putNode(RangeKey, node: spanNode(located.span, doc: doc))
+	let node = location.finish(doc)
+	return jsonrpc.Reply.answered(doc, result: node)
+end 'locationReply'
+
+// moduleIndex is the place in the project's modules of the module id, which is never the compiler's own.
+function moduleIndex(id diag.ModuleID) returns Count
+	return try id as Count otherwise panic("moduleIndex: the compiler's own module has no place among the project's")
+end 'moduleIndex'
+
+// moduleOf is the module of the snapshot that id is: the compiler's own, or one of the project's.
+function moduleOf(p ast.Project, id diag.ModuleID) returns borrowed ast.Module
+	if id == diag.stdlibID then return p.stdlib
+	return p.moduleAt(moduleIndex(id))
+end 'moduleOf'
+
+// funcEntryOf is the entry of the function func, as the snapshot's tables hold it.
+function funcEntryOf(p ast.Project, func ast.FuncID) returns ast.FuncEntry
+	return ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: func).clone()
+end 'funcEntryOf'
+
+// keyedReply answers with an object that holds the node under key.
+function keyedReply(consumes doc JsonDoc, key String, node JsonNodeId) returns jsonrpc.Reply
+	var held = doc
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode(key, node: node)
+	let answer = result.finish(held)
+	return jsonrpc.Reply.answered(held, result: answer)
+end 'keyedReply'
+
+// listReply answers with the list of the items.
+function listReply(consumes doc JsonDoc, items JsonNodeIdArray) returns jsonrpc.Reply
+	var held = doc
+	let answer = held.add(JsonNode.arrayNode(items))
+	return jsonrpc.Reply.answered(held, result: answer)
+end 'listReply'

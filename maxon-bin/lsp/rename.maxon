@@ -1,0 +1,99 @@
+let MethodRename = "textDocument/rename"
+
+let NewNameKey = "newName"
+
+let ChangesKey = "changes"
+
+// Renamed is a span of the document's text that a rename writes the new name over.
+typealias Renamed = Array with Span
+
+function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
+	let newName = try call.doc.getString(call.params, key: NewNameKey)
+	let position = try positionOf(call)
+	return answerAt(session, call: call, position: position, answer: function(_, asked, at) gives renameReply(asked.document, spans: renamedAt(asked, position: at), newName: newName))
+end 'renameAnswerOf'
+
+// renamedAt are the spans of the document that a rename of the name at the position writes: every name of the document the
+// check resolved to the same declaration, and the end label that repeats the declaration's name; for the label of a
+// statement, the label and the end label that closes it. Inside a body that a syntax error refused, or a declaration that one
+// abandoned, it writes nothing.
+function renamedAt(asked Asked, position TextPosition) returns Renamed
+	var read as ReadAt
+	match consumes readAt(asked, position: position) 'read'
+		some(found) then read = found
+		none then return Renamed.create(0)
+	end 'read'
+	let lines = asked.document.lines()
+	match consumes siteAt(asked, read: read) 'site'
+		some(site) then return referencesOf(asked, read: read, site: site, lines: lines)
+		none then return labelPairAt(asked, at: read.file.byteOf(read.offset), lines: lines)
+	end 'site'
+end 'renamedAt'
+
+function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) returns Renamed
+	var renamed = Renamed.create(0)
+	let p = share(asked.snapshot.project)
+	var target as Place
+	match consumes placeOf(p, referent: site.referent) 'place'
+		some(place) then target = place
+		none then return renamed
+	end 'place'
+	for each in sitesOf(p, module: read.file.module, file: read.file) 'sites'
+		if namesPlace(p, referent: each.referent, place: target) then renamed.push(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)))
+	end 'sites'
+	if moduleIndex(target.module) != read.file.module or not read.file.holds(target.at) then return renamed
+	let declared = read.file.byteOf(target.at)
+	for block in blocksOf(asked.document) 'blocks'
+		if block.nameAt != declared then continue 'blocks'
+		match block.closer 'closer'
+			some(at) then renamed.push(lines.spanOf(at, until: endOfName(at, name: block.name)))
+			none then continue 'blocks'
+		end 'closer'
+	end 'blocks'
+	return renamed
+end 'referencesOf'
+
+// labelPairAt is the label of a statement at the byte at, and the end label that closes it.
+function labelPairAt(asked Asked, at Count, lines LineIndex) returns Renamed
+	var renamed = Renamed.create(0)
+	for block in blocksOf(asked.document) 'blocks'
+		if not block.isNamedAt(at) then continue 'blocks'
+		renamed.push(lines.spanOf(block.nameAt, until: block.nameEnd()))
+		match block.closer 'closer'
+			some(closer) then renamed.push(lines.spanOf(closer, until: endOfName(closer, name: block.name)))
+			none then panic("labelPairAt: a block is named at a cursor only where its end label closes it")
+		end 'closer'
+		return renamed
+	end 'blocks'
+	return renamed
+end 'labelPairAt'
+
+// renameReply is the workspace edit that writes the new name over each span of the document.
+function renameReply(document Document, spans Renamed, newName String) returns jsonrpc.Reply
+	if spans.isEmpty() then return jsonrpc.Reply.nothing()
+	var doc = JsonDoc.create()
+	var edits = JsonNodeIdArray.create(0)
+	for span in spans 'spans'
+		edits.push(textEditNode(span, text: newName, doc: doc))
+	end 'spans'
+	var changes = jsonrpc.ObjectBuilder.create()
+	changes.putNode(document.uri, node: doc.add(JsonNode.arrayNode(edits)))
+	let changesNode = changes.finish(doc)
+	return keyedReply(doc, key: ChangesKey, node: changesNode)
+end 'renameReply'
+
+// textEditNode is the protocol's edit that writes text over the span.
+function textEditNode(span Span, text String, mutates doc JsonDoc) returns JsonNodeId
+	var edit = jsonrpc.ObjectBuilder.create()
+	edit.putNode(RangeKey, node: spanNode(span, doc: doc))
+	edit.putText(doc, key: NewTextKey, text: text)
+	return edit.finish(doc)
+end 'textEditNode'
+
+// namesPlace is whether the referent is declared at place.
+function namesPlace(p ast.Project, referent Referent, place Place) returns bool
+	return match consumes placeOf(p, referent: referent) 'place'
+		some(found) gives found.sameAs(place)
+		none gives false
+	end 'place'
+end 'namesPlace'

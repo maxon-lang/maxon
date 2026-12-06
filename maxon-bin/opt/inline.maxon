@@ -282,6 +282,36 @@ end 'Preemptible'
 // LoweredLists are the functions of the modules a compile lowers, by module, each frozen once its lower ended.
 export typealias LoweredLists = Array with frozen with ir.IrFunctionList
 
+// NamedModules are the functions and leaves of the modules a compile lowers, by their slots of the compile, of which a
+// module may read those reads marks: the ones it names, whose lower its own waited for. The module's own entry is not read.
+export type NamedModules
+	var lowered as LoweredLists
+	var leaves as LeavesList
+	var reads as Marks
+	var compiled as ast.CompiledSet
+
+	export static function make(consumes lowered LoweredLists, consumes leaves LeavesList, consumes reads Array with bool, consumes compiled ast.CompiledSet) returns NamedModules
+		return NamedModules{lowered: lowered, leaves: leaves, reads: reads, compiled: compiled}
+	end 'make'
+
+	// readsAt is whether callee is a function of a module the compile lowers that the module may read, and sets at to that
+	// module's slot of the compile.
+	function readsAt(callee ast.FuncID, sets at Count) returns bool
+		at = 0
+		let slot = ast.funcSlotOf(callee)
+		if not ast.isModuleSlot(slot) then return false
+		let module = ast.slotModuleIndex(slot)
+		if not compiled.compiles(module) then return false
+		at = compiled.slotOf(module)
+		return at < reads.count() and boolAt(reads, i: at)
+	end 'readsAt'
+
+	// leavesAt are the leaves of the module at a slot of the compile.
+	function leavesAt(at Count) returns borrowed Leaves
+		return try leaves.get(at) otherwise panic("opt: a module past the lowered ones")
+	end 'leavesAt'
+end 'NamedModules'
+
 // findLeaves finds the leaves among fns, the functions of the module whose entries the slot slot of the function table
 // holds, once the optimizer has run on them; with preemptibleOnly, only those that preemptible marks (Preemptible), the
 // ones a preemptible function may copy.
@@ -462,7 +492,7 @@ export type Inliner
 	// rebuild lays f out again with every call that plan copies replaced by a copy of its callee: the block of the call
 	// ends there with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. The
 	// function's own blocks keep their numbers; the added ones come after them.
-	function rebuild(mutates self, mutates f ir.IrFunction, plan InlinePlan, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count)
+	function rebuild(mutates self, mutates f ir.IrFunction, plan InlinePlan, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 		splicer.begin(f)
 		for b in 0 upto splicer.ownBlocks 'blocks'
 			let start = f.blockAt(b).first
@@ -477,8 +507,8 @@ export type Inliner
 					var fromOwn as bool
 					var list as Count
 					var place as Count
-					_ = findInlinee(f.instrAt(k), f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place)
-					self.splice(f, call: call, callee: inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place), span: span)
+					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
+					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place), span: span)
 					sites = try sites + 1 otherwise panic("opt: more calls inlined than memory")
 				end 'copy' else 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
@@ -524,15 +554,15 @@ export type Inliner
 end 'Inliner'
 
 // inlineeOf is the IR of the function that findInlinee found where fromOwn, list and place say.
-function inlineeOf(ownFns ir.IrFunctionList, lowered LoweredLists, fromOwn bool, list Count, place Count) returns borrowed ir.IrFunction
+function inlineeOf(ownFns ir.IrFunctionList, named NamedModules, fromOwn bool, list Count, place Count) returns borrowed ir.IrFunction
 	if fromOwn then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
-	return try (try lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+	return try (try named.lowered.get(list) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
 end 'inlineeOf'
 
 // findInlinee is whether x is a call of a leaf or a body that f may copy, its module's own or one of a module it named that
-// this compile lowers (reads, by the module's index from first), and sets fromOwn, list and place to where its IR is: at
-// place in the module's own functions, or in lowered at list. A function is never a body to itself.
-function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, leaves LeavesList, reads Array with bool, first Count, sets fromOwn bool, sets list Count, sets place Count) returns InlineKind
+// this compile lowers (named), and sets fromOwn, list and place to where its IR is: at place in the module's own functions,
+// or in the named module at list. A function is never a body to itself.
+function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, sets fromOwn bool, sets list Count, sets place Count) returns InlineKind
 	fromOwn = false
 	list = 0
 	place = 0
@@ -549,19 +579,15 @@ function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, leaves LeavesList,
 		place = own.bodyPlaceOf(callee)
 		return InlineKind.body
 	end 'ownBody'
-	let slot = ast.funcSlotOf(callee)
-	if not ast.isModuleSlot(slot) then return InlineKind.neither
-	let module = ast.slotModuleIndex(slot)
-	if module < first then return InlineKind.neither
-	let at = module - first
-	if at >= reads.count() or not reads.get(at) then return InlineKind.neither
+	var at as Count
+	if not named.readsAt(callee, at: at) then return InlineKind.neither
 	list = at
-	if (try leaves.get(at) otherwise panic("leaves: index out of range")).holds(callee) 'leaf'
-		place = (try leaves.get(at) otherwise panic("leaves: index out of range")).placeOf(callee)
+	if named.leavesAt(list).holds(callee) 'leaf'
+		place = named.leavesAt(list).placeOf(callee)
 		return InlineKind.leaf
 	end 'leaf'
-	if (try leaves.get(at) otherwise panic("leaves: index out of range")).holdsSharedBody(callee) 'body'
-		place = (try leaves.get(at) otherwise panic("leaves: index out of range")).bodyPlaceOf(callee)
+	if named.leavesAt(list).holdsSharedBody(callee) 'body'
+		place = named.leavesAt(list).bodyPlaceOf(callee)
 		return InlineKind.body
 	end 'body'
 	return InlineKind.neither
@@ -678,7 +704,7 @@ end 'InlinePlan'
 // planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, and
 // where bodies, the calls of bodies that the call makes cheap (see the top of this file) while copied, what the copies of
 // bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything.
-function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, bodies bool, round Count, mutates copied Count) returns bool
+function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
 	o.plan.copies.clear()
 	for _ in 0 upto f.instrs.count() 'none'
 		o.plan.copies.push(false)
@@ -694,7 +720,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			var fromOwn as bool
 			var list as Count
 			var place as Count
-			let kind = findInlinee(f.instrAt(k), f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place)
+			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
 				any = true
@@ -705,7 +731,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	end 'leaves'
 	if not bodies or not bodyCalls then return any
 	let depth = try maxInlineRounds - round otherwise panic("opt: a round past the last")
-	findPlanFacts(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth)
+	findPlanFacts(o, f: f, own: own, ownFns: ownFns, named: named, depth: depth)
 	for b in 0 upto f.blocks.count() 'bodies'
 		if isColdBlock(f, b: b) then continue 'bodies'
 		let l = o.plan.loopOfAt(b)
@@ -715,14 +741,14 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			var fromOwn as bool
 			var list as Count
 			var place as Count
-			if findInlinee(f.instrAt(k), f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
-				let callee = inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place)
-				if chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth) 'straight'
+			if findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.body 'body'
+				let callee = inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)
+				if chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
 					any = true
 					continue 'instrs'
 				end 'straight'
 				any = chooseBody(o, f: f, k: k, callee: callee, looped: looped, flattened: flattened, copied: copied) or any
-				if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) or any
+				if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named) or any
 			end 'body'
 		end 'instrs'
 	end 'bodies'
@@ -836,7 +862,7 @@ end 'loopsInside'
 // out of what this call brings, and what the copies of f add stays within maxStraightOps. A function that calls the field
 // operations of a curve a hundred times in a row is the case: each call's offsets are constants that fold once the call is
 // copied. It adds what the copy adds to copied and gives whether it plans the copy.
-function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count) returns bool
+function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns bool
 	if not o.plan.loopFree then return false
 	let call = f.instrAt(k)
 	if not passesAnyConstant(o.plan, f: f, call: call) then return false
@@ -844,7 +870,7 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir
 	// The copies below the call are charged to copied where later rounds copy them, one call at a time, so what the whole
 	// tree adds (tree) is only held to copiedCost's own bound.
 	var tree as Count
-	if not copiedCost(call, f: f, current: f.decl, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: tree) then return false
+	if not copiedCost(call, f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, cost: tree) then return false
 	var cost as Count
 	var cold as Count
 	var calls as bool
@@ -856,13 +882,13 @@ end 'chooseStraight'
 // constant that no loop makes decide something in it), at the call k of f, where the constants of the call only reach a
 // dispatch of a function that callee calls in a loop of its own (forwardsToDispatch), within siteOps, so that the next round
 // copies that call. It gives whether it does.
-function chooseForwarded(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
+function chooseForwarded(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	var full as Count
 	var cold as Count
 	var calls as bool
 	if not measure(callee, hot: full, cold: cold, calls: calls) then return false
 	let call = f.instrAt(k)
-	if not forwardsToDispatch(o.plan, f: f, call: call, callee: callee, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) then return false
+	if not forwardsToDispatch(o.plan, f: f, call: call, callee: callee, own: own, ownFns: ownFns, named: named) then return false
 	let cost = prunedCost(o.plan, f: f, call: call, callee: callee)
 	if cost > siteOps then return false
 	return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
@@ -1130,7 +1156,7 @@ end 'reachBlock'
 // what it called and lets the passes after inlining see all of it, which a loop that still calls something gains little
 // of. An allocation is let pass: a copy of a function that returns a tuple in place boxes it only where its caller lends
 // no area, which a caller's frame area rules out once the copy is folded.
-function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count)
+function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count)
 	o.plan.loopOf.clear()
 	o.plan.flattens.clear()
 	o.plan.loopOps.clear()
@@ -1162,7 +1188,7 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 				continue 'instrs'
 			end 'noCall'
 			var cost as Count
-			if not copiedCost(f.instrAt(k), f: f, current: f.decl, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: cost) 'kept'
+			if not copiedCost(f.instrAt(k), f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, cost: cost) 'kept'
 				try o.plan.flattens.set(at, value: false) otherwise panic("InlinePlan.flattens: an index past the end")
 			end 'kept' else 'copied'
 				let loopOpsValue = sum(o.plan.loopOpAt(at), b: cost)
@@ -1190,21 +1216,21 @@ end 'loopOfBlock'
 
 // copiedCost is whether the call x of f, the function current is copied into, is of a leaf or of a body whose calls are in
 // turn within depth rounds of copies and maxLoopOps, and sets cost to what copying all of it adds.
-function copiedCost(x ir.Instr, f ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count, sets cost Count) returns bool
+function copiedCost(x ir.Instr, f ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, sets cost Count) returns bool
 	var fromOwn as bool
 	var list as Count
 	var place as Count
-	let kind = findInlinee(x, f: f, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place)
+	let kind = findInlinee(x, f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
 	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current 'kept'
 		cost = 0
 		return false
 	end 'kept'
-	return treeCost(inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place), current: current, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: depth, cost: cost)
+	return treeCost(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place), current: current, own: own, ownFns: ownFns, named: named, depth: depth, cost: cost)
 end 'copiedCost'
 
 // treeCost is whether g, a leaf or a body copied into current, has calls that are all copied in turn (copiedCost) within
 // depth rounds of copies, the round that copies g among them, and sets cost to what copying all of it adds.
-function treeCost(g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, depth Count, sets cost Count) returns bool
+function treeCost(g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, sets cost Count) returns bool
 	var cold as Count
 	var calls as bool
 	if not measure(g, hot: cost, cold: cold, calls: calls) then return false
@@ -1216,7 +1242,7 @@ function treeCost(g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrF
 				continue 'instrs'
 			end 'noCall'
 			var inner as Count
-			if not copiedCost(g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, depth: try depth - 1 otherwise panic("opt: a copy below its depth"), cost: inner) 'kept'
+			if not copiedCost(g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, named: named, depth: try depth - 1 otherwise panic("opt: a copy below its depth"), cost: inner) 'kept'
 				return false
 			end 'kept'
 			cost = sum(cost, b: inner)
@@ -1298,7 +1324,7 @@ end 'loopsOnGiven'
 // callee calls in a loop of its own: the constants of the call, as the walk of callee knows them (prunedCost), are what that
 // call passes, and the walk of its callee with them decides enough (dispatchesForCall). The copy of callee then holds that
 // call with the constants, which the next round of copies makes a dispatch, as a read of the words of a block does.
-function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
+function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	var walked = false
 	if not givenConstants(plan, f: f, call: call, callee: callee) then return false
 	for b in 0 upto callee.blocks.count() 'blocks'
@@ -1312,7 +1338,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			var list as Count
 			var place as Count
 			if not passesAnyOf(callee, call: inner, regs: plan.scratch) then continue 'instrs'
-			if findInlinee(inner, f: callee, own: own, leaves: leaves, reads: reads, first: first, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then continue 'instrs'
+			if findInlinee(inner, f: callee, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then continue 'instrs'
 			if not judged 'judge'
 				around = inCycle(plan, f: callee, b: b)
 				judged = true
@@ -1322,7 +1348,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			walked = true
 			if not boolAt(plan.reached, i: b) then continue 'blocks'
 			walked = false
-			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, lowered: lowered, fromOwn: fromOwn, list: list, place: place)) then return true
+			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)) then return true
 		end 'instrs'
 	end 'blocks'
 	return false
@@ -1383,16 +1409,13 @@ end 'pushSuccessor'
 // inlineInto replaces the calls of leaves in f and in the bodies of its closures and behaviours, and the calls of bodies in
 // f that the call makes cheap, round after round as the copies bring calls, folding f after each, and gives whether it
 // replaced any.
-function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
-	var changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
+function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+	var changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, named: named)
 	if f.refusals.count() > 0 then return changed
 	var copied = 0 as Count
 	var folded = false
 	for round in 0 upto maxInlineRounds 'rounds'
-		if not planInlining(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, bodies: true, round: round, copied: copied) 'none'
-			break 'rounds'
-		end 'none'
-		o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
+		if not inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, bodies: true, round: round, copied: copied) then break 'rounds'
 		o.lap(OptPhase.inlining)
 		changed = true
 		threadAndFold(o, f: f, raises: true)
@@ -1418,37 +1441,38 @@ end 'inlineInto'
 
 // inlineLeavesInto replaces the calls of leaves in f, the body of a closure or a behaviour, and in the bodies of its own,
 // and gives whether it replaced any.
-function inlineLeavesInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
-	let changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
+function inlineLeavesInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+	let changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, named: named)
+	if f.refusals.count() > 0 then return changed
 	var copied = 0 as Count
-	if f.refusals.count() > 0 or not planInlining(o, f: f, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first, bodies: false, round: 0, copied: copied) 'none'
-		return changed
-	end 'none'
-	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first)
-	return true
+	return inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, bodies: false, round: 0, copied: copied) or changed
 end 'inlineLeavesInto'
 
 // inlineLeavesIntoBodies replaces the calls of leaves in the bodies of f's closures and behaviours (inlineLeavesInto), and
 // gives whether it replaced any.
-function inlineLeavesIntoBodies(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count) returns bool
+function inlineLeavesIntoBodies(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	var changed = false
 	for i in 0 upto f.bodies.count() 'bodies'
-		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, lowered: lowered, leaves: leaves, reads: reads, first: first) then changed = true
+		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, named: named) then changed = true
 	end 'bodies'
 	return changed
 end 'inlineLeavesIntoBodies'
+
+// inlineRound copies into f the calls that a plan of the round chooses (planInlining), and gives whether it chose any.
+function inlineRound(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
+	if not planInlining(o, f: f, own: own, ownFns: ownFns, named: named, bodies: bodies, round: round, copied: copied) then return false
+	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, named: named)
+	return true
+end 'inlineRound'
 
 // inlineModule runs the passes after the source form (optimizer.maxon) on the functions of a module, fns, once the optimizer
 // has run on them: it expands their primitives (expand.maxon) and folds with the rules that may raise register pressure,
 // then replaces their calls of leaves, folds again each function that got a copy, and runs the passes after inlining; a
 // function's source form is the IR it had before all of them (sourceOf), since each can make a loop need more
 // registers. Every function is expanded and folded before any is copied, so every copy of a leaf is the
-// same body. own are the module's leaves, and ownPreemptible those that a function preemptible marks may copy;
-// lowered and leaves are the
-// functions and leaves of the modules this compile lowers, by their index from first, of which the module may read those
-// reads marks: the ones it names, whose lower its own waited for. The module's own entry in lowered is not read. The types
-// the functions name are read through tt and types, the module's view of the type table.
-export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, lowered LoweredLists, leaves LeavesList, reads Array with bool, first Count, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+// same body. own are the module's leaves, and ownPreemptible those that a function preemptible marks may copy; named are
+// the modules it may read. The types the functions name are read through tt and types, the module's view of the type table.
+export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 	for i in 0 upto fns.count() 'expand'
 		_ = o.expander.expandFunction(fns.get(i))
 		o.lap(OptPhase.expansion)
@@ -1458,7 +1482,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		end 'raising'
 	end 'expand'
 	let order = calleesFirst(fns, slot: own.slot)
-	o.params.findFramed(own, fns: fns, order: order, leaves: leaves, reads: reads, first: first, tt: tt, types: types, ft: ft, funcReads: funcReads)
+	o.params.findFramed(own, fns: fns, order: order, named: named, tt: tt, types: types, ft: ft, funcReads: funcReads)
 	o.plan.callersFound = false
 	o.lap(OptPhase.inlining)
 	for n in 0 upto order.count() 'functions'
@@ -1466,9 +1490,9 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		var f = exchange(try fns.get(i) otherwise panic("fns: index out of range"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
 		var changed as bool
 		if preemptible.all() or not preemptible.holds(i) 'every'
-			changed = inlineInto(o, f: f, own: own, ownFns: fns, lowered: lowered, leaves: leaves, reads: reads, first: first)
+			changed = inlineInto(o, f: f, own: own, ownFns: fns, named: named)
 		end 'every' else 'preemptibleOnly'
-			changed = inlineInto(o, f: f, own: ownPreemptible, ownFns: fns, lowered: lowered, leaves: leaves, reads: reads, first: first)
+			changed = inlineInto(o, f: f, own: ownPreemptible, ownFns: fns, named: named)
 		end 'preemptibleOnly'
 		o.lap(OptPhase.inlining)
 		if f.refusals.count() == 0 and o.boxes.promote(f, tt: tt, reads: types, b: b) 'boxes'
@@ -1478,7 +1502,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			threadAndFold(o, f: f, raises: true)
 			changed = true
 		end 'boxes'
-		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, own: own, leaves: leaves, reads: reads, first: first) 'arrays'
+		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, own: own, named: named) 'arrays'
 			o.lap(OptPhase.inlining)
 			changed = true
 		end 'arrays'

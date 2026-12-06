@@ -54,6 +54,8 @@ let preludeLane = "prelude"
 
 let checksLane = "checks"
 
+let lspLane = "lsp"
+
 let fuzzLane = "fuzz"
 
 let buildsLane = "builds"
@@ -105,6 +107,8 @@ let armLinuxWhy = "what is compiled and not run here is the work of the host tha
 let samplerSource = "tools/sampler"
 
 let gateSource = "tools/gate"
+
+let lspTestsSource = "tests/lsp"
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
@@ -198,7 +202,7 @@ end 'Host'
 // ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
 function ownLanes() returns StringArray
 	var all = StringArray.create(0)
-	all.append([checksLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
+	all.append([checksLane, lspLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
 	return all
 end 'ownLanes'
 
@@ -209,7 +213,7 @@ end 'ownLanes'
 // host runs arm64-linux's executables: the gate uses no emulator.
 export function armLinuxLanes() returns StringArray
 	var all = StringArray.create(0)
-	all.append([checksLane, fuzzLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
+	all.append([checksLane, lspLane, fuzzLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
 	return all
 end 'armLinuxLanes'
 
@@ -226,6 +230,7 @@ union Work
 	benchRunner
 	generatorsTests
 	gateTests
+	lspTests
 	tmpdirUnset
 	unwritableOutput
 	layout
@@ -308,6 +313,7 @@ export type Suite
 		all.push(Step.make("generators' tests", lane: checksLane, work: Work.generatorsTests))
 		// The gate written in Maxon (tools/gate/) is built when a command of it runs; its tests run here.
 		all.push(Step.make("gate's tests", lane: checksLane, work: Work.gateTests))
+		all.push(Step.make(lspTestsStep, lane: lspLane, work: Work.lspTests))
 		all.push(Step.make("TMPDIR unset", lane: checksLane, work: Work.tmpdirUnset))
 		all.push(Step.make("unwritable output", lane: checksLane, work: Work.unwritableOutput))
 		all.push(Step.make("layout", lane: checksLane, work: Work.layout))
@@ -360,7 +366,7 @@ export type Suite
 	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
 	export function phases() returns Phases
 		var first = StringArray.create(0)
-		first.append([checksLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane])
+		first.append([checksLane, lspLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane])
 		var second = StringArray.create(0)
 		second.push("{nativeLane}{behavioursSuffix}")
 		for t in otherRunTargets(host) 'others'
@@ -396,6 +402,7 @@ export type Suite
 			benchRunner then _ = try programs.program(compiler, source: programs.benchRunnerSource, env: sys.noEnvironment())
 			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
 			gateTests then try self.compile(words("test {gateSource}"))
+			lspTests then try self.compile(words("test {lspTestsSource}"))
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.compile(words("fmt --check maxon-bin runtime tests stdlib docs {programs.converterSource} {programs.generatorsSource} {gateSource} {programs.envRunnerSource} {programs.fuzzShardsSource} {samplerSource} {programs.benchRunnerSource}"))

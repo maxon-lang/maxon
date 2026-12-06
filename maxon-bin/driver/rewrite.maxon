@@ -599,23 +599,39 @@ function serviceProgramsOf(root String, mutates programs ast.StringList) returns
 	end 'file'
 	let full = project.absolutePath(root)
 	var found = ast.StringList.create(0)
-	if project.lastComponent(full) == modulesDir 'modules'
-		collectProjects(full, files: found)
-	end 'modules' else if corpusRootOf(project.joinPath(full, name: "x")).isSome() 'corpus'
-		let modulesRoot = project.joinPath(full, name: modulesDir)
-		var files = ast.StringList.create(0)
-		collectPrograms(full, modulesRoot: modulesRoot, benchRoot: "", files: files)
-		for file in files 'sources'
-			if project.endsWithMaxon(file) then found.push(file.clone())
-		end 'sources'
-		collectProjects(modulesRoot, files: found)
-	end 'corpus' else 'project'
+	let holder = corpusRootAtOrAbove(full)
+	if not holder.isSome() 'project'
 		found.push(full.clone())
-	end 'project'
+	end 'project' else 'corpus'
+		let tests = holder.unwrap()
+		match directoryRole(full, root: tests) 'role'
+			programs or
+			benchmarks then collectServicePrograms(full, root: tests, found: found)
+			projects then collectProjectsOf(full, root: tests, found: found)
+			ownProject then found.push(full.clone())
+			leftOut then collectServicePrograms(full, root: full, found: found)
+		end 'role'
+	end 'corpus'
 	found.sort()
 	programs.append(found)
 	return true
 end 'serviceProgramsOf'
+
+function collectServicePrograms(dir String, root String, mutates found ast.StringList)
+	var files = ast.StringList.create(0)
+	collectPrograms(dir, root: root, includesBenchmarks: true, files: files)
+	for file in files 'files'
+		if not file.endsWith(fixCaseExtension) then found.push(file.clone())
+	end 'files'
+end 'collectServicePrograms'
+
+function collectProjectsOf(dir String, root String, mutates found ast.StringList)
+	if directoryRole(project.parentDir(dir), root: root) == DirectoryRole.projects 'case'
+		found.push(dir.clone())
+	end 'case' else 'collection'
+		collectProjects(dir, files: found)
+	end 'collection'
+end 'collectProjectsOf'
 
 // rootOf is the index of the first of roots that holds file, or nothing.
 function rootOf(roots ast.StringList, file String) returns Option with Count

@@ -1516,6 +1516,7 @@ arrives, and an empty array only at the end of the stream.
 | `readBytes(count BytePos)` | `ByteArray` | `StreamError` | Exactly `count` bytes, fewer only at the end of the stream. |
 | `readToEnd()` | `ByteArray` | `StreamError` | Every byte left. |
 | `unreadBytes()` | `BytePos` | — | The bytes read from the source and not yet handed out. |
+| `readContentLengthFrame()` | `String` | `FrameError` | One message framed by `Content-Length` headers, as the Language Server Protocol and the Debug Adapter Protocol frame theirs: its header block (field lines up to an empty line), then exactly as many bytes of body as the header announces, which the call returns as text. See below. |
 
 `pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them. `StreamMessageCap`, 64 MiB,
 is the cap for a line that carries a whole protocol message.
@@ -1548,6 +1549,33 @@ end 'StreamError'
 | `secure(error)` | The TLS session failed, its handshake included, with its `TlsError`: `truncated` for a connection that ended without a close_notify |
 
 `displayReason()` renders any case as one line.
+
+**Content-Length framing.** `readContentLengthFrame()` reads header lines, each of at most 8192 bytes and the block of at most
+64 KiB, until the empty line. A header name is read without regard to case; the `Content-Length` field's value is a run of decimal
+digits between any spaces and tabs, no larger than `StreamMessageCap`, and a message that repeats the field is well formed only
+if every copy gives the same count. Any other header is ignored. The body is the next `Content-Length` bytes. The functions
+below write the same framing.
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `contentLengthFrame(body String)` | `String` | `Content-Length: <the byte length of body>`, a CR LF, an empty line, and `body`. |
+| `writeContentLengthFrame(body String)` | — | Writes `contentLengthFrame(body)` to standard output. |
+
+`readContentLengthFrame()` throws a `FrameError`:
+
+```maxon fragment
+union FrameError implements Error
+	ended
+	malformed(detail String)
+end 'FrameError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `ended` | The stream ended before the message's headers did |
+| `malformed(detail)` | The header block ran past its limits, a field line is not `name: value` or is folded, there is no `Content-Length`, its value is not a byte count or is past `StreamMessageCap`, two copies of it differ, a read failed, or the stream ended before the body did; `detail` says which |
+
+`displayReason()` renders either case as one line.
 
 | Source | Reader | From |
 |--------|--------|------|
@@ -4909,6 +4937,17 @@ enum TestScratchError implements Error
 	unavailable
 end 'TestScratchError'
 ```
+
+### TestCompiler
+
+`TestCompiler` names the compiler that runs the tests: `maxon test` names its own executable to each test process it
+starts, so that a test that runs the compiler (a language server, a build) runs the one under test and not another that
+the machine has.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `TestCompiler.path()` | `FilePath` | `TestScratchError.unavailable` | The path of the `maxon` executable whose `maxon test` started this process. It throws `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as a path. |
+| `TestCompiler.variable` | `String` | — | `MAXON_TEST_COMPILER`, the variable that names it. |
 
 ## Build
 

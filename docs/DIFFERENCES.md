@@ -1803,7 +1803,7 @@
 - **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
 - **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`) (#433).
 - **Debug info for an inlined callee's locals and a box split into slots.** The sidecar does not describe them; they read as optimized out (see "Debug info" in COMPILER.md) (#434).
-- **`lsp-server`.** minimaxon has no language server (#405).
+- **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** minimaxon has no Debug Adapter Protocol server (#411).
 - **`mcp-server`.** minimaxon has no MCP server (#407).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
@@ -1822,8 +1822,9 @@
   `verify-warm-rebuild`: the gate's build-cache step (`gate cache`) holds a cached build to an uncached one, `--verify-cache`
   holds each module to its cache entry, `--verify-reads` (in `check maxon-bin`) the reads of each stage, and `compiler reproduces
   itself` holds C2 and C3 to the same bytes; its checks of maxon-bin's parse store and in-process memos have nothing here to
-  test. `verify-recheck`: it tests the in-process re-check of maxon's language server, and every `check` here is a fresh
-  process with the build cache as its only memory, until `lsp-server` ("`lsp-server`"). maxon's lint of
+  test. `verify-recheck`: it tests the in-process re-check of maxon's language server; here a `check` is a fresh
+  process with the build cache as its only memory, and the language server's own re-check (the store of
+  `maxon lsp`, see "The language server" in COMPILER.md) is held to `maxon check` by the cases of `tests/lsp`. maxon's lint of
   its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
   ground nothing here covers: nothing measures how compile time and memory grow with the size of a program; `gate selftime`
   times the build of `maxon-bin/` alone (see "Tests" in COMPILER.md).

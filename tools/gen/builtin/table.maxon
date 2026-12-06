@@ -247,17 +247,32 @@ end 'RecordType'
 
 export typealias RecordTypes = Array with RecordType
 
-// View is a member of a built-in generic type that is the same value seen as an instance of another type of the table.
+// viewAsTypeWord and viewPromiseHandleWord are the reads that a view row names, which are the cases of the generated ViewRead.
+let viewAsTypeWord = "asType"
+
+let viewPromiseHandleWord = "promiseHandle"
+
+let viewReads = [viewAsTypeWord, viewPromiseHandleWord]
+
+// View is a member of a built-in generic type, read without parentheses: the same value seen as an instance of another type
+// of the table, or a handle that the runtime reads out of the value.
 export type View
 	export var line as Count
 	export var owner as String
 	export var name as String
+	export var read as String
 	export var ty as String
 	export var raw as Surface
 
-	static function fromRow(row tsv.Row) returns View
-		return View{line: row.line, owner: row.column(1), name: row.column(2), ty: row.column(3), raw: Surface.fromRow(row, at: 4)}
+	static function fromRow(row tsv.Row) returns View throws TableError
+		let read = row.column(3)
+		if not viewReads.contains(read) then throw TableError.word(row.line, word: read, want: "{output.joined(viewReads, separator: " nor ")}")
+		return View{line: row.line, owner: row.column(1), name: row.column(2), read: read, ty: row.column(4), raw: Surface.fromRow(row, at: 5)}
 	end 'fromRow'
+
+	export function readsAsType() returns bool
+		return read == viewAsTypeWord
+	end 'readsAsType'
 end 'View'
 
 export typealias Views = Array with View
@@ -337,8 +352,7 @@ end 'Types'
 // TableError is a row of the table that it cannot read, at its line.
 export union TableError implements Error
 	unreadable
-	kind(line Count, kind String)
-	columns(line Count, kind String, want Count, found Count)
+	shape(error tsv.ShapeError)
 	word(line Count, word String, want String)
 	number(line Count, text String)
 	strayField(line Count, record String)
@@ -348,8 +362,7 @@ export union TableError implements Error
 	export function text() returns String
 		return match self 'error'
 			unreadable gives "{tablePath} cannot be read"
-			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row"
-			columns(line, kind, want, found) gives "{tablePath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			shape(error) gives "{tablePath}:{error.text()}"
 			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
 			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
 			strayField(line, record) gives "{tablePath}:{line}: a field of {record}, which is not the record above it"
@@ -379,28 +392,15 @@ function flag(row tsv.Row, at Count, word String) returns bool throws TableError
 	return false
 end 'flag'
 
-// columnsOf is how many columns a row of a kind has, 0 for a kind the table does not have.
-function columnsOf(kind String) returns Count
-	if kind == capabilityKind or kind == markerKind then return 2
-	if kind == primKind or kind == nativeDropKind or kind == fieldKind or kind == enumKind then return 3
-	if kind == rawPrimKind or kind == threadBoundKind or kind == absentKind or kind == extraFieldKind or kind == typealiasKind then return 4
-	if kind == unionKind or kind == caseKind or kind == payloadKind then return 4
-	if kind == recordKind or kind == viewKind then return 6
-	if kind == libraryKind then return 7
-	if kind == rangedKind then return 8
-	if kind == builtinKind then return 11
-	return 0
-end 'columnsOf'
-
 // parseTypes reads the table's text.
 export function parseTypes(src String) returns Types throws TableError
 	var t = Types.empty()
 	var casesOf = CasesOf.none
+	let shapes = [tsv.Shape.make(primKind, columns: 3), tsv.Shape.make(rawPrimKind, columns: 4), tsv.Shape.make(libraryKind, columns: 7), tsv.Shape.make(threadBoundKind, columns: 4), tsv.Shape.make(nativeDropKind, columns: 3), tsv.Shape.make(absentKind, columns: 4), tsv.Shape.make(rangedKind, columns: 8), tsv.Shape.make(extraFieldKind, columns: 4), tsv.Shape.make(builtinKind, columns: 11), tsv.Shape.make(typealiasKind, columns: 4), tsv.Shape.make(recordKind, columns: 6), tsv.Shape.make(fieldKind, columns: 3), tsv.Shape.make(viewKind, columns: 7), tsv.Shape.make(unionKind, columns: 4), tsv.Shape.make(enumKind, columns: 3), tsv.Shape.make(caseKind, columns: 4), tsv.Shape.make(payloadKind, columns: 4), tsv.Shape.make(capabilityKind, columns: 2), tsv.Shape.make(markerKind, columns: 2)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
-		let want = columnsOf(kind)
-		if want == 0 then throw TableError.kind(row.line, kind: kind)
-		if row.count() != want then throw TableError.columns(row.line, kind: kind, want: want, found: row.count())
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw TableError.shape(error)
+		end 'shape'
 		if kind == unionKind then casesOf = CasesOf.union
 		if kind == enumKind then casesOf = CasesOf.enum
 		try readRow(t, row: row, casesOf: casesOf)
@@ -448,7 +448,7 @@ function readRow(mutates t Types, row tsv.Row, casesOf CasesOf) throws TableErro
 	if kind == builtinKind then t.builtins.push(try BuiltinType.fromRow(row))
 	if kind == typealiasKind then t.aliases.push(TypeAlias.fromRow(row))
 	if kind == recordKind then t.records.push(try RecordType.fromRow(row))
-	if kind == viewKind then t.views.push(View.fromRow(row))
+	if kind == viewKind then t.views.push(try View.fromRow(row))
 	if kind == unionKind then t.unions.push(UnionType.fromRow(row))
 	if kind == enumKind then t.enums.push(EnumType.fromRow(row))
 	if kind == capabilityKind then t.capabilities.push(owner.clone())

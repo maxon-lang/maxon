@@ -83,12 +83,12 @@ test 'the scan of the library finds every word that its parse declares'
 	for e in errs 'failed'
 		panic("the library is not parsed: {e.format()}")
 	end 'failed'
-	let heads = project.LibraryHeads.of(p, first: 0)
+	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()))
 	var report = ""
 	var scanned = 0 as Count
 	for module in p.modules 'modules'
 		if not module.isLibrary then continue 'modules'
-		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.create(0))
+		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
 		let found = wordSetOf(scan.words())
 		let wanted = parsedWords(module)
 		let wantedSet = wordSetOf(wanted)
@@ -138,15 +138,31 @@ function fixtureFile(path String, text String) returns project.SourceFile
 	return project.SourceFile.make(path.clone(), text: text.clone())
 end 'fixtureFile'
 
+// libraryFile is the file called file of the directory called group of the fixture library, holding text.
+function libraryFile(group String, file String, text String) returns project.SourceFile
+	return fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: group), name: file), text: text)
+end 'libraryFile'
+
+function coreFile() returns project.SourceFile
+	return libraryFile("core", file: "Core.maxon", text: "export let One = 1\n")
+end 'coreFile'
+
+// fixtureProgramFiles are the files, held whole in memory, of the fixture's program whose one file is main.maxon, of the text
+// main.
+function fixtureProgramFiles(main String) returns project.SourceFiles
+	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
+	files.files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: main))
+	return files
+end 'fixtureProgramFiles'
+
 function fixtureFiles(main String) returns project.SourceFiles
-	var files = project.SourceFiles.create(0)
-	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: main))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "core"), name: "Core.maxon"), text: "export let One = 1\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "used"), name: "Used.maxon"), text: "public function used() returns ExitCode\n\treturn chained.reach()\nend 'used'\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "chained"), name: "Chained.maxon"), text: "public function reach() returns ExitCode\n\treturn 1\nend 'reach'\n\nexport let = 5\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "stray"), name: "Stray.maxon"), text: "public function stray() returns ExitCode\n\treturn 2\nend 'stray'\n\nexport let = 6\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "shapes"), name: "Shapes.maxon"), text: "public type Box\n\tpublic static function create() returns Box\n\t\treturn Box\{\}\n\tend 'create'\n\n\texport function size() returns ExitCode\n\t\treturn 1\n\tend 'size'\nend 'Box'\n\nextension Box\n\texport function area() returns ExitCode\n\t\treturn 2\n\tend 'area'\nend 'Box'\n\nexport let = 7\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "loud"), name: "Loud.maxon"), text: "extension String\n\tpublic function shout() returns String\n\t\treturn self\n\tend 'shout'\nend 'String'\n\nexport let = 8\n"))
+	var files = fixtureProgramFiles(main)
+	files.files.push(coreFile())
+	files.files.push(libraryFile("used", file: "Used.maxon", text: "public function used() returns ExitCode\n\treturn chained.reach()\nend 'used'\n"))
+	files.files.push(libraryFile("chained", file: "Chained.maxon", text: "public function reach() returns ExitCode\n\treturn 1\nend 'reach'\n\nexport let = 5\n"))
+	files.files.push(libraryFile("stray", file: "Stray.maxon", text: "public function stray() returns ExitCode\n\treturn 2\nend 'stray'\n\nexport let = 6\n"))
+	files.files.push(libraryFile("shapes", file: "Shapes.maxon", text: "public type Box\n\tpublic static function create() returns Box\n\t\treturn Box\{\}\n\tend 'create'\n\n\texport function size() returns ExitCode\n\t\treturn 1\n\tend 'size'\nend 'Box'\n\nextension Box\n\texport function area() returns ExitCode\n\t\treturn 2\n\tend 'area'\nend 'Box'\n\nexport let = 7\n"))
+	files.files.push(libraryFile("loud", file: "Loud.maxon", text: "extension String\n\tpublic function shout() returns String\n\t\treturn self\n\tend 'shout'\nend 'String'\n\nexport let = 8\n"))
 	return files
 end 'fixtureFiles'
 
@@ -177,10 +193,7 @@ function expectErrorsOnlyIn(errs diag.ErrorList, name String, what String)
 end 'expectErrorsOnlyIn'
 
 test 'a library file with a syntax error that no word of the program reaches is no error of a build with no cache'
-	let errs = compileWithFixtureLibrary("")
-	for e in errs 'failed'
-		panic("a program that writes no word of the broken modules: {e.format()}")
-	end 'failed'
+	requireClean(compileWithFixtureLibrary(""), what: "a program that writes no word of the broken modules")
 end 'a library file with a syntax error that no word of the program reaches is no error of a build with no cache'
 
 test 'a library file with a syntax error that a word of the program reaches is an error of the build'
@@ -192,10 +205,7 @@ test 'a library module that a reached module names is reached as well'
 end 'a library module that a reached module names is reached as well'
 
 test 'the members of a type that a library module declares are no words that reach it'
-	let errs = compileWithFixtureLibrary("\tlet text = \"size area\"\n")
-	for e in errs 'failed'
-		panic("a program that writes only the names of the members of a library type: {e.format()}")
-	end 'failed'
+	requireClean(compileWithFixtureLibrary("\tlet text = \"size area\"\n"), what: "a program that writes only the names of the members of a library type")
 end 'the members of a type that a library module declares are no words that reach it'
 
 test 'a member that a library module adds to a type it does not declare is a word that reaches it'
@@ -207,35 +217,34 @@ test 'the name of a library type is a word that reaches the module that declares
 end 'the name of a library type is a word that reaches the module that declares it'
 
 test 'the text of a string is no word that reaches the library and an interpolation is'
-	for e in compileWithFixtureLibrary("\tlet text = \"stray Box shout\"\n") 'failed'
-		panic("a program that writes library names only in the text of a string: {e.format()}")
-	end 'failed'
+	requireClean(compileWithFixtureLibrary("\tlet text = \"stray Box shout\"\n"), what: "a program that writes library names only in the text of a string")
 	expectErrorsOnlyIn(compileWithFixtureLibrary("\tlet s = \"x\"\n\tlet text = \"<\{s.shout()\}>\"\n"), name: "Loud.maxon", what: "a program that calls a library method only in an interpolation")
 end 'the text of a string is no word that reaches the library and an interpolation is'
 
 test 'a library module reaches the module whose extension adds the static member it calls after a type neither declares'
-	var files = project.SourceFiles.create(0)
-	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: "function main() returns ExitCode\n\treturn marked()\nend 'main'\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "core"), name: "Core.maxon"), text: "export let One = 1\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "caller"), name: "Caller.maxon"), text: "public function marked() returns ExitCode\n\treturn String.markCode()\nend 'marked'\n"))
-	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "marks"), name: "Marks.maxon"), text: "extension String\n\tpublic static function markCode() returns ExitCode\n\t\treturn 0\n\tend 'markCode'\nend 'String'\n"))
-	for e in compileWithLibrary(files) 'failed'
-		panic("a library module that calls String.markCode(), which another one adds: {e.format()}")
-	end 'failed'
+	var files = fixtureProgramFiles("function main() returns ExitCode\n\treturn marked()\nend 'main'\n")
+	files.files.push(coreFile())
+	files.files.push(libraryFile("caller", file: "Caller.maxon", text: "public function marked() returns ExitCode\n\treturn String.markCode()\nend 'marked'\n"))
+	files.files.push(libraryFile("marks", file: "Marks.maxon", text: "extension String\n\tpublic static function markCode() returns ExitCode\n\t\treturn 0\n\tend 'markCode'\nend 'String'\n"))
+	requireClean(compileWithLibrary(files), what: "a library module that calls String.markCode(), which another one adds")
 end 'a library module reaches the module whose extension adds the static member it calls after a type neither declares'
+
+// compiledWithCheckoutLibrary is the project of the program of the files, held in memory, compiled with options and the library
+// of the checkout.
+function compiledWithCheckoutLibrary(files project.SourceFiles, options Options, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
+	project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, errs: errs)
+	project.addLibraryFiles(p, dir: libraryOfTheCheckout, files: project.SourceFiles.disk(), errs: errs)
+	_ = compileDiscovered(p, memory: files, first: 0, ready: noReadyUnits(), output: "", options: options, errs: errs)
+	return p
+end 'compiledWithCheckoutLibrary'
 
 // reachedLibraryOf are the paths of the modules of the library of the checkout that a check of the program of the files, held
 // in memory, parses, in the project's order.
 function reachedLibraryOf(files project.SourceFiles) returns String
 	var errs = diag.ErrorList.create(0)
-	let options = Options.new(ast.Home.none())
-	var p = projectFor(options)
-	project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, errs: errs)
-	project.addLibraryFiles(p, dir: libraryOfTheCheckout, files: project.SourceFiles.create(0), errs: errs)
-	_ = compileDiscovered(p, memory: files, first: 0, ready: noReadyUnits(), output: "", options: options, errs: errs)
-	for e in errs 'failed'
-		panic("the program does not check: {e.format()}")
-	end 'failed'
+	let p = compiledWithCheckoutLibrary(files, options: Options.new(ast.Home.none()), errs: errs)
+	requireClean(errs, what: "the program does not check")
 	var reached = ""
 	for module in p.modules 'modules'
 		if module.isLibrary and module.decls.count() > 0 then reached = "{reached} {module.path}"
@@ -244,8 +253,7 @@ function reachedLibraryOf(files project.SourceFiles) returns String
 end 'reachedLibraryOf'
 
 test 'a small program reaches the library modules that its code names and no more'
-	var files = project.SourceFiles.create(0)
-	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: "function main() returns ExitCode\n\tvar pieces = \"pear fig apple\".split(\" \")\n\tpieces.sort()\n\t// Map, sleep\n\tlet note = \"Random Console sha256 HeapStats\"\n\tprint(\"\{pieces.count()\} \{note\}\\n\")\n\treturn 0\nend 'main'\n"))
+	let files = fixtureProgramFiles("function main() returns ExitCode\n\tvar pieces = \"pear fig apple\".split(\" \")\n\tpieces.sort()\n\t// Map, sleep\n\tlet note = \"Random Console sha256 HeapStats\"\n\tprint(\"\{pieces.count()\} \{note\}\\n\")\n\treturn 0\nend 'main'\n")
 	let reached = reachedLibraryOf(files)
 	let expected = " stdlib.collections.array stdlib.core stdlib.text.string"
 	if reached != expected then panic("the program reaches{reached}, not{expected}")

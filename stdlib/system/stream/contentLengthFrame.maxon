@@ -1,0 +1,169 @@
+let ContentLengthName = "Content-Length"
+
+let FrameHeaderLineCap = 8192 as LineCap
+
+let FrameHeaderBlockCap = (64 * 1024) as BytePos
+
+let StandardOutputStream = 0 as Count
+
+let HeaderNameSeparator = ":"
+
+let SpaceByte = 32 as Byte
+
+let TabByte = 9 as Byte
+
+let DigitZeroByte = 48 as Byte
+
+let DigitNineByte = 57 as Byte
+
+let DecimalRadix = 10 as Count
+
+let MalformedBlockText = "message header block is malformed: a field line is not a valid `name: value`, is folded, or repeats a header that may not be repeated"
+
+public union FrameError implements Error
+	ended
+	malformed(detail String)
+
+	public function displayReason() returns String
+		return match self 'e'
+			ended gives "the stream ended before a message's headers did"
+			malformed(detail) gives detail.clone()
+		end 'e'
+	end 'displayReason'
+end 'FrameError'
+
+union DecimalField
+	value(length BytePos)
+	notADecimal(spelled String)
+	aboveTheBound
+end 'DecimalField'
+
+union ContentLengthField
+	other
+	announced(length BytePos)
+end 'ContentLengthField'
+
+public extension StreamReader where Source implements ByteSource
+	public function readContentLengthFrame(mutates self) returns String throws FrameError
+		let lines = try self.readHeaderLines()
+		let length = try contentLengthOf(lines)
+		return try self.readFrameBody(length)
+	end 'readContentLengthFrame'
+
+	function readHeaderLines(mutates self) returns StringArray throws FrameError
+		var lines = StringArray.create(0)
+		var blockBytes = 0 as BytePos
+		var line = try self.readHeaderLine()
+		while not line.isEmpty() 'headers'
+			blockBytes = try blockBytes + line.byteLength() otherwise panic("a header block past a position")
+			if blockBytes > FrameHeaderBlockCap 'tooLong'
+				throw FrameError.malformed("the message header block ran past the {FrameHeaderBlockCap}-byte limit")
+			end 'tooLong'
+			lines.push(line)
+			line = try self.readHeaderLine()
+		end 'headers'
+		return lines
+	end 'readHeaderLines'
+
+	function readHeaderLine(mutates self) returns String throws FrameError
+		let read = try self.readLineWithin(FrameHeaderLineCap) otherwise (e) 'unread'
+			throw FrameError.malformed("reading the stream failed: {e.displayReason()}")
+		end 'unread'
+		match consumes read 'read'
+			line(text) then return text
+			ended then throw FrameError.ended
+			pastTheCap then throw FrameError.malformed("a header line ran past the {FrameHeaderLineCap}-byte limit")
+		end 'read'
+	end 'readHeaderLine'
+
+	function readFrameBody(mutates self, length BytePos) returns String throws FrameError
+		let received = try self.readBytes(length) otherwise (e) 'unread'
+			throw FrameError.malformed("reading the stream failed: {e.displayReason()}")
+		end 'unread'
+		if (received.count() as BytePos) != length 'truncated'
+			throw FrameError.malformed("stream ended after {received.count()} of {length} body bytes")
+		end 'truncated'
+		return String.from(received)
+	end 'readFrameBody'
+end 'StreamReader'
+
+function contentLengthOf(lines StringArray) returns BytePos throws FrameError
+	var declared = false
+	var length = 0 as BytePos
+	for line in lines 'fields'
+		let field = try contentLengthField(line)
+		match consumes field 'field'
+			other then continue 'fields'
+			announced(value) then length = try repeatedLength(declared, was: length, now: value)
+		end 'field'
+		declared = true
+	end 'fields'
+	if not declared then throw FrameError.malformed("message header carries no Content-Length")
+	return length
+end 'contentLengthOf'
+
+function repeatedLength(declared bool, was BytePos, now BytePos) returns BytePos throws FrameError
+	if declared and now != was then throw malformedBlock()
+	return now
+end 'repeatedLength'
+
+function contentLengthField(line String) returns ContentLengthField throws FrameError
+	let colon = try line.findFirst(HeaderNameSeparator) otherwise throw malformedBlock()
+	let colonAt = colon.bytePos()
+	let name = line.sliceBytes(0, endPos: colonAt).toLower()
+	if name.isEmpty() or name.contains(" ") or name.contains("\t") then throw malformedBlock()
+	if name != ContentLengthName.toLower() then return ContentLengthField.other
+	let after = try colonAt + 1 otherwise panic("a header colon past a position")
+	let decimal = decimalAfter(line, from: after)
+	match consumes decimal 'decimal'
+		notADecimal(spelled) then throw FrameError.malformed("Content-Length is not a byte count: '{spelled}'")
+		aboveTheBound then throw FrameError.malformed("a message was announced past the {StreamMessageCap}-byte limit on one")
+		value(length) then return ContentLengthField.announced(length)
+	end 'decimal'
+end 'contentLengthField'
+
+function malformedBlock() returns FrameError
+	return FrameError.malformed(MalformedBlockText)
+end 'malformedBlock'
+
+// decimalAfter is the count the field's value from `from` spells, between the whitespace around it, which a value that is no
+// count is told without.
+function decimalAfter(line String, from Count) returns DecimalField
+	var limit = line.byteLength()
+	var at = from
+	var length = 0 as Count
+	var digits = 0 as Count
+	while at < limit and isFieldSpace(line.byteAt(at)) 'leading'
+		at = at + 1
+	end 'leading'
+	while limit > at and isFieldSpace(line.byteAt(limit - 1)) 'trailingSpace'
+		limit = limit - 1
+	end 'trailingSpace'
+	let first = at
+	while at < limit and isDecimalDigit(line.byteAt(at)) 'digits'
+		let digit = try (line.byteAt(at) - DigitZeroByte) as Count otherwise panic("a digit below the digit zero")
+		let scaled = try length * DecimalRadix otherwise return DecimalField.aboveTheBound
+		length = try scaled + digit otherwise return DecimalField.aboveTheBound
+		if length > (StreamMessageCap as Count) then return DecimalField.aboveTheBound
+		digits = try digits + 1 otherwise panic("a digit count past a position")
+		at = at + 1
+	end 'digits'
+	if digits == 0 or at != limit then return DecimalField.notADecimal(line.sliceBytes(first, endPos: limit).clone())
+	return DecimalField.value(length as BytePos)
+end 'decimalAfter'
+
+function isFieldSpace(byte Byte) returns bool
+	return byte == SpaceByte or byte == TabByte
+end 'isFieldSpace'
+
+function isDecimalDigit(byte Byte) returns bool
+	return byte >= DigitZeroByte and byte <= DigitNineByte
+end 'isDecimalDigit'
+
+public function contentLengthFrame(body String) returns String
+	return "{ContentLengthName}: {body.byteLength()}\r\n\r\n{body}"
+end 'contentLengthFrame'
+
+public function writeContentLengthFrame(body String)
+	__Builtins.writeStandard(StandardOutputStream, contentLengthFrame(body).toByteArray().managed)
+end 'writeContentLengthFrame'

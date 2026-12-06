@@ -256,18 +256,23 @@ end 'isSyntaxCode'
 
 // runGenerated checks a program and runs it under the interpreter, under as many schedules as the program's behaviours want,
 // or under every one of them with everySchedule, whose outputs must then agree.
-// A generated program is staged in the library tier, as every check of one is: it tests the rules of services and their messages,
-// which only the library tiers write (E3185 elsewhere).
 function runGenerated(source String, schedules Count, everySchedule bool, home ast.Home) returns GeneratedRun
 	var outcome = GeneratedRun.new()
 	outcome.everySchedule = everySchedule
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: home.clone())
-	project.loadSourceInto(p, path: generatedPath, text: source, errs: errs)
-	stageInLibrary(p, first: 0, module: "")
+	var p = loadedGenerated(source, home: home, errs: errs)
 	runLoaded(p, schedules: schedules, outcome: outcome, errs: errs)
 	return outcome
 end 'runGenerated'
+
+// loadedGenerated is the generated program text, loaded and staged in the library tier, as every check of one is: it tests the
+// rules of services and their messages, which only the library tiers write (E3185 elsewhere).
+function loadedGenerated(text String, home ast.Home, mutates errs diag.ErrorList) returns ast.Project
+	var p = ast.Project.new("", home: home.clone())
+	project.loadSourceInto(p, path: generatedPath, text: text, errs: errs)
+	stageInLibrary(p, first: 0, module: "")
+	return p
+end 'loadedGenerated'
 
 function runLoaded(mutates p ast.Project, schedules Count, mutates outcome GeneratedRun, mutates errs diag.ErrorList)
 	let generated = lowerForInterpreter(p, errs: errs)
@@ -525,7 +530,7 @@ end 'fail'
 // piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
 // bare, so the program that is left is what the analysis accepts. With only, the fixes of that kind are the only ones made.
 function fixedProgram(source String, libraries FixLibraries, only Option with String, home ast.Home) returns String
-	var files = project.SourceFiles.create(0)
+	var files = project.SourceFileList.create(0)
 	files.push(project.SourceFile.make(generatedPath.clone(), text: source.clone()))
 	var prog = FixProgram.make(generatedPath.clone(), name: generatedPath.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone())
 	// A generated program is checked in the library tier (runGenerated), so its fixes are made there too.
@@ -565,9 +570,7 @@ end 'isOwnershipCode'
 // E3944 is reported only for a module with no other error, and a refusal for it alone is no ownership error.
 function plantedRefusal(generated fuzz.GeneratedProgram, home ast.Home) returns String
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: home.clone())
-	project.loadSourceInto(p, path: generatedPath, text: generated.planted, errs: errs)
-	stageInLibrary(p, first: 0, module: "")
+	var p = loadedGenerated(generated.planted, home: home, errs: errs)
 	_ = checkLoaded(p, goal: Goal.checked, makesProgram: true, errs: errs)
 	ast.locateAllErrors(p.modules, errs: errs)
 	for e in errs 'errors'
@@ -693,7 +696,7 @@ end 'workerArguments'
 // by other workers. It says whether it could go on.
 function runChunk(options FuzzOptions, first Count, count Count, mutates tally FuzzTally) returns bool
 	if count == 0 then return true
-	let exe = try Process.executablePath() otherwise panic("fuzz: the compiler's own path is unavailable")
+	let exe = ownExecutable()
 	let result = try Subprocess.run(Executable.path(exe.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
 	var counted = false
 	var started = false

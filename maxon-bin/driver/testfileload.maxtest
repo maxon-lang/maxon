@@ -17,14 +17,33 @@ function checkTestFile(path String, checksTests bool, mutates held ast.StringLis
 	options.checksTests = checksTests
 	var p = projectFor(options)
 	let first = p.modules.count()
-	let memory = project.discoverProjectInto(p, rootPath: path, errs: errs)
+	let memory = discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: options, errs: errs)
 	if not memory.isSome() then panic("the file of tests at {path} was not found")
-	if options.checksTests then project.addEveryTestFile(p, first: first)
 	held.append(p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone())
 	_ = compileDiscovered(p, memory: memory.unwrap(), first: first, ready: noReadyUnits(), output: "", options: options, errs: errs)
 	ast.locateAllErrors(p.modules, errs: errs)
 	return errs
 end 'checkTestFile'
+
+// checkedFiles are the files of the root module of the project at root as a check reads it with files lying over the disk,
+// with its files of tests when checksTests.
+function checkedFiles(root String, files project.SourceFiles, checksTests bool) returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	var options = Options.new(ast.Home.none())
+	options.checksTests = checksTests
+	var p = projectFor(options)
+	if not discoverChecked(p, rootPath: root, files: files, options: options, errs: errs).isSome() then panic("the project at {root} was not found")
+	return p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone()
+end 'checkedFiles'
+
+// requireListedTimes fails unless path is listed times times in files.
+function requireListedTimes(files ast.StringList, path String, times Count, what String)
+	var listed = 0 as Count
+	for file in files 'files'
+		if file == path then listed = increment(listed)
+	end 'files'
+	if listed != times then panic("{what}: {path} is listed {listed} times, not {times}")
+end 'requireListedTimes'
 
 // requireClean fails unless errs is empty.
 function requireClean(errs diag.ErrorList, what String)
@@ -33,19 +52,23 @@ function requireClean(errs diag.ErrorList, what String)
 	end 'errors'
 end 'requireClean'
 
+// testedModuleOf is the directory that testedModule makes, with the texts module and tests for the module and its file of tests.
+function testedModuleOf(test String, module String, tests String) returns String
+	let root = testedModule(test)
+	writeFixed(project.joinPath(root, name: "names.maxon"), text: module)
+	writeFixed(project.joinPath(root, name: "names.maxtest"), text: tests)
+	return root
+end 'testedModuleOf'
+
 test 'a file of tests that names its module is checked with the module'
-	let root = testedModule("check")
-	writeFixed(project.joinPath(root, name: "names.maxon"), text: runnableModuleSource)
-	writeFixed(project.joinPath(root, name: "names.maxtest"), text: fixedTestSource)
+	let root = testedModuleOf("check", module: runnableModuleSource, tests: fixedTestSource)
 	var held = ast.StringList.create(0)
 	requireClean(checkTestFile(project.joinPath(root, name: "names.maxtest"), checksTests: false, held: held), what: "check of a file of tests")
 	removeTree(root)
 end 'a file of tests that names its module is checked with the module'
 
 test 'a file of tests is the only one that a check with the tests of its project reads'
-	let root = testedModule("check-tests")
-	writeFixed(project.joinPath(root, name: "names.maxon"), text: runnableModuleSource)
-	writeFixed(project.joinPath(root, name: "names.maxtest"), text: fixedTestSource)
+	let root = testedModuleOf("check-tests", module: runnableModuleSource, tests: fixedTestSource)
 	writeFixed(project.joinPath(root, name: "other.maxtest"), text: otherTestSource)
 	var held = ast.StringList.create(0)
 	let named = project.joinPath(root, name: "names.maxtest")
@@ -58,12 +81,27 @@ test 'a file of tests is the only one that a check with the tests of its project
 	removeTree(root)
 end 'a file of tests is the only one that a check with the tests of its project reads'
 
+test 'a held file of tests is the file on disk, read once and only by a check with tests'
+	let root = testedModule("held")
+	let tests = project.joinPath(root, name: "names.maxtest")
+	let unsaved = project.joinPath(root, name: "unsaved.maxtest")
+	var held = project.SourceFileList.create(0)
+	held.push(project.SourceFile.make(tests.clone(), text: fixedTestSource))
+	held.push(project.SourceFile.make(unsaved.clone(), text: otherTestSource))
+	let withTests = checkedFiles(root, files: project.SourceFiles.overDisk(held.clone()), checksTests: true)
+	requireListedTimes(withTests, path: tests, times: 1, what: "a check with tests over a held file of tests")
+	requireListedTimes(withTests, path: unsaved, times: 1, what: "a check with tests over a file of tests held alone")
+	let production = checkedFiles(root, files: project.SourceFiles.overDisk(held.clone()), checksTests: false)
+	requireListedTimes(production, path: tests, times: 0, what: "a check over a held file of tests")
+	requireListedTimes(production, path: unsaved, times: 0, what: "a check over a file of tests held alone")
+	requireListedTimes(checkedFiles(root, files: project.SourceFiles.disk(), checksTests: true), path: tests, times: 1, what: "a check with tests on disk")
+	removeTree(root)
+end 'a held file of tests is the file on disk, read once and only by a check with tests'
+
 test 'a rename of a file of tests changes that file alone'
-	let root = testedModule("rename")
+	let root = testedModuleOf("rename", module: appendingModuleSource, tests: appendingTestSource)
 	let module = project.joinPath(root, name: "names.maxon")
 	let tests = project.joinPath(root, name: "names.maxtest")
-	writeFixed(module, text: appendingModuleSource)
-	writeFixed(tests, text: appendingTestSource)
 	var rest = StringArray.create(0)
 	rest.push(commandline.renameCommandName)
 	rest.push("Array.append=push")

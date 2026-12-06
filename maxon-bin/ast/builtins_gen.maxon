@@ -4344,24 +4344,35 @@ export function rawMemberHidden(b Builtins, owner TypeID, name String) returns b
 	return false
 end 'rawMemberHidden'
 
-// BuiltinView is a member of a built-in generic type that is the same value seen as an instance of another type of the
-// table, at the same type arguments, and the door of the raw surface that reading it is.
+// ViewRead is what reading a built-in view gives: the value of its owner seen as an instance of another type at the same
+// type arguments (asType), or the handle of the green thread that a promise holds, a prim of the table (promiseHandle).
+export enum ViewRead
+	asType
+	promiseHandle
+end 'ViewRead'
+
+// BuiltinView is a member of a built-in generic type, its owner, read without parentheses, as its read says: the owner's
+// value as an instance of its origin at the owner's type arguments, or a value of the type its origin names. Its surface is the
+// door of the raw surface that reading it is.
 export type BuiltinView
+	export var owner as TypeID
+	export var name as String
+	export var read as ViewRead
 	export var origin as TypeID
 	export var surface as RawSurface
 
-	static function make(origin TypeID, consumes surface RawSurface) returns BuiltinView
-		return BuiltinView{origin: origin, surface: surface}
+	static function make(owner TypeID, consumes name String, read ViewRead, origin TypeID, consumes surface RawSurface) returns BuiltinView
+		return BuiltinView{owner: owner, name: name, read: read, origin: origin, surface: surface}
 	end 'make'
 end 'BuiltinView'
 
-// builtinView is the view of that name of a built-in generic type, or none.
-export function builtinView(b Builtins, owner TypeID, name String) returns Option with BuiltinView
-	if owner == b.arrayOrigin and name == "managed" 'arrayManaged'
-		return Option.some(BuiltinView.make(b.managedMemoryOrigin, surface: RawSurface.make("a value's raw '__ManagedMemory' buffer is reachable", instead: "use the 'Array' methods")))
-	end 'arrayManaged'
-	return Option.none
-end 'builtinView'
+export typealias BuiltinViews = Array with BuiltinView
+
+// declareBuiltinViews lists the views of the table in b.views, once the types they join are registered.
+function declareBuiltinViews(mutates b Builtins)
+	b.views.push(BuiltinView.make(b.arrayOrigin, name: "managed", read: ViewRead.asType, origin: b.managedMemoryOrigin, surface: RawSurface.make("a value's raw '__ManagedMemory' buffer is reachable", instead: "use the 'Array' methods")))
+	b.views.push(BuiltinView.make(b.promiseOrigin, name: "inner", read: ViewRead.promiseHandle, origin: b.countTy, surface: RawSurface.make("a promise's raw green-thread handle is reachable", instead: "use 'isComplete()' or 'await'")))
+end 'declareBuiltinViews'
 
 function declareStdAliases(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap)
 	b.exitCodeTy = registerStdAlias(tt, reads: reads, std: std, typeMap: typeMap, name: "ExitCode", lo: I128.zero(), hi: I128.fromCount(4294967295 as Count))
@@ -4400,6 +4411,7 @@ end 'declareStdAliases'
 
 function declareBuiltinTable(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap, mutates funcMap FuncIDMap)
 	declareBuiltinTypes(tt, reads: reads, std: std, b: b, typeMap: typeMap)
+	declareBuiltinViews(b)
 	declareArrayMethods(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap)
 	declareArrayViewMethods(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap)
 	declareSlotArrayMethods(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap)

@@ -31,7 +31,7 @@ Each kind of file has its own extension, and each command reads its own kinds:
 |------|---------|
 | `*.maxon` | every build, `maxon check`, `maxon test` and `maxon execute` |
 | `*.maxtest` | `maxon test`, beside the project's `.maxon` sources, or alone when named |
-| `<name>.maxproj` | `maxon build` with no path or with a target word |
+| `<name>.maxproj` | `maxon build` with no path or with a target word; `maxon check` when named; `maxon lsp`, which runs its targets to learn the project's sources |
 | `<name>.maxtasks` | `maxon run` |
 
 A directory holds one `.maxproj` file and one `.maxtasks` file at most; two of one kind in one directory
@@ -44,7 +44,8 @@ except in the directories the walk skips (below). `.maxproj`, `.maxtasks` and `.
 sources are a separate category that only `maxon test` compiles.
 
 **One project per tree.** A `.maxproj` file inside the tree of another project is refused with
-`E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there.
+`E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there. A nested project file is refused
+before any target of it runs, whether `build` or the language server reads it.
 
 The standard library is part of every compilation; the compiler finds it by walking up from its own
 executable, so nothing in the project refers to it. See the [Standard Library](/docs/stdlib/).
@@ -118,7 +119,7 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 | `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
 | `defines` | list of `name=value` strings | The same as `--define=` on the command line. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
-| `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. The compiler checks them and nothing else yet (they are for the language server, which returns in a later release). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
+| `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. A build checks them and nothing else; `maxon lsp` runs the project file again when one of them appears, disappears or changes its bytes (see [The language server](/docs/cli/#the-language-server)). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
 
 A field that is present but malformed is **refused**, naming the key, for example
 ``error: myapp.maxproj's `sources` is not a list of strings``.

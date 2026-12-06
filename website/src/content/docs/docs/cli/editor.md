@@ -1,32 +1,94 @@
 ---
 title: Editor Support
-description: The VS Code extension, the language server and the debug adapter return in a later release; what works today.
+description: The language server (maxon lsp) for editors and Claude Code, how it finds a file's project and runs a project file, and what an editor gets from the compiler's other commands.
 sidebar:
   order: 6
 ---
 
-:::caution[Returns in a later release]
-The language server, the debug adapter and the VS Code features that need them are not in this release. The compiler of v0.6.0
-is a new one, written in Maxon, and does not yet have a `maxon lsp-server` or `maxon dap-server`. Each returns in a later release,
-and this page is restored with it.
-:::
+`maxon lsp` is the language server. It speaks the Language Server Protocol over standard input and output, and its
+diagnostics are what [`maxon check`](/docs/cli/#commands) prints for the same texts, because it runs the same compile
+over the texts of the open buffers. The debug adapter (`maxon dap-server`) returns in a later release; see
+[Returns in a Later Release](/docs/cli/later-releases/).
 
-## What is missing for now
+## Starting the server
 
-- **`maxon lsp-server`**: diagnostics with their quick fixes, completion, hover, go-to-definition, rename and formatting through the
-  Language Server Protocol. An editor that runs it finds the command refused.
-- **`maxon dap-server`**: the Debug Adapter Protocol, so that an editor drives the debugger. The command-line debugger is described
-  in [Debugging and Profiling](/docs/cli/debugging/).
-- **The VS Code extension's features that need the server.** Update the extension only to the release that restores the server; its
-  syntax highlighting does not need one.
-- **The `maxon-lsp` plugin for Claude Code**, which gives Claude Code the language server.
+An editor starts `maxon lsp` as a language server for `.maxon`, `.maxproj`, `.maxtasks` and `.maxtest` files and speaks to it on
+the process's standard input and output. It needs no option. Claude Code starts it through the `maxon-lsp` plugin of this
+repository's marketplace (`claude-code-plugin/`, which runs `maxon lsp` for Maxon's file types). The VS Code extension's
+language-server features need the extension to start `maxon lsp` (#406); its syntax highlighting does not need the server.
 
-## What works today
+`maxon` must be on the `PATH` of the editor. When the server is started for a checkout of the compiler (a workspace folder
+that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to
+`maxon-bin/.maxon/maxon lsp` and replays it whenever that binary is replaced, so a rebuilt compiler is the one that answers.
+
+## What it answers
+
+- **Diagnostics**, published for every document of a project after its check, with the code of the error (`E3005`), the place
+  `maxon check` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
+  "Fix every problem of this file that has one repair", where a document has several that are each the only change.
+- **Hover**, **go to definition**, **rename** (within the document), **completion** after a `.`, **semantic tokens**,
+  **document symbols**, **folding** and **linked editing** of a block's name and its `end` label, and **formatting** (one edit
+  that lays the document out as `maxon fmt` does).
+- A buffer that does not parse answers nothing for hover, definition and rename where the syntax error is, never a guess; the
+  outline and the folds are read from a parse that recovers.
+
+[The CLI reference](/docs/cli/#the-language-server) lists every request, the capabilities and the messages the server adds
+(`maxon/listProjects`, `maxon/projectLoading`, `maxon/workspaceTrust` and `maxon/generateIR`).
+
+## Which project a file is in
+
+The server checks a project as a whole, once for all its open documents, with the open buffers read in place of their files.
+
+- A file is in the project of the nearest directory above it, up to the workspace folder, that holds a `.maxproj` file or is a
+  library tier (the `runtime/` or `stdlib/` of a checkout). A `.maxtest` file is checked with the project around it, as
+  `maxon check --tests` checks it.
+- A file that no such directory holds, an unsaved buffer among them, is a program of its own, checked with the standard
+  library, as `maxon check <file>` checks it.
+- A project's diagnostics come back as its files change: a change to a document stops the check that is running for its
+  project, drops what that check found, and checks again from the texts as they are.
+
+## Project files
+
+A directory with a `<name>.maxproj` file is built by the targets of that file (see
+[Project structure](/docs/cli/#project-structure)). The server learns which sources a project has the way `maxon test` does, by
+running the project file's targets, so the project is the one source root a target describes, not the directory around it.
+
+- **A trusted workspace** runs the targets of the project file in the order it declares them. Each distinct source root a
+  target describes is a project; a document is in the first target's project whose root holds it, and a document under the
+  project file's directory that no target's root holds is a program of its own. A project file that declares no target leaves the
+  project its directory.
+- **An untrusted workspace** does not run the project file. The project is its directory, and the project file carries one
+  diagnostic of severity Information at its first character, "this project's source list applies once the workspace is trusted;
+  until then the project is its directory". An editor that offers workspace trust tells the server with `maxon/workspaceTrust`,
+  and every open document is then placed and checked again. A client that sends no trust is trusted.
+- **While a project file runs**, the first time and again whenever the project file, a project file it delegates to or a file
+  its description declares in `inputs` changes its bytes, appears or disappears, the documents under it are held back: none is
+  checked and nothing is published from a source list the build may no longer use. Requests about such a document are
+  answered from the previous resolution, or wait for the first run. The server sends `maxon/projectLoading` around every
+  run, one bracket for each load of a project: `loading: true` when the run begins and `loading: false` when the first check
+  of the project it describes ends (or when the run settles, for a project that was loaded already), on the project file's
+  directory, so that an editor can show that the project is loading.
+- **A refused project file** is published as an error on the project file, with no code unless the compiler has one, at the name
+  of the target that was run, or at the first character where the whole file was refused; the documents it held have their
+  diagnostics cleared. A target that describes no build, a project file that does not lex or compile, one that cannot be read
+  (`E1904`) and one below another project's (`E2074`, at the start of the file) are refused. The project file's own code is
+  checked first, and no target runs while that finds an error.
+- **A project file opened on its own** lists and loads the project it describes (the first root its run names, or its
+  directory where the workspace is untrusted, no target runs or no root is named), and `maxon/listProjects` names that
+  project, never the file. Its own diagnostics come from its check. A project file the disk does not hold, such as an unsaved
+  buffer, is a program of its own and is not run.
+
+`maxon check <file>.maxproj` checks a project file as a build of its first target compiles it, so a project file whose targets
+are `build` and `test` and which has no `main` is clean; the language server's diagnostics of the project file are the same.
+
+## Without the server
+
+The commands run from the terminal, or from a task or save hook of an editor, and what they report is what the server
+reports.
 
 - **Syntax highlighting.** This site highlights Maxon with the grammar of the current syntax, and an editor that reads a TextMate
   grammar can read [the same file](https://github.com/maxon-lang/maxon/blob/main/website/src/grammars/maxon.tmLanguage.json).
 - **Formatting.** `maxon fmt <path>` formats Maxon source from the command line, and `maxon fmt --check <path>` reports what would change.
-  Run it from the editor's task or save hook.
 - **Checking.** `maxon check <file|dir>` reports every diagnostic without producing code, and is fast enough to run on save. Its
   diagnostics carry the file, line and column.
 - **Running and testing.** `maxon execute`, `maxon build` and `maxon test` from the terminal, as in [the CLI reference](/docs/cli/).

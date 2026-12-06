@@ -1,0 +1,152 @@
+typealias SessionMethod = Method with Session
+
+typealias SessionRegistry = Registry with Session
+
+type Session
+	var log as StringArray
+
+	static function create() returns Session
+		return Self{log: StringArray.create(0)}
+	end 'create'
+end 'Session'
+
+function echoRequest(mutates session Session, call Call) returns Reply
+	session.log.push("request {call.method}")
+	var doc = JsonDoc.create()
+	let result = doc.add(JsonNode.stringNode(call.method))
+	return Reply.answered(doc, result: result)
+end 'echoRequest'
+
+function namedRequest(mutates session Session, call Call) returns Reply
+	let name = try call.doc.getString(call.params, key: "name") otherwise return Reply.invalidParams(call)
+	var doc = JsonDoc.create()
+	let result = doc.add(JsonNode.stringNode("hello {name}"))
+	return Reply.answered(doc, result: result)
+end 'namedRequest'
+
+function emptyRequest(mutates session Session, call Call) returns Reply
+	return Reply.nothing()
+end 'emptyRequest'
+
+function modifiedRequest(mutates session Session, call Call) returns Reply
+	return Reply.refused(ErrorCode.contentModified, text: "content modified")
+end 'modifiedRequest'
+
+function cancelledRequest(mutates session Session, call Call) returns Reply
+	return Reply.refused(ErrorCode.requestCancelled, text: "cancelled")
+end 'cancelledRequest'
+
+function noticed(mutates session Session, call Call)
+	session.log.push("notification {call.method}")
+end 'noticed'
+
+function registered() returns SessionRegistry
+	var registry = SessionRegistry.create()
+	registry.add(SessionMethod.request("test/echo", capability: Capability.flag("echoProvider"), handler: echoRequest))
+	registry.add(SessionMethod.request("test/named", capability: Capability.options("namedProvider", json: "\{\"triggers\":[\".\",\":\"],\"resolve\":false\}"), handler: namedRequest))
+	registry.add(SessionMethod.request("test/empty", capability: Capability.unadvertised, handler: emptyRequest))
+	registry.add(SessionMethod.request("test/modified", capability: Capability.unadvertised, handler: modifiedRequest))
+	registry.add(SessionMethod.request("test/cancelled", capability: Capability.unadvertised, handler: cancelledRequest))
+	registry.add(SessionMethod.notification("test/notice", capability: Capability.flag("noticeSync"), handler: noticed))
+	return registry
+end 'registered'
+
+function replyOf(consumes handled Handled) returns String
+	return match consumes handled 'handled'
+		reply(text) gives text
+		silent panic("expected a reply, got none")
+		peerResponse(doc, message) panic("expected a reply, got a response of the peer")
+	end 'handled'
+end 'replyOf'
+
+function isSilent(consumes handled Handled) returns bool
+	return match consumes handled 'handled'
+		reply(text) gives false
+		silent gives true
+		peerResponse(doc, message) gives false
+	end 'handled'
+end 'isSilent'
+
+test 'a request is answered by its handler with the id it came with'
+	let registry = registered()
+	var session = Session.create()
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"test/echo\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":\"test/echo\"\}", what: "number id")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"method\":\"test/echo\",\"params\":\{\}\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"result\":\"test/echo\"\}", what: "text id")
+	expectText(session.log.get(0), expected: "request test/echo", what: "the handler ran")
+	if session.log.count() != 2 then panic("the handler ran {session.log.count()} times")
+end 'a request is answered by its handler with the id it came with'
+
+test 'a handler reads the params of its request'
+	let registry = registered()
+	var session = Session.create()
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/named\",\"params\":\{\"name\":\"Ada\"\}\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"hello Ada\"\}", what: "named")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"test/empty\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null\}", what: "nothing")
+end 'a handler reads the params of its request'
+
+test 'a method that is not registered is method not found'
+	let registry = registered()
+	var session = Session.create()
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"test/absent\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":\{\"code\":-32601,\"message\":\"Method not found - test/absent\"\}\}", what: "absent")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/notice\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":\{\"code\":-32601,\"message\":\"Method not found - test/notice\"\}\}", what: "a notification asked as a request")
+	if session.log.count() != 0 then panic("a handler ran for a method that was not found")
+end 'a method that is not registered is method not found'
+
+test 'a handler refuses with invalid params, content modified and cancelled'
+	let registry = registered()
+	var session = Session.create()
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"test/named\",\"params\":\{\}\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":\{\"code\":-32602,\"message\":\"Invalid params - test/named\"\}\}", what: "invalid params")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"test/modified\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":\{\"code\":-32801,\"message\":\"content modified\"\}\}", what: "content modified")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"test/cancelled\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":\{\"code\":-32800,\"message\":\"cancelled\"\}\}", what: "cancelled")
+end 'a handler refuses with invalid params, content modified and cancelled'
+
+test 'a notification reaches its handler and is never answered'
+	let registry = registered()
+	var session = Session.create()
+	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/notice\",\"params\":[1]\}")) then panic("a notification was answered")
+	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/absent\"\}")) then panic("an unknown notification was answered")
+	if not isSilent(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"test/echo\"\}")) then panic("a request sent as a notification was answered")
+	if session.log.count() != 1 then panic("expected one handler to run, {session.log.count()} ran")
+	expectText(session.log.get(0), expected: "notification test/notice", what: "the notification handler")
+end 'a notification reaches its handler and is never answered'
+
+test 'a message that is not a request is refused with its code'
+	let registry = registered()
+	var session = Session.create()
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":1")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32700,\"message\":\"Parse error - request body is not valid JSON\"\}\}", what: "parse error")
+	expectText(replyOf(registry.handle(session, text: "[1,2]")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - not a JSON object\"\}\}", what: "a batch")
+	expectText(replyOf(registry.handle(session, text: "\{\"id\":2,\"method\":\"test/echo\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'jsonrpc' is not \\\"2.0\\\"\"\}\}", what: "no version")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"test/echo\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'id' is neither a number nor a string\"\}\}", what: "a boolean id")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":4\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'method' is not a string\"\}\}", what: "a method that is not text")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/echo\",\"params\":5\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'params' is neither an object nor an array\"\}\}", what: "scalar params")
+	expectText(replyOf(registry.handle(session, text: "\{\"jsonrpc\":\"2.0\"\}")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - no 'method' member\"\}\}", what: "no method")
+	if session.log.count() != 0 then panic("a handler ran for a refused message")
+end 'a message that is not a request is refused with its code'
+
+test 'a response of the peer is handed back and never answered'
+	let registry = registered()
+	var session = Session.create()
+	match consumes registry.handle(session, text: "\{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":\{\"a\":1\}\}") 'result'
+		peerResponse(doc, message) then expectText(shapeOf(doc, message: message), expected: "result 9 jsonObject", what: "the peer's result")
+		reply(text) then panic("a response was answered: {text}")
+		silent then panic("a response was dropped")
+	end 'result'
+end 'a response of the peer is handed back and never answered'
+
+test 'the capabilities are the advertised methods of the registry'
+	let registry = registered()
+	var doc = JsonDoc.create()
+	let advertised = registry.capabilities(doc)
+	doc.root = advertised
+	expectText(Json.stringify(doc), expected: "\{\"echoProvider\":true,\"namedProvider\":\{\"triggers\":[\".\",\":\"],\"resolve\":false\},\"noticeSync\":true\}", what: "capabilities")
+	let names = registry.names()
+	if names.count() != 6 then panic("the registry names {names.count()} methods")
+	expectText(names.get(0), expected: "test/echo", what: "the first method")
+	if not registry.has("test/notice") then panic("a registered method is not there")
+	if registry.has("test/absent") then panic("an unregistered method is there")
+end 'the capabilities are the advertised methods of the registry'
+
+test 'a method knows its kind'
+	let registry = registered()
+	if registry.methods.get(0).kind() != MethodKind.request then panic("a request has the wrong kind")
+	if registry.methods.get(5).kind() != MethodKind.notification then panic("a notification has the wrong kind")
+end 'a method knows its kind'

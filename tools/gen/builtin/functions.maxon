@@ -159,8 +159,7 @@ end 'paramList'
 // FunctionError is a row of a table of the built-in functions that it cannot read, at its line.
 export union FunctionError implements Error
 	unreadable(path String)
-	kind(path String, line Count, kind String)
-	columns(path String, line Count, kind String, want Count, found Count)
+	shape(path String, error tsv.ShapeError)
 	word(path String, line Count, word String, want String)
 	number(path String, line Count, text String)
 	fact(path String, line Count, word String)
@@ -169,8 +168,7 @@ export union FunctionError implements Error
 	export function text() returns String
 		return match self 'error'
 			unreadable(path) gives "{path} cannot be read"
-			kind(path, line, kind) gives "{path}:{line}: {output.quoted(kind)} is no kind of row"
-			columns(path, line, kind, want, found) gives "{path}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			shape(path, error) gives "{path}:{error.text()}"
 			word(path, line, word, want) gives "{path}:{line}: {output.quoted(word)} is neither {want}"
 			number(path, line, text) gives "{path}:{line}: {output.quoted(text)} is not a number"
 			fact(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no fact of a function row"
@@ -178,13 +176,6 @@ export union FunctionError implements Error
 		end 'error'
 	end 'text'
 end 'FunctionError'
-
-// functionColumnsOf is how many columns a row of a kind has, 0 for a kind the tables do not have.
-function functionColumnsOf(kind String) returns Count
-	if kind == rawKind then return 4
-	if kind == functionKind then return 10
-	return 0
-end 'functionColumnsOf'
 
 // readFunctions are the rows of every table of the built-in functions, in order.
 function readFunctions() returns Functions throws FunctionError
@@ -199,11 +190,11 @@ end 'readFunctions'
 
 // parseFunctions adds the rows of a table's text to the rows read before it.
 export function parseFunctions(mutates fs Functions, src String, path String) throws FunctionError
+	let shapes = [tsv.Shape.make(functionKind, columns: 10), tsv.Shape.make(rawKind, columns: 4)]
 	for row in tsv.rows(src) 'rows'
-		let kind = row.column(0)
-		let want = functionColumnsOf(kind)
-		if want == 0 then throw FunctionError.kind(path.clone(), line: row.line, kind: kind)
-		if row.count() != want then throw FunctionError.columns(path.clone(), line: row.line, kind: kind, want: want, found: row.count())
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw FunctionError.shape(path.clone(), error: error)
+		end 'shape'
 		if kind == functionKind 'function'
 			fs.push(try FunctionRow.fromRow(row, path: path))
 			continue 'rows'

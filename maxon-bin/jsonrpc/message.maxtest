@@ -1,0 +1,97 @@
+function expectText(actual String, expected String, what String)
+	if actual != expected then panic("{what}: expected {expected}, got {actual}")
+end 'expectText'
+
+function idText(id RequestId) returns String
+	return match id 'id'
+		number(value) gives "{value}"
+		text(value) gives value.clone()
+		unaddressed gives "null"
+	end 'id'
+end 'idText'
+
+function shape(text String) returns String
+	return match consumes parse(text) 'parsed'
+		accepted(doc, message) gives shapeOf(doc, message: message)
+		refused(refusal) gives "refused {refusal.responseText()}"
+	end 'parsed'
+end 'shape'
+
+function shapeOf(doc JsonDoc, message Message) returns String
+	return match message 'message'
+		request(id, method, params) gives "request {idText(id)} {method} {doc.get(params).kind}"
+		notification(method, params) gives "notification {method} {doc.get(params).kind}"
+		result(id, value) gives "result {idText(id)} {doc.get(value).kind}"
+		failure(id, failure) gives "failure {idText(id)} {failure.code} {failure.text}"
+	end 'message'
+end 'shapeOf'
+
+test 'the presence of an id makes a message a request'
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":\{\}\}"), expected: "request 1 m jsonObject", what: "number id")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"m\",\"params\":[]\}"), expected: "request x m jsonArray", what: "text id")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"m\"\}"), expected: "request 0 m jsonNull", what: "id zero, no params")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":\{\}\}"), expected: "notification m jsonObject", what: "no id")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"method\":\"m\"\}"), expected: "notification m jsonNull", what: "no id, no params")
+end 'the presence of an id makes a message a request'
+
+test 'a response of the peer is a result or a failure'
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":null\}"), expected: "result 4 jsonNull", what: "null result")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"result\":[1]\}"), expected: "result q jsonArray", what: "array result")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":\{\"code\":-32601,\"message\":\"nope\"\}\}"), expected: "failure 5 -32601 nope", what: "failure")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":\{\"message\":\"nope\"\}\}"), expected: "refused \{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - the error has no integer 'code'\"\}\}", what: "failure without code")
+end 'a response of the peer is a result or a failure'
+
+test 'each refusal carries the code of its kind'
+	expectText(shape("\{"), expected: "refused \{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32700,\"message\":\"Parse error - request body is not valid JSON\"\}\}", what: "parse error")
+	expectText(shape("3"), expected: "refused \{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - not a JSON object\"\}\}", what: "not an object")
+	expectText(shape("\{\"jsonrpc\":\"1.0\",\"id\":8,\"method\":\"m\"\}"), expected: "refused \{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'jsonrpc' is not \\\"2.0\\\"\"\}\}", what: "wrong version")
+	expectText(shape("\{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"m\"\}"), expected: "refused \{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":\{\"code\":-32600,\"message\":\"Invalid Request - 'id' is neither a number nor a string\"\}\}", what: "null id")
+end 'each refusal carries the code of its kind'
+
+function expectCodeNumber(code ErrorCode, number FullRangeInt, what String)
+	if code.rawValue != number then panic("the code {what} is not {number}")
+end 'expectCodeNumber'
+
+test 'the error codes are the numbers of the protocol'
+	expectCodeNumber(ErrorCode.parseError, number: -32700, what: "parseError")
+	expectCodeNumber(ErrorCode.invalidRequest, number: -32600, what: "invalidRequest")
+	expectCodeNumber(ErrorCode.methodNotFound, number: -32601, what: "methodNotFound")
+	expectCodeNumber(ErrorCode.invalidParams, number: -32602, what: "invalidParams")
+	expectCodeNumber(ErrorCode.internalError, number: -32603, what: "internalError")
+	expectCodeNumber(ErrorCode.serverNotInitialized, number: -32002, what: "serverNotInitialized")
+	expectCodeNumber(ErrorCode.requestCancelled, number: -32800, what: "requestCancelled")
+	expectCodeNumber(ErrorCode.contentModified, number: -32801, what: "contentModified")
+	if not Failure.of(ErrorCode.contentModified, text: "x").is(ErrorCode.contentModified) then panic("is")
+	if Failure.of(ErrorCode.contentModified, text: "x").is(ErrorCode.requestCancelled) then panic("is not")
+end 'the error codes are the numbers of the protocol'
+
+test 'a response, a notification and a request are written with their members'
+	expectText(errorResponseText(RequestId.number(3), failure: Failure.of(ErrorCode.internalError, text: "Internal error - m")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":\{\"code\":-32603,\"message\":\"Internal error - m\"\}\}", what: "error response")
+	expectText(errorResponseText(RequestId.text("k"), failure: Failure.of(ErrorCode.serverNotInitialized, text: "wait")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":\"k\",\"error\":\{\"code\":-32002,\"message\":\"wait\"\}\}", what: "text id")
+	var results = JsonDoc.create()
+	let flag = results.add(JsonNode.boolNode(true))
+	expectText(resultResponseText(RequestId.number(1), doc: results, result: flag), expected: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true\}", what: "result response")
+	var notice = JsonDoc.create()
+	let params = notice.add(JsonNode.nullNode())
+	expectText(notificationText("a/b", doc: notice, params: params), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"a/b\",\"params\":null\}", what: "notification")
+	var asked = JsonDoc.create()
+	let askedParams = asked.add(JsonNode.stringNode("p"))
+	expectText(requestText(RequestId.number(12), method: "c/d", doc: asked, params: askedParams), expected: "\{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"c/d\",\"params\":\"p\"\}", what: "request")
+end 'a response, a notification and a request are written with their members'
+
+test 'an object is built member by member and a subtree is copied between documents'
+	var doc = JsonDoc.create()
+	var object = ObjectBuilder.create()
+	object.putText(doc, key: "name", text: "n")
+	object.putNumber(doc, key: "count", number: 4)
+	object.putBool(doc, key: "on", flag: false)
+	let built = object.finish(doc)
+	doc.root = built
+	expectText(Json.stringify(doc), expected: "\{\"name\":\"n\",\"count\":4,\"on\":false\}", what: "built object")
+	var target = JsonDoc.create()
+	let padding = target.add(JsonNode.nullNode())
+	let copied = copyNode(doc, node: built, into: target)
+	target.root = copied
+	expectText(Json.stringify(target), expected: "\{\"name\":\"n\",\"count\":4,\"on\":false\}", what: "copied object")
+	if padding == copied then panic("the copy reused a node")
+end 'an object is built member by member and a subtree is copied between documents'

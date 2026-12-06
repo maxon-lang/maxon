@@ -1,0 +1,468 @@
+// The checked-state store: the checked state of a project kept from one check to the next, so that a check compiles again
+// only the modules whose freshness changed. A module is fresh when its reach part (addReach: the path, the index and the source
+// of it and of every module it reaches) is the one it was checked under, and its check ran whole. The compile keeps the fresh
+// modules (ast.CompiledSet): each of their tasks gives what it found when it last ran (KeptChecks), and the order holds each
+// kept module's order part (CheckInputs.orderPart) to the one it was checked under, ending the compile there where one changed,
+// which the store then checks once more with those modules, and every module that reaches them, compiled too.
+
+// KeptTask is what a module's task of one stage found when it ran: what became of it, and its errors, as the task found them,
+// before the compile kept those of the earliest phase.
+type KeptTask
+	var state as TaskState
+	var errors as diag.ErrorList
+
+	static function make(state TaskState, consumes errors diag.ErrorList) returns KeptTask
+		return KeptTask{state: state, errors: errors}
+	end 'make'
+
+	// none is the record of a stage the module had no task of.
+	static function none() returns KeptTask
+		return KeptTask.make(TaskState.waiting, errors: diag.ErrorList.create(0))
+	end 'none'
+end 'KeptTask'
+
+// KeptStages are a module's tasks, by stage (Stage.ordinal), or none for a module that had no task.
+typealias KeptStages = Array with KeptTask
+
+// KeptChecks are what the tasks of a compile found, by module, and the order part of each module whose check ran whole
+// (OrderParts): what a later compile that keeps a module gives in place of its tasks, and holds its order part to.
+type KeptChecks
+	var tasks as Array with KeptStages
+	var orderParts as OrderParts
+
+	static function none() returns KeptChecks
+		var tasks as Array with KeptStages
+		tasks = Array.create(0)
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0)}
+	end 'none'
+
+	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
+	// order parts the order decided.
+	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts) returns KeptChecks
+		var tasks as Array with KeptStages
+		tasks = Array.create(0)
+		for _ in 0 upto modules 'modules'
+			tasks.push(KeptStages.create(0))
+		end 'modules'
+		for t in 0 upto states.count() 'tasks'
+			let stage = graph.taskAt(t).stage
+			if not isModuleStage(stage) then continue 'tasks'
+			let m = graph.taskAt(t).module
+			if m >= tasks.count() then panic("driver: a task of a module past the project's")
+			if tasks.get(m).isEmpty() 'first'
+				for _ in Stage.allCaseNames 'stages'
+					tasks.get(m).push(KeptTask.none())
+				end 'stages'
+			end 'first'
+			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
+		end 'tasks'
+		return KeptChecks{tasks: tasks, orderParts: orderParts}
+	end 'of'
+
+	// holds is whether the tasks of module m are kept.
+	function holds(m Count) returns bool
+		return m < tasks.count() and not tasks.get(m).isEmpty()
+	end 'holds'
+
+	// ran is whether the check of module m ran whole, which is what a later compile may keep of it.
+	function ran(m Count) returns bool
+		return m < orderParts.count() and not orderParts.get(m).equals(table.Digest.none())
+	end 'ran'
+
+	function errorsOf(m Count, stage Stage) returns diag.ErrorList
+		let stages = try tasks.get(m) otherwise panic("driver: module {m} is past the modules kept")
+		let task = try stages.get(stage.ordinal) otherwise panic("driver: module {m} had no task when it last ran")
+		if task.state == TaskState.waiting then panic("driver: module {m} had no task of the {stage} when it last ran")
+		return task.errors.clone()
+	end 'errorsOf'
+
+	function orderPartOf(m Count) returns table.Digest
+		if not ran(m) then panic("driver: module {m} is kept, and its check did not run whole")
+		return (try orderParts.get(m) otherwise panic("driver: module {m} is past the order parts")).clone()
+	end 'orderPartOf'
+
+	// keeping is what these hold of the modules kept, by module, alone.
+	function keeping(kept Placed) returns KeptChecks
+		var held as Array with KeptStages
+		held = Array.create(0)
+		var parts = OrderParts.create(0)
+		for (m, keeps) in kept.enumerated() 'modules'
+			if keeps 'kept'
+				held.push((try tasks.get(m as Count) otherwise panic("driver: a kept module with no tasks")).clone())
+				parts.push(orderPartOf(m as Count))
+			end 'kept' else 'compiled'
+				held.push(KeptStages.create(0))
+				parts.push(table.Digest.none())
+			end 'compiled'
+		end 'modules'
+		return KeptChecks{tasks: held, orderParts: parts}
+	end 'keeping'
+end 'KeptChecks'
+
+// Recheck is what a check of the store asks of a compile (Compile.recheck): the version of the texts it checks, what the
+// tasks of the modules it keeps found when they last ran, and the request that stops it. It is the one value that makes a
+// compile stoppable: no other compile has a stop.
+type Recheck
+	var version as Count
+	var kept as KeptChecks
+	var stop as projectfile.StopRequest.handle
+
+	static function make(version Count, consumes kept KeptChecks, stop projectfile.StopRequest.handle) returns Recheck
+		return Recheck{version: version, kept: kept, stop: stop.clone()}
+	end 'make'
+end 'Recheck'
+
+// CheckedRun is what a check of the store ended with (CompileEnd.checked): the version it checked, the project as its last task
+// left it, its errors as `maxon check` prints them, what each of its tasks found (KeptChecks), the kept modules whose order part
+// changed (Ordered.stale), where it ended at the order, and the modules it compiled.
+type CheckedRun
+	var version as Count
+	var project as ast.Project
+	var errors as diag.ErrorList
+	var kept as KeptChecks
+	var stale as project.CountList
+	var compiled as ast.CompiledSet
+
+	static function make(version Count, consumes project ast.Project, consumes errors diag.ErrorList, consumes kept KeptChecks, consumes stale project.CountList, consumes compiled ast.CompiledSet) returns CheckedRun
+		return CheckedRun{version: version, project: project, errors: errors, kept: kept, stale: stale, compiled: compiled}
+	end 'make'
+end 'CheckedRun'
+
+// CheckedEnd is what a compile ended with of a check of the store (CompileEnd.checked).
+typealias CheckedEnd = Option with CheckedRun
+
+// FileStamps are the stamps of a module's files as a check read them, or none for a file that the check read from memory or
+// whose stamp could not be read.
+typealias FileStamps = Array with Option with FileStamp
+
+// StoredCheck is what the store keeps of its last check: the modules' paths, the directories its discovery walked as they
+// were listed before it, the project, with the sources each module's freshness was made of and the stamps of the files they
+// were read from, each module's reach part, made with that project's resolutions, and what each module's tasks found.
+type StoredCheck
+	var paths as ast.StringList
+	var listed as project.ListedDirectories
+	var project as frozen with ast.Project
+	var sources as ModuleSources
+	var stamps as Array with FileStamps
+	var reaches as Array with table.Digest
+	var kept as KeptChecks
+
+	static function make(consumes paths ast.StringList, consumes listed project.ListedDirectories, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes stamps Array with FileStamps, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
+		return StoredCheck{paths: paths, listed: listed, project: project, sources: sources, stamps: stamps, reaches: reaches, kept: kept}
+	end 'make'
+
+	// fresh is whether module m is fresh for a check whose sources are now: its check ran whole and its reach part, made with
+	// the stored project's resolutions, is the stored one.
+	function fresh(m Count, now ModuleSources) returns bool
+		return kept.ran(m) and reachPart(project, m: m, sources: now).equals(try reaches.get(m) otherwise panic("reaches: index out of range"))
+	end 'fresh'
+
+	// transplant puts into p the homes of the modules kept, as this check left them, and is what their tasks found.
+	function transplant(mutates p ast.Project, keeps Placed) returns KeptChecks
+		for (m, keepsModule) in keeps.enumerated() 'homes'
+			if keepsModule then ast.putHome(p, home: ast.copyHome(project, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles")))
+		end 'homes'
+		return kept.keeping(keeps)
+	end 'transplant'
+
+	// sourceOf is the source this check made of module m, where every file of it is on disk with the stamp this check read it
+	// with, which now holds for the files now.
+	function sourceOf(m Count, now FileStamps) returns Option with table.Digest
+		if m >= stamps.count() or not sameStamps(now, read: stamps.get(m)) then return Option.none
+		return Option.some((try sources.get(m) otherwise panic("sources: index out of range")).clone())
+	end 'sourceOf'
+
+	// readFilesMoved is whether a file this check read from disk has another stamp now, or is gone, or a directory its
+	// discovery walked lists another file or directory now.
+	function readFilesMoved() returns bool
+		for directory in listed 'listed'
+			if not directory.listsTheSameNow() then return true
+		end 'listed'
+		for m in 0 upto stamps.count() 'modules'
+			for (i, read) in stamps.get(m).enumerated() 'files'
+				if not read.isSome() then continue 'files'
+				let path = (try project.moduleAt(m).filePaths.get(i as Count) otherwise panic("driver: a stamp of a file the module does not hold")).clone()
+				if not stampAgreesNow(path, read: read) then return true
+			end 'files'
+		end 'modules'
+		return false
+	end 'readFilesMoved'
+end 'StoredCheck'
+
+typealias HeldCheck = Option with StoredCheck
+
+// Basis is what a check of the store starts from: the check the store held when it began, which the store holds again where
+// the check is stopped, and whether the check keeps modules of it, which a changed list of modules or a retry ends.
+type Basis
+	var held as Option with StoredCheck
+	var trusted as bool
+
+	static function of(consumes held Option with StoredCheck) returns Basis
+		return Basis{held: held, trusted: true}
+	end 'of'
+
+	// fresh is whether module m is fresh for a check whose sources are now (StoredCheck.fresh).
+	function fresh(m Count, now ModuleSources) returns bool
+		if not trusted then return false
+		return match held 'held'
+			some(stored) gives stored.fresh(m, now: now)
+			none gives false
+		end 'held'
+	end 'fresh'
+
+	// sourceOf is the source the stored check made of module m, where it holds one whose files have the stamps now.
+	function sourceOf(m Count, now FileStamps) returns Option with table.Digest
+		if not trusted then return Option.none
+		return match held 'held'
+			some(stored) gives stored.sourceOf(m, now: now)
+			none gives Option.none
+		end 'held'
+	end 'sourceOf'
+
+	// holdsModules is whether the check it holds is of a project whose modules have the paths paths, in their order.
+	function holdsModules(paths ast.StringList) returns bool
+		return match held 'held'
+			some(stored) gives sameLines(stored.paths, expected: paths)
+			none gives false
+		end 'held'
+	end 'holdsModules'
+
+	// transplant is what the tasks of the modules kept found (StoredCheck.transplant), and none where nothing is kept.
+	function transplant(mutates p ast.Project, keeps Placed) returns KeptChecks
+		if not trusted then return KeptChecks.none()
+		return match held 'held'
+			some(stored) gives stored.transplant(p, keeps: keeps)
+			none gives KeptChecks.none()
+		end 'held'
+	end 'transplant'
+end 'Basis'
+
+// reachPart is the reach part of module m of p, whose modules' sources are sources (addReach).
+function reachPart(p ast.Project, m Count, sources ModuleSources) returns table.Digest
+	var h = table.Hasher.new()
+	addReach(h, p: p, m: m, sources: sources)
+	return h.digest()
+end 'reachPart'
+
+// CheckStore is the checked state of the project at root, checked with options, from one check to the next: a check
+// discovers the project afresh, as `maxon check` does, with the files given lying over the disk, and compiles the modules
+// that are not fresh (StoredCheck.fresh), as one compile, or two where a kept module's order part changed. A changed list of
+// modules empties it. Its diagnostics are those `maxon check` prints for the same texts with the same options.
+type CheckStore implements lsp.Checker
+	var root as lsp.ProjectRoot
+	var options as Options
+	var stored as Option with StoredCheck
+
+	// make is the store of the project at root, which holds nothing yet. It uses no build cache: its compiles lower nothing, and
+	// a compile that can be stopped has none (compileOf). A selection with tests checks as `check --tests` does.
+	static function make(consumes root lsp.ProjectRoot, consumes options Options) returns CheckStore
+		var held = options
+		held.cacheDir = ""
+		held.keepsRunning = true
+		held.checksTests = root.readsTests()
+		return CheckStore{root: root, options: held, stored: Option.none}
+	end 'make'
+
+	// check checks the texts, unless stop is ended first: it tests the stop before each of its runs, and a run that the stop ends
+	// leaves the store holding what it held when the check began.
+	function check(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
+		var basis = Basis.of(exchange(stored, value: HeldCheck.none))
+		options.entry = projectfile.checkedEntryOf(root.path(), files: files)
+		// Listed before discovery reads the directories, so a file that comes between the two is a moved listing.
+		let listed = project.listedUnder(root.path())
+		var added = project.CountList.create(0)
+		var reaches = ast.StringList.create(0)
+		while true 'runs'
+			if projectfile.isRequested(stop) 'stopped'
+				stored = exchange(basis.held, value: HeldCheck.none)
+				return lsp.CheckAnswer.stopped
+			end 'stopped'
+			var errs = diag.ErrorList.create(0)
+			var p = projectFor(options)
+			_ = discoverChecked(p, rootPath: root.path(), files: files, options: options, errs: errs)
+			if p.modules.isEmpty() 'unloadable'
+				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
+				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0))))
+			end 'unloadable'
+			let paths = modulePaths(p)
+			if not basis.holdsModules(paths) then basis.trusted = false
+			var stamps as Array with FileStamps
+			stamps = Array.create(0)
+			let sources = sourcesOf(p, files: files, basis: basis, stamps: stamps)
+			var marks = compiledMarks(p, sources: sources, basis: basis, added: added)
+			var kept = Placed.create(0)
+			for compiles in marks 'kept'
+				kept.push(not compiles)
+			end 'kept'
+			let keeps = basis.transplant(p, keeps: kept)
+			var runOptions = options.clone()
+			runOptions.reachesAlso = reaches.clone()
+			var ended = startCompile(p, memory: files.clone(), compiled: ast.CompiledSet.of(marks), goal: goalOf("", options: runOptions), makesProgram: false, output: "", options: runOptions, ready: noReadyUnits(), errs: errs, trace: Trace.off(), recheck: Option.some(Recheck.make(version, kept: keeps, stop: stop)))
+			if ended.wasStopped 'stoppedCompile'
+				stored = exchange(basis.held, value: HeldCheck.none)
+				return lsp.CheckAnswer.stopped
+			end 'stoppedCompile'
+			if not ended.reachesAlso.isEmpty() 'retry'
+				// The compile failed on names that modules it did not reach hide: it is done again with them, once, compiling
+				// every module (hiddenModules), and what it reaches is no check's but its own, so the store keeps none of it.
+				reaches = ended.reachesAlso.clone()
+				basis.trusted = false
+				continue 'runs'
+			end 'retry'
+			var run = match consumes exchange(ended.checked, value: CheckedEnd.none) 'checked'
+				some(checked) gives checked
+				none panic("driver: a check of the store ended with no checked state")
+			end 'checked'
+			if not run.stale.isEmpty() 'again'
+				addReachers(basis.held, stale: run.stale, added: added)
+				continue 'runs'
+			end 'again'
+			let snapshotProject = freeze(exchange(run.project, value: ast.Project.new("", home: ast.Home.none())))
+			let rechecked = compiledModules(run.compiled)
+			if reaches.isEmpty() 'keep'
+				let made = reachesOf(snapshotProject, sources: sources)
+				stored = Option.some(StoredCheck.make(paths, listed: listed.clone(), project: share(snapshotProject), sources: sources, stamps: stamps, reaches: made, kept: exchange(run.kept, value: KeptChecks.none())))
+			end 'keep'
+			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked)))
+		end 'runs'
+		panic("driver: the store's checks ended without a snapshot")
+	end 'check'
+
+	// readFilesMoved is whether a file the store's check read from disk has moved or gone since (StoredCheck.readFilesMoved); a
+	// store that holds no check has read nothing a later one would not read again.
+	function readFilesMoved() returns bool
+		return match stored 'stored'
+			some(held) gives held.readFilesMoved()
+			none gives false
+		end 'stored'
+	end 'readFilesMoved'
+end 'CheckStore'
+
+// compiledMarks are, by module of p, those a check from basis compiles: every one where it keeps no check, and otherwise those
+// that are not fresh, and those added.
+function compiledMarks(p ast.Project, sources ModuleSources, basis Basis, added project.CountList) returns Placed
+	var marks = Placed.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		marks.push(not basis.fresh(m, now: sources) or added.contains(m))
+	end 'modules'
+	return marks
+end 'compiledMarks'
+
+// sourcesOf are the digests of the sources of the modules of p, by module, as the parse reads them: a file from files where
+// they hold it, and from disk otherwise. A module whose files are all on disk and have the stamps they had when the check of
+// basis read them has the source it had then. stamps are set to the stamps of the files read, by module.
+function sourcesOf(p ast.Project, files project.SourceFiles, basis Basis, mutates stamps Array with FileStamps) returns ModuleSources
+	var sources = ModuleSources.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		let module = p.moduleAt(m)
+		var now = FileStamps.create(0)
+		for path in module.filePaths 'stamps'
+			if files.holds(path) 'memory'
+				now.push(Option.none)
+			end 'memory' else 'disk'
+				now.push(lsp.stampOf(path))
+			end 'disk'
+		end 'stamps'
+		let source = match consumes basis.sourceOf(m, now: now) 'held'
+			some(digest) gives digest
+			none gives readSource(module, files: files)
+		end 'held'
+		sources.push(source)
+		stamps.push(now)
+	end 'modules'
+	return sources
+end 'sourcesOf'
+
+// discoverChecked adds to p the project at rootPath as `maxon check` reads it, with files lying over the disk, and with every
+// module's files of tests where options check them (`check --tests`), and gives the files the parse reads, or none where the
+// path names no file or directory. Both `check` and the language server's store load a project through it.
+function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, options Options, mutates errs diag.ErrorList) returns Option with project.SourceFiles
+	let first = p.modules.count()
+	let found = project.discoverProjectInto(p, rootPath: rootPath, files: files, errs: errs)
+	if found.isSome() and options.checksTests then project.addEveryTestFile(p, first: first, files: files)
+	return found
+end 'discoverChecked'
+
+// sameStamps is whether each file of a module has a stamp now, and the one it was read with.
+function sameStamps(now FileStamps, read FileStamps) returns bool
+	if now.count() != read.count() then return false
+	for i in 0 upto now.count() 'files'
+		let agrees = match now.get(i) 'now'
+			some(stamp) gives stampAgrees(stamp, read: read.get(i))
+			none gives false
+		end 'now'
+		if not agrees then return false
+	end 'files'
+	return true
+end 'sameStamps'
+
+// stampAgreesNow is whether the file at path has a stamp now, and the one it was read with.
+function stampAgreesNow(path String, read Option with FileStamp) returns bool
+	return match lsp.stampOf(path) 'now'
+		some(stamp) gives stampAgrees(stamp, read: read)
+		none gives false
+	end 'now'
+end 'stampAgreesNow'
+
+function stampAgrees(stamp FileStamp, read Option with FileStamp) returns bool
+	return match read 'read'
+		some(was) gives not stamp.changedSince(was)
+		none gives false
+	end 'read'
+end 'stampAgrees'
+
+// readSource is the digest of module's source as its parse reads it with files, or none, as the parse makes none, where a file
+// cannot be read.
+function readSource(module ast.Module, files project.SourceFiles) returns table.Digest
+	return match consumes project.moduleSourceDigest(module, memory: files) 'read'
+		some(digest) gives digest
+		none gives table.Digest.none()
+	end 'read'
+end 'readSource'
+
+// modulePaths are the paths of the modules of p, in order.
+function modulePaths(p ast.Project) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	for module in p.modules 'modules'
+		paths.push(module.path.clone())
+	end 'modules'
+	return paths
+end 'modulePaths'
+
+// reachesOf are the reach parts of the modules of p, by module, whose sources are sources.
+function reachesOf(p ast.Project, sources ModuleSources) returns Array with table.Digest
+	var reaches as Array with table.Digest
+	reaches = Array.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		reaches.push(reachPart(p, m: m, sources: sources))
+	end 'modules'
+	return reaches
+end 'reachesOf'
+
+// addReachers adds to added the modules stale, whose order part changed, and every module that reaches one of them, in the
+// stored project, whose modules' resolutions are those of each kept module.
+function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
+	let p = match stored 's'
+		some(held) gives share(held.project)
+		none panic("driver: a kept module's order part changed in a check that kept none")
+	end 's'
+	for m in 0 upto p.modules.count() 'modules'
+		if added.contains(m) then continue 'modules'
+		let reached = reachedFrom(p, m: m)
+		for s in stale 'stale'
+			if (try reached.get(s) otherwise panic("reached: index out of range")) 'reaches'
+				added.push(m)
+				continue 'modules'
+			end 'reaches'
+		end 'stale'
+	end 'modules'
+end 'addReachers'
+
+// compiledModules are the modules compiled compiles, in module order.
+function compiledModules(compiled ast.CompiledSet) returns ast.SlotList
+	var modules = ast.SlotList.create(0)
+	for slot in 0 upto compiled.count() 'slots'
+		modules.push(compiled.moduleAt(slot))
+	end 'slots'
+	return modules
+end 'compiledModules'

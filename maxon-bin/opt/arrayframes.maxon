@@ -57,13 +57,12 @@ export type ArrayFrames
 
 	// promote makes a frame area of each array that f makes and that nothing but the reads of its elements and length and
 	// its drop name, the types of f read through tt and types, and gives whether it made any. The parameters that leave an
-	// array where it is are those of own, the module's facts, and of the modules of leaves that reads marks, by their index
-	// from first.
-	export function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns bool
+	// array where it is are those of own, the module's facts, and of the named modules it may read.
+	export function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, named NamedModules) returns bool
 		if not self.findArrays(f) then return false
 		self.findSlots(f)
 		self.findViews(f)
-		self.findUses(f, tt: tt, types: types, own: own, leaves: leaves, reads: reads, first: first)
+		self.findUses(f, tt: tt, types: types, own: own, named: named)
 		var any = false
 		for a in 0 upto allocAt.count() 'arrays'
 			self.settle(a)
@@ -238,15 +237,15 @@ export type ArrayFrames
 	// findUses keeps each array that an instruction or a terminator of f reads as anything but the array of an element
 	// access, a length, a drop of elements with nothing to drop, a call of an entry that only reads, the reserve and
 	// the fill that give its room, the one store to its slot, or an argument of a call whose callee's parameter there leaves
-	// it where it is (own, leaves, reads and first say which, as framedAt reads them), and records what those give. Its
+	// it where it is (own and named say which, as framedAt reads them), and records what those give. Its
 	// slot's address may go nowhere else, and its slot may be named by nothing but those, its loads and its drop.
-	function findUses(mutates self, f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, leaves LeavesList, reads Array with bool, first Count)
+	function findUses(mutates self, f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, named NamedModules)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if readsInPlace(x.op) then continue 'instrs'
 			if x.op == ir.Opcode.opLoadAt and countAt(placeOfReg, i: regIndex(ir.loadAtAddr(x))) != noFrameArray then continue 'instrs'
 			if x.op == ir.Opcode.opCall 'direct'
-				self.useArgs(f, x: x, own: own, leaves: leaves, reads: reads, first: first)
+				self.useArgs(f, x: x, own: own, named: named)
 				continue 'instrs'
 			end 'direct'
 			if ir.instrNamesSlot(x) and self.slotUse(f, x: x, tt: tt, types: types) then continue 'instrs'
@@ -314,7 +313,7 @@ export type ArrayFrames
 
 	// useArgs keeps each array whose box, or its slot's address, the direct call x passes where its callee's parameter does
 	// not leave the array where it is.
-	function useArgs(mutates self, f ir.IrFunction, x ir.Instr, own Leaves, leaves LeavesList, reads Array with bool, first Count)
+	function useArgs(mutates self, f ir.IrFunction, x ir.Instr, own Leaves, named NamedModules)
 		let callee = ir.callCallee(f, x: x)
 		let start = ir.callArgsStart(x)
 		for j in 0 upto ir.callArgsCount(x) 'args'
@@ -323,7 +322,7 @@ export type ArrayFrames
 			if a == noFrameArray then a = countAt(placeOfReg, i: r)
 			if a == noFrameArray then a = countAt(viewOfReg, i: r)
 			if a == noFrameArray then continue 'args'
-			if not framedAt(callee, param: j, own: own, leaves: leaves, reads: reads, first: first) then setFlag(kept, i: a - 1, v: true)
+			if not framedAt(callee, param: j, own: own, named: named) then setFlag(kept, i: a - 1, v: true)
 		end 'args'
 	end 'useArgs'
 

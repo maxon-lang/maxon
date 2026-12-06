@@ -1,0 +1,262 @@
+let QuoteByte = 39 as Byte
+
+// NoNode is the handle a declaration holds for an end label it does not have.
+let NoNode = 0 as ast.NodeID
+
+// BlockKind is what a block of a document declares: a declaration's kind, or nothing for a statement's labelled block.
+export enum BlockKind
+	function
+	type
+	enumeration
+	union
+	interface
+	extension
+	labelled
+end 'BlockKind'
+
+// Block is a block of a document as the parse of its text holds it: the name that opens it and the end label that closes it,
+// as bytes of the document's text.
+export type Block
+	export var kind as BlockKind
+	export var name as String
+	// opener is where the block's first line starts its header, and nameAt where the name that opens it starts.
+	export var opener as Count
+	export var nameAt as Count
+	export var closer as Option with Count
+	export var topLevel as bool
+
+	static function make(kind BlockKind, consumes name String, opener Count, nameAt Count, consumes closer Option with Count, topLevel bool) returns Block
+		return Block{kind: kind, name: name, opener: opener, nameAt: nameAt, closer: closer, topLevel: topLevel}
+	end 'make'
+
+	export function nameEnd() returns Count
+		return endOfName(nameAt, name: name)
+	end 'nameEnd'
+
+	// isNamedAt is whether a cursor at the byte at is on either name of a block its end label closes, the name's end included.
+	export function isNamedAt(at Count) returns bool
+		return match closer 'closer'
+			some(held) gives touches(at, start: nameAt, finish: nameEnd()) or touches(at, start: held, finish: endOfName(held, name: name))
+			none gives false
+		end 'closer'
+	end 'isNamedAt'
+end 'Block'
+
+export typealias Blocks = Array with Block
+
+// FileTree is the part of a module's tree that one file of a document is: the module's text from start to finish is the file.
+type FileTree
+	var start as Count
+	var finish as Count
+
+	static function of(start Count, finish Count) returns FileTree
+		return FileTree{start: start, finish: finish}
+	end 'of'
+
+	function holds(offset Count) returns bool
+		return offset >= start and offset < finish
+	end 'holds'
+
+	// byteOf is the byte of the document that the module's offset is.
+	function byteOf(offset Count) returns Count
+		return try offset - start otherwise panic("FileTree.byteOf: an offset before the file")
+	end 'byteOf'
+end 'FileTree'
+
+// blocksOf are the blocks of the document as a parse of its current text holds them, declarations and statements. It reads
+// no snapshot, so a request that asks for them never waits for a check.
+export function blocksOf(document Document) returns Blocks
+	var blocks = Blocks.create(0)
+	var files = ast.StringList.create(0)
+	files.push(document.path.clone())
+	var texts = ast.StringList.create(0)
+	texts.push(document.text.clone())
+	let parsed = syntax.parseModuleFiles(BufferModule, path: document.path.clone(), filePaths: files, fileTexts: texts, target: ast.Target.host(), debugStream: false, libraryTier: parsedInLibraryTier(document), recovers: true, minted: ast.StringList.create(0))
+	match parsed 'parsed'
+		ok(module) then addBlocks(module, into: blocks)
+		recovered(module, _) then addBlocks(module, into: blocks)
+		err then return blocks
+	end 'parsed'
+	return blocks
+end 'blocksOf'
+
+// BufferModule is the module a document's own parse is of, which no check reads.
+let BufferModule = 0 as diag.ModuleID
+
+function addBlocks(module ast.ParsedModule, mutates into Blocks)
+	let span = FileTree.of(0, finish: module.tree.text.byteLength())
+	addDeclarationBlocks(module.tree, decls: module.decls, span: span, into: into)
+	addStatementBlocks(module.tree, span: span, into: into)
+end 'addBlocks'
+
+// parsedInLibraryTier is whether the document is a file of a checkout's runtime, standard library or compiler, which its
+// project parses in the library tier, where a declaration may take the names reserved for the tier.
+function parsedInLibraryTier(document Document) returns bool
+	if not document.isFile then return false
+	var dir = project.parentDir(document.path)
+	while not isLibraryTier(dir) and not isCompilerTier(dir) 'climb'
+		let above = project.parentDir(dir)
+		if above == dir or above == "" or above == "." then return false
+		dir = above
+	end 'climb'
+	return true
+end 'parsedInLibraryTier'
+
+function isCompilerTier(dir String) returns bool
+	return project.lastComponent(dir) == project.compilerDirName and project.isCheckoutDirectory(project.parentDir(dir))
+end 'isCompilerTier'
+
+function addDeclarationBlocks(tree ast.Tree, decls ast.DeclList, span FileTree, mutates into Blocks)
+	for decl in decls 'decls'
+		match decl 'decl'
+			funcDecl(f) then addFunctionBlock(tree, f: f, span: span, topLevel: true, into: into)
+			typeDecl(t) then addNamedBlock(tree, id: t.id, kind: BlockKind.type, endRef: t.endRef, span: span, into: into)
+			enumDecl(e) then addNamedBlock(tree, id: e.id, kind: BlockKind.enumeration, endRef: e.endRef, span: span, into: into)
+			unionDecl(u) then addNamedBlock(tree, id: u.id, kind: BlockKind.union, endRef: u.endRef, span: span, into: into)
+			interfaceDecl(i) then addNamedBlock(tree, id: i.id, kind: BlockKind.interface, endRef: i.endRef, span: span, into: into)
+			extensionDecl(x) then addExtensionBlock(tree, x: x, span: span, into: into)
+			constDecl or
+			aliasDecl then continue 'decls'
+		end 'decl'
+		addMethodBlocks(tree, methods: methodsOf(decl), span: span, into: into)
+	end 'decls'
+end 'addDeclarationBlocks'
+
+function methodsOf(decl ast.Decl) returns ast.FuncDeclList
+	return match decl 'decl'
+		typeDecl(t) gives t.methods.clone()
+		enumDecl(e) gives e.methods.clone()
+		unionDecl(u) gives u.methods.clone()
+		extensionDecl(x) gives x.methods.clone()
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		interfaceDecl gives ast.FuncDeclList.create(0)
+	end 'decl'
+end 'methodsOf'
+
+// functionsOf are the functions the module declares: each at its top, and each method of its declarations.
+function functionsOf(m ast.Module) returns ast.FuncDeclList
+	var functions = ast.FuncDeclList.create(0)
+	for decl in m.decls 'decls'
+		match decl 'decl'
+			funcDecl(f) then functions.push(f.clone())
+			typeDecl or
+			enumDecl or
+			unionDecl or
+			extensionDecl or
+			constDecl or
+			aliasDecl or
+			interfaceDecl then functions.append(methodsOf(decl))
+		end 'decl'
+	end 'decls'
+	return functions
+end 'functionsOf'
+
+function addMethodBlocks(tree ast.Tree, methods ast.FuncDeclList, span FileTree, mutates into Blocks)
+	for method in methods 'methods'
+		addFunctionBlock(tree, f: method, span: span, topLevel: false, into: into)
+	end 'methods'
+end 'addMethodBlocks'
+
+function addFunctionBlock(tree ast.Tree, f ast.FuncDecl, span FileTree, topLevel bool, mutates into Blocks)
+	let start = tree.startOf(f.id) as Count
+	if not span.holds(start) then return
+	if not f.testName.isEmpty() 'test'
+		into.push(Block.make(BlockKind.function, name: f.testName.clone(), opener: span.byteOf(start), nameAt: span.byteOf(testNameStart(tree, from: start)), closer: closerOf(tree, endRef: f.endRef, span: span), topLevel: topLevel))
+		return
+	end 'test'
+	let at = tree.declNameStart(f.id) as Count
+	into.push(Block.make(BlockKind.function, name: f.name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closerOf(tree, endRef: f.endRef, span: span), topLevel: topLevel))
+end 'addFunctionBlock'
+
+// testNameStart is where the name inside the quotes of a test's header starts.
+function testNameStart(tree ast.Tree, from Count) returns Count
+	var at = from
+	while at < tree.text.byteLength() and tree.text.byteAt(at) != QuoteByte 'quote'
+		at = at + 1
+	end 'quote'
+	return try at + 1 otherwise panic("testNameStart: a test's name past the end of its text")
+end 'testNameStart'
+
+function addNamedBlock(tree ast.Tree, id ast.NodeID, kind BlockKind, endRef ast.NodeID, span FileTree, mutates into Blocks)
+	addWordBlock(tree, id: id, kind: kind, at: tree.declNameStart(id) as Count, endRef: endRef, span: span, into: into)
+end 'addNamedBlock'
+
+// An extension is opened by the type it extends, whose name its end label repeats.
+function addExtensionBlock(tree ast.Tree, x ast.ExtensionDecl, span FileTree, mutates into Blocks)
+	addWordBlock(tree, id: x.id, kind: BlockKind.extension, at: tree.startOf(x.target) as Count, endRef: x.endRef, span: span, into: into)
+end 'addExtensionBlock'
+
+// addWordBlock adds the top-level declaration id, whose name is the word at the offset at.
+function addWordBlock(tree ast.Tree, id ast.NodeID, kind BlockKind, at Count, endRef ast.NodeID, span FileTree, mutates into Blocks)
+	let start = tree.startOf(id) as Count
+	if not span.holds(start) then return
+	let name = tree.text.sliceBytes(at, endPos: ast.wordEnd(tree.text, at: at))
+	into.push(Block.make(kind, name: name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closerOf(tree, endRef: endRef, span: span), topLevel: true))
+end 'addWordBlock'
+
+// closerOf is where the name of the end label endRef starts, which a block that its file leaves open has none of.
+function closerOf(tree ast.Tree, endRef ast.NodeID, span FileTree) returns Option with Count
+	if endRef == NoNode then return Option.none
+	let ref = ast.endLabelNameRef(tree, id: endRef)
+	if ref == 0 then return Option.none
+	let at = (ref - 1) as Count
+	if not span.holds(at) then return Option.none
+	return Option.some(span.byteOf(at))
+end 'closerOf'
+
+function addStatementBlocks(tree ast.Tree, span FileTree, mutates into Blocks)
+	for at in 0 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("addStatementBlocks: a tree larger than its node handles")
+		if not span.holds(tree.startOf(id) as Count) then continue 'records'
+		let kind = tree.kindOf(id)
+		if kind == ast.NodeKind.ifStmt 'if'
+			addLabelled(tree, id: id, labelRef: ast.ifStmtLabelRef(tree, id: id), endRef: ast.ifStmtEnd(tree, id: id), span: span, into: into)
+			addLabelled(tree, id: id, labelRef: ast.ifStmtElseLabelRef(tree, id: id), endRef: ast.ifStmtElseEnd(tree, id: id), span: span, into: into)
+		end 'if' else if kind == ast.NodeKind.ifTryStmt 'ifTry'
+			addLabelled(tree, id: id, labelRef: ast.ifTryStmtLabelRef(tree, id: id), endRef: ast.ifTryStmtEnd(tree, id: id), span: span, into: into)
+			addLabelled(tree, id: id, labelRef: ast.ifTryStmtElseLabelRef(tree, id: id), endRef: ast.ifTryStmtElseEnd(tree, id: id), span: span, into: into)
+		end 'ifTry' else if kind == ast.NodeKind.whileStmt 'while'
+			addLabelled(tree, id: id, labelRef: ast.whileStmtLabelRef(tree, id: id), endRef: ast.whileStmtEnd(tree, id: id), span: span, into: into)
+		end 'while' else if kind == ast.NodeKind.forStmt 'for'
+			addLabelled(tree, id: id, labelRef: ast.forStmtLabelRef(tree, id: id), endRef: ast.forStmtEnd(tree, id: id), span: span, into: into)
+		end 'for' else if kind == ast.NodeKind.tryStmt 'try'
+			addLabelled(tree, id: id, labelRef: ast.tryStmtLabelRef(tree, id: id), endRef: ast.tryStmtEnd(tree, id: id), span: span, into: into)
+			addLabelled(tree, id: id, labelRef: ast.tryStmtHandlerLabelRef(tree, id: id), endRef: ast.tryStmtHandlerEnd(tree, id: id), span: span, into: into)
+		end 'try' else if kind == ast.NodeKind.handlerBlock 'handler'
+			addLabelled(tree, id: id, labelRef: ast.handlerBlockLabelRef(tree, id: id), endRef: ast.handlerBlockEnd(tree, id: id), span: span, into: into)
+		end 'handler' else if kind == ast.NodeKind.matchCore 'match'
+			addLabelled(tree, id: id, labelRef: ast.matchCoreLabelRef(tree, id: id), endRef: ast.matchCoreEnd(tree, id: id), span: span, into: into)
+		end 'match'
+	end 'records'
+end 'addStatementBlocks'
+
+// addLabelled adds the block that the label at labelRef opens and the end label endRef closes, where the statement has one.
+function addLabelled(tree ast.Tree, id ast.NodeID, labelRef diag.U32, endRef ast.NodeID, span FileTree, mutates into Blocks)
+	if labelRef == 0 then return
+	let at = (labelRef - 1) as Count
+	if not span.holds(at) then return
+	let name = tree.labelAt(labelRef)
+	let opener = lineStartBefore(tree.text, at: at, floor: span.start)
+	into.push(Block.make(BlockKind.labelled, name: name.clone(), opener: span.byteOf(opener), nameAt: span.byteOf(at), closer: closerOf(tree, endRef: endRef, span: span), topLevel: false))
+end 'addLabelled'
+
+// lineStartBefore is where the line that holds the byte at starts, no earlier than floor.
+function lineStartBefore(text String, at Count, floor Count) returns Count
+	var start = at
+	while start > floor and text.byteAt(start - 1) != LineFeedByte 'line'
+		start = start - 1
+	end 'line'
+	return start
+end 'lineStartBefore'
+
+// touches is whether a cursor at the byte at is on the name from start to finish.
+function touches(at Count, start Count, finish Count) returns bool
+	return at >= start and at <= finish
+end 'touches'
+
+// endOfName is the byte after the name that starts at the byte at.
+function endOfName(at Count, name String) returns Count
+	return try at + name.byteLength() otherwise panic("endOfName: a name past the end of its text")
+end 'endOfName'

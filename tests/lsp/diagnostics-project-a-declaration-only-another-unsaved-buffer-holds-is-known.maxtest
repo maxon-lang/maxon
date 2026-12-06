@@ -1,0 +1,47 @@
+let TwoUnsavedBuffersDirName = "diagnostics-project-two-unsaved-buffers"
+
+let TwoUnsavedBuffersNamingFileName = "a.maxon"
+
+let TwoUnsavedBuffersDeclaringFileName = "b.maxon"
+
+let TwoUnsavedBuffersNamingSavedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let TwoUnsavedBuffersDeclaringSavedSource = "function other() returns ExitCode\n\treturn 1\nend 'other'\n"
+
+let TwoUnsavedBuffersNamingBufferSource = "function main() returns ExitCode\n\treturn answer()\nend 'main'\n"
+
+let TwoUnsavedBuffersDeclaringBufferSource = "function answer() returns ExitCode\n\treturn 7\nend 'answer'\n"
+
+test 'a declaration only another unsaved buffer holds is a name this buffer may use'
+	let root = stagedProjectDiagnosticsRoot(TwoUnsavedBuffersDirName)
+	writeCorpusFile(root, fileName: TwoUnsavedBuffersNamingFileName, content: TwoUnsavedBuffersNamingSavedSource)
+	writeCorpusFile(root, fileName: TwoUnsavedBuffersDeclaringFileName, content: TwoUnsavedBuffersDeclaringSavedSource)
+	let probe = probeAgainstAnotherUnsavedBuffer(root, namingFileName: TwoUnsavedBuffersNamingFileName, namingContent: TwoUnsavedBuffersNamingBufferSource, declaringFileName: TwoUnsavedBuffersDeclaringFileName, declaringContent: TwoUnsavedBuffersDeclaringBufferSource)
+	discardStagedDir(root)
+	try expectNoProjectDiagnostics(probe, note: "`answer` is declared by the open buffer of `b.maxon`, whose file on disk declares only `other`, and `a.maxon` calls it in its own open buffer. Both buffers are unsaved, so every open buffer is read as its text and a check that reads `b.maxon` from disk tells the author that a function they have just typed does not exist.")
+end 'a declaration only another unsaved buffer holds is a name this buffer may use'
+
+function probeAgainstAnotherUnsavedBuffer(root FilePath, namingFileName String, namingContent String, declaringFileName String, declaringContent String) returns ProjectDiagnosticsProbe
+	var client = LspClient.start()
+	let probe = collectAgainstAnotherUnsavedBuffer(client, root: root, namingFileName: namingFileName, namingContent: namingContent, declaringFileName: declaringFileName, declaringContent: declaringContent)
+	client.release()
+	return probe
+end 'probeAgainstAnotherUnsavedBuffer'
+
+function collectAgainstAnotherUnsavedBuffer(mutates client LspClient, root FilePath, namingFileName String, namingContent String, declaringFileName String, declaringContent String) returns ProjectDiagnosticsProbe
+	if let items = try publishedAgainstAnotherUnsavedBuffer(client, root: root, namingFileName: namingFileName, namingContent: namingContent, declaringFileName: declaringFileName, declaringContent: declaringContent) 'answered'
+		return ProjectDiagnosticsProbe.published(items)
+	end 'answered' else (e) 'failed'
+		return ProjectDiagnosticsProbe.broke(e.explained())
+	end 'failed'
+end 'collectAgainstAnotherUnsavedBuffer'
+
+function publishedAgainstAnotherUnsavedBuffer(mutates client LspClient, root FilePath, namingFileName String, namingContent String, declaringFileName String, declaringContent String) returns PublishedDiagnosticArray throws LspClientError
+	let namingUri = fileUriOf(root.join(namingFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(fileUriOf(root.join(declaringFileName)), content: declaringContent)
+	try client.openDocument(namingUri, content: namingContent)
+	let published = try client.awaitPublishedDiagnostics(namingUri)
+	return published.items
+end 'publishedAgainstAnotherUnsavedBuffer'

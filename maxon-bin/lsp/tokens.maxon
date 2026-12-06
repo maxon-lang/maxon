@@ -1,0 +1,236 @@
+let MethodSemanticTokens = "textDocument/semanticTokens/full"
+
+let SemanticTokensProviderKey = "semanticTokensProvider"
+
+// SemanticTokensCapability's legend is the contract of every token's class: a client reads a class by its place in
+// tokenTypes, and the tests/lsp semantic-token cases pin those places. TokenClass names the same places.
+let SemanticTokensCapability = "\{\"legend\":\{\"tokenTypes\":[\"keyword\",\"type\",\"struct\",\"enum\",\"interface\",\"function\",\"method\",\"variable\",\"parameter\",\"modifier\",\"enumMember\",\"property\",\"string\",\"number\",\"comment\",\"operator\",\"capability\",\"label\"],\"tokenModifiers\":[]\},\"full\":true\}"
+
+let DataKey = "data"
+
+let NewlineByte = 10 as Byte
+
+let ReturnByte = 13 as Byte
+
+// FloatWord is the primitive a float alias is built on, which is not a reserved word and names no declaration.
+let FloatWord = "float"
+
+// FrozenWord is the capability a type names as `frozen with T`.
+let FrozenWord = "frozen"
+
+// TokenClass is a token type by its place in the legend of SemanticTokensCapability.
+enum TokenClass
+	keyword = 0
+	typeName = 1
+	function = 5
+	variable = 7
+	enumMember = 10
+	text = 12
+	number = 13
+	comment = 14
+	capability = 16
+	label = 17
+end 'TokenClass'
+
+// Coloured is a run of the text that one token class colours.
+type Coloured
+	var at as Count
+	var until as Count
+	var tokenClass as TokenClass
+
+	static function of(at Count, until Count, tokenClass TokenClass) returns Coloured
+		return Coloured{at: at, until: until, tokenClass: tokenClass}
+	end 'of'
+end 'Coloured'
+
+typealias ColouredRuns = Array with Coloured
+
+// NameClasses are, by the offset in the module's text of a name or a label, the class the check gives it.
+typealias NameClasses = table.IntMap with TokenClass
+
+function answerSemanticTokens(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	match consumes session.asked(call) 'asked'
+		some(asked) then return tokensReply(asked)
+		none then return jsonrpc.Reply.nothing()
+	end 'asked'
+end 'answerSemanticTokens'
+
+// tokensReply colours the text the check read of the document, as the check read it; a document the check did not read is
+// coloured by its tokens alone.
+function tokensReply(asked Asked) returns jsonrpc.Reply
+	match consumes moduleFileOf(asked.snapshot, path: asked.document.path) 'file'
+		some(file) then return encodedReply(checkedTextOf(asked.snapshot, path: asked.document.path), runs: colouredOf(checkedTextOf(asked.snapshot, path: asked.document.path), classes: nameClassesOf(share(asked.snapshot.project), file: file)))
+		none then return encodedReply(asked.document.text, runs: colouredOf(asked.document.text, classes: NameClasses.new()))
+	end 'file'
+end 'tokensReply'
+
+// nameClassesOf classes each name and label of the module file as the check read it: a name by what the check bound it
+// to, and a name in a type that the check bound to nothing, as a type parameter, or a type of the library, as a type. A
+// case read through its type is a member read, so a value. What the tree alone says wins over both: a character literal,
+// which is lexed as a label is; the capability word of a type; and a case's name, which may be a reserved word.
+function nameClassesOf(p ast.Project, file ModuleFile) returns NameClasses
+	var classes = NameClasses.new()
+	let tree = share(p.moduleAt(file.module).tree)
+	for site in sitesOf(p, module: file.module, file: file) 'sites'
+		classes.insert(file.byteOf(site.at), value: siteClass(p, tree: tree, site: site))
+	end 'sites'
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("nameClassesOf: a tree larger than its node handles")
+		let start = tree.startOf(id) as Count
+		if not file.holds(start) then continue 'records'
+		let kind = tree.kindOf(id)
+		if kind == ast.NodeKind.charLit then classes.insert(file.byteOf(start), value: TokenClass.text)
+		if kind == ast.NodeKind.enumCaseDecl or kind == ast.NodeKind.unionCaseDecl then classes.insert(file.byteOf(start), value: TokenClass.enumMember)
+		if (kind == ast.NodeKind.typeParam or kind == ast.NodeKind.constraint) and not classes.has(file.byteOf(start)) then classes.insert(file.byteOf(start), value: TokenClass.typeName)
+		if kind == ast.NodeKind.typeRef then classTypeRefName(tree, id: id, file: file, into: classes)
+		if kind == ast.NodeKind.nameExpr and not classes.has(file.byteOf(start)) and p.builtins.stdlibTypeMap.has(ast.nameExprName(tree, id: id)) then classes.insert(file.byteOf(start), value: TokenClass.typeName)
+	end 'records'
+	return classes
+end 'nameClassesOf'
+
+function classTypeRefName(tree ast.Tree, id ast.NodeID, file ModuleFile, mutates into NameClasses)
+	let nameAt = ast.typeRefNameRef(tree, id: id)
+	if nameAt == 0 then return
+	let at = file.byteOf((nameAt - 1) as Count)
+	if ast.typeRefName(tree, id: id) == FrozenWord then into.insert(at, value: TokenClass.capability)
+	if not into.has(at) then into.insert(at, value: TokenClass.typeName)
+end 'classTypeRefName'
+
+// siteClass is the class of a name the check read: a declaration's name, or a name of a declaration, by what it declares;
+// any other use by what it names. A function is coloured as one where it is declared; a call names a value, as a member
+// read does.
+function siteClass(p ast.Project, tree ast.Tree, site NameSite) returns TokenClass
+	match declarationClass(tree.kindOf(site.node)) 'declared'
+		some(tokenClass) then return tokenClass
+		none then break 'declared'
+	end 'declared'
+	if tree.kindOf(site.node) == ast.NodeKind.memberExpr and site.referent.isCase() then return TokenClass.variable
+	return match site.referent 'referent'
+		type(_) gives TokenClass.typeName
+		caseOf(_, _) gives TokenClass.enumMember
+		declaration(module, node) gives namedDeclarationClass(p, module: module, node: node)
+		local or
+		function or
+		field or
+		view gives TokenClass.variable
+	end 'referent'
+end 'siteClass'
+
+// namedDeclarationClass is the class of a name of the declaration: a type's and a case's as what they declare, and a
+// function's, a constant's and a binding's as a value.
+function namedDeclarationClass(p ast.Project, module diag.ModuleID, node ast.NodeID) returns TokenClass
+	match declarationClass(moduleOf(p, id: module).tree.kindOf(node)) 'declared'
+		some(tokenClass) then return TokenClass.variable if tokenClass == TokenClass.function else tokenClass
+		none then return TokenClass.variable
+	end 'declared'
+end 'namedDeclarationClass'
+
+// declarationClass is the class of the name a declaration of the kind declares, where it declares a function, a type or a
+// case.
+function declarationClass(kind ast.NodeKind) returns Option with TokenClass
+	if kind == ast.NodeKind.funcDecl or kind == ast.NodeKind.funcSig then return Option.some(TokenClass.function)
+	if kind == ast.NodeKind.typeDecl or kind == ast.NodeKind.enumDecl or kind == ast.NodeKind.unionDecl or kind == ast.NodeKind.aliasDecl or kind == ast.NodeKind.interfaceDecl then return Option.some(TokenClass.typeName)
+	if kind == ast.NodeKind.enumCaseDecl or kind == ast.NodeKind.unionCaseDecl then return Option.some(TokenClass.enumMember)
+	return Option.none
+end 'declarationClass'
+
+// colouredOf are the coloured runs of the text, in order: each token the lexer reads that has a class, and each comment
+// between them.
+function colouredOf(text String, classes NameClasses) returns ColouredRuns
+	var runs = ColouredRuns.create(0)
+	let tokens = try documentTokens(text) otherwise return runs
+	var after = 0 as Count
+	for token in tokens 'tokens'
+		if token.length == 0 then continue 'tokens'
+		let at = token.start as Count
+		pushComments(text, from: after, until: at, into: runs)
+		after = token.endOffset()
+		match consumes tokenClassOf(text, token: token, classes: classes) 'class'
+			some(tokenClass) then runs.push(Coloured.of(at, until: after, tokenClass: tokenClass))
+			none then continue 'tokens'
+		end 'class'
+	end 'tokens'
+	pushComments(text, from: after, until: text.byteLength(), into: runs)
+	return runs
+end 'colouredOf'
+
+// tokenClassOf is the class of a token, which punctuation and layout have none of. A reserved word is a keyword except
+// where it names a case or is a type; a capability word and a primitive's name are names the check classes.
+function tokenClassOf(text String, token syntax.Token, classes NameClasses) returns Option with TokenClass
+	let kind = token.kind
+	let at = token.start as Count
+	if kind == syntax.TokenKind.integer or kind == syntax.TokenKind.floatNumber then return Option.some(TokenClass.number)
+	if kind == syntax.TokenKind.string or kind == syntax.TokenKind.byteString then return Option.some(TokenClass.text)
+	if kind == syntax.TokenKind.label or kind == syntax.TokenKind.testName then return Option.some(classOr(classes, at: at, fallback: TokenClass.label))
+	if kind == syntax.TokenKind.kw_int or kind == syntax.TokenKind.kw_Self then return Option.some(TokenClass.typeName)
+	if kind == syntax.TokenKind.hashIf or kind == syntax.TokenKind.hashElse or kind == syntax.TokenKind.hashEndif then return Option.some(TokenClass.keyword)
+	let word = token.text(text)
+	if ast.isReserved(word) then return Option.some(classOr(classes, at: at, fallback: TokenClass.keyword))
+	if kind != syntax.TokenKind.name then return Option.none
+	match classes.copied(at) 'classed'
+		some(tokenClass) then return Option.some(tokenClass)
+		none then break 'classed'
+	end 'classed'
+	if ast.isSizedTypeName(word) or word == FloatWord then return Option.some(TokenClass.typeName)
+	return Option.some(TokenClass.variable)
+end 'tokenClassOf'
+
+// pushComments colours each comment of the text from..until. Only whitespace and comments lie between tokens, so a slash there
+// opens a comment.
+function pushComments(text String, from Count, until Count, mutates into ColouredRuns)
+	var at = from
+	while at < until 'gap'
+		if text.byteAt(at) == SlashByte 'comment'
+			let stop = commentEnd(text, at: at, until: until)
+			into.push(Coloured.of(at, until: stop, tokenClass: TokenClass.comment))
+			at = stop
+			continue 'gap'
+		end 'comment'
+		at = at + 1
+	end 'gap'
+end 'pushComments'
+
+function commentEnd(text String, at Count, until Count) returns Count
+	var stop = at
+	while stop < until and text.byteAt(stop) != NewlineByte and text.byteAt(stop) != ReturnByte 'line'
+		stop = stop + 1
+	end 'line'
+	return stop
+end 'commentEnd'
+
+// encodedReply is the protocol's relative encoding of the runs: each line of a run, as the protocol forbids a token across
+// lines, by its line and character after the one before it.
+function encodedReply(text String, runs ColouredRuns) returns jsonrpc.Reply
+	let lines = LineIndex.of(text)
+	var doc = JsonDoc.create()
+	var data = JsonNodeIdArray.create(0)
+	var previous = TextPosition.at(0, character: 0)
+	for run in runs 'runs'
+		var begin = run.at
+		while begin < run.until 'lines'
+			let stop = commentEnd(text, at: begin, until: run.until)
+			if stop > begin 'segment'
+				let start = lines.positionOf(begin)
+				let finish = lines.positionOf(stop)
+				let deltaLine = start.line - previous.line
+				let deltaCharacter = start.character if deltaLine > 0 else start.character - previous.character
+				for value in [deltaLine as JsonInt, deltaCharacter as JsonInt, (finish.character - start.character) as JsonInt, run.tokenClass, 0 as JsonInt] 'values'
+					data.push(doc.add(JsonNode.numberNode(value as JsonFloat)))
+				end 'values'
+				previous = start
+			end 'segment'
+			if stop >= run.until then break 'lines'
+			begin = stop + 1
+		end 'lines'
+	end 'runs'
+	let node = doc.add(JsonNode.arrayNode(data))
+	return keyedReply(doc, key: DataKey, node: node)
+end 'encodedReply'
+
+// classOr is the class the check gives the token at, and fallback where it gives none.
+function classOr(classes NameClasses, at Count, fallback TokenClass) returns TokenClass
+	return match classes.copied(at) 'classed'
+		some(tokenClass) gives tokenClass
+		none gives fallback
+	end 'classed'
+end 'classOr'

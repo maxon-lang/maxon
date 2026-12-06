@@ -1,0 +1,48 @@
+let FirstModifiedSeconds = 1700000000
+
+let FirstModifiedNanos = 100000000
+
+let ReplacedModifiedNanos = 600000000
+
+function stampOf(path FilePath) returns FileStamp
+	return try FileStamp.of(path) otherwise panic("{path} cannot be stamped")
+end 'stampOf'
+
+function writeAt(path FilePath, content String, nanos NanosOfSecond)
+	try File.writeText(path, content: content) otherwise panic("{path} cannot be written")
+	let moment = Timestamp.create(FirstModifiedSeconds, nanos: nanos)
+	try File.setTimes(path, accessedTime: moment, modifiedTime: moment) otherwise panic("the times of {path} cannot be set")
+end 'writeAt'
+
+function show(what String, changed bool)
+	print("{what}: {"changed" if changed else "unchanged"}\n")
+end 'show'
+
+function main() returns ExitCode
+	let temporary = try Directory.temporary() otherwise panic("no temporary directory is named")
+	let path = temporary.join("file-stamp-{Process.id()}")
+	let missing = stampOf(path)
+	print("a missing file exists: {missing.exists()}\n")
+	show("still missing", changed: stampOf(path).changedSince(missing))
+	writeAt(path, content: "aaaa", nanos: FirstModifiedNanos)
+	let first = stampOf(path)
+	print("a written file exists: {first.exists()}\n")
+	show("created", changed: first.changedSince(missing))
+	show("read again", changed: stampOf(path).changedSince(first))
+	try File.delete(path) otherwise panic("{path} cannot be deleted")
+	writeAt(path, content: "bbbb", nanos: ReplacedModifiedNanos)
+	show("replaced by four bytes half a second later", changed: stampOf(path).changedSince(first))
+	try File.delete(path) otherwise panic("{path} cannot be deleted")
+	show("deleted", changed: stampOf(path).changedSince(first))
+	show("a directory is no file", changed: stampOf(temporary).changedSince(missing))
+	return 0
+end 'main'
+
+//> a missing file exists: false
+//> still missing: unchanged
+//> a written file exists: true
+//> created: changed
+//> read again: unchanged
+//> replaced by four bytes half a second later: changed
+//> deleted: changed
+//> a directory is no file: unchanged

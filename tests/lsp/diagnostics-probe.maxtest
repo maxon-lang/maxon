@@ -1,0 +1,143 @@
+// diagnostics-probe.maxtest — one scripted `publishDiagnostics` session, written once, for every
+// `diagnostics-*` file. It declares no tests.
+//
+// The client, the release discipline and the SUBJECT/RUNNER split are `LspClient.maxon`'s.
+
+typealias SymbolTally = int(0 to i64.max)
+
+typealias PublishedDiagnosticsArray = Array with PublishedDiagnostics
+
+let DiagnosticsUri = "file:///diagnostics-publish.maxon"
+
+// The `source` every published diagnostic carries, and what an editor groups them under.
+let MaxonDiagnosticSource = "maxon"
+
+// The two documents three files in this family drive, side by side because they differ in exactly one
+// word: `tick` returns `LspDiagnosticsProbe` in one and a bare `int` in the other. One pair rather than a pair per
+// file, so "the same document, broken" is a fact rather than two texts that happen to agree.
+//
+// ⚠ A `b"…"` byte literal, closing quote IMMEDIATELY after the last source character: byte-exact, no
+// indentation stripped or added and no trailing newline. `diagnostics-ranges.maxtest` counts a column
+// ruler against the broken one.
+function compilingDocument() returns String
+	return String.from(b"typealias LspDiagnosticsProbe = int(0 to 100)
+
+function tick() returns LspDiagnosticsProbe
+	let probe = 0 as LspDiagnosticsProbe
+	return probe
+end 'tick'
+
+function main() returns ExitCode
+	return tick()
+end 'main'\n")
+end 'compilingDocument'
+
+function brokenDocument() returns String
+	return String.from(b"typealias LspDiagnosticsProbe = int(0 to 100)
+
+function tick() returns int
+	let probe = 0 as LspDiagnosticsProbe
+	return probe
+end 'tick'
+
+function main() returns ExitCode
+	return tick()
+end 'main'\n")
+end 'brokenDocument'
+
+// One step of a session, in the order a script lists them.
+union SessionStep
+	open(content String)
+	change(content String, version DocumentVersion)
+	close
+	// Take the next publish for this document. ⚠ It BLOCKS until one arrives, which is what makes a
+	// server that publishes nothing a named failure rather than a silent pass.
+	takePublish
+	takeSymbolCount
+end 'SessionStep'
+
+typealias SessionStepArray = Array with SessionStep
+
+// LSP requires a document's version to increase; it does not say where it starts.
+let BrokenEditVersion = 2 as DocumentVersion
+
+let FixedEditVersion = 3 as DocumentVersion
+
+union SessionOutcome
+	observed(symbolCount SymbolTally, publishes PublishedDiagnosticsArray)
+	broke(detail String)
+end 'SessionOutcome'
+
+// Run `script` against a fresh server and hand back what it observed. The client is released before the
+// outcome is returned, so an `Expect` that throws cannot skip the release.
+function runSession(script SessionStepArray) returns SessionOutcome
+	var client = LspClient.start()
+	let outcome = collectSession(client, script: script)
+	client.release()
+	return outcome
+end 'runSession'
+
+function collectSession(mutates client LspClient, script SessionStepArray) returns SessionOutcome
+	if let outcome = try scriptedSession(client, script: script) 'answered'
+		return outcome
+	end 'answered' else (e) 'failed'
+		return SessionOutcome.broke(e.explained())
+	end 'failed'
+end 'collectSession'
+
+function scriptedSession(mutates client LspClient, script SessionStepArray) returns SessionOutcome throws LspClientError
+	var publishes = PublishedDiagnosticsArray.create(0)
+	var symbolCount = 0 as SymbolTally
+	_ = try client.initialize()
+	try client.initialized()
+	for step in script 'eachStep'
+		match step 'kind'
+			open(content) then try client.openDocument(DiagnosticsUri, content: content)
+			change(content, version) then try client.changeDocument(DiagnosticsUri, content: content, version: version)
+			close then try client.closeDocument(DiagnosticsUri)
+			takePublish then publishes.push(try client.awaitPublishedDiagnostics(DiagnosticsUri))
+			takeSymbolCount then symbolCount = try openSymbolCount(client)
+		end 'kind'
+	end 'eachStep'
+	return SessionOutcome.observed(symbolCount, publishes: publishes)
+end 'scriptedSession'
+
+function openSymbolCount(mutates client LspClient) returns SymbolTally throws LspClientError
+	let outline = try client.documentSymbols(DiagnosticsUri)
+	return outline.symbols.count() as SymbolTally
+end 'openSymbolCount'
+
+// --- Reading an outcome -----------------------------------------------------------------------
+
+function observedPublishes(outcome SessionOutcome, what String) returns PublishedDiagnosticsArray throws TestFailure
+	match outcome 'session'
+		observed(_, publishes) then return publishes.clone()
+		broke(detail) then try Expect.fail("{what} published nothing this test could read: {detail}. An editor learns about an error ONLY from this notification — there is no request it can send to ask.")
+	end 'session'
+	panic("observedPublishes: the `broke` arm always throws, so this line is unreachable")
+end 'observedPublishes'
+
+function publishAt(publishes PublishedDiagnosticsArray, index SymbolTally) returns PublishedDiagnostics throws TestFailure
+	return try publishes.get(index as ElementIndex).clone() otherwise 'missing'
+		try Expect.fail("the session observed {publishes.count()} publish(es), and this assertion needs the one at {index}.")
+		panic("publishAt: `Expect.fail` always throws")
+	end 'missing'
+end 'publishAt'
+
+// Open `document`, take the one publish it produces, and hand back its items.
+function publishedFor(document String, what String) returns PublishedDiagnosticArray throws TestFailure
+	let script = [SessionStep.open(document.clone()), SessionStep.takePublish]
+	return (try publishAt(try observedPublishes(runSession(script), what: what), index: 0)).items.clone()
+end 'publishedFor'
+
+// The single diagnostic a fixture must publish. ⭐ The COUNT is asserted, not merely the presence: a
+// publish carrying a second diagnostic is one the compiler does not raise for a `maxon build` of the same
+// text, and reading element 0 alone would hide it.
+function onlyPublishedDiagnostic(document String, what String) returns PublishedDiagnostic throws TestFailure
+	let items = try publishedFor(document, what: what)
+	try Expect.equal(items.count(), expected: 1, message: "{what} must publish exactly ONE diagnostic. A second one is something a `maxon build` of the same text does not report, and reading element 0 alone would hide it.")
+	return try items.get(0).clone() otherwise 'noItem'
+		try Expect.fail("the count above was 1, so element 0 exists.")
+		panic("onlyPublishedDiagnostic: `Expect.fail` always throws")
+	end 'noItem'
+end 'onlyPublishedDiagnostic'
