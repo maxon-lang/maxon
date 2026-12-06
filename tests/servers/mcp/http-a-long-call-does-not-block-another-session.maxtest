@@ -10,9 +10,8 @@ end 'concurrentSleeperSource'
 
 function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, bool, JsonDoc, HttpWireAnswer, HttpWireAnswer) throws McpClientError
 	let longSession = try server.initializeOk()
-	let otherSession = try server.initializeOk()
 	let longCall = async runHttpExecuteAsync(server.address.clone(), sessionId: longSession.clone(), id: 2, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
-	let (duringCall, stillAliveDuringList) = try listWhileSleeping(server.address, otherSession: otherSession, pidFile: pidFile) otherwise (e) 'err'
+	let (otherSession, duringCall, stillAliveDuringList) = try listWhileSleeping(server, pidFile: pidFile) otherwise (e) 'err'
 		longCall.cancel()
 		throw e
 	end 'err'
@@ -22,10 +21,13 @@ function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePa
 	return (duringCall, stillAliveDuringList, ran, longAfter, otherAfter)
 end 'runConcurrentSessionsCheck'
 
-function listWhileSleeping(address HttpMcpAddress, otherSession Option with String, pidFile FilePath) returns (HttpWireAnswer, bool) throws McpClientError
+// listWhileSleeping opens the other session once the long call's program runs: opened earlier, the build of that program could
+// outlast the idle timeout and sweep it.
+function listWhileSleeping(server HttpMcpServer, pidFile FilePath) returns (Option with String, HttpWireAnswer, bool) throws McpClientError
 	let pid = try tryRecordedPid(pidFile)
-	let duringCall = try address.post(methodRequest(3, method: ToolsListMethod), sessionId: otherSession)
-	return (duringCall, Process.isAlive(pid))
+	let otherSession = try server.initializeOk()
+	let duringCall = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: otherSession)
+	return (otherSession, duringCall, Process.isAlive(pid))
 end 'listWhileSleeping'
 
 test 'another sessions tools/list is answered while a long execute runs, and both sessions survive'

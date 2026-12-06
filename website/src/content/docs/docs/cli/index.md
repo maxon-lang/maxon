@@ -388,7 +388,7 @@ structured content holds:
 | `compiler` | the path of the compiler that ran the call (absent when the call was refused before one was chosen; a `debug_*` call refused with no session open has none either) |
 | `exitCode` | the child's exit code (absent when it was refused, or when the child's status could not be read); for a `debug_*` tool, present when the debugger, or the build of a `debug_start`, ended |
 | `stdout`, `stderr` | what the child wrote to each, up to its end; for a `debug_*` tool `stderr` is the debugger's, present when it ended, and `stdout` is the build's, present when the build of a `debug_start` ended (what the debugger writes to its standard output is `events` and `output`) |
-| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended`; for a `debug_*` tool also the debugger's first `error` event of the call, `the build of the program to debug failed`, `the debugger ended before it answered`, and a refusal named under "Debug sessions" |
+| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended`; for a `debug_*` tool also the debugger's first `error` event of the call, `the build of the program to debug failed`, the diagnostic a debugger that ended before it answered wrote to its standard error (`the debugger ended before it answered` when it wrote none), and a refusal named under "Debug sessions" |
 | `state` | for a `debug_*` tool, the program's state as the debugger's last `ready` line named it: `parked`, `stopped`, `running` or `ended`; `ended` too before the session's first `ready` and when no session is open |
 | `events` | for a `debug_*` tool, the debugger's events of this call as the JSON objects it wrote, in order and without its `output` and `ready` events (`breakpoint`, `stop`, `backtrace`, `locals`, `value`, `exit`, `crash`, `timeout` and `error`; see "Debug info" in COMPILER.md) |
 | `output` | for a `debug_*` tool, the lines the program wrote since the previous answer of the session, each without its line end; an answer holds at most 4 MiB of them, and when more arrived the oldest are dropped behind a first line that says how many |
@@ -466,7 +466,8 @@ the error the debugger gives for a name it cannot find at that stop.
 
 **Other hosts.** The `debug_*` tools are served on every target. On a host where the debugger does not run, `debug_start` starts
 its child as everywhere, the child exits 1 with the debugger's refusal, `debug: a debug session runs on x64-windows only, and
-this compiler runs on <host target>`, and the answer is an error with `state` `ended`, `exitCode` `1` and that text in `stderr`.
+this compiler runs on <host target>`, and the answer is an error whose `error` is that refusal, with `state` `ended`, `exitCode`
+`1` and the refusal, with its line end, in `stderr`.
 
 ### Exit Codes
 

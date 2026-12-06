@@ -111,17 +111,17 @@ end 'awaitFile'
 
 // lateLineSession starts LateLineSource from the executable built in caseDir as request 2 and runs it with `continue` as
 // request 3, whose answer comes before the program writes; then it lets the program write and waits until it has. It is the
-// answer of the `continue`.
-public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath) returns JsonDoc
+// answer of the `continue`, or none where the case ends at the start (endsAtStart).
+public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath, cleanupDirs FilePaths) returns Option with JsonDoc throws TestFailure
 	let go = caseDir.join(GoFileName)
 	let done = caseDir.join(DoneFileName)
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([go.clone(), done.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
-	if toolCallIsError(started) then panic("the late-line program did not launch: {toolCallText(started)}")
+	if (try endsAtStart(session, started: started, cleanupDirs: cleanupDirs)) then return Option.none
 	let continued = session.call(3, tool: DebugContinueTool)
 	harness.writeStagedFile(go, content: GoFileName)
 	awaitFile(done)
-	return continued
+	return Option.some(continued)
 end 'lateLineSession'
 
 // anchorLine is the line of LoopProgramSource that LoopAnchor ends, counted from 1.
@@ -178,11 +178,40 @@ public function sleeperSleepTarget() returns String
 	panic("SleeperSource has no line that starts with `{SleepCall}`")
 end 'sleeperSleepTarget'
 
-// httpStoppedSleeper launches SleeperSource from executable in an HTTP client's session as requests 2 to 4 and runs it to its
-// sleep, so its process id is written and the session is open with no request in flight. It is the program's process id.
-public function httpStoppedSleeper(address HttpMcpAddress, sessionId Option with String, executable FilePath, pidFile FilePath) returns Pid throws McpClientError
-	let started = try httpToolCall(address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()])]))
-	if toolCallIsError(started) then throw McpClientError.failed("the sleeper did not launch: {toolCallText(started)}")
+// HttpDebugClient is an HTTP client of a server whose debug_start launched a session.
+public type HttpDebugClient
+	public var sessionId as Option with String
+	public var started as JsonDoc
+
+	static function make(consumes sessionId Option with String, consumes started JsonDoc) returns HttpDebugClient
+		return Self{sessionId: sessionId, started: started}
+	end 'make'
+end 'HttpDebugClient'
+
+// httpDebugStart initializes a client of server and makes its debug_start with argumentsJson as request 2. It is the client,
+// or none where the case ends at the start: as endsAtStart, with the server stopped and cleanupDirs discarded first.
+public function httpDebugStart(mutates server HttpMcpServer, argumentsJson String, cleanupDirs FilePaths) returns Option with HttpDebugClient throws TestFailure
+	let sessionId = try server.initializeOk() otherwise (e) 'uninitialized'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
+	end 'uninitialized'
+	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
+	end 'unanswered'
+	let runs = sessionsRun()
+	if runs and not toolCallIsError(started) then return Option.some(HttpDebugClient.make(sessionId, started: started))
+	let code = try stopHttpServer(server, cleanupDirs: cleanupDirs)
+	try expectHostStart(started, runs: runs, serverExit: code)
+	return Option.none
+end 'httpDebugStart'
+
+// sleeperArgumentsJson is debug_start's arguments for SleeperSource built as executable, writing its id to pidFile.
+public function sleeperArgumentsJson(executable FilePath, pidFile FilePath) returns String
+	return argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()])])
+end 'sleeperArgumentsJson'
+
+// httpStoppedSleeper runs the SleeperSource an HTTP client's debug_start launched to its sleep as requests 3 and 4, so its
+// process id is written and the session is open with no request in flight. It is the program's process id.
+public function httpStoppedSleeper(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns Pid throws McpClientError
 	let armed = try httpToolCall(address, sessionId: sessionId, id: 3, tool: DebugBreakTool, argumentsJson: targetArgument(sleeperSleepTarget()))
 	if toolCallIsError(armed) then throw McpClientError.failed("`{DebugBreakTool}` refused `{sleeperSleepTarget()}`: {toolCallText(armed)}")
 	let stopped = try httpToolCall(address, sessionId: sessionId, id: 4, tool: DebugContinueTool, argumentsJson: NoArguments)
@@ -322,19 +351,98 @@ public type HeldSession
 end 'HeldSession'
 
 // holdSession starts a held session in the case directory caseDirName: debug_start as request 2, then the `continue` as
-// `continueId`, unanswered, once the program has written its process id.
-public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns HeldSession throws McpClientError
+// `continueId`, unanswered, once the program has written its process id. It is none where the case ends at the start
+// (endsAtStart).
+public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns Option with HeldSession throws TestFailure
 	let executable = debuggeeIn(caseDirName, source: SleeperSource)
 	let caseDir = harness.testScratchDir().join(caseDirName)
 	let pidFile = caseDir.join(PidFileName)
-	try session.tryHandshake()
-	try session.trySend(toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(LongestStopWaitSeconds)])))
-	let started = try session.tryResponse()
-	if toolCallIsError(started) then throw McpClientError.failed("the held program did not launch: {toolCallText(started)}")
+	let started = try startHeld(session, executable: executable, pidFile: pidFile) otherwise (e) 'unstarted'
+		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [caseDir.clone()])
+	end 'unstarted'
+	if (try endsAtStart(session, started: started, cleanupDirs: [caseDir.clone()])) then return Option.none
 	var members = StringArray.create(0)
 	for member in extra 'extra'
 		members.push(member.clone())
 	end 'extra'
-	try session.trySend(toolCallRequest(continueId, tool: DebugContinueTool, argumentsJson: argumentsOf(members)))
-	return HeldSession.make(try tryRecordedPid(pidFile), caseDir: caseDir)
+	let pid = try continueHeld(session, continueId: continueId, argumentsJson: argumentsOf(members), pidFile: pidFile) otherwise (e) 'unheld'
+		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [caseDir.clone()])
+	end 'unheld'
+	return Option.some(HeldSession.make(pid, caseDir: caseDir))
 end 'holdSession'
+
+function startHeld(mutates session McpSession, executable FilePath, pidFile FilePath) returns JsonDoc throws McpClientError
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(LongestStopWaitSeconds)])))
+	return try session.tryResponse()
+end 'startHeld'
+
+function continueHeld(mutates session McpSession, continueId RequestId, argumentsJson String, pidFile FilePath) returns Pid throws McpClientError
+	try session.trySend(toolCallRequest(continueId, tool: DebugContinueTool, argumentsJson: argumentsJson))
+	return try tryRecordedPid(pidFile)
+end 'continueHeld'
+
+let DebugCommandName = "debug"
+
+let BatchFlag = "--batch"
+
+let QuitCommands = "--commands=quit"
+
+let NoProgramName = "no-program"
+
+let HostRefusalPrefix = "debug: a debug session runs on x64-windows only, and this compiler runs on "
+
+let TargetOpen = "("
+
+let TargetClose = ")"
+
+let RefusedExitCode = 1
+
+// sessionsRun is whether the compiler under test runs a debug session on its host. Its debugger decides that from the host
+// alone, and `debug` writes its refusal before it reads the program it names, so naming none asks it.
+public function sessionsRun() returns bool
+	let asked = harness.spawnCompiler([DebugCommandName, BatchFlag, QuitCommands, "{harness.testScratchDir().join(NoProgramName)}"])
+	return not asked.stderr.startsWith(HostRefusalPrefix)
+end 'sessionsRun'
+
+// hostTarget is the target `maxon version` names last, in parentheses: the host the compiler under test runs on.
+public function hostTarget() returns String
+	let printed = harness.spawnCompiler([VersionTool]).stdout.trim().clone()
+	if not printed.endsWith(TargetClose) or not printed.contains(TargetOpen) then panic("`{VersionTool}` does not end in its target: {printed}")
+	var named = ""
+	for part in printed.split(TargetOpen) 'parts'
+		named = part.clone()
+	end 'parts'
+	let nameEnd = try named.byteLength() - TargetClose.byteLength() otherwise panic("`{VersionTool}` does not end in its target: {printed}")
+	return named.sliceBytes(0, endPos: nameEnd).clone()
+end 'hostTarget'
+
+// expectHostRefusal holds a debug_start to the debugger's refusal of the host, whole: debug_start's own error, from a child that
+// exited 1 and wrote it alone to its standard error, with no session left.
+public function expectHostRefusal(started JsonDoc) throws TestFailure
+	let refusal = "{HostRefusalPrefix}{hostTarget()}"
+	try Expect.equal(toolRefusal(started), expected: refusal, message: "the debugger's refusal of the host must be `{DebugStartTool}`'s error: {toolCallText(started)}")
+	try Expect.equal(structuredText(started, key: StderrKey), expected: "{refusal}\n", message: "the debugger writes its refusal of the host alone: {toolCallText(started)}")
+	try Expect.equal(structuredInt(started, key: ExitCodeKey), expected: RefusedExitCode, message: "the debugger exits {RefusedExitCode} when it refuses the host: {toolCallText(started)}")
+	expectDebugRefusal(started, state: EndedState, hasCompiler: true)
+end 'expectHostRefusal'
+
+// expectHostStart holds a debug_start a case ends at to its host, once the server exited with serverExit: where the debugger
+// runs a session it must have launched one, and anywhere else it is the refusal of the host.
+function expectHostStart(started JsonDoc, runs bool, serverExit ExitInt) throws TestFailure
+	try Expect.equal(serverExit, expected: 0, message: "the server must exit 0 at the end of its input")
+	if runs then throw failTest("`{DebugStartTool}` must launch a session where the debugger runs one: {toolCallText(started)}")
+	try expectHostRefusal(started)
+end 'expectHostStart'
+
+// endsAtStart is whether a case whose debug_start over session was answered started ends there. Where the debugger runs a
+// session a launch goes on. Anything else ends the case, with the session closed and cleanupDirs discarded before the answer is
+// held to the host (expectHostStart), so a failure leaves nothing running.
+public function endsAtStart(mutates session McpSession, started JsonDoc, cleanupDirs FilePaths) returns bool throws TestFailure
+	let runs = sessionsRun()
+	if runs and not toolCallIsError(started) then return false
+	let code = session.close()
+	discardStagedDirs(cleanupDirs)
+	try expectHostStart(started, runs: runs, serverExit: code)
+	return true
+end 'endsAtStart'

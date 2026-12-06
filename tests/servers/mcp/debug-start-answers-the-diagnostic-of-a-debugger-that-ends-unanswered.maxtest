@@ -1,0 +1,31 @@
+let DiagnosticCaseDirName = "mcp-debug-start-diagnostic"
+
+let UnloadableImageName = "not-a-program.bin"
+
+let UnloadableImageContent = "this file is not a program, and carries no sidecar\n"
+
+let UnloadedExitCode = 1
+
+test 'a debugger that ends before it answers makes its diagnostic the error of debug_start, the refusal of the host where it runs no session'
+	let dir = harness.stagingDir("{harness.testScratchDir().join(DiagnosticCaseDirName)}")
+	harness.clearStagedTree(dir)
+	let image = dir.join(UnloadableImageName)
+	harness.writeStagedFile(image, content: UnloadableImageContent)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(image)]))
+	let after = session.call(3, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(dir)
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+	expectDebugRefusal(after, state: EndedState, hasCompiler: false)
+	if not sessionsRun() 'refused'
+		try expectHostRefusal(started)
+		return
+	end 'refused'
+	let stderr = structuredText(started, key: StderrKey)
+	try Expect.contains(stderr, needle: "{image}", message: "the debugger's diagnostic names the executable it could not load: {toolCallText(started)}")
+	try Expect.equal(toolRefusal(started), expected: stderr.trim(), message: "the diagnostic of a debugger that ended before it answered is `{DebugStartTool}`'s error: {toolCallText(started)}")
+	try Expect.equal(structuredInt(started, key: ExitCodeKey), expected: UnloadedExitCode, message: "the debugger exits {UnloadedExitCode} when it cannot load the executable: {toolCallText(started)}")
+	expectDebugRefusal(started, state: EndedState, hasCompiler: true)
+end 'a debugger that ends before it answers makes its diagnostic the error of debug_start, the refusal of the host where it runs no session'

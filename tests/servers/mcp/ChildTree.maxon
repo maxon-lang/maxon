@@ -22,8 +22,10 @@ public function sleeperArguments(program FilePath, pidFile FilePath, extra Strin
 	return argumentsOf(members)
 end 'sleeperArguments'
 
-// tryRecordedPid is the id the sleeper wrote, waiting for it to be written.
-public function tryRecordedPid(pidFile FilePath) returns Pid throws McpClientError
+// tryRecordedPid is the id the sleeper wrote, waiting for it to be written while launchedBy, the answer of the call that starts
+// it once it has come, leaves that possible: an error there ends the wait at once, naming it, unless the id is already written.
+public function tryRecordedPid(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns Pid throws McpClientError
+	let failedLaunch = launchFailure(launchedBy)
 	let started = Clock.nowMs()
 	while Clock.elapsedMs(started) < PidFileWaitMs 'wait'
 		let text = try File.readText(pidFile) otherwise ""
@@ -31,14 +33,25 @@ public function tryRecordedPid(pidFile FilePath) returns Pid throws McpClientErr
 			let number = try int.fromString(text) otherwise throw McpClientError.failed("the sleeper wrote no process id: {text}")
 			return try number as Pid otherwise throw McpClientError.failed("the sleeper wrote no process id: {text}")
 		end 'written'
-		sleep(PollPauseMs)
+		match failedLaunch 'failed'
+			some(why) then throw McpClientError.failed("the sleeper wrote no process id to {pidFile}, and the call that starts it failed first: {why}")
+			none then sleep(PollPauseMs)
+		end 'failed'
 	end 'wait'
 	throw McpClientError.failed("the sleeper wrote no process id to {pidFile} within {PidFileWaitMs} ms")
 end 'tryRecordedPid'
 
-// recordedPid is the id the sleeper wrote, waiting for it to be written.
-public function recordedPid(pidFile FilePath) returns Pid
-	return try tryRecordedPid(pidFile) otherwise (e) 'noPid'
+// launchFailure is the error a call that starts a program was answered, when it was answered one.
+function launchFailure(launchedBy Option with JsonDoc) returns Option with String
+	if not launchedBy.isSome() then return Option.none
+	let answer = launchedBy.clone().unwrap()
+	if not toolCallIsError(answer) then return Option.none
+	return Option.some(toolCallText(answer))
+end 'launchFailure'
+
+// recordedPid is the id the sleeper wrote, waiting for it to be written while the call answered launchedBy may still start it.
+public function recordedPid(pidFile FilePath, launchedBy JsonDoc) returns Pid
+	return try tryRecordedPid(pidFile, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'noPid'
 		panic("{e.message()}")
 	end 'noPid'
 end 'recordedPid'

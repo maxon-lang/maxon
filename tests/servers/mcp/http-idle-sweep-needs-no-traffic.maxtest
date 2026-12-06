@@ -1,16 +1,15 @@
 let IdleDebugCaseDirName = "mcp-http-idle-debug"
 
-function runIdleDebugSession(mutates server HttpMcpServer, executable FilePath, pidFile FilePath) returns Pid throws McpClientError
-	let sessionId = try server.initializeOk()
-	return try httpStoppedSleeper(server.address, sessionId: sessionId, executable: executable, pidFile: pidFile)
-end 'runIdleDebugSession'
-
 test 'an idle client is swept on time with no request arriving, and its open debug session ends with it'
 	let executable = debuggeeIn(IdleDebugCaseDirName, source: SleeperSource)
 	let caseDir = harness.testScratchDir().join(IdleDebugCaseDirName)
+	let pidFile = caseDir.join(PidFileName)
 	let dirs = [caseDir.clone()]
 	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{HttpIdleTimeoutSeconds}"])
-	let pid = try runIdleDebugSession(server, executable: executable, pidFile: caseDir.join(PidFileName)) otherwise (e) 'failed'
+	let start = try httpDebugStart(server, argumentsJson: sleeperArgumentsJson(executable, pidFile: pidFile), cleanupDirs: dirs)
+	if not start.isSome() then return
+	let client = start.unwrap()
+	let pid = try httpStoppedSleeper(server.address, sessionId: client.sessionId, pidFile: pidFile) otherwise (e) 'failed'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
 	let gone = treeEnded(pid)
