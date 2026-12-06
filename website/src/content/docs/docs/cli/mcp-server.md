@@ -39,6 +39,7 @@ On `initialize` the server sends the agent the rules for writing Maxon, the open
 | `build` | `maxon build`: builds a file or a project directory; `output`, `target` and `emitIr` are `--output=`, `--target=` and `--emit-ir` |
 | `execute` | `maxon execute`: compiles and runs a program, with `arguments` as its command line |
 | `test` | `maxon test --json`: runs a project's tests, selected by `filter`, and answers the report as `report` |
+| `spec_test` | `maxon spec-test --save-results=<scratch>`: runs spec tests, selected by `filter`, `only` or `shard`, and answers pass/fail counts, `failures` and optional `cases` |
 | `fmt` | `maxon fmt`: formats the source under `path` in place |
 | `check` | `maxon check`: reports the diagnostics of a program and writes nothing |
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
@@ -69,5 +70,5 @@ serving.
 
 ## What returns in a later release
 
-The `spec_test` tool, the `debug_*` tools, the HTTP transport, and the `breaking_changes`, `rebuild` and `run_scale_test` tools
+The `debug_*` tools, the HTTP transport, and the `breaking_changes`, `rebuild` and `run_scale_test` tools
 are not served yet. See [Returns in a Later Release](/docs/cli/later-releases/).

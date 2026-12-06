@@ -1810,7 +1810,7 @@
   any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`
   is a child `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
   serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. Calls run at once. The tools are
-  `build`, `execute`, `test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version` (maxon's `info`). Not served: `spec_test`,
+  `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and `version` (maxon's `info`). Not served:
   the `debug_*` tools and the HTTP transport (later tasks of #407), `breaking_changes` (#413), `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).

@@ -1,0 +1,31 @@
+test 'formatFile and parse round-trip all outcomes, escaped fields and combining-mark test names'
+	let combiningAcute = String.from([0xCC as Byte, 0x81 as Byte])
+	let expected = [Row.make("alpha.md", test: "passes", outcome: Outcome.passed, detail: ""), Row.make("beta.md", test: "fails", outcome: Outcome.failed, detail: "line 1\nline\t2\\end\r"), Row.make("gamma.md", test: "skipped", outcome: Outcome.skipped, detail: "not on host"), Row.make("delta.md", test: "manual", outcome: Outcome.manual, detail: ""), Row.make("epsilon.md", test: "{combiningAcute}accent", outcome: Outcome.passed, detail: "")]
+	var lines = StringArray.create(0)
+	for want in expected 'format'
+		lines.push(formatLine(keyOf(want.spec, test: want.test), outcome: want.outcome, detail: want.detail))
+	end 'format'
+	let text = formatFile(lines)
+	let rows = match consumes parse(text, source: "results.tsv") 'parsed'
+		ok(rows) gives rows
+		invalid(reason) panic("specresults: round-trip failed: {reason}")
+	end 'parsed'
+	if rows.count() != expected.count() then panic("specresults: expected {expected.count()} rows, got {rows.count()}")
+	for i in 0 upto expected.count() 'check'
+		let want = expected.get(i)
+		let got = rows.get(i)
+		if got.spec != want.spec or got.test != want.test or got.outcome != want.outcome or got.detail != want.detail then panic("specresults: row {i} mismatch")
+	end 'check'
+end 'formatFile and parse round-trip all outcomes, escaped fields and combining-mark test names'
+
+test 'parse rejects truncated files, bad tags, bad escapes and keys with missing parts'
+	let badInputs = ["", "minimaxon-spec-results 1\nP\ta.md: x\t\n", "minimaxon-spec-results 1\nend 1\n", "minimaxon-spec-results 1\nX\ta.md: x\t\nend 1\n", "minimaxon-spec-results 1\nP\ta.md: x\t\\q\nend 1\n", "minimaxon-spec-results 1\nP\tno-separator\t\nend 1\n", "minimaxon-spec-results 1\nP\t: missing-spec\t\nend 1\n", "minimaxon-spec-results 1\nP\ta.md: \t\nend 1\n"]
+	for bad in badInputs 'each'
+		match parse(bad, source: "bad.tsv") 'parsed'
+			ok(_) panic("specresults: accepted invalid file: {bad}")
+			invalid(_) then break
+		end 'parsed'
+	end 'each'
+	if not specNameProblem("a: b.md").isSome() then panic("specresults: accepted spec file name holding key separator")
+	if not testNameProblem("").isSome() then panic("specresults: accepted empty test name")
+end 'parse rejects truncated files, bad tags, bad escapes and keys with missing parts'

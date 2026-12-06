@@ -1,5 +1,3 @@
-let testToolName = "test"
-
 let PathArgument = "path"
 
 let SourceArgument = "source"
@@ -15,6 +13,16 @@ let EmitIrArgument = "emitIr"
 let ArgumentsArgument = "arguments"
 
 let FilterArgument = "filter"
+
+let OnlyArgument = "only"
+
+let ShardArgument = "shard"
+
+let NetworkArgument = "network"
+
+let InterpretArgument = "interpret"
+
+let CasesArgument = "cases"
 
 let FewestTimeoutSeconds = 1 as JsonInt
 
@@ -44,6 +52,7 @@ export enum ToolKind
 	build
 	execute
 	test
+	specTest
 	fmt
 	check
 	dumpIr
@@ -95,12 +104,25 @@ function flag(consumes name String, consumes description String) returns Argumen
 	return Argument.make(name, kind: ArgumentKind.flag, description: description, required: false)
 end 'flag'
 
+function textList(consumes name String, consumes description String) returns Argument
+	return Argument.make(name, kind: ArgumentKind.textList, description: description, required: false)
+end 'textList'
+
+function filterArgument(consumes description String) returns Argument
+	return textList(FilterArgument, description: description)
+end 'filterArgument'
+
+function specTestArguments() returns Arguments
+	return [text(PathArgument, description: "Spec file (.md) or directory to run, which chooses the compiler through checkout routing; when absent, the server's working directory chooses the compiler and `spec-test` runs the specs nearest that compiler."), filterArgument("Case-sensitive substrings of `<spec>/<test>`, each passed as `--filter=<pattern>`."), textList(OnlyArgument, description: "Spec file names of the directory to run, each passed as `--only=<file.md>`."), text(ShardArgument, description: "Run only shard K of N (`--shard=K/N`), validated by `spec-test`."), flag(NetworkArgument, description: "Also run live network spec cases (`--network`)."), flag(InterpretArgument, description: "Also run passing spec cases under the tracking interpreter (`--interpret`)."), flag(CasesArgument, description: "Also answer `cases`: every case the run covered, in run order, as `spec`, `test` and `status` (`passed`, `failed`, `skipped` or `manual`).")]
+end 'specTestArguments'
+
 // toolRoster is the one table of the tools: what `tools/list` lists and what `tools/call` runs are both read from it.
 export function toolRoster() returns Tools
 	var tools = Tools.create(0)
 	tools.push(Tool.make(ToolKind.build, name: "build", description: "Build a Maxon project, source file or inline snippet with `maxon build`.", arguments: [text(PathArgument, description: "Source file or project directory to build; the working directory of the server when neither it nor `source` is given."), text(SourceArgument, description: "Inline Maxon source to build instead of a path, staged outside every project and removed with what the build wrote when the call ends unless `output` names a place."), text(OutputArgument, description: "Output executable path (--output=<path>)."), text(TargetArgument, description: "Target to compile for (--target=<cpu>-<os>)."), flag(EmitIrArgument, description: "Also write the IR (--emit-ir).")]))
-	tools.push(Tool.make(ToolKind.execute, name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), Argument.make(ArgumentsArgument, kind: ArgumentKind.textList, description: "The program's command line, each argument passed untouched.", required: false)]))
-	tools.push(Tool.make(ToolKind.test, name: testToolName, description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), text(FilterArgument, description: "Substring selecting tests by name or file (--filter=<pattern>).")]))
+	tools.push(Tool.make(ToolKind.execute, name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched.")]))
+	tools.push(Tool.make(ToolKind.test, name: "test", description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), filterArgument("Substrings selecting tests by name or file, each passed as `--filter=<pattern>`.")]))
+	tools.push(Tool.make(ToolKind.specTest, name: "spec_test", description: "Run Maxon spec tests with `maxon spec-test`, answering structured pass/fail counts from its saved results.", arguments: specTestArguments()))
 	tools.push(Tool.make(ToolKind.fmt, name: "fmt", description: "Format Maxon source in place with `maxon fmt`, or format an inline snippet and answer it as `formatted`.", arguments: [text(PathArgument, description: "File or directory to format in place."), text(SourceArgument, description: "Inline Maxon source to format and answer rather than write.")]))
 	tools.push(Tool.make(ToolKind.check, name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
 	tools.push(Tool.make(ToolKind.dumpIr, name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))

@@ -1,0 +1,254 @@
+// The file format of `maxon spec-test --save-results=<file>` and `--replay-results=<file>`, shared by the spec runner and
+// the MCP server's `spec_test` tool. One line per selected test between a header and a trailer counting the lines, so a file
+// written by an interrupted run is never read as whole. Keys are `file.md: test`, where neither part is empty and the spec
+// file's name cannot contain `: `.
+
+let resultsHeader = "minimaxon-spec-results 1"
+
+let resultsTrailerPrefix = "end "
+
+// keySeparator stands between the spec file and the test in a test's key, `file.md: test`.
+let keySeparator = ": "
+
+let passedTag = "P"
+
+let failedTag = "F"
+
+let unsupportedTag = "U"
+
+let manualTag = "M"
+
+let tabText = "\t"
+
+let newlineText = "\n"
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let carriageReturnByte = 13 as Byte
+
+let backslashByte = 92 as Byte
+
+let lowerN = 110 as Byte
+
+let lowerR = 114 as Byte
+
+let lowerT = 116 as Byte
+
+let rawEscapeBytes = [backslashByte, newlineByte, carriageReturnByte, tabByte]
+
+let escapeCodeBytes = [backslashByte, lowerN, lowerR, lowerT]
+
+// A line of results has a tag, the test's key and what the test says of its result, separated by tabs.
+let resultFieldCount = 3 as Count
+
+// How many lines of a split file of results are not a test's: the header, the trailer and the empty line after the final newline.
+let resultsFrameLines = 3 as Count
+
+// Outcome is the four outcomes a saved results file records for each test.
+export enum Outcome
+	passed
+	failed
+	skipped
+	manual
+
+	function tag() returns String
+		return match self 'outcome'
+			passed gives passedTag
+			failed gives failedTag
+			skipped gives unsupportedTag
+			manual gives manualTag
+		end 'outcome'
+	end 'tag'
+
+	export function statusName() returns String
+		return match self 'outcome'
+			passed gives "passed"
+			failed gives "failed"
+			skipped gives "skipped"
+			manual gives "manual"
+		end 'outcome'
+	end 'statusName'
+end 'Outcome'
+
+export union KeySplit
+	parts(spec String, test String)
+	invalid(reason String)
+end 'KeySplit'
+
+export type Row
+	export var spec as String
+	export var test as String
+	export var outcome as Outcome
+	export var detail as String
+
+	static function make(consumes spec String, consumes test String, outcome Outcome, consumes detail String) returns Row
+		return Self{spec: spec, test: test, outcome: outcome, detail: detail}
+	end 'make'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+export union Parsed
+	ok(rows Rows)
+	invalid(reason String)
+end 'Parsed'
+
+// findKeySeparator searches by bytes, not grapheme clusters, so a test name starting with a combining mark after `: ` still splits.
+function findKeySeparator(key String) returns Option with Count
+	let sepLen = keySeparator.byteLength()
+	let keyLen = key.byteLength()
+	if keyLen < sepLen then return Option.none
+	let limit = keyLen - sepLen
+	for at in 0 upto limit + 1 'scan'
+		if key.sliceBytes(at, endPos: at + sepLen) == keySeparator then return Option.some(at)
+	end 'scan'
+	return Option.none
+end 'findKeySeparator'
+
+// specNameProblem is why spec cannot name a spec file in a key, or none when it can.
+export function specNameProblem(spec String) returns Option with String
+	if spec.isEmpty() then return Option.some("spec file name is empty")
+	if findKeySeparator(spec).isSome() then return Option.some("spec file name cannot contain `{keySeparator}`")
+	return Option.none
+end 'specNameProblem'
+
+// testNameProblem is why test cannot name a spec test in a key, or none when it can.
+export function testNameProblem(test String) returns Option with String
+	if test.isEmpty() then return Option.some("test marker has no name")
+	return Option.none
+end 'testNameProblem'
+
+// keyOf builds the key `file.md: test` from validated spec and test names.
+export function keyOf(spec String, test String) returns String
+	let specFault = specNameProblem(spec)
+	if specFault.isSome() then panic("specresults: {specFault.unwrap()}: {spec}")
+	let testFault = testNameProblem(test)
+	if testFault.isSome() then panic("specresults: {testFault.unwrap()}")
+	return "{spec}{keySeparator}{test}"
+end 'keyOf'
+
+// splitKey splits `file.md: test` into its spec file name and test name, or says which part is missing.
+export function splitKey(key String) returns KeySplit
+	let found = findKeySeparator(key)
+	if not found.isSome() then return KeySplit.invalid("names no spec file before its test (a row is `file.md: test`)")
+	let at = found.unwrap()
+	if at == 0 then return KeySplit.invalid("names no spec file before `{keySeparator}` (a row is `file.md: test`)")
+	let testStart = try at + keySeparator.byteLength() otherwise return KeySplit.invalid("names no test after `{keySeparator}` (a row is `file.md: test`)")
+	if testStart >= key.byteLength() then return KeySplit.invalid("names no test after `{keySeparator}` (a row is `file.md: test`)")
+	return KeySplit.parts(key.sliceBytes(0, endPos: at).clone(), test: key.sliceBytes(testStart, endPos: key.byteLength()).clone())
+end 'splitKey'
+
+function outcomeOfTag(tag String) returns Option with Outcome
+	if tag == passedTag then return Option.some(Outcome.passed)
+	if tag == failedTag then return Option.some(Outcome.failed)
+	if tag == unsupportedTag then return Option.some(Outcome.skipped)
+	if tag == manualTag then return Option.some(Outcome.manual)
+	return Option.none
+end 'outcomeOfTag'
+
+function mapEscapeByte(value Byte, from Array with Byte, to Array with Byte) returns Option with Byte
+	for i in 0 upto from.count() 'each'
+		if from.get(i) == value then return Option.some(try to.get(i) otherwise panic("specresults: escape table mismatch"))
+	end 'each'
+	return Option.none
+end 'mapEscapeByte'
+
+function escapedField(text String) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto text.byteLength() 'each'
+		let c = text.byteAt(i)
+		match mapEscapeByte(c, from: rawEscapeBytes, to: escapeCodeBytes) 'escaped'
+			some(code) then out.append([backslashByte, code])
+			none then out.push(c)
+		end 'escaped'
+	end 'each'
+	return String.from(out)
+end 'escapedField'
+
+function unescapedField(text String) returns Option with String
+	var out = ByteArray.create(0)
+	let length = text.byteLength()
+	var index = 0 as Count
+	while index < length 'each'
+		let byte = text.byteAt(index)
+		index = index + 1
+		if byte != backslashByte 'plain'
+			out.push(byte)
+			continue 'each'
+		end 'plain'
+		if index >= length then return Option.none
+		let decoded = mapEscapeByte(text.byteAt(index), from: escapeCodeBytes, to: rawEscapeBytes)
+		if not decoded.isSome() then return Option.none
+		out.push(decoded.unwrap())
+		index = index + 1
+	end 'each'
+	return Option.some(String.from(out))
+end 'unescapedField'
+
+// formatLine is one tab-separated line of a saved results file.
+export function formatLine(key String, outcome Outcome, detail String) returns String
+	var out = ByteArray.create(0)
+	out.append(outcome.tag().toByteArray())
+	out.push(tabByte)
+	out.append(escapedField(key).toByteArray())
+	out.push(tabByte)
+	out.append(escapedField(detail).toByteArray())
+	return String.from(out)
+end 'formatLine'
+
+// formatFile is the whole text of a results file whose tests gave these lines.
+export function formatFile(lines StringArray) returns String
+	var out = ByteArray.create(0)
+	out.append(resultsHeader.toByteArray())
+	out.push(newlineByte)
+	for i in 0 upto lines.count() 'each'
+		out.append(lines.get(i).toByteArray())
+		out.push(newlineByte)
+	end 'each'
+	out.append("{resultsTrailerPrefix}{lines.count()}".toByteArray())
+	out.push(newlineByte)
+	return String.from(out)
+end 'formatFile'
+
+// parse reads the whole text of a saved results file (named source in errors) into its rows, or says why it is not whole.
+export function parse(text String, source String) returns Parsed
+	let lines = text.split(newlineText)
+	if lines.count() < resultsFrameLines then return Parsed.invalid("{source} is not a file of results")
+	let tests = lines.count() - resultsFrameLines
+	let trailerAt = lines.count() - 2
+	let header = lines.get(0)
+	let trailer = lines.get(trailerAt)
+	let afterTrailer = lines.get(trailerAt + 1)
+	if header != resultsHeader or trailer != "{resultsTrailerPrefix}{tests}" or afterTrailer != "" 'whole'
+		return Parsed.invalid("{source} is not a whole file of results: the run that wrote it did not end")
+	end 'whole'
+	var rows = Rows.create(0)
+	for i in 0 upto tests 'each'
+		let lineNumber = i + 2
+		let rawLine = lines.get(i + 1)
+		let fields = rawLine.split(tabText)
+		if fields.count() != resultFieldCount 'fields'
+			return Parsed.invalid("{source}: line {lineNumber} has {fields.count()} fields, not {resultFieldCount}")
+		end 'fields'
+		let tagField = fields.get(0)
+		let keyField = fields.get(1)
+		let detailField = fields.get(2)
+		let key = unescapedField(keyField)
+		let detail = unescapedField(detailField)
+		if not key.isSome() or not detail.isSome() 'escapes'
+			return Parsed.invalid("{source}: line {lineNumber} has a field that is not written as results are")
+		end 'escapes'
+		let outcome = outcomeOfTag(tagField)
+		if not outcome.isSome() 'tag'
+			return Parsed.invalid("{source}: line {lineNumber} has the tag {tagField}, which no result has")
+		end 'tag'
+		let keyText = key.unwrap()
+		match consumes splitKey(keyText) 'split'
+			parts(spec, test) then rows.push(Row.make(spec, test: test, outcome: outcome.unwrap(), detail: detail.unwrap()))
+			invalid(reason) then return Parsed.invalid("{source}: line {lineNumber}: {keyText}: {reason}")
+		end 'split'
+	end 'each'
+	return Parsed.ok(rows)
+end 'parse'

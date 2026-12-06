@@ -551,7 +551,7 @@ end 'CorpusOptions'
 // a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
 // share its one compile and run its executable side by side. --executables lets at most N test executables run at once. The last three flags are for the spec
 // files: one leaves out the tests that the list of the tests that pass has, one fails the run when one of them does not
-// pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests of the rows that a scope leaves the run's target out of (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of every test in a file, and take the tests that passed from such a
+// pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests of the rows that a scope leaves the run's target out of (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of each selected test in a file, and take the tests that passed from such a
 // file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --interpret, also for the spec files, runs each test that passes under the interpreter
 // as well, and fails it for an access left unchecked whose check fails: a proven access out of range, which the checker
 // proved in range and is not, or a read of an empty slot of an array, which has none.
@@ -560,7 +560,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var options = SpecOptions.new()
 	var corpus = CorpusOptions.new(given.home.clone())
 	var corpusFlags = false
-	var resultsFlagged = false
 	var resultsPathless = false
 	var executables = 0 as Count
 	var paths = ast.StringList.create(0)
@@ -642,11 +641,9 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			options.requirePassed = true
 		end 'require' else if hasPrefix(rest.get(i), prefix: commandline.saveResultsFlag) 'save'
 			options.savePath = afterPrefix(rest.get(i), prefix: commandline.saveResultsFlag).clone()
-			resultsFlagged = true
 			resultsPathless = resultsPathless or options.savePath == ""
 		end 'save' else if hasPrefix(rest.get(i), prefix: commandline.replayResultsFlag) 'replay'
 			options.replayPath = afterPrefix(rest.get(i), prefix: commandline.replayResultsFlag).clone()
-			resultsFlagged = true
 			resultsPathless = resultsPathless or options.replayPath == ""
 		end 'replay' else if hasPrefix(rest.get(i), prefix: commandline.filterFlag) 'filter'
 			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
@@ -675,6 +672,10 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	end 'nearest'
 	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
 	for path in paths 'paths'
+		if mode == TestMode.specs and endsWith(path, suffix: specExtension) 'specName'
+			let fault = validateSpecName(path, display: project.lastComponent(path))
+			if fault.isSome() then return refusedSpec(fault.unwrap())
+		end 'specName'
 		if testPathMissing(path) 'missing'
 			printError("{command}: no such file or directory: {path}\n")
 			return usageExitCode
@@ -688,12 +689,13 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			return usageExitCode
 		end 'specs'
 	end 'paths'
+	let resultsFlagged = options.keepsResults() or resultsPathless
 	if mode == TestMode.corpus and (options.needsList() or options.changesCompiles() or options.selects() or resultsFlagged) 'listFlags'
 		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
 		return usageExitCode
 	end 'listFlags'
-	if resultsFlagged and (options.skipPassed or options.onlyErrors or options.selects() or resultsPathless) 'results'
-		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take the file of the results of every test: give it a path, and not {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} or {commandline.shardFlag}\n")
+	if resultsFlagged and (options.leavesTestsOut() or resultsPathless) 'results'
+		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take a path and cannot run with {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag} or {commandline.onlyScopedElsewhereFlag}\n")
 		return usageExitCode
 	end 'results'
 	let width = RunWidth.of(runWorkers(), executables: executables)
@@ -1438,19 +1440,41 @@ function checkNativeExit(out CollectedOutput, expect Expectation) returns TestRe
 	return TestResult.passed()
 end 'checkNativeExit'
 
+union SpecFixPass
+	applied(text String)
+	refused(message String)
+end 'SpecFixPass'
+
+function runSpecFixPass(display String, text String, exe String, home ast.Home, showOut bool) returns SpecFixPass
+	return match consumes fixSpecText(display, text: text, exe: exe, home: home, choices: true) 'ran'
+		fixed(res) gives appliedSpecFix(text, res: res, showOut: showOut)
+		refused(message) gives SpecFixPass.refused(message)
+	end 'ran'
+end 'runSpecFixPass'
+
+function appliedSpecFix(text String, res FixResult, showOut bool) returns SpecFixPass
+	if showOut then print(res.out)
+	return SpecFixPass.applied(syntax.applyEdits(text, edits: res.edits))
+end 'appliedSpecFix'
+
 // runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
 // second run over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
 function runSpecFixTest(file String, expected String, exe String, home ast.Home) returns TestResult
 	let text = withoutCarriageReturns(readText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
 	let display = project.lastComponent(expected.sliceBytes(0, endPos: try expected.byteLength() - fixedExtension.byteLength() otherwise 0 as Count)).clone()
-	let first = fixSpecText(display, text: text, exe: exe, home: home, choices: true)
-	print(first.out)
-	let once = syntax.applyEdits(text, edits: first.edits)
+	var once as String
+	match consumes runSpecFixPass(display, text: text, exe: exe, home: home, showOut: true) 'first'
+		applied(fixed) then once = fixed
+		refused(reason) then return TestResult.failed(reason)
+	end 'first'
 	if once != wanted then return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: once)}")
-	let second = fixSpecText(display, text: once, exe: exe, home: home, choices: true)
+	var twice as String
+	match consumes runSpecFixPass(display, text: once, exe: exe, home: home, showOut: false) 'second'
+		applied(fixed) then twice = fixed
+		refused(reason) then return TestResult.failed(reason)
+	end 'second'
 	_ = discarded(exe)
-	let twice = syntax.applyEdits(once, edits: second.edits)
 	if twice != once then return TestResult.failed("fixed again, it changes: {firstDifference(once, actual: twice)}")
 	return TestResult.passed()
 end 'runSpecFixTest'

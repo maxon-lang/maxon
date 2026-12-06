@@ -1,0 +1,86 @@
+let SpecFileExtension = ".md"
+
+let FakeCompilerDirName = "fake-compiler"
+
+public let SaveResultsFlagPrefix = "--save-results="
+
+public function printingSpecCase(name String, mainBody String, expectedStdout String) returns String
+	return "<!-- test: {name} -->\n\n```maxon\nfunction main() returns ExitCode\n{mainBody}\treturn 0\nend 'main'\n```\n\n```stdout\n{expectedStdout}\n```\n"
+end 'printingSpecCase'
+
+public function failingSpecCase(name String) returns String
+	return printingSpecCase(name, mainBody: "\tprint(\"{name}\\n\")\n", expectedStdout: "not {name}")
+end 'failingSpecCase'
+
+public function passingSpecCase(name String) returns String
+	return printingSpecCase(name, mainBody: "\tprint(\"kept\\n\")\n", expectedStdout: "kept")
+end 'passingSpecCase'
+
+public function skippedSpecCase(name String, reason String) returns String
+	return "<!-- test: {name} -->\n<!-- skip: {reason} -->\n\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
+end 'skippedSpecCase'
+
+public function manualSpecCase(name String, reason String) returns String
+	return "<!-- test: {name} -->\n<!-- manual: {reason} -->\n\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
+end 'manualSpecCase'
+
+public function failingSpecCases(names StringArray) returns StringArray
+	var cases = StringArray.create(0)
+	for name in names 'each'
+		cases.push(failingSpecCase(name))
+	end 'each'
+	return cases
+end 'failingSpecCases'
+
+public function stageSpecFile(dir FilePath, specName String, cases StringArray) returns FilePath
+	var source = "---\nfeature: mcp-{specName}\n---\n# {specName}\n\n## Tests\n"
+	for c in cases 'each'
+		source = "{source}\n{c}"
+	end 'each'
+	let path = dir.join("{specName}{SpecFileExtension}")
+	harness.writeStagedFile(path, content: source)
+	return path
+end 'stageSpecFile'
+
+public function jsonStringList(items StringArray) returns String
+	var joined = ""
+	for item in items 'each'
+		let quoted = Json.quote(item)
+		joined = quoted if joined.isEmpty() else "{joined},{quoted}"
+	end 'each'
+	return "[{joined}]"
+end 'jsonStringList'
+
+public function listMember(name String, items StringArray) returns String
+	return "\"{name}\":{jsonStringList(items)}"
+end 'listMember'
+
+public function specTestArguments(path FilePath, extra StringArray = StringArray.create(0)) returns String
+	var members = [pathMember(path)]
+	for member in extra 'each'
+		members.push(member.clone())
+	end 'each'
+	return argumentsOf(members)
+end 'specTestArguments'
+
+// stagedFakeCompilerCheckout builds `source` into the slot of a fresh staged checkout under the test scratch directory, and
+// returns the case directory (for discard) and the checkout's `specs` directory (a path inside the checkout).
+public function stagedFakeCompilerCheckout(caseDirName String, source String) returns (FilePath, FilePath)
+	let caseDir = harness.stagingDir("{harness.testScratchDir().join(caseDirName)}")
+	harness.clearStagedTree(caseDir)
+	let checkout = harness.stagedCheckoutIn(caseDir)
+	let slot = harness.checkoutSlotPath(checkout)
+	let compilerSource = harness.stagingDir("{caseDir.join(FakeCompilerDirName)}").join(harness.StagedProgramFileName)
+	harness.writeStagedFile(compilerSource, content: source)
+	let built = harness.spawnCompiler([harness.BuildCommandName, "{compilerSource}", "{harness.OutputOptionPrefix}{slot}"])
+	if not built.succeeded() then panic("the gate could not run — could not build fake compiler into {slot}: {built.stderr}")
+	let specs = harness.stagingDir("{checkout.join("specs")}")
+	return (caseDir, specs)
+end 'stagedFakeCompilerCheckout'
+
+// saveResultsFakeCompilerSource builds a small Maxon program that writes `content` to the path given by `--save-results=`,
+// then runs `afterWrite`.
+public function saveResultsFakeCompilerSource(content String, afterWrite String) returns String
+	let prefixLen = SaveResultsFlagPrefix.byteLength()
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tfor arg in given 'each'\n\t\tif arg.startsWith(\"{SaveResultsFlagPrefix}\") 'asked'\n\t\t\tlet raw = arg.sliceBytes({prefixLen}, endPos: arg.byteLength()).clone()\n\t\t\tlet path = try FilePath.from(raw) otherwise panic(\"not a path\")\n\t\t\ttry File.writeText(path, content: {Json.quote(content)}) otherwise panic(\"not written\")\n\t\tend 'asked'\n\tend 'each'\n{afterWrite}end 'main'\n"
+end 'saveResultsFakeCompilerSource'

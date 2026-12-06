@@ -1,0 +1,32 @@
+let NeverReadsAnotherCaseDirName = "mcp-spec-test-never-reads-another-runs-document"
+
+let NeverReadsTempDirName = "mcp-spec-test-never-reads-temp"
+
+let NothingSelectedPattern = "nosuch/"
+
+test 'spec_test refuses a filter matching nothing with no counts and leaves no results file in scratch'
+	let dir = harness.freshOutsideCheckoutDir(NeverReadsAnotherCaseDirName)
+	_ = stageSpecFile(dir, specName: "kept", cases: [passingSpecCase("holds")])
+	let temp = harness.stagingDir("{harness.testScratchDir().join(NeverReadsTempDirName)}")
+	harness.clearStagedTree(temp)
+	var session = McpSession.start(environment: tempAreaAt(temp))
+	session.handshake()
+	let selectsNothing = session.call(2, tool: SpecTestTool, argumentsJson: specTestArguments(dir, extra: [listMember(FilterArgumentName, items: [NothingSelectedPattern])]))
+	let leftAfterRefused = harness.filesUnder(temp).count()
+	let ran = session.call(3, tool: SpecTestTool, argumentsJson: specTestArguments(dir))
+	let leftAfterRan = harness.filesUnder(temp).count()
+	let code = session.close()
+	harness.discardStagedDir(temp)
+	harness.discardStagedDir(dir)
+	try expectTextCopyMatchesStructured(selectsNothing)
+	try Expect.isTrue(toolCallIsError(selectsNothing), message: "a filter that selects nothing must answer isError: {toolCallText(selectsNothing)}")
+	try Expect.isFalse(structuredHas(selectsNothing, key: "passed"), message: "a run that selects nothing must answer no count keys: {toolCallText(selectsNothing)}")
+	try Expect.isFalse(structuredHas(selectsNothing, key: "total"), message: "a run that selects nothing must answer no `total`: {toolCallText(selectsNothing)}")
+	try Expect.isTrue(structuredHas(selectsNothing, key: ErrorKey), message: "a run that wrote no results file must answer `error`: {toolCallText(selectsNothing)}")
+	try Expect.equal(leftAfterRefused, expected: 0, message: "the refused call left a file in the server's scratch directory")
+	try expectTextCopyMatchesStructured(ran)
+	try Expect.isFalse(toolCallIsError(ran), message: "the staged passing case failed: {toolCallText(ran)}")
+	try Expect.equal(structuredInt(ran, key: "passed"), expected: 1, message: "the staged case passes: {toolCallText(ran)}")
+	try Expect.equal(leftAfterRan, expected: 0, message: "the results file outlived the call's answer in the server's scratch directory")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'spec_test refuses a filter matching nothing with no counts and leaves no results file in scratch'

@@ -43,6 +43,8 @@ let StagedSourceName = "snippet.maxon"
 
 let BuildOutputStem = "program"
 
+let SpecResultsFileName = "spec-results.tsv"
+
 let IrExtension = ".ir"
 
 let IrKey = "ir"
@@ -82,6 +84,7 @@ end 'CallFate'
 type RunningCall
 	var key as CallKey
 	var id as jsonrpc.RequestId
+	var kind as ToolKind
 	var tool as String
 	var compiler as FilePath
 	var process as StreamingSubprocess
@@ -94,8 +97,8 @@ type RunningCall
 	var callDir as Option with FilePath
 	var product as Product
 
-	static function make(key CallKey, consumes id jsonrpc.RequestId, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, product Product) returns RunningCall
-		return Self{key: key, id: id, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
+	static function make(key CallKey, consumes id jsonrpc.RequestId, kind ToolKind, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, deadlineMs DurationMs, consumes callDir Option with FilePath, consumes product Product) returns RunningCall
+		return Self{key: key, id: id, kind: kind, tool: tool, compiler: compiler, process: process, since: Clock.nowMs(), deadlineMs: deadlineMs, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, product: product}
 	end 'make'
 
 	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
@@ -171,12 +174,12 @@ export type Session
 		end 'staging'
 		let chosen = compilerFor(pathOrHere(subject))
 		match consumes chosen 'chosen'
-			compiler(path) then return self.spawnCall(id, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir)), compiler: path, key: key, callDir: callDir, product: productOf(plan), deadlineMs: plan.deadlineMs)
+			compiler(path) then return self.spawnCall(id, kind: plan.kind, tool: tool, arguments: childArguments(plan, subjectWord: subjectWordOf(plan.kind, subject: subject), output: childOutputOf(plan, callDir: callDir), results: plan.product.resultsPath(callDir)), compiler: path, key: key, callDir: callDir, product: plan.product.clone(), deadlineMs: plan.deadlineMs)
 			refused(problem) then return refusedCall(tool, callDir: callDir, problem: problem)
 		end 'chosen'
 	end 'start'
 
-	function spawnCall(mutates self, id jsonrpc.RequestId, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, product Product, deadlineMs DurationMs) returns jsonrpc.Reply
+	function spawnCall(mutates self, id jsonrpc.RequestId, kind ToolKind, tool String, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath, consumes product Product, deadlineMs DurationMs) returns jsonrpc.Reply
 		var process = try StreamingSubprocess.spawn(MxExecutable.path(compiler.clone()), arguments: arguments) otherwise (failure) 'unspawned'
 			if checkout.spawnFoundTheSlotBusy(failure) then return refusedCall(tool, callDir: callDir, problem: checkout.slotBeingWrittenText(compiler))
 			return refusedCall(tool, callDir: callDir, problem: "{compiler} did not start: {failure.displayReason()}")
@@ -185,7 +188,7 @@ export type Session
 		let stderr = try process.takeStderr() otherwise panic("Session.start: the error output of a child just spawned is not taken yet")
 		self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
-		self.calls.push(RunningCall.make(key, id: id.clone(), tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
+		self.calls.push(RunningCall.make(key, id: id.clone(), kind: kind, tool: tool.clone(), compiler: compiler, process: process, deadlineMs: deadlineMs, callDir: callDir, product: product))
 		self.armTick()
 		return jsonrpc.Reply.deferred
 	end 'spawnCall'
@@ -469,11 +472,13 @@ function answerText(call RunningCall, exitCode Option with ExitInt) returns Stri
 	if exited != UnknownExit then structured.putNumber(doc, key: "exitCode", number: exited)
 	structured.putText(doc, key: "stdout", text: call.stdout)
 	structured.putText(doc, key: "stderr", text: call.stderr)
-	if call.tool == testToolName and exited != UnknownExit then putReport(structured, doc: doc, stdout: call.stdout)
-	let read = ProductRead.nothing if timedOut or exited != 0 else readProduct(call)
+	if call.kind == ToolKind.test and exited != UnknownExit then putReport(structured, doc: doc, stdout: call.stdout)
+	let shouldRead = not timedOut and (exited == 0 or call.product.readOnFailure())
+	let read = readProduct(call) if shouldRead else ProductRead.nothing
 	match read 'product'
 		nothing then break
 		text(key, value) then structured.putText(doc, key: key, text: value)
+		specRows(rows, includeCases) then putSpecReport(structured, doc: doc, rows: rows, includeCases: includeCases)
 		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
 	end 'product'
 	let node = structured.finish(doc)
@@ -544,7 +549,7 @@ function isSource(subject Subject) returns bool
 end 'isSource'
 
 function needsScratch(plan ChildPlan) returns bool
-	return plan.kind == ToolKind.dumpIr or isSource(plan.subject)
+	return plan.product.needsScratch() or isSource(plan.subject)
 end 'needsScratch'
 
 // subjectPathOf is the path a call works on: the one it names, or the source it staged in its scratch directory.
@@ -573,42 +578,122 @@ function childOutputOf(plan ChildPlan, callDir Option with FilePath) returns Opt
 	return Option.some("{dirOf(callDir).join(BuildOutputStem)}")
 end 'childOutputOf'
 
-// Product is a file of the call's scratch directory that its answer carries: the IR `dump_ir` built, or the source `fmt`
-// formatted in place.
-enum Product
+// Product is a file of the call's scratch directory that its answer carries: the IR `dump_ir` built, the source `fmt`
+// formatted in place, or the results file `spec_test` saved.
+union Product
 	nothing
 	ir
 	formatted
+	specResults(includeCases bool)
+
+	function needsScratch() returns bool
+		return match self 'product'
+			nothing gives false
+			ir or
+			formatted or
+			specResults gives true
+		end 'product'
+	end 'needsScratch'
+
+	// readOnFailure is whether the product is still read when the child exited non-zero: a failing spec run exits 1 after
+	// writing a whole results file.
+	function readOnFailure() returns bool
+		return match self 'product'
+			specResults gives true
+			nothing or
+			ir or
+			formatted gives false
+		end 'product'
+	end 'readOnFailure'
+
+	function resultsPath(callDir Option with FilePath) returns Option with String
+		return match self 'product'
+			specResults gives Option.some("{dirOf(callDir).join(SpecResultsFileName)}")
+			nothing or
+			ir or
+			formatted gives Option.none
+		end 'product'
+	end 'resultsPath'
 end 'Product'
 
-function productOf(plan ChildPlan) returns Product
-	if plan.kind == ToolKind.dumpIr then return Product.ir
-	if plan.kind == ToolKind.fmt and isSource(plan.subject) then return Product.formatted
+function productOf(kind ToolKind, subject Subject, doc JsonDoc, given JsonNodeId) returns Product
+	if kind == ToolKind.dumpIr then return Product.ir
+	if kind == ToolKind.fmt and isSource(subject) then return Product.formatted
+	if kind == ToolKind.specTest then return Product.specResults(flagOf(doc, given: given, name: CasesArgument))
 	return Product.nothing
 end 'productOf'
 
 union ProductRead
 	nothing
 	text(key String, value String)
+	specRows(rows specresults.Rows, includeCases bool)
 	missing(problem String)
 
 	function isMissing() returns bool
 		return match self 'read'
 			missing gives true
 			nothing or
-			text gives false
+			text or
+			specRows gives false
 		end 'read'
 	end 'isMissing'
 end 'ProductRead'
 
-// readProduct is what a call that ran to a clean exit answers of its scratch directory.
+// readProduct is what a call answers of its scratch directory.
 function readProduct(call RunningCall) returns ProductRead
 	return match call.product 'product'
 		nothing gives ProductRead.nothing
 		ir gives irRead(dirOf(call.callDir))
 		formatted gives fileRead(dirOf(call.callDir).join(StagedSourceName), key: FormattedKey)
+		specResults(includeCases) gives specResultsRead(dirOf(call.callDir).join(SpecResultsFileName), includeCases: includeCases)
 	end 'product'
 end 'readProduct'
+
+function specResultsRead(file FilePath, includeCases bool) returns ProductRead
+	let text = try File.readText(file) otherwise return ProductRead.missing("spec-test wrote no results file at {file}")
+	return match consumes specresults.parse(text, source: "{file}") 'parsed'
+		ok(rows) gives ProductRead.specRows(rows, includeCases: includeCases)
+		invalid(reason) gives ProductRead.missing(reason)
+	end 'parsed'
+end 'specResultsRead'
+
+function putSpecReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, rows specresults.Rows, includeCases bool)
+	var passed = 0 as JsonInt
+	var failed = 0 as JsonInt
+	var skipped = 0 as JsonInt
+	var manual = 0 as JsonInt
+	var failures = JsonNodeIdArray.create(0)
+	var cases = JsonNodeIdArray.create(0)
+	for row in rows 'rows'
+		match row.outcome 'outcome'
+			passed then passed = try passed + 1 otherwise panic("putSpecReport: passed count overflow")
+			failed then failed = recordSpecFailure(failures, doc: doc, row: row, count: failed)
+			skipped then skipped = try skipped + 1 otherwise panic("putSpecReport: skipped count overflow")
+			manual then manual = try manual + 1 otherwise panic("putSpecReport: manual count overflow")
+		end 'outcome'
+		if includeCases then cases.push(specRowNode(doc, row: row, fieldKey: "status", fieldValue: row.outcome.statusName()))
+	end 'rows'
+	structured.putNumber(doc, key: "passed", number: passed)
+	structured.putNumber(doc, key: "failed", number: failed)
+	structured.putNumber(doc, key: "skipped", number: skipped)
+	structured.putNumber(doc, key: "manual", number: manual)
+	structured.putNumber(doc, key: "total", number: rows.count() as JsonInt)
+	structured.putNode("failures", node: doc.add(JsonNode.arrayNode(failures)))
+	if includeCases then structured.putNode("cases", node: doc.add(JsonNode.arrayNode(cases)))
+end 'putSpecReport'
+
+function recordSpecFailure(mutates failures JsonNodeIdArray, mutates doc JsonDoc, row specresults.Row, count JsonInt) returns JsonInt
+	failures.push(specRowNode(doc, row: row, fieldKey: "message", fieldValue: row.detail))
+	return try count + 1 otherwise panic("putSpecReport: failed count overflow")
+end 'recordSpecFailure'
+
+function specRowNode(mutates doc JsonDoc, row specresults.Row, fieldKey String, fieldValue String) returns JsonNodeId
+	var entry = jsonrpc.ObjectBuilder.create()
+	entry.putText(doc, key: "spec", text: row.spec)
+	entry.putText(doc, key: "test", text: row.test)
+	entry.putText(doc, key: fieldKey, text: fieldValue)
+	return entry.finish(doc)
+end 'specRowNode'
 
 function irRead(dir FilePath) returns ProductRead
 	let entries = try Directory.list(dir) otherwise return ProductRead.missing("could not list {dir} for the IR the build wrote")

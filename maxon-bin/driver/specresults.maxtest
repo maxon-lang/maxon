@@ -47,3 +47,90 @@ test 'a failure of a test that no list holds to pass is replayed as the kept run
 		panic("specresults: the result of another test is replayed")
 	end 'other'
 end 'a failure of a test that no list holds to pass is replayed as the kept run saw it, and a test that is not the kept one is run'
+
+function runFilteredSpec(specs String, flag1 String, flag2 String) returns ExitCode
+	return testCommand([commandline.specTestCommandName, specs.clone(), flag1.clone(), flag2.clone()], given: Options.new(project.findHome()), mode: TestMode.specs)
+end 'runFilteredSpec'
+
+test 'filtered --save-results writes only the selected tests, replay under the same selection succeeds and another exits 3, and --only-scoped-elsewhere is refused'
+	let dir = emptyTemporaryDirectory("spec-results", of: "filtered").toString()
+	let specs = project.joinPath(dir, name: "specs")
+	if not makeDirectories(specs) then panic("specresults: cannot create {specs}")
+	writeFixed(project.joinPath(specs, name: "alpha.md"), text: "# alpha\n\n## Tests\n\n<!-- test: one -->\n<!-- skip: reason one -->\n```maxon\nfunction main()\nend 'main'\n```\n\n<!-- test: two -->\n<!-- skip: reason two -->\n```maxon\nfunction main()\nend 'main'\n```\n")
+	let saved = project.joinPath(dir, name: "saved.tsv")
+	if runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{commandline.saveResultsFlag}{saved}") != 0 'saveFailed'
+		panic("specresults: filtered --save-results failed")
+	end 'saveFailed'
+	let text = project.readTextFile(saved)
+	if not text.isSome() then panic("specresults: filtered --save-results wrote no file")
+	let rows = match consumes specresults.parse(text.unwrap(), source: saved) 'parsed'
+		ok(rows) gives rows
+		invalid(reason) panic("specresults: filtered saved file is invalid: {reason}")
+	end 'parsed'
+	if rows.count() != 1 then panic("specresults: filtered save wrote {rows.count()} rows, expected 1")
+	let only = rows.get(0)
+	if only.spec != "alpha.md" or only.test != "one" or only.outcome != specresults.Outcome.skipped 'rowMismatch'
+		panic("specresults: unexpected saved row {specresults.keyOf(only.spec, test: only.test)}")
+	end 'rowMismatch'
+	let replayedSame = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{commandline.replayResultsFlag}{saved}")
+	if replayedSame != 0 then panic("specresults: replay under the same selection exited {replayedSame}, expected 0")
+	let replayedOther = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/two", flag2: "{commandline.replayResultsFlag}{saved}")
+	if replayedOther != replayRefusedExitCode then panic("specresults: replay under another selection exited {replayedOther}, expected {replayRefusedExitCode}")
+	let refused = runFilteredSpec(specs, flag1: commandline.onlyScopedElsewhereFlag, flag2: "{commandline.saveResultsFlag}{saved}")
+	if refused != usageExitCode then panic("specresults: --only-scoped-elsewhere with --save-results exited {refused}, expected {usageExitCode}")
+end 'filtered --save-results writes only the selected tests, replay under the same selection succeeds and another exits 3, and --only-scoped-elsewhere is refused'
+
+function requireSpecRefusal(reason String, pathNeedle String, reasonNeedle String)
+	if reason.startsWith("test: ") or reason.endsWith("\n") then panic("specresults: bare refusal carried wrapper: {reason}")
+	if not findText(reason, needle: pathNeedle).isSome() or not findText(reason, needle: reasonNeedle).isSome() 'wrong'
+		panic("specresults: unexpected refusal: {reason}")
+	end 'wrong'
+end 'requireSpecRefusal'
+
+function expectSpecRefused(path String, home ast.Home, pathNeedle String, reasonNeedle String)
+	match LoadedSpec.load(path) 'loaded'
+		loaded(_) panic("specresults: {path} was accepted")
+		refused(reason) then requireSpecRefusal(reason, pathNeedle: pathNeedle, reasonNeedle: reasonNeedle)
+	end 'loaded'
+	let exit = testCommand([commandline.specTestCommandName, path.clone()], given: Options.new(home.clone()), mode: TestMode.specs)
+	if exit != diagnosticsExitCode then panic("specresults: spec-test on {path} exited {exit}, expected {diagnosticsExitCode}")
+end 'expectSpecRefused'
+
+test 'spec-test and fix refuse an empty test marker and a spec file name holding the key separator'
+	let dir = emptyTemporaryDirectory("spec-results", of: "malformed").toString()
+	let emptySpec = project.joinPath(dir, name: "empty.md")
+	let emptyText = "# empty\n\n## Tests\n\n<!-- test: -->\n```maxon\nfunction main()\nend 'main'\n```\n"
+	writeFixed(emptySpec, text: emptyText)
+	let home = project.findHome()
+	expectSpecRefused(emptySpec, home: home, pathNeedle: "{emptySpec}:5:", reasonNeedle: "test marker has no name")
+	var fixPaths = ast.StringList.create(0)
+	fixPaths.push(emptySpec.clone())
+	let fixExit = runFixes(fixPaths, checkOnly: true, home: home.clone(), choices: false)
+	if fixExit != diagnosticsExitCode then panic("specresults: fix on empty marker exited {fixExit}, expected {diagnosticsExitCode}")
+	match fixSpecText("empty.md", text: emptyText, exe: "", home: home.clone(), choices: false) 'fixText'
+		fixed(_) panic("specresults: fixSpecText accepted empty test marker")
+		refused(reason) then requireSpecRefusal(reason, pathNeedle: "empty.md:5:", reasonNeedle: "test marker has no name")
+	end 'fixText'
+	let colonSpec = project.joinPath(dir, name: "a: b.md")
+	expectSpecRefused(colonSpec, home: home, pathNeedle: colonSpec, reasonNeedle: "`: `")
+end 'spec-test and fix refuse an empty test marker and a spec file name holding the key separator'
+
+test 'leftOutReason keeps summary priority: passed before, then expects no compile error, then not scoped elsewhere'
+	var bothErrorAndElsewhere = SpecOptions.new()
+	bothErrorAndElsewhere.onlyErrors = true
+	bothErrorAndElsewhere.onlyScopedElsewhere = true
+	let runA = SpecRun.make(bothErrorAndElsewhere, before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: "arm64-macos")
+	let noErrorJob = SpecJob.make(0, key: "a.md: plain", test: SpecTest.make("plain"), listed: true, byHand: false, replayed: Option.none)
+	if runA.leftOutReason(noErrorJob) != expectsNoErrorReason then panic("specresults: --only-errors --only-scoped-elsewhere gave \"{runA.leftOutReason(noErrorJob)}\", want \"{expectsNoErrorReason}\"")
+	var errorTest = SpecTest.make("err")
+	errorTest.fences.push(SpecFence.make(compilerErrorFence, start: 0, finish: 0))
+	let errorJob = SpecJob.make(0, key: "a.md: err", test: errorTest, listed: true, byHand: false, replayed: Option.none)
+	if runA.leftOutReason(errorJob) != notScopedElsewhereReason then panic("specresults: error test not scoped elsewhere gave \"{runA.leftOutReason(errorJob)}\", want \"{notScopedElsewhereReason}\"")
+	var bothSkipAndError = SpecOptions.new()
+	bothSkipAndError.skipPassed = true
+	bothSkipAndError.onlyErrors = true
+	var before = PassedRows.create(0)
+	before.push(PassedRow.make("a.md: plain", scope: ""))
+	let runB = SpecRun.make(bothSkipAndError, before: before, listPath: "", includesManual: false, slowest: 0, host: "arm64-macos")
+	if runB.leftOutReason(noErrorJob) != passedBeforeReason then panic("specresults: --skip-passed --only-errors gave \"{runB.leftOutReason(noErrorJob)}\", want \"{passedBeforeReason}\"")
+end 'leftOutReason keeps summary priority: passed before, then expects no compile error, then not scoped elsewhere'

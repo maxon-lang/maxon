@@ -6,6 +6,8 @@ public let RpcParseErrorCode = -32700
 
 public let TestTool = "test"
 
+public let SpecTestTool = "spec_test"
+
 public let DumpIrTool = "dump_ir"
 
 public let PathArgumentName = "path"
@@ -14,11 +16,15 @@ public let SourceArgument = "source"
 
 public let ArgumentsArgument = "arguments"
 
+public let FilterArgumentName = "filter"
+
 public let ExitCodeKey = "exitCode"
 
 public let ErrorKey = "error"
 
 public let StdoutKey = "stdout"
+
+public let StderrKey = "stderr"
 
 // answerOf is the one answer a server of its own gives to `request`, sent alone.
 public function answerOf(request String) returns JsonDoc
@@ -88,6 +94,27 @@ end 'structuredInt'
 public function structuredHas(doc JsonDoc, key String) returns bool
 	return doc.hasChild(structuredNode(doc), key: key)
 end 'structuredHas'
+
+public function structuredArrayCount(doc JsonDoc, key String) returns Count
+	let array = try doc.getChild(structuredNode(doc), key: key) otherwise panic("a tool answer's `structuredContent` has no array `{key}`: {Json.stringify(doc)}")
+	return try doc.arrayLength(array) otherwise panic("a tool answer's `structuredContent.{key}` is not an array: {Json.stringify(doc)}")
+end 'structuredArrayCount'
+
+public function structuredArrayFields(doc JsonDoc, key String, field String) returns StringArray
+	let array = try doc.getChild(structuredNode(doc), key: key) otherwise panic("a tool answer's `structuredContent` has no array `{key}`: {Json.stringify(doc)}")
+	let count = try doc.arrayLength(array) otherwise panic("a tool answer's `structuredContent.{key}` is not an array: {Json.stringify(doc)}")
+	var values = StringArray.create(0)
+	for at in 0 upto count 'entries'
+		let entry = try doc.arrayAt(array, index: at) otherwise panic("`structuredContent.{key}` has no entry {at}: {Json.stringify(doc)}")
+		values.push(try doc.getString(entry, key: field) otherwise panic("`structuredContent.{key}[{at}]` has no text `{field}`: {Json.stringify(doc)}"))
+	end 'entries'
+	return values
+end 'structuredArrayFields'
+
+public function expectTextCopyMatchesStructured(doc JsonDoc) throws TestFailure
+	let expected = Json.stringifyPrettyNode(doc, root: structuredNode(doc))
+	try Expect.equal(toolCallText(doc), expected: expected, message: "the tool answer's text content block does not match its `structuredContent`")
+end 'expectTextCopyMatchesStructured'
 
 // toolRefusal is the text of a call the server refused before it ran any child: its `error`.
 public function toolRefusal(doc JsonDoc) returns String

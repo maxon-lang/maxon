@@ -1,0 +1,40 @@
+let ShardCaseDirName = "mcp-spec-test-shard"
+
+let ShardSpecNames = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+
+let MalformedShard = "0/2"
+
+function shardedSpecAnswer(dir FilePath, shard String) returns JsonDoc
+	return callTool(SpecTestTool, argumentsJson: specTestArguments(dir, extra: ["\"shard\":{Json.quote(shard)}"]))
+end 'shardedSpecAnswer'
+
+test 'spec_test runs the specs of one shard and the shards add up to the whole run'
+	let dir = harness.freshOutsideCheckoutDir(ShardCaseDirName)
+	for specName in ShardSpecNames 'specs'
+		_ = stageSpecFile(dir, specName: specName, cases: [skippedSpecCase("{specName}.selected", reason: "staged")])
+	end 'specs'
+	let whole = callTool(SpecTestTool, argumentsJson: specTestArguments(dir))
+	let first = shardedSpecAnswer(dir, shard: "1/2")
+	let second = shardedSpecAnswer(dir, shard: "2/2")
+	harness.discardStagedDir(dir)
+	try expectTextCopyMatchesStructured(whole)
+	try expectTextCopyMatchesStructured(first)
+	try expectTextCopyMatchesStructured(second)
+	let wholeTotal = structuredInt(whole, key: "total")
+	let firstTotal = structuredInt(first, key: "total")
+	let secondTotal = structuredInt(second, key: "total")
+	try Expect.equal(wholeTotal, expected: 6, message: "the staged directory holds six one-case specs: {toolCallText(whole)}")
+	try Expect.equal(firstTotal + secondTotal, expected: wholeTotal, message: "`shard: 1/2` ran {firstTotal} cases and `shard: 2/2` ran {secondTotal}; together they must cover all {wholeTotal}")
+end 'spec_test runs the specs of one shard and the shards add up to the whole run'
+
+test 'spec_test refuses a malformed shard'
+	let dir = harness.freshOutsideCheckoutDir(ShardCaseDirName)
+	_ = stageSpecFile(dir, specName: "alpha", cases: [skippedSpecCase("alpha.selected", reason: "staged")])
+	let answer = shardedSpecAnswer(dir, shard: MalformedShard)
+	harness.discardStagedDir(dir)
+	try expectTextCopyMatchesStructured(answer)
+	try Expect.isTrue(toolCallIsError(answer), message: "`{SpecTestTool}` ran with `shard: {MalformedShard}`: {toolCallText(answer)}")
+	try Expect.isTrue(structuredInt(answer, key: ExitCodeKey) != 0, message: "a refused shard must exit non-zero: {toolCallText(answer)}")
+	try Expect.isFalse(structuredHas(answer, key: "total"), message: "a refused shard must not answer counts: {toolCallText(answer)}")
+	try Expect.isFalse(structuredText(answer, key: StderrKey).isEmpty(), message: "a refused shard must report its refusal on stderr: {toolCallText(answer)}")
+end 'spec_test refuses a malformed shard'

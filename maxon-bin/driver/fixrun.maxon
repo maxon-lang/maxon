@@ -210,14 +210,17 @@ function runFixes(paths ast.StringList, checkOnly bool, home ast.Home, choices b
 		unit = "tests"
 		let specs = specFiles(paths.get(i))
 		for f in 0 upto specs.count() 'files'
-			let text = readText(specs.get(f))
-			let tests = parseSpec(text)
+			var loaded as LoadedSpec
+			match consumes LoadedSpec.load(specs.get(f)) 'spec'
+				loaded(parsed) then loaded = parsed
+				refused(message) then return refusedSpec(message)
+			end 'spec'
 			let file = files.count()
-			for t in 0 upto tests.count() 'tests'
-				markFixTargets(needed, checked: checked, test: tests.get(t))
-				jobs.push(FixJob.spec(FixSpecJob.make(file, test: tests.get(t).clone(), last: offsetBy(t, by: 1) == tests.count())))
+			for t in 0 upto loaded.tests.count() 'tests'
+				markFixTargets(needed, checked: checked, test: loaded.tests.get(t))
+				jobs.push(FixJob.spec(FixSpecJob.make(file, test: loaded.tests.get(t).clone(), last: offsetBy(t, by: 1) == loaded.tests.count())))
 			end 'tests'
-			files.push(FixFile.make(specs.get(f).clone(), display: project.lastComponent(specs.get(f)).clone(), text: text))
+			files.push(FixFile.make(loaded.path, display: loaded.display, text: loaded.text))
 		end 'files'
 	end 'paths'
 	var window = 0 as Count
@@ -283,22 +286,31 @@ function markFixTargets(mutates needed Flags, mutates checked Flags, test SpecTe
 	markTargets(checked, targets: runTargets(test))
 end 'markFixTargets'
 
+union SpecFix
+	fixed(result FixResult)
+	refused(reason String)
+end 'SpecFix'
+
 // fixSpecText is what a run of fix makes of the tests of one spec file, display naming it, whose text is text, fixed one after
 // another (runFixes fixes them on the lanes of a parallel loop): the edits of the text, what it said and its tally. exe is
 // where a compile of a test may make its executable.
-function fixSpecText(display String, text String, exe String, home ast.Home, choices bool) returns FixResult
-	let tests = parseSpec(text)
+function fixSpecText(display String, text String, exe String, home ast.Home, choices bool) returns SpecFix
+	var loaded as LoadedSpec
+	match consumes LoadedSpec.fromText(display, display: display, text: text.clone()) 'spec'
+		loaded(parsed) then loaded = parsed
+		refused(reason) then return SpecFix.refused(reason)
+	end 'spec'
 	var needed = noTargetFlags()
 	var checked = noTargetFlags()
-	for test in tests 'targets'
+	for test in loaded.tests 'targets'
 		markFixTargets(needed, checked: checked, test: test)
 	end 'targets'
 	let shared = prepareSharedRuntimes(needed, home: home)
 	let libraries = prepareFixLibraries(checked, home: home)
 	let skips = codeSkipTable()
 	var all = FixResult.new()
-	for test in tests 'tests'
-		var result = fixSpecTestAt(shared, libraries: libraries, home: home, exe: exe, skips: skips, display: display, text: text, test: test, checkOnly: false, choices: choices)
+	for test in loaded.tests 'tests'
+		var result = fixSpecTestAt(shared, libraries: libraries, home: home, exe: exe, skips: skips, display: loaded.display, text: loaded.text, test: test, checkOnly: false, choices: choices)
 		all.say(result.out)
 		all.tally.add(result.tally)
 		for edit in result.edits 'edits'
@@ -309,7 +321,7 @@ function fixSpecText(display String, text String, exe String, home ast.Home, cho
 			none then continue 'tests'
 		end 'left'
 	end 'tests'
-	return all
+	return SpecFix.fixed(all)
 end 'fixSpecText'
 
 // markTargets marks the targets among the compiler's, by their place, that a check may be for.

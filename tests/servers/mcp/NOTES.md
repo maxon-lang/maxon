@@ -6,13 +6,8 @@ convert is REMOVED below with the issue that brings its subject back, or is COVE
 
 ## REMOVED
 
-Counts per issue: #407 task 4: 14, #407 task 5: 11, #407 task 6: 10, #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 1.
+Counts per issue: #407 task 5: 11, #407 task 6: 10, #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
-- `run-spec-test-*` (14 cases: `a-printed-verdict-is-not-a-failure`, `answers-its-failures`, `bounds-a-failure-message`,
-  `caps-its-failures`, `counts-a-case-this-host-cannot-run`, `cuts-a-failure-message-on-a-character`, `filter-union`,
-  `lists-a-harness-error-raised-outside-every-case`, `lists-cases-on-request`, `lists-no-failure-at-zero`,
-  `never-reads-another-runs-document`, `omits-cases-by-default`, `removes-the-document-of-a-stopped-run`, `shard`): the
-  `spec_test` tool is task 4 of #407.
 - `http-*` (11 cases: `a-long-call-keeps-its-session`, `a-request-queued-behind-a-long-call-keeps-its-session`,
   `debug-session`, `every-request-queued-behind-a-long-call-keeps-its-session`, `idle-sweep-needs-no-traffic`,
   `options-are-refused-by-name`, `origin-and-host`, `roster-matches-stdio`, `routes`, `server-outlives-its-stdin`,
@@ -34,6 +29,11 @@ Counts per issue: #407 task 4: 14, #407 task 5: 11, #407 task 6: 10, #413: 1, #4
   output with its retired images are #419.
 - `dev`: `--dev` and `repoRoot` are dropped. The compiler is chosen by the call's path (#407's ruling), and the cases of a path
   inside and outside a checkout cover it.
+- `run-spec-test-bounds-a-failure-message`, `run-spec-test-cuts-a-failure-message-on-a-character` and
+  `run-spec-test-caps-its-failures`: the 4000-byte message cut, `maxFailures` and `failuresOmitted` are dropped (#407's ruling),
+  because every answer already carries the run's full `stdout`.
+- `run-spec-test-counts-a-case-this-host-cannot-run`: `spec_test` takes no `target` argument and the saved results file has no
+  `notRun` outcome (#407's ruling).
 
 ## COVERED
 
@@ -49,9 +49,17 @@ Counts per issue: #407 task 4: 14, #407 task 5: 11, #407 task 6: 10, #413: 1, #4
 
 Forms the server answers another way:
 
-- `standard`: the roster is the eight tools of the ruling and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
+- `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
+  without a whole results file answers `isError` with its `stderr` and the reader's reason, and no count keys.
+- `spec-test-lists-no-failure-at-zero` (`run-spec-test-lists-no-failure-at-zero`): `maxFailures` is dropped; holds that a run
+  with zero failures answers an empty `failures` list.
+- `spec-test-*` (`answers-its-failures`, `filter-union`, `shard`, `lists-cases-on-request`, `omits-cases-by-default`,
+  `a-printed-verdict-is-not-a-failure`, `never-reads-another-runs-document`, `removes-the-document-of-a-stopped-run`): reshaped
+  onto `spec_test` (`path`, list `filter`, `only`, `shard`, `cases`), reading `--save-results=` from the call's scratch directory
+  with `<file>.md` in `spec`, lowercase `status` (`passed`, `failed`, `skipped`, `manual`), and uncut `failures`.
 - `an-empty-string-argument-is-refused-by-name` and `a-fractional-whole-number-argument-is-refused-by-name`: they ask `check`'s
   `path` and `version`'s `timeoutSeconds`, since the `debug_*` tools they used are task 6.
 - `check-reports-a-type-error-and-writes-nothing`: a child answers it, and names its compiler (`compiler`) in place of `executable`

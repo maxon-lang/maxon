@@ -1,34 +1,10 @@
 // The results of a run over spec files, kept in a file so that a later run over the same inputs replays the tests that passed
 // instead of compiling and running them again: a test of the list of the tests that pass that did not pass in the kept run, for
-// whatever reason, runs again (replayedResult), so a failure that was by chance never fails a retry. A run that saves writes one line for each test in the order of the run, between a
-// header and a trailer that counts the lines, so that a file that a run was interrupted in is never read as a whole one.
-
-let resultsHeader = "minimaxon-spec-results 1"
-
-let resultsTrailerPrefix = "end "
-
-let passedTag = "P"
-
-let failedTag = "F"
-
-let unsupportedTag = "U"
-
-let manualTag = "M"
-
-let lowerN = 110 as Byte
-
-let lowerR = 114 as Byte
-
-let lowerT = 116 as Byte
+// whatever reason, runs again (replayedResult), so a failure that was by chance never fails a retry. The file format lives in
+// maxon-bin/specresults so the spec runner and the MCP server read and write the same record.
 
 // The code of a run that is told to replay results that are not those of its tests, which is not a failure of a test.
 let replayRefusedExitCode = 3 as ExitCode
-
-// A line of results has a tag, the test's key and what the test says of its result, apart by this many tabs.
-let resultFieldCount = 3
-
-// How many lines of a file of results are not a test's: the header, the trailer and the empty line after it.
-let resultsFrameLines = 3
 
 // The results of a run as a file kept them: the key of each test and what became of it.
 typealias ResultList = Array with TestResult
@@ -76,137 +52,53 @@ function replayRefusal(jobs Jobs, kept ReplayedResults) returns Option with Stri
 	return Option.none
 end 'replayRefusal'
 
-// resultTag is the tag of a line for the outcome of a test. A test that the run left out has no result to keep.
-function resultTag(outcome TestOutcome) returns String
-	if outcome == TestOutcome.testPassed then return passedTag
-	if outcome == TestOutcome.testFailed then return failedTag
-	if outcome == TestOutcome.testUnsupported then return unsupportedTag
-	if outcome == TestOutcome.testManual then return manualTag
-	panic("test: the result of a test that the run left out is not kept")
-end 'resultTag'
+function savedOutcomeOf(outcome TestOutcome) returns specresults.Outcome
+	return match outcome 'outcome'
+		testPassed gives specresults.Outcome.passed
+		testFailed gives specresults.Outcome.failed
+		testUnsupported gives specresults.Outcome.skipped
+		testManual gives specresults.Outcome.manual
+		testLeftOut panic("test: the result of a test that the run left out is not kept")
+	end 'outcome'
+end 'savedOutcomeOf'
 
-// resultOf is the result that a line's tag and detail stand for, or nothing for a tag no line has.
-function resultOf(tag String, consumes detail String) returns Option with TestResult
-	if tag == passedTag then return Option.some(TestResult.passed())
-	if tag == failedTag then return Option.some(TestResult.failed(detail))
-	if tag == unsupportedTag then return Option.some(TestResult.unsupported(detail))
-	if tag == manualTag then return Option.some(TestResult.manual())
-	return Option.none
-end 'resultOf'
-
-// escapedField is a field of a line with its backslashes, tabs and line breaks written as escapes, so that it stays on its
-// line and between its tabs.
-function escapedField(text String) returns String
-	var out = ByteArray.create(0)
-	for i in 0 upto text.byteLength() 'each'
-		let c = text.byteAt(i)
-		if c == backslashByte 'backslash'
-			out.push(backslashByte)
-			out.push(backslashByte)
-		end 'backslash' else if c == newlineByte 'newline'
-			out.push(backslashByte)
-			out.push(lowerN)
-		end 'newline' else if c == carriageReturnByte 'carriageReturn'
-			out.push(backslashByte)
-			out.push(lowerR)
-		end 'carriageReturn' else if c == tabByte 'tab'
-			out.push(backslashByte)
-			out.push(lowerT)
-		end 'tab' else 'plain'
-			out.push(c)
-		end 'plain'
-	end 'each'
-	return String.from(out)
-end 'escapedField'
-
-// unescapedField is the field that escapedField wrote, or nothing when the text holds an escape that it never writes.
-function unescapedField(text String) returns Option with String
-	var out = ByteArray.create(0)
-	let n = text.byteLength()
-	var at = 0 as Count
-	while at < n 'each'
-		let c = text.byteAt(at)
-		if c != backslashByte 'plain'
-			out.push(c)
-			at = offsetBy(at, by: 1)
-		end 'plain' else 'escape'
-			let escaped = offsetBy(at, by: 1)
-			if escaped >= n then return Option.none
-			let e = text.byteAt(escaped)
-			if e == backslashByte 'backslash'
-				out.push(backslashByte)
-			end 'backslash' else if e == lowerN 'newline'
-				out.push(newlineByte)
-			end 'newline' else if e == lowerR 'carriageReturn'
-				out.push(carriageReturnByte)
-			end 'carriageReturn' else if e == lowerT 'tab'
-				out.push(tabByte)
-			end 'tab' else 'unknown'
-				return Option.none
-			end 'unknown'
-			at = offsetBy(escaped, by: 1)
-		end 'escape'
-	end 'each'
-	return Option.some(String.from(out))
-end 'unescapedField'
+function testResultOf(outcome specresults.Outcome, consumes detail String) returns TestResult
+	return match outcome 'outcome'
+		passed gives TestResult.passed()
+		failed gives TestResult.failed(detail)
+		skipped gives TestResult.unsupported(detail)
+		manual gives TestResult.manual()
+	end 'outcome'
+end 'testResultOf'
 
 // resultLine is the line of results that says what became of the test with this key.
 function resultLine(key String, result TestResult) returns String
-	var out = ByteArray.create(0)
-	out.append(resultTag(result.outcome).toByteArray())
-	out.push(tabByte)
-	out.append(escapedField(key).toByteArray())
-	out.push(tabByte)
-	out.append(escapedField(result.detail).toByteArray())
-	return String.from(out)
+	return specresults.formatLine(key, outcome: savedOutcomeOf(result.outcome), detail: result.detail)
 end 'resultLine'
-
-// resultsText is the file of results of a run whose tests gave these lines.
-function resultsText(lines ast.StringList) returns String
-	var all = ast.StringList.create(0)
-	all.push(resultsHeader.clone())
-	for i in 0 upto lines.count() 'each'
-		all.push(lines.get(i).clone())
-	end 'each'
-	all.push("{resultsTrailerPrefix}{lines.count()}")
-	return "{joinLines(all)}\n"
-end 'resultsText'
 
 // writeResults writes the file of results at path.
 function writeResults(path String, lines ast.StringList)
-	ast.writeOutputText(path, content: resultsText(lines))
+	var textLines = StringArray.create(0)
+	for i in 0 upto lines.count() 'each'
+		textLines.push(lines.get(i).clone())
+	end 'each'
+	ast.writeOutputText(path, content: specresults.formatFile(textLines))
 end 'writeResults'
 
 // readReplayedResults reads the file of results at path, or says why it is not a whole one that a run wrote.
 function readReplayedResults(path String) returns ReplayedRead
 	let text = project.readTextFile(path)
 	if not text.isSome() then return ReplayedRead.unreadable("{path} cannot be read")
-	let lines = splitLines(text.unwrap())
-	if lines.count() < resultsFrameLines then return ReplayedRead.unreadable("{path} is not a file of results")
-	let tests = lines.count() - resultsFrameLines
-	let trailerAt = lines.count() - 2
-	if lines.get(0) != resultsHeader or lines.get(trailerAt) != "{resultsTrailerPrefix}{tests}" or lines.get(trailerAt + 1) != "" 'whole'
-		return ReplayedRead.unreadable("{path} is not a whole file of results: the run that wrote it did not end")
-	end 'whole'
+	var rows as specresults.Rows
+	match consumes specresults.parse(text.unwrap(), source: path) 'parsed'
+		ok(parsed) then rows = parsed
+		invalid(reason) then return ReplayedRead.unreadable(reason)
+	end 'parsed'
 	var keys = ast.StringList.create(0)
 	var results = ResultList.create(0)
-	for i in 0 upto tests 'each'
-		let line = offsetBy(i, by: 2)
-		let fields = project.splitAtByte(try lines.get(offsetBy(i, by: 1)) otherwise panic("lines: index out of range"), separator: tabByte)
-		if fields.count() != resultFieldCount 'fields'
-			return ReplayedRead.unreadable("{path}: line {line} has {fields.count()} fields, not {resultFieldCount}")
-		end 'fields'
-		let key = unescapedField(fields.get(1))
-		let detail = unescapedField(fields.get(2))
-		if not key.isSome() or not detail.isSome() 'escapes'
-			return ReplayedRead.unreadable("{path}: line {line} has a field that is not written as results are")
-		end 'escapes'
-		let result = resultOf(fields.get(0), detail: detail.unwrap())
-		if not result.isSome() 'tag'
-			return ReplayedRead.unreadable("{path}: line {line} has the tag {fields.get(0)}, which no result has")
-		end 'tag'
-		keys.push(key.unwrap())
-		results.push(result.unwrap())
+	for row in rows 'each'
+		keys.push(specresults.keyOf(row.spec, test: row.test))
+		results.push(testResultOf(row.outcome, detail: row.detail.clone()))
 	end 'each'
 	return ReplayedRead.read(ReplayedResults.make(keys, results: results))
 end 'readReplayedResults'

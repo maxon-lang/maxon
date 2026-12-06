@@ -1,0 +1,51 @@
+let IncompleteResultsCaseDirName = "mcp-spec-test-incomplete-results"
+
+let MissingResultsCaseDirName = "mcp-spec-test-missing-results"
+
+let MalformedLineCaseDirName = "mcp-spec-test-malformed-line"
+
+let HarnessFailureMessage = "harness died before finishing"
+
+let MissingFileMessage = "exited without saving results"
+
+let MalformedLineMessage = "wrote an invalid results line"
+
+let NotWholeMarker = "is not a whole file of results"
+
+let NoResultsFileMarker = "wrote no results file"
+
+let BadTagMarker = "which no result has"
+
+function expectResultsReadError(answer JsonDoc, stderrNeedle String, errorNeedle String) throws TestFailure
+	try expectTextCopyMatchesStructured(answer)
+	try Expect.isTrue(toolCallIsError(answer), message: "a run without a valid results file must answer isError: {toolCallText(answer)}")
+	try Expect.contains(structuredText(answer, key: StderrKey), needle: stderrNeedle, message: "the answer must carry the child's stderr: {toolCallText(answer)}")
+	try Expect.contains(structuredText(answer, key: ErrorKey), needle: errorNeedle, message: "the answer must carry the reader's reason: {toolCallText(answer)}")
+	for countKey in ["passed", "failed", "skipped", "manual", "total", "failures"] 'noCounts'
+		try Expect.isFalse(structuredHas(answer, key: countKey), message: "a run without a whole results file must not answer `{countKey}`: {toolCallText(answer)}")
+	end 'noCounts'
+end 'expectResultsReadError'
+
+test 'spec_test answers isError with stderr and the readers reason when the results file is not whole'
+	let source = saveResultsFakeCompilerSource("minimaxon-spec-results 1\nP\ta.md: one\t\n", afterWrite: "\tprintError(\"{HarnessFailureMessage}\\n\")\n\treturn 1\n")
+	let (caseDir, specs) = stagedFakeCompilerCheckout(IncompleteResultsCaseDirName, source: source)
+	let answer = callTool(SpecTestTool, argumentsJson: specTestArguments(specs))
+	harness.discardStagedDir(caseDir)
+	try expectResultsReadError(answer, stderrNeedle: HarnessFailureMessage, errorNeedle: NotWholeMarker)
+end 'spec_test answers isError with stderr and the readers reason when the results file is not whole'
+
+test 'spec_test answers isError with stderr and the readers reason when no results file was written'
+	let source = "function main() returns ExitCode\n\tprintError(\"{MissingFileMessage}\\n\")\n\treturn 0\nend 'main'\n"
+	let (caseDir, specs) = stagedFakeCompilerCheckout(MissingResultsCaseDirName, source: source)
+	let answer = callTool(SpecTestTool, argumentsJson: specTestArguments(specs))
+	harness.discardStagedDir(caseDir)
+	try expectResultsReadError(answer, stderrNeedle: MissingFileMessage, errorNeedle: NoResultsFileMarker)
+end 'spec_test answers isError with stderr and the readers reason when no results file was written'
+
+test 'spec_test answers isError with stderr and the readers reason when a results line is malformed'
+	let source = saveResultsFakeCompilerSource("minimaxon-spec-results 1\nX\ta.md: one\t\nend 1\n", afterWrite: "\tprintError(\"{MalformedLineMessage}\\n\")\n\treturn 0\n")
+	let (caseDir, specs) = stagedFakeCompilerCheckout(MalformedLineCaseDirName, source: source)
+	let answer = callTool(SpecTestTool, argumentsJson: specTestArguments(specs))
+	harness.discardStagedDir(caseDir)
+	try expectResultsReadError(answer, stderrNeedle: MalformedLineMessage, errorNeedle: BadTagMarker)
+end 'spec_test answers isError with stderr and the readers reason when a results line is malformed'

@@ -142,12 +142,27 @@ typealias TestSet = table.StringMap with Count
 
 typealias ScopeIndex = table.StringMap with String
 
+// LeftOutCause is why a SpecOptions flag leaves a selected test out without running or recording a result for it.
+enum LeftOutCause
+	passedBefore
+	expectsNoError
+	notScopedElsewhere
+
+	function reason() returns String
+		return match self 'cause'
+			passedBefore gives passedBeforeReason.clone()
+			expectsNoError gives expectsNoErrorReason.clone()
+			notScopedElsewhere gives notScopedElsewhereReason.clone()
+		end 'cause'
+	end 'reason'
+end 'LeftOutCause'
+
 // SpecOptions are the flags of a run over spec files: whether it renews the list of the tests that pass, whether it
 // leaves out the tests that the list has, and whether it fails when one of them does not pass. A run that does none of them
-// is a full run that reads and writes nothing. A run may also keep the result of each test in the file at savePath, and take
-// the passes from the kept results in the file at replayPath in place of running those tests (the other tests run): both
-// files are of every test, so such a run leaves none out, and the two may be the same file, which the run reads before it
-// writes it. A path that is empty is no file.
+// is a full run that reads and writes nothing. A run may also keep the result of each selected test in the file at savePath,
+// and take the passes from the kept results in the file at replayPath in place of running those tests (the other tests run):
+// both files cover the run's selected tests (so no flag that leaves a test out without a result may be combined with them),
+// and the two may be the same file, which the run reads before it writes it. A path that is empty is no file.
 type SpecOptions
 	var verbose as bool
 	var record as bool
@@ -197,10 +212,28 @@ type SpecOptions
 		return replayPath != ""
 	end 'replays'
 
-	// keepsResults is whether the run reads or writes a file of results, which is of every test.
+	// keepsResults is whether the run reads or writes a file of results.
 	function keepsResults() returns bool
 		return savePath != "" or replayPath != ""
 	end 'keepsResults'
+
+	// leaveOutCause is why these options leave a test out without a result, in summary priority order:
+	// passedBefore, then expectsNoError, then notScopedElsewhere.
+	function leaveOutCause(listed bool, held bool, expectsError bool) returns Option with LeftOutCause
+		if skipPassed and held then return Option.some(LeftOutCause.passedBefore)
+		if onlyErrors and not expectsError then return Option.some(LeftOutCause.expectsNoError)
+		if onlyScopedElsewhere and not (listed and not held) then return Option.some(LeftOutCause.notScopedElsewhere)
+		return Option.none
+	end 'leaveOutCause'
+
+	// leavesTestsOut is whether any selected test can be left out without a result, derived from leaveOutCause across every
+	// reachable combination so one definition owns every leave-out flag.
+	function leavesTestsOut() returns bool
+		for expectsError in [false, true] 'err'
+			if self.leaveOutCause(false, held: false, expectsError: expectsError).isSome() or self.leaveOutCause(true, held: false, expectsError: expectsError).isSome() or self.leaveOutCause(true, held: true, expectsError: expectsError).isSome() then return true
+		end 'err'
+		return false
+	end 'leavesTestsOut'
 
 	// needsList is whether the run reads the list of the tests that passed.
 	function needsList() returns bool
@@ -208,7 +241,7 @@ type SpecOptions
 	end 'needsList'
 
 	// selects is whether the run takes a part of the spec files rather than all of them. Such a run writes every row of the
-	// list outside its part back as it was (SpecRun.unselected), and keeps no results, which are of every test.
+	// list outside its part back as it was (SpecRun.unselected).
 	function selects() returns bool
 		return only.count() > 0 or filters.count() > 0 or shard.count > 1
 	end 'selects'
@@ -306,9 +339,14 @@ function lowerText(text String) returns String
 	return String.from(out)
 end 'lowerText'
 
-// parseSpec is the tests of a spec file. Only what follows the `## Tests` heading holds tests; a bare or text fence is
-// prose, so a marker quoted in one starts nothing.
-function parseSpec(text String) returns SpecTests
+union SpecParse
+	ok(tests SpecTests)
+	malformed(line Count, reason String)
+end 'SpecParse'
+
+// parseSpec is the tests of a spec file, or the line and reason a marker is malformed. Only what follows the `## Tests` heading
+// holds tests; a bare or text fence is prose, so a marker quoted in one starts nothing.
+function parseSpec(text String) returns SpecParse
 	var tests = SpecTests.create(0)
 	var current = SpecTest.make("")
 	var reading = false
@@ -318,6 +356,7 @@ function parseSpec(text String) returns SpecTests
 	var bodyStart = 0 as Count
 	let n = text.byteLength()
 	var lineStart = 0 as Count
+	var lineNumber = 1 as Count
 	while lineStart <= n 'lines'
 		var lineEnd = lineStart
 		while lineEnd < n and text.byteAt(lineEnd) != newlineByte 'scan'
@@ -355,7 +394,10 @@ function parseSpec(text String) returns SpecTests
 		end 'heading' else if inTests and first == angleByte and matchesAt(text, at: lineStart, needle: commentPrefix) 'comment'
 			if matchesAt(text, at: lineStart, needle: testMarkerPrefix) 'marker'
 				if reading then tests.push(exchange(current, value: SpecTest.make("")))
-				current = SpecTest.make(commentText(text.sliceBytes(offsetBy(lineStart, by: testMarkerPrefix.byteLength()), endPos: contentEnd)))
+				let name = commentText(text.sliceBytes(offsetBy(lineStart, by: testMarkerPrefix.byteLength()), endPos: contentEnd))
+				let problem = specresults.testNameProblem(name)
+				if problem.isSome() then return SpecParse.malformed(lineNumber, reason: problem.unwrap())
+				current = SpecTest.make(name)
 				current.markerEnd = minCount(offsetBy(lineEnd, by: 1), b: n)
 				reading = true
 			end 'marker' else if reading 'directive'
@@ -363,10 +405,56 @@ function parseSpec(text String) returns SpecTests
 			end 'directive'
 		end 'comment'
 		lineStart = offsetBy(lineEnd, by: 1)
+		lineNumber = offsetBy(lineNumber, by: 1)
 	end 'lines'
 	if reading then tests.push(current)
-	return tests
+	return SpecParse.ok(tests)
 end 'parseSpec'
+
+function specRefusalReason(path String, line Option with Count, reason String) returns String
+	return match line 'at'
+		some(n) gives "{path}:{n}: {reason}"
+		none gives "{path}: {reason}"
+	end 'at'
+end 'specRefusalReason'
+
+function validateSpecName(path String, display String) returns Option with String
+	let problem = specresults.specNameProblem(display)
+	if problem.isSome() then return Option.some(specRefusalReason(path, line: Option.none, reason: problem.unwrap()))
+	return Option.none
+end 'validateSpecName'
+
+type LoadedSpec
+	var path as String
+	var display as String
+	var text as String
+	var tests as SpecTests
+
+	// fromText validates display and parses text, or returns the bare refusal reason.
+	static function fromText(path String, display String, consumes text String) returns SpecFileLoad
+		let nameFault = validateSpecName(path, display: display)
+		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
+		return match consumes parseSpec(text) 'parsed'
+			ok(tests) gives SpecFileLoad.loaded(Self{path: path.clone(), display: display.clone(), text: text, tests: tests})
+			malformed(line, reason) gives SpecFileLoad.refused(specRefusalReason(path, line: Option.some(line), reason: reason))
+		end 'parsed'
+	end 'fromText'
+
+	// load validates path's display name, reads it and parses its tests, or returns the bare refusal reason.
+	static function load(path String) returns SpecFileLoad
+		let display = project.lastComponent(path).clone()
+		let nameFault = validateSpecName(path, display: display)
+		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
+		return LoadedSpec.fromText(path, display: display, text: readText(path))
+	end 'load'
+end 'LoadedSpec'
+
+typealias LoadedSpecs = Array with LoadedSpec
+
+union SpecFileLoad
+	loaded(spec LoadedSpec)
+	refused(reason String)
+end 'SpecFileLoad'
 
 // commentText is what a comment line holds after its key: the text up to the closing `-->`, trimmed.
 function commentText(rest String) returns String
@@ -1213,34 +1301,22 @@ type SpecRun
 		return held.has(key) or not options.needsList()
 	end 'rerunsUnlessPassed'
 
-	// passedBefore is whether the test with this key is one that this host is held to and that a run which skips the passed tests
-	// leaves out.
-	function passedBefore(key String) returns bool
-		return options.skipPassed and held.has(key)
-	end 'passedBefore'
+	// leaveOutCause is why the run leaves the test out without a result, or none when it runs.
+	function leaveOutCause(key String, test SpecTest) returns Option with LeftOutCause
+		return options.leaveOutCause(listed.has(key), held: held.has(key), expectsError: expectsCompileError(test))
+	end 'leaveOutCause'
 
-	// scopedElsewhere is whether the list holds the test with this key under a scope that leaves this host out, which is what a
-	// run of only those tests keeps.
-	function scopedElsewhere(key String) returns bool
-		return listed.has(key) and not held.has(key)
-	end 'scopedElsewhere'
-
-	// leavesOutByList is whether the test with this key is left out because of the list: it passed before, for this host, in a run
-	// that skips the passed tests, or the run is of the rows that a scope leaves this host out of and the test is not one.
+	// leavesOutByList is whether the test with this key is left out because of the list.
 	function leavesOutByList(key String) returns bool
-		return self.passedBefore(key) or (options.onlyScopedElsewhere and not self.scopedElsewhere(key))
+		return options.leaveOutCause(listed.has(key), held: held.has(key), expectsError: true).isSome()
 	end 'leavesOutByList'
 
-	// leavesOutNoError is whether the run leaves the test out because it expects no compile error (commandline.onlyErrorsFlag).
-	function leavesOutNoError(test SpecTest) returns bool
-		return options.onlyErrors and not expectsCompileError(test)
-	end 'leavesOutNoError'
-
-	// leftOutReason is how the summary counts a test that leavesOutByList or leavesOutNoError.
+	// leftOutReason is how the summary counts a test that leaveOutCause leaves out.
 	function leftOutReason(job SpecJob) returns String
-		if self.passedBefore(job.key) then return passedBeforeReason.clone()
-		if self.leavesOutNoError(job.test) then return expectsNoErrorReason.clone()
-		return notScopedElsewhereReason.clone()
+		return match self.leaveOutCause(job.key, test: job.test) 'cause'
+			some(value) gives value.reason()
+			none panic("spec: leftOutReason called for a test that no option left out: {job.key}")
+		end 'cause'
 	end 'leftOutReason'
 
 	// skippedForTarget is why the test does not run for the target of this run, though it may for another (targetSkip). A test of
@@ -1639,17 +1715,21 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'replay'
 	var files = SpecFiles.create(0)
 	var jobs = Jobs.create(0)
-	var named = ast.StringList.create(0)
+	var loaded = LoadedSpecs.create(0)
 	for specPath in paths 'named'
-		if options.namesFile(project.lastComponent(specPath)) then named.push(specPath.clone())
+		if not options.namesFile(project.lastComponent(specPath)) then continue 'named'
+		match consumes LoadedSpec.load(specPath) 'spec'
+			loaded(parsed) then loaded.push(parsed)
+			refused(message) then return refusedSpec(message)
+		end 'spec'
 	end 'named'
-	let unmatched = unmatchedFilters(named, filters: options.filters)
+	let unmatched = unmatchedFilters(loaded, filters: options.filters)
 	if unmatched.count() > 0 'unmatched'
 		printError("{commandline.specTestCommandName}: no test matched {joinWith(unmatched, separator: ", ")}\n")
 		return usageExitCode
 	end 'unmatched'
-	for specPath in named 'files'
-		if options.selectsFile(project.lastComponent(specPath)) then addSpecJobs(specPath, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
+	for spec in loaded 'files'
+		if options.selectsFile(spec.display) then addSpecJobs(spec, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
 	end 'files'
 	if options.replays() 'replayed'
 		let refusal = replayRefusal(jobs, kept: kept)
@@ -1748,39 +1828,38 @@ function specJobKey(job Job) returns String
 	end 'job'
 end 'specJobKey'
 
-// keySeparator stands between the spec file and the test in the key of a test, `file.md: test`, which a row of the list is.
-let keySeparator = ": "
-
-// keySeparatorAt is where the separator of the key is: a row of the list is read only when it has one (parsePassedRow).
-function keySeparatorAt(key String) returns Count
-	let at = findText(key, needle: keySeparator)
-	if not at.isSome() then panic("spec: the key {key} names no spec file")
-	return at.unwrap()
-end 'keySeparatorAt'
+function refusedSpec(reason String) returns ExitCode
+	printError("test: {reason}\n")
+	return diagnosticsExitCode
+end 'refusedSpec'
 
 // keyFile is the name of the spec file of the key, and keyTest its test.
 function keyFile(key String) returns String
-	return key.sliceBytes(0, endPos: keySeparatorAt(key)).clone()
+	return match consumes specresults.splitKey(key) 'split'
+		parts(spec, _) gives spec
+		invalid(reason) panic("spec: the key {key} {reason}")
+	end 'split'
 end 'keyFile'
 
 function keyTest(key String) returns String
-	return key.sliceBytes(offsetBy(keySeparatorAt(key), by: keySeparator.byteLength()), endPos: key.byteLength()).clone()
+	return match consumes specresults.splitKey(key) 'split'
+		parts(_, test) gives test
+		invalid(reason) panic("spec: the key {key} {reason}")
+	end 'split'
 end 'keyTest'
 
-// addSpecJobs reads the spec file at path, which is the run's file numbered file, and adds it to files and the tests the run
-// selects of it to jobs. A run that takes the passes from kept results gives each test its result from them (replayedResult).
-function addSpecJobs(path String, file Count, tally SpecRun, kept ReplayedResults, mutates jobs Jobs, mutates files SpecFiles)
-	let text = readText(path)
-	let display = project.lastComponent(path)
-	let tests = parseSpec(text)
-	for i in 0 upto tests.count() 'tests'
-		if not tally.options.selectsTest(display, test: tests.get(i).name) then continue 'tests'
-		let key = "{display}{keySeparator}{tests.get(i).name}"
-		let listed = tally.leavesOutByList(key) or tally.leavesOutNoError(tests.get(i))
+// addSpecJobs adds the loaded spec file, which is the run's file numbered file, to files and the tests the run selects of it to
+// jobs. A run that takes the passes from kept results gives each test its result from them (replayedResult).
+function addSpecJobs(spec LoadedSpec, file Count, tally SpecRun, kept ReplayedResults, mutates jobs Jobs, mutates files SpecFiles)
+	for i in 0 upto spec.tests.count() 'tests'
+		let test = spec.tests.get(i)
+		if not tally.options.selectsTest(spec.display, test: test.name) then continue 'tests'
+		let key = specresults.keyOf(spec.display, test: test.name)
+		let listed = tally.leaveOutCause(key, test: test).isSome()
 		let replayed = replayedResult(kept, at: jobs.count(), key: key, reruns: tally.rerunsUnlessPassed(key))
-		jobs.push(Job.spec(SpecJob.make(file, key: key, test: tests.get(i).clone(), listed: listed, byHand: tally.leavesOut(tests.get(i)), replayed: replayed)))
+		jobs.push(Job.spec(SpecJob.make(file, key: key, test: test.clone(), listed: listed, byHand: tally.leavesOut(test), replayed: replayed)))
 	end 'tests'
-	files.push(SpecFile.make(text, stem: fileStem(path)))
+	files.push(SpecFile.make(spec.text.clone(), stem: fileStem(spec.path)))
 end 'addSpecJobs'
 
 let mostShards = 256 as Count
@@ -1851,14 +1930,14 @@ function chosenByFilters(filters ast.StringList, stem String, test String) retur
 	return false
 end 'chosenByFilters'
 
-// unmatchedFilters are the filters that select no test of the spec files at paths.
-function unmatchedFilters(paths ast.StringList, filters ast.StringList) returns ast.StringList
+// unmatchedFilters are the filters that select no test of the loaded spec files.
+function unmatchedFilters(specs LoadedSpecs, filters ast.StringList) returns ast.StringList
 	var unmatched = ast.StringList.create(0)
 	if filters.count() == 0 then return unmatched
 	var matched = ast.StringList.create(0)
-	for specPath in paths 'files'
-		let stem = fileStem(specPath)
-		for test in parseSpec(readText(specPath)) 'tests'
+	for spec in specs 'files'
+		let stem = fileStem(spec.path)
+		for test in spec.tests 'tests'
 			for pattern in filters 'patterns'
 				if findText("{stem}/{test.name}", needle: pattern).isSome() then matched.push(pattern.clone())
 			end 'patterns'

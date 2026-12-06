@@ -1,0 +1,34 @@
+let StoppedRunCaseDirName = "mcp-spec-test-removes-the-document-of-a-stopped-run"
+
+let StoppedRunTempDirName = "mcp-spec-test-stopped-run-temp"
+
+let StoppedRunBoundSeconds = 2
+
+test 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'
+	let afterWrite = "\tlet specsDir = try FilePath.from(try given.get(2) otherwise panic(\"no specs path\")) otherwise panic(\"not a path\")\n\ttry File.writeText(specsDir.join(\"{PidFileName}\"), content: \"\{Process.id()\}\") otherwise panic(\"could not write pid\")\n\tsleep(600000)\n\treturn 0\n"
+	let source = saveResultsFakeCompilerSource("minimaxon-spec-results 1\n", afterWrite: afterWrite)
+	let (caseDir, specs) = stagedFakeCompilerCheckout(StoppedRunCaseDirName, source: source)
+	let pidFile = specs.join(PidFileName)
+	let temp = harness.stagingDir("{harness.testScratchDir().join(StoppedRunTempDirName)}")
+	harness.clearStagedTree(temp)
+	var session = McpSession.start(environment: tempAreaAt(temp))
+	session.handshake()
+	session.send(toolCallRequest(2, tool: SpecTestTool, argumentsJson: specTestArguments(specs, extra: [secondsMember(StoppedRunBoundSeconds)])))
+	let pid = recordedPid(pidFile)
+	let late = session.response()
+	let leftWhileServing = harness.filesUnder(temp).count()
+	let next = session.call(3, tool: VersionTool)
+	let code = session.close()
+	let ended = treeEnded(pid)
+	harness.discardStagedDir(temp)
+	harness.discardStagedDir(caseDir)
+	try expectTextCopyMatchesStructured(late)
+	try expectTextCopyMatchesStructured(next)
+	try Expect.isTrue(toolCallIsError(late), message: "a run stopped at its bound must answer isError: {toolCallText(late)}")
+	try Expect.contains(structuredText(late, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(late)}")
+	try Expect.isFalse(structuredHas(late, key: "total"), message: "a timed-out run must not answer counts: {toolCallText(late)}")
+	try Expect.equal(leftWhileServing, expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
+	try Expect.isTrue(ended, message: "the child {pid} is still alive after its deadline ended the call's tree")
+	try Expect.isFalse(toolCallIsError(next), message: "the call after a timed-out `spec_test` was not answered as a success: {toolCallText(next)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'

@@ -5,19 +5,20 @@ export union Subject
 	source(text String)
 end 'Subject'
 
-// ChildPlan is how a call runs: its tool, its subject, its deadline, and the words of the child's command line that follow the
-// subject.
+// ChildPlan is how a call runs: its tool, its subject, its deadline, its scratch product, and the words of the child's command
+// line that follow the subject.
 export type ChildPlan
 	export var kind as ToolKind
 	export var subject as Subject
 	export var deadlineMs as DurationMs
 	// namesOutput is whether the call named the output of a build, which the server otherwise puts in the call's scratch.
 	export var namesOutput as bool
+	var product as Product
 	var options as StringArray
 	var programArguments as StringArray
 
-	static function make(kind ToolKind, consumes subject Subject, deadlineMs DurationMs, namesOutput bool, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
-		return Self{kind: kind, subject: subject, deadlineMs: deadlineMs, namesOutput: namesOutput, options: options, programArguments: programArguments}
+	static function make(kind ToolKind, consumes subject Subject, deadlineMs DurationMs, namesOutput bool, consumes product Product, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
+		return Self{kind: kind, subject: subject, deadlineMs: deadlineMs, namesOutput: namesOutput, product: product, options: options, programArguments: programArguments}
 	end 'make'
 end 'ChildPlan'
 
@@ -54,7 +55,8 @@ export function planOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns Pla
 	var subject = Subject.unnamed
 	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return Planned.refused("'{PathArgument}' is not a path"))
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
-	return Planned.ready(ChildPlan.make(tool.kind, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), namesOutput: doc.hasChild(arguments, key: OutputArgument), options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
+	let product = productOf(tool.kind, subject: subject, doc: doc, given: arguments)
+	return Planned.ready(ChildPlan.make(tool.kind, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), namesOutput: doc.hasChild(arguments, key: OutputArgument), product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
 end 'planOf'
 
 // needsSubject is whether a call of the tool of kind must name a path or a source: a tool whose path alone is required says so
@@ -65,6 +67,7 @@ function needsSubject(kind ToolKind) returns bool
 		fmt gives true
 		build or
 		test or
+		specTest or
 		check or
 		dumpIr or
 		lookupErrorCode or
@@ -146,14 +149,22 @@ function optionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
 	var words = StringArray.create(0)
 	if doc.hasChild(given, key: OutputArgument) then words.push("{commandline.outputFlag}{textOf(doc, given: given, name: OutputArgument)}")
 	if doc.hasChild(given, key: TargetArgument) then words.push("{commandline.targetFlag}{textOf(doc, given: given, name: TargetArgument)}")
-	if doc.hasChild(given, key: FilterArgument) then words.push("{commandline.filterFlag}{textOf(doc, given: given, name: FilterArgument)}")
+	for pattern in listOf(doc, given: given, name: FilterArgument) 'filters'
+		words.push("{commandline.filterFlag}{pattern}")
+	end 'filters'
+	for name in listOf(doc, given: given, name: OnlyArgument) 'only'
+		words.push("{commandline.onlyFlag}{name}")
+	end 'only'
+	if doc.hasChild(given, key: ShardArgument) then words.push("{commandline.shardFlag}{textOf(doc, given: given, name: ShardArgument)}")
+	if flagOf(doc, given: given, name: NetworkArgument) then words.push(commandline.networkFlag)
+	if flagOf(doc, given: given, name: InterpretArgument) then words.push(commandline.interpretFlag)
 	if flagOf(doc, given: given, name: EmitIrArgument) then words.push(commandline.emitIrFlag)
 	return words
 end 'optionsOf'
 
 // childArguments is the command line of the child `maxon <command>` that runs plan: subjectWord is the path it works on, where
-// the command is given one, and output the build's output the server chose.
-function childArguments(plan ChildPlan, subjectWord Option with String, output Option with String) returns StringArray
+// the command is given one, output the build's output the server chose, and results the file `spec-test` writes its results to.
+function childArguments(plan ChildPlan, subjectWord Option with String, output Option with String, results Option with String) returns StringArray
 	var words = StringArray.create(0)
 	words.push(commandOf(plan.kind))
 	if plan.kind == ToolKind.test then words.push(commandline.jsonFlag)
@@ -165,6 +176,10 @@ function childArguments(plan ChildPlan, subjectWord Option with String, output O
 		some(path) then words.push("{commandline.outputFlag}{path}")
 		none then break
 	end 'output'
+	match results 'results'
+		some(path) then words.push("{commandline.saveResultsFlag}{path}")
+		none then break
+	end 'results'
 	words.append(plan.options.clone())
 	if plan.kind == ToolKind.dumpIr then words.push(commandline.emitIrFlag)
 	words.append(plan.programArguments.clone())
@@ -177,6 +192,7 @@ function commandOf(kind ToolKind) returns String
 		dumpIr gives commandline.buildCommandName
 		execute gives commandline.executeCommandName
 		test gives commandline.testCommandName
+		specTest gives commandline.specTestCommandName
 		fmt gives commandline.fmtCommandName
 		check gives commandline.checkCommandName
 		version gives commandline.versionCommandName

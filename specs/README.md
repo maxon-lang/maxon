@@ -10,7 +10,8 @@ rows of the tests it ran, drops those of its tests that their files no longer ho
 writes every other row back as it was.
 
 The files keep maxon's format (`docs/SPECS.md` in the maxon repository): front matter, prose, and under `## Tests` each
-test as `<!-- test: name -->`, optional directives, a ```` ```maxon ```` block and the expectation blocks
+test as `<!-- test: name -->` (the name must be non-empty, and a spec file's name cannot contain `: `, which separates the
+file name from the test name in keys), optional directives, a ```` ```maxon ```` block and the expectation blocks
 (```` ```exitcode ````, ```` ```stdout ````, ```` ```stderr ````, ```` ```maxoncstderr ```` and the target-qualified forms).
 
 What the conversion changes:
