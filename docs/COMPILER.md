@@ -322,7 +322,8 @@ stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ba
 `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); a change under
 `docs/` or `website/`, or of `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` (the sources of the site's
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
-page that differs from what its source generates and prints the page and its source. The step needs `node` on `PATH` and the modules
+page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads
+to no page or to no heading of its page, printing the file, the line and the link. The step needs `node` on `PATH` and the modules
 that `npm ci` installs in `website/`, and fails naming the missing one and the command that installs it. A changed `docs/*.md` adds
 `samples`, of the changed documents alone.
 

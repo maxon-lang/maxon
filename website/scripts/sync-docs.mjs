@@ -13,14 +13,26 @@
 // otherwise publish something wrong without a sound — prose silently dropped, a dead anchor, or a stale
 // hand-written page.
 
-import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = join(websiteDir, '..');
-const docsCollectionDir = 'src/content/docs/docs';
+const CONTENT_DIR = 'src/content/docs';
+// The docs pages sit one directory down in the content collection, so Starlight serves them under /docs/.
+const DOCS_DIR = 'docs';
+const docsCollectionDir = `${CONTENT_DIR}/${DOCS_DIR}`;
+const contentFromRepo = relative(repoRoot, join(websiteDir, CONTENT_DIR)).replace(/\\/g, '/');
+const PAGES_DIR = 'src/pages';
+const PUBLIC_DIR = 'public';
+// Served by starlight-blog, with no file of its own.
+const BLOG_INDEX_ROUTE = '/blog/';
+// Starlight gives a page's title this id.
+const TITLE_ANCHOR = '_top';
+// A route that is not markdown the sync reads (a marketing page, a public file): it exists, and no anchor into it can be checked.
+const HEADINGS_UNSEEN = Symbol('headings unseen');
 const SOURCES_DIR = 'docs';
 const FRONT_MATTER_FENCE = '---\n';
 
@@ -116,8 +128,6 @@ const SOURCES = [
 const ERROR_CODES_PAGE = 'cli/error-codes.md';
 const ERROR_CODE_REGISTRY = 'maxon-bin/diag/codes.tsv';
 const ERROR_CODE_REGISTRY_LINK = '../' + ERROR_CODE_REGISTRY;
-// The documents written for the old compiler link its registry; such a link resolves as one to codes.tsv until the docs are rewritten.
-const OLD_ERROR_CODE_REGISTRY_LINK = '../maxon-bin/Compiler/ErrorCodeRegistry.maxon';
 const ERROR_MESSAGES_SOURCE = 'maxon-bin/diag/messages.tsv';
 // The stage bands are the ones the header of codes.tsv names ("the stage digit is 1 lexer, 2 parser, ...").
 const STAGE_BANDS_SOURCE = ERROR_CODE_REGISTRY;
@@ -294,10 +304,20 @@ function trimPart(lines, fenced, start, end) {
 
 const describePart = (key) => (key === PREAMBLE ? 'the preamble (the text between the H1 and the first ## heading)' : `"## ${key}"`);
 
-function routeOf(pageRel) {
-  const withoutExtension = pageRel.replace(/\.mdx?$/, '');
-  const route = withoutExtension.endsWith('/index') ? withoutExtension.slice(0, -'index'.length) : withoutExtension + '/';
-  return '/docs/' + route;
+// `rel` is relative to the content collection or to the pages directory, which both serve from the site's root.
+function routeOf(rel) {
+  const withoutExtension = rel.replace(/\.(mdx?|astro)$/, '');
+  if (withoutExtension === 'index') return '/';
+  return '/' + (withoutExtension.endsWith('/index') ? withoutExtension.slice(0, -'index'.length) : withoutExtension + '/');
+}
+
+const routeOfDocsPage = (pageRel, slug) => routeOf(`${DOCS_DIR}/${pageRel}`) + (slug === null ? '' : '#' + slug);
+
+// Every file under `dir` of the website, as a `/`-separated path relative to it.
+function filesUnder(dir) {
+  return readdirSync(join(websiteDir, dir), { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? filesUnder(`${dir}/${entry.name}`).map((rel) => `${entry.name}/${rel}`) : [entry.name],
+  );
 }
 
 async function modelSource(spec, renderers) {
@@ -377,8 +397,11 @@ async function modelSource(spec, renderers) {
   return { spec, lines, headings, parts, partsByKey, owner };
 }
 
-// Builds each page's body with its headings, and indexes every source heading's anchor to where it lands.
-async function assemblePages(model, renderers) {
+const anchorsOf = (headings) => new Set([TITLE_ANCHOR, ...headings.map((heading) => heading.slug)]);
+
+// Builds each page's body with its headings, indexes every source heading's anchor to where it lands, and enters each
+// page's route in `site.routes` with the anchors its headings produce.
+async function assemblePages(model, renderers, site) {
   const { spec, lines, headings, parts, partsByKey, owner } = model;
   model.anchors = new Map();
   model.pages = [];
@@ -387,8 +410,10 @@ async function assemblePages(model, renderers) {
     const keys = page.sections === EVERY_SECTION ? parts.filter((part) => owner.get(part.key) === page.page).map((part) => part.key) : page.sections;
     const headingKeys = page.sections === EVERY_SECTION ? [] : keys.filter((key) => key !== PREAMBLE);
     const titleSection = headingKeys.length === 1 ? headingKeys[0] : null;
+    const route = routeOfDocsPage(page.page, null);
 
-    const blocks = [];
+    // Each body line with the source line it came from, so a problem in the page is reported where the source says it.
+    const bodyLines = [];
     const expected = [];
 
     for (const key of keys) {
@@ -405,20 +430,28 @@ async function assemblePages(model, renderers) {
         }
 
         if (heading && key === titleSection) {
-          block.push(lines[index].replace(/^( {0,3})#/, '$1'));
+          block.push({ text: lines[index].replace(/^( {0,3})#/, '$1'), line: index + 1 });
           expected.push({ heading, depth: heading.depth - 1 });
           continue;
         }
 
         if (heading) expected.push({ heading, depth: heading.depth });
-        block.push(lines[index]);
+        block.push({ text: lines[index], line: index + 1 });
       }
 
-      const trimmed = block.join('\n').trim();
-      if (trimmed !== '') blocks.push(trimmed);
+      while (block.length > 0 && block[0].text.trim() === '') block.shift();
+      while (block.length > 0 && block[block.length - 1].text.trim() === '') block.pop();
+      if (block.length === 0) continue;
+
+      block[0] = { ...block[0], text: block[0].text.trimStart() };
+      block[block.length - 1] = { ...block[block.length - 1], text: block[block.length - 1].text.trimEnd() };
+      if (bodyLines.length > 0) bodyLines.push({ text: '', line: null });
+      bodyLines.push(...block);
     }
 
-    const body = applyRewrites(blocks.join('\n\n'));
+    const body = applyRewrites(bodyLines.map((bodyLine) => bodyLine.text).join('\n'));
+    if (body.split('\n').length !== bodyLines.length) throw new Error(`${page.page}: a rewrite changed the number of lines, so the page's lines no longer name their source lines`);
+
     const rendered = await renderers.siteHeadings(body);
     const disagreement = await firstDisagreement(
       expected.map(({ heading, depth }) => ({ index: heading.index, depth, text: applyRewrites(heading.text) })),
@@ -428,11 +461,13 @@ async function assemblePages(model, renderers) {
     if (disagreement) {
       fail(`${page.page} (from ${spec.source}): assembling the page changed its headings — ${disagreement} (line numbers are the source's)`);
       expected.forEach(({ heading }) => model.anchors.set(heading.sourceSlug, { page: page.page, slug: null, failed: true }));
+      site.routes.set(route, null);
       continue;
     }
 
     expected.forEach(({ heading }, i) => model.anchors.set(heading.sourceSlug, { page: page.page, slug: rendered[i].slug }));
-    model.pages.push({ page: page.page, body });
+    site.routes.set(route, anchorsOf(rendered));
+    model.pages.push({ page: page.page, route, body, sourceLines: bodyLines.map((bodyLine) => bodyLine.line) });
   }
 
   headings.filter((heading) => heading.depth === 1).forEach((heading) => model.anchors.set(heading.sourceSlug, { page: spec.pages[0].page, slug: null }));
@@ -448,72 +483,135 @@ const splitAnchor = (target) => {
   return hashAt === -1 ? [target, null] : [target.slice(0, hashAt), target.slice(hashAt + 1)];
 };
 
+const EXTERNAL_LINK = /^[a-z][a-z0-9+.-]*:/i;
+
 // The Error Codes page is linked through the file it is generated from, which is also where a reader of
 // the repository finds the codes; the anchor is the lower-cased code.
-function resolveErrorCodeLink(target, anchor, where, site) {
-  if (anchor === null) return routeOf(ERROR_CODES_PAGE);
+function errorCodeRoute(target, anchor, where, site) {
+  if (anchor === null) return routeOfDocsPage(ERROR_CODES_PAGE, null);
 
   const slug = site.errorCodeSlugs.get(anchor);
   if (slug === undefined) {
     fail(`${where}: "${target}" names no code the registry declares (write the code in lower case, e.g. #e3014)`);
-    return target;
+    return null;
   }
-  return `${routeOf(ERROR_CODES_PAGE)}#${slug}`;
+  return routeOfDocsPage(ERROR_CODES_PAGE, slug);
 }
 
-function resolveLink(target, model, pageRel, site) {
-  const where = `${pageRel} (from ${model.spec.source})`;
-
-  // A source is read in the repository too, where a site route is a dead link. Only pages written for the
-  // site alone, which have no source to link through, are linked by route.
-  if (target.startsWith('/')) {
-    if (GENERATED_DIRS.some((dir) => target.startsWith(`/docs/${dir}/`))) {
-      fail(`${where}: "${target}" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or ${ERROR_CODE_REGISTRY_LINK}#eXXXX)`);
-    }
-    return target;
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return target;
-
+// The route of a section of a source: the page the section map puts the heading on, and the anchor the heading has there.
+function sourceRoute(target, from, where, site) {
   const [file, anchor] = splitAnchor(target);
 
-  if (file === ERROR_CODE_REGISTRY_LINK || file === OLD_ERROR_CODE_REGISTRY_LINK) return resolveErrorCodeLink(target, anchor, where, site);
+  if (file === ERROR_CODE_REGISTRY_LINK) return errorCodeRoute(target, anchor, where, site);
 
   if (file !== '' && !/^[A-Za-z0-9_-]+\.md$/.test(file)) {
     fail(`${where}: the relative link "${target}" has no route on the site`);
-    return target;
+    return null;
   }
 
-  const targetModel = file === '' ? model : site.modelsByFile.get(file);
-  if (targetModel === null) return target;
+  // A source that already failed maps to null, and its problem is reported.
+  const targetModel = file === '' ? from.model : site.modelsByFile.get(file);
+  if (targetModel === null) return null;
 
   if (targetModel === undefined) {
     const route = UNPUBLISHED_DOC_ROUTES[file];
     if (!route) {
-      fail(`${where}: no route mapped for the link "${target}"`);
-    } else if (anchor !== null) {
-      fail(`${where}: "${target}" links into ${file}, which has no page of its own to hold that anchor`);
+      fail(`${where}: "${target}" links ${file}, which is not a synced source and has no route mapped`);
+      return null;
     }
-    return route ?? target;
+    if (anchor !== null) {
+      fail(`${where}: "${target}" links into ${file}, which has no page of its own to hold that anchor`);
+      return null;
+    }
+    return route;
   }
 
-  if (anchor === null) return routeOf(targetModel.spec.pages[0].page);
+  if (anchor === null) return routeOfDocsPage(targetModel.spec.pages[0].page, null);
 
   const landing = targetModel.anchors.get(anchor);
   if (!landing) {
     fail(`${where}: "${target}" names an anchor no heading in ${targetModel.spec.source} produces`);
-    return target;
+    return null;
   }
-  if (landing.failed) return target;
+  if (landing.failed) return null;
   if (landing.unpublished !== undefined) {
     fail(`${where}: "${target}" links into ${describePart(landing.unpublished)}, which is not published`);
+    return null;
+  }
+  return routeOfDocsPage(landing.page, landing.slug);
+}
+
+// The route a link leads to, or null once its problem is reported. A source is read in the repository too, where a site
+// route is a dead link, so it links a generated page through its source; a hand-written page is served as written, so it
+// links every page by its route.
+function routeOfLink(target, from, where, site) {
+  if (target.startsWith('/')) {
+    if (from.model !== undefined && GENERATED_DIRS.some((dir) => target.startsWith(`/${DOCS_DIR}/${dir}/`))) {
+      fail(`${where}: "${target}" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or ${ERROR_CODE_REGISTRY_LINK}#eXXXX)`);
+      return null;
+    }
     return target;
   }
 
-  if (landing.page === pageRel) return '#' + (landing.slug ?? '_top');
-  return routeOf(landing.page) + (landing.slug === null ? '' : '#' + landing.slug);
+  if (from.model !== undefined) return sourceRoute(target, from, where, site);
+  if (target.startsWith('#')) return from.route + target;
+
+  fail(`${where}: "${target}" is a relative link on a hand-written page, which the sync does not rewrite — link a page by its route (/docs/…/) and a heading of this page by #anchor`);
+  return null;
 }
 
-function rewriteLinks(body, model, pageRel, site) {
+// Where a heading with this anchor is, for a link that names it on the wrong page.
+function routesHolding(anchor, site) {
+  const holders = new Set();
+  for (const [route, anchors] of site.routes) {
+    if (anchors instanceof Set && anchors.has(anchor)) holders.add(`${route}#${anchor}`);
+  }
+  for (const model of site.modelsByFile.values()) {
+    const landing = model?.anchors.get(anchor);
+    if (landing?.page) holders.add(routeOfDocsPage(landing.page, landing.slug));
+  }
+  return [...holders];
+}
+
+function checkRoute(route, target, where, site) {
+  const [path, anchor] = splitAnchor(route);
+  const anchors = site.routes.get(path);
+
+  if (anchors === undefined) {
+    fail(`${where}: "${target}" leads to ${path}, which no page of the site serves`);
+    return;
+  }
+  // A page whose headings failed is reported already.
+  if (anchor === null || anchors === null) return;
+
+  if (anchors === HEADINGS_UNSEEN) {
+    fail(`${where}: "${target}" names an anchor on ${path}, whose headings the sync cannot read — link the page without one`);
+    return;
+  }
+  if (!anchors.has(anchor)) {
+    const holders = routesHolding(anchor, site);
+    fail(`${where}: "${target}" names #${anchor}, which no heading of ${path} produces${holders.length > 0 ? ` — the heading is at ${holders.join(', ')}` : ''}`);
+  }
+}
+
+// The one place a link of a page is decided: every link of a generated page and of a hand-written page comes here, and
+// fails the sync unless the page it leads to exists and has the heading it names. A generated page is written with the
+// result; a hand-written page is checked, and must already say it.
+function resolveLink(target, from, where, site) {
+  if (EXTERNAL_LINK.test(target)) return target;
+
+  site.linksResolved += 1;
+  const route = routeOfLink(target, from, where, site);
+  if (route === null) return target;
+
+  checkRoute(route, target, where, site);
+  const [path, anchor] = splitAnchor(route);
+  return path === from.route ? '#' + (anchor ?? TITLE_ANCHOR) : route;
+}
+
+// `from` is the page the body is: its route, and the model of its source, `undefined` for a hand-written page.
+// `whereOf` names the line of a body line for a problem.
+function resolveLinks(body, from, whereOf, site) {
   const lines = body.split('\n');
   const { fenced } = scanMarkdown(lines);
 
@@ -522,11 +620,11 @@ function rewriteLinks(body, model, pageRel, site) {
       if (fenced[index]) return line;
 
       const definition = /^( {0,3}\[[^\]]+\]:[ \t]*)(\S+)(.*)$/.exec(line);
-      if (definition) return definition[1] + resolveLink(definition[2], model, pageRel, site) + definition[3];
+      if (definition) return definition[1] + resolveLink(definition[2], from, whereOf(index), site) + definition[3];
 
       const spans = codeSpanRanges(line);
       return line.replace(/\]\(([^()\s]+)((?:\s+"[^"]*")?)\)/g, (whole, target, title, offset) =>
-        insideRanges(spans, offset) ? whole : '](' + resolveLink(target, model, pageRel, site) + title + ')',
+        insideRanges(spans, offset) ? whole : '](' + resolveLink(target, from, whereOf(index), site) + title + ')',
       );
     })
     .join('\n');
@@ -681,29 +779,86 @@ function errorCodesBody() {
   return sections.join('\n\n');
 }
 
-function frontMatterOf(pageRel) {
+// `contentRel` is relative to the content collection.
+function frontMatterOf(contentRel) {
   let page;
   try {
-    page = readText(join(websiteDir, docsCollectionDir, pageRel));
+    page = readText(join(websiteDir, CONTENT_DIR, contentRel));
   } catch {
-    fail(`${pageRel}: the page does not exist — create it with front matter (title, description, sidebar.order)`);
+    fail(`${contentRel}: the page does not exist — create it with front matter (title, description, sidebar.order)`);
     return null;
   }
 
   const fenceAt = page.startsWith(FRONT_MATTER_FENCE) ? page.indexOf('\n' + FRONT_MATTER_FENCE, FRONT_MATTER_FENCE.length) : -1;
   if (fenceAt === -1) {
-    fail(`${pageRel}: no front matter — this script replaces bodies and never writes a page's title`);
+    fail(`${contentRel}: no front matter — this script replaces bodies and never writes a page's title`);
     return null;
   }
   return { current: page, frontMatter: page.slice(0, fenceAt + 1 + FRONT_MATTER_FENCE.length) };
+}
+
+// Every page of the content collection the sync does not produce, with its route entered in `site.routes`.
+async function readHandWrittenPages(produced, renderers, site) {
+  const pages = [];
+
+  for (const contentRel of filesUnder(CONTENT_DIR)) {
+    if (produced.has(contentRel)) continue;
+    if (!/^([a-z0-9]+(-[a-z0-9]+)*\/)*[a-z0-9]+(-[a-z0-9]+)*\.mdx?$/.test(contentRel)) {
+      fail(`${CONTENT_DIR}/${contentRel}: not a lower-case, hyphenated .md or .mdx page, so the sync cannot tell the route Starlight serves it at`);
+      continue;
+    }
+
+    const page = frontMatterOf(contentRel);
+    if (!page) continue;
+
+    const route = routeOf(contentRel);
+    const body = page.current.slice(page.frontMatter.length);
+    const rendered = await renderers.siteHeadings(body);
+
+    // The MDX pipeline builds an .mdx page, not the processor that reads it here; a plain ATX heading outside any block is
+    // read alike by both.
+    const disagreement = contentRel.endsWith('.mdx') ? await firstDisagreement(scanMarkdown(body.split('\n')).headings, rendered, renderers.siteHeadings) : null;
+    if (disagreement) {
+      fail(`${CONTENT_DIR}/${contentRel}: ${disagreement} (line numbers are the body's). Write the heading as a plain ATX heading outside any block.`);
+      site.routes.set(route, null);
+      continue;
+    }
+
+    site.routes.set(route, anchorsOf(rendered));
+    pages.push({ contentRel, route, body, firstLine: page.frontMatter.split('\n').length });
+  }
+
+  return pages;
+}
+
+// The routes the site serves from outside the content collection.
+function addServedRoutes(site) {
+  site.routes.set(BLOG_INDEX_ROUTE, HEADINGS_UNSEEN);
+
+  for (const rel of filesUnder(PAGES_DIR)) {
+    // A dynamic route's pages are not files.
+    if (rel.includes('[')) continue;
+    if (!rel.endsWith('.astro')) {
+      fail(`${PAGES_DIR}/${rel}: not an .astro page, so the sync cannot tell the route it serves`);
+      continue;
+    }
+    site.routes.set(routeOf(rel), HEADINGS_UNSEEN);
+  }
+
+  // Cloudflare Pages reads a `_`-prefixed file of the output as its configuration and does not serve it.
+  for (const rel of filesUnder(PUBLIC_DIR)) {
+    if (!rel.startsWith('_')) site.routes.set('/' + rel, HEADINGS_UNSEEN);
+  }
 }
 
 async function main() {
   const check = process.argv.includes('--check');
   const renderers = await loadRenderers();
 
-  // A source that already failed maps to null, so links into it are not reported a second time.
-  const site = { modelsByFile: new Map(), errorCodeSlugs: new Map() };
+  // A source that already failed maps to null, so links into it are not reported a second time. `routes` holds every route
+  // the site serves, with the anchors of its page's headings: a Set, HEADINGS_UNSEEN, or null for a page whose headings
+  // failed and were reported.
+  const site = { modelsByFile: new Map(), errorCodeSlugs: new Map(), routes: new Map(), linksResolved: 0 };
   const models = [];
 
   for (const spec of SOURCES) {
@@ -714,25 +869,20 @@ async function main() {
     if (model) models.push(model);
   }
 
-  for (const model of models) await assemblePages(model, renderers);
+  for (const model of models) await assemblePages(model, renderers, site);
 
   const errorCodes = errorCodesBody();
-  for (const heading of await renderers.siteHeadings(errorCodes)) {
+  const errorCodeHeadings = await renderers.siteHeadings(errorCodes);
+  for (const heading of errorCodeHeadings) {
     const code = /^(E\d{4}) /.exec(heading.text);
     if (code) site.errorCodeSlugs.set(code[1].toLowerCase(), heading.slug);
   }
-
-  const outputs = [{ page: ERROR_CODES_PAGE, from: ERROR_CODE_REGISTRY, body: errorCodes }];
-  for (const model of models) {
-    for (const page of model.pages) {
-      outputs.push({ page: page.page, from: model.spec.source, body: rewriteLinks(page.body, model, page.page, site) });
-    }
-  }
+  site.routes.set(routeOfDocsPage(ERROR_CODES_PAGE, null), anchorsOf(errorCodeHeadings));
 
   const produced = new Set();
-  for (const output of outputs) {
-    if (produced.has(output.page)) fail(`${output.page}: produced by more than one source`);
-    produced.add(output.page);
+  for (const page of [ERROR_CODES_PAGE, ...models.flatMap((model) => model.pages.map((modelPage) => modelPage.page))]) {
+    if (produced.has(page)) fail(`${page}: produced by more than one source`);
+    produced.add(page);
   }
   for (const spec of SOURCES) {
     for (const page of spec.pages) produced.add(page.page);
@@ -744,9 +894,24 @@ async function main() {
     }
   }
 
+  const handWritten = await readHandWrittenPages(new Set([...produced].map((page) => `${DOCS_DIR}/${page}`)), renderers, site);
+  addServedRoutes(site);
+
+  // Every route is entered before the first link is resolved.
+  const outputs = [{ page: ERROR_CODES_PAGE, from: ERROR_CODE_REGISTRY, body: errorCodes }];
+  for (const model of models) {
+    for (const page of model.pages) {
+      const whereOf = (index) => `${model.spec.source}:${page.sourceLines[index]} (on ${page.page})`;
+      outputs.push({ page: page.page, from: model.spec.source, body: resolveLinks(page.body, { route: page.route, model }, whereOf, site) });
+    }
+  }
+  for (const page of handWritten) {
+    resolveLinks(page.body, { route: page.route, model: undefined }, (index) => `${contentFromRepo}/${page.contentRel}:${page.firstLine + index}`, site);
+  }
+
   const writes = [];
   for (const output of outputs) {
-    const page = frontMatterOf(output.page);
+    const page = frontMatterOf(`${DOCS_DIR}/${output.page}`);
     if (page) {
       writes.push({
         label: output.page,
@@ -784,7 +949,7 @@ async function main() {
     console.error(`\nsync-docs: ${drifted} output(s) no longer match their sources. Run without --check to regenerate them.`);
     process.exit(1);
   }
-  console.log(`\nsync-docs: ${drifted === 0 ? 'everything matches' : drifted + ' output(s) rewritten'}`);
+  console.log(`\nsync-docs: ${drifted === 0 ? 'everything matches' : drifted + ' output(s) rewritten'}; ${site.linksResolved} link(s) resolve`);
 }
 
 await main();

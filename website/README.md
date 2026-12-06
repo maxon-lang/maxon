@@ -39,7 +39,7 @@ src/
     getting-started/     Hand-authored intro / install / first-program
     language/  stdlib/   Generated from ../docs/ by scripts/sync-docs.mjs — never hand-edited
     cli/  best-practices/  spec/   Generated likewise (cli/error-codes.md from the error-code registry)
-    blog/                Blog posts (starlight-blog plugin) — served at /blog/
+  content/docs/blog/     Blog posts (starlight-blog plugin) — served at /blog/
   grammars/
     maxon.tmLanguage.json  Maxon TextMate grammar (copied from the compiler repo)
   examples/              Real .maxon programs (copied from the compiler repo)
@@ -59,9 +59,11 @@ The docs live at `src/content/docs/docs/` (nested one level) so Starlight serves
 
 The reference pages — `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/` under
 `src/content/docs/docs/`, including the Error Codes page — are **generated** from the repository's
-`docs/*.md` and `maxon-bin/Compiler/ErrorCodeRegistry.maxon` by `node scripts/sync-docs.mjs`, and CI fails
+`docs/*.md` and `maxon-bin/diag/codes.tsv` and `messages.tsv` by `node scripts/sync-docs.mjs`, and CI fails
 when they drift. Never edit a generated page's body: edit its source and re-run the sync. Only each
-page's front matter is written here.
+page's front matter is written here, and the few pages of `cli/` that no document is the source of are
+written here whole ([MAINTAINING.md](MAINTAINING.md) names them). The sync also checks the link of every page,
+generated or not, against the pages and headings the site has.
 
 The example programs are imported from the repository's `examples/`. The syntax grammar
 (`src/grammars/maxon.tmLanguage.json`) is copied by hand, and the `getting-started/`, `contributing` and `about` pages are

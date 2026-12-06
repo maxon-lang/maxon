@@ -50,7 +50,7 @@ The server checks a project as a whole, once for all its open documents, with th
 ## Project files
 
 A directory with a `<name>.maxproj` file is built by the targets of that file (see
-[Project structure](/docs/cli/#project-structure)). The server learns which sources a project has the way `maxon test` does, by
+[Project structure](/docs/cli/project-structure/)). The server learns which sources a project has the way `maxon test` does, by
 running the project file's targets, so the project is the one source root a target describes, not the directory around it.
 
 - **A trusted workspace** runs the targets of the project file in the order it declares them. Each distinct source root a

@@ -115,9 +115,11 @@ build. Run `node website/scripts/sync-docs.mjs` and commit the regenerated pages
 - a `## ` heading in a split source that no page claims and `notPublished` does not list, a heading two
   pages claim, or a listed heading the source does not have — **renaming, adding or removing a `## `
   section means updating `SOURCES`**, and a new page needs its file created with front matter first;
-- a link to an anchor no heading produces, into a section that is not published, to a relative path
-  with no route, to an error code the registry does not declare, or to a `/docs/…` route of a generated
-  page;
+- a link, in a generated page or in any hand-written page of `src/content/docs/`, to a route no page of
+  the site serves, to an anchor no heading of that page produces (an anchor into a marketing page or a
+  public file, whose headings the sync does not read, among them), into a section that is not published, to a
+  document that is not synced, to a relative path with no route, or to an error code the registry does not
+  declare; and, in a source, to a `/docs/…` route of a generated page;
 - a registry case with no doc comment, a comment separated from its case by a blank line, a duplicate
   number, or a line that is not a comment, a blank or a case;
 - a file under a generated directory that no source produces;
@@ -136,8 +138,13 @@ of the page that holds its target:
 | A page written for the site alone (`/docs/getting-started/…`, `/docs/contributing/`, `/docs/about/`, `/docs/release-notes/`, `/examples/`, `/blog/`) | its route, e.g. `[Contributing](/docs/contributing/)` |
 
 ⛔ A route to a generated page (`/docs/cli/…`, `/docs/language/…`, `/docs/stdlib/…`, `/docs/spec/…`,
-`/docs/best-practices/…`) is refused in a source: it is a dead link in the repository, and the heading it
-names is not checked until the site builds.
+`/docs/best-practices/…`) is refused in a source: it is a dead link in the repository.
+
+**A hand-written page is served as written**, so it links every page by its route and a heading of its own by
+`#anchor`; a relative link on it is refused. A section of a split source is on the page the section map gives
+it, under the heading's anchor there: `Project Structure` of `CLI_REFERENCE.md` is `/docs/cli/project-structure/`,
+not `/docs/cli/#project-structure`. The sync checks each of these links as it checks a source's, so a dead one fails
+`--check` and the gate's `site pages` step, not only the site build.
 
 ### What changed → which source to edit
 
