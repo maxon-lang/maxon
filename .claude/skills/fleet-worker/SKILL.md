@@ -97,12 +97,6 @@ skill and never this one.
   code, an implementer or `general-purpose` for the rest) that returns its conclusion in a few lines;
   you read a file or a log yourself only to judge a conclusion you doubt, and then only the part in
   question. Never read a whole log or a long file into your own context.
-- **A task starts in a fresh context.** When your `DONE` is answered (landed, or the task closed) and
-  your context is over ~150k tokens, put `FRESH` as the `DONE`'s last line, take no further task, and
-  tell the user in one line that this session is ready to be cleared. If you have the desktop app's
-  `clear_session` tool, queue it on yourself (`session_id: "self"`) once the user has said yes. The user
-  then starts you again with `/fleet-worker <id>`, which sends `READY`. Your `wait` stays running until
-  the clear, so you are seen as alive.
 - **Design rulings come from a `planner` you dispatch yourself, not the user, and you do not wait for
   one.** Every halt that `/land` and `/plan-and-land` send "to the user" for a design ruling or an
   approval, and every design question your task raises, goes to a `planner` agent of your own. Tell it
