@@ -645,6 +645,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-05 | 33c50803 | The server tests' harness is one module in one test project the MCP cases will share | 220250 | 2831 | 2812 | 2776 | 9363957 | 875.2 | 910.2 | desky x64-windows |  | 1879 |
 | 2026-12-05 | 0faae236 | maxon mcp serves the protocol on stdio with its core tools and the agent instructions | 221256 | 2719 | 2808 | 2703 | 9409141 | 860.0 | 894.4 | desky x64-windows |  | 1839 |
 | 2026-12-05 | 0fdaeaa2 | fix of a directory finds every module below its root however the root is spelled | 221241 | 2789 | 2712 | 2679 | 9406389 | 861.8 | 897.1 | desky x64-windows |  | 1852 |
+| 2026-12-05 | a3164f65 | A path's project is the first root its project file's targets build that holds it | 221393 | 2865 | 2881 | 2904 | 9413365 | 883.4 | 919.1 | desky x64-windows | C2 +6.6%, ms per 1000 lines +6.1%, Cached +4.6% | 1937 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
