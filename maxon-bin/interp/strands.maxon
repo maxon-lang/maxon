@@ -491,25 +491,49 @@ function promiseCancelled(vm Vm, row Count) returns bool
 	return try vm.promises.cancelled.get(row) otherwise panic("interp: no promise at row {row}")
 end 'promiseCancelled'
 
-// entrySleep parks the thread that runs on a timer of the clock; a cancelled coroutine's sleep ends at once, after a
-// yield that lets its strand's other members run.
+// entrySleep parks the thread that runs on a timer of the clock.
 function entrySleep(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	if sleepEnded(vm) then return
+	let ms = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	sleepTill(vm, wake: try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a sleep past the end of the clock"))
+end 'entrySleep'
+
+// entrySleepUntil parks the thread that runs until the clock, which Clock.nowNanos reads, is at an instant; one already
+// passed is a yield, as the runtime's greenSleepUntil makes it.
+function entrySleepUntil(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	if sleepEnded(vm) then return
+	let instant = argNum(vm, f: f, x: x, i: 0)
+	if instant <= vm.clockNanos 'passed'
+		_ = yieldStrand(vm)
+		return
+	end 'passed'
+	sleepTill(vm, wake: instant)
+end 'entrySleepUntil'
+
+// sleepEnded is whether the running thread's sleep is over before it parks: the sleep it woke from, or the yield it came
+// back from, which the entry runs again to finish, or the sleep of a cancelled coroutine, which ends at once, after a yield
+// that lets its strand's other members run.
+function sleepEnded(mutates vm Vm) returns bool
 	let t = vm.cur
 	if vm.threadAt(t).woke or vm.threadAt(t).yielding 'ended'
 		vm.threadAt(t).woke = false
 		vm.threadAt(t).yielding = false
-		return
+		return true
 	end 'ended'
 	let row = vm.threadAt(t).promise
 	if row != 0 and vm.promises.cancelledAt(row) 'cancelled'
 		_ = yieldStrand(vm)
-		return
+		return true
 	end 'cancelled'
-	let ms = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
-	vm.threadAt(t).wakeAt = try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a sleep past the end of the clock")
-	vm.sleepers.push(t)
+	return false
+end 'sleepEnded'
+
+// sleepTill parks the running thread on a timer of the clock due at wake.
+function sleepTill(mutates vm Vm, wake ir.Word)
+	vm.threadAt(vm.cur).wakeAt = wake
+	vm.sleepers.push(vm.cur)
 	waitHere(vm)
-end 'entrySleep'
+end 'sleepTill'
 
 // sleepNanos is how long a sleep or a timer of a number of milliseconds waits, at most longestSleepNanos.
 function sleepNanos(ms Count) returns ir.Word

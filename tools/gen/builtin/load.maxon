@@ -110,7 +110,8 @@ export typealias Fns = Array with Fn
 
 // Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
 // and width are given by its rows and, once they are all read, the default where none gave one; changesSelf is whether a row of
-// it mutates or consumes its receiver, which decides the default of count.
+// it mutates or consumes its receiver, which decides the default of count; entry is the runtime entry that a call of it is,
+// where its rows name one, and returnsValue whether they return a value.
 export type Intrinsic
 	export var name as String
 	export var checked as bool
@@ -123,18 +124,22 @@ export type Intrinsic
 	export var measure as String
 	export var width as FullRangeInt
 	export var changesSelf as bool
+	export var entry as String
+	export var returnsValue as bool
 
 	static function ofRow(f FunctionRow) returns Intrinsic
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f)}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f), entry: f.entry.clone(), returnsValue: f.result != ""}
 	end 'ofRow'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: "", returnsValue: false}
 	end 'synthesized'
 
 	// sameLowering is whether a row of the intrinsic says what it does of how it is checked or lowered, or where it may be called.
+	// The lowering of an entry's call gives its word or none, so the rows of one return a value alike.
 	function sameLowering(f FunctionRow) returns bool
-		return checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
+		let sameEntry = entry == f.entry and (entry == "" or returnsValue == (f.result != ""))
+		return sameEntry and checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
 	end 'sameLowering'
 
 	// resolveColumns gives a column that no row of the intrinsic said its default, and refuses a count effect on an intrinsic
@@ -210,6 +215,8 @@ export union FnError implements Error
 	spansNoEntry(key String, spans String)
 	spansFewWords(key String, spans String, reads Count)
 	spansNoFunction(key String, spans String)
+	entryLowering(key String)
+	entryNoEntry(key String, entry String)
 	disagree(intrinsic String)
 	disagreeColumn(intrinsic String, column String, have String, row String)
 	disagreeWidth(intrinsic String, have FullRangeInt, row FullRangeInt)
@@ -257,6 +264,8 @@ export union FnError implements Error
 			spansNoEntry(key, spans) gives "{key}: Spans names {spans}, which is no entry the IR calls"
 			spansFewWords(key, spans, reads) gives "{key}: the span entry {spans} takes fewer words than three for each of the row's {reads} let array parameters"
 			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
+			entryLowering(key) gives "{key}: Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands or takes spans"
+			entryNoEntry(key, entry) gives "{key}: Entry names {entry}, which is no entry the IR calls"
 			disagree(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on how it is checked or lowered, or where it may be called"
 			disagreeColumn(intrinsic, column, have, row) gives "the rows of intrinsic {intrinsic} disagree on {column}: {have} and {row}"
 			disagreeWidth(intrinsic, have, row) gives "the rows of intrinsic {intrinsic} disagree on Width: {have} and {row}"
@@ -517,6 +526,7 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	end 'isEmpty'
 	if row.proven != "" and row.thrown == "" then throw FnError.provenThrows(key)
 	try checkSpans(f, key: key, runtime: runtime)
+	try checkEntry(f, key: key, runtime: runtime)
 end 'checkColumns'
 
 // isLetArray is whether a parameter is an array taken by let.
@@ -563,14 +573,7 @@ function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
 	let reads = spanReads(f)
 	if reads == 0 then throw FnError.spansNoArray(key.clone())
 	if row.spans == spansInline then return
-	var isCall = false
-	var found = false
-	for e in runtime.entries 'entries'
-		if e.name != row.spans then continue 'entries'
-		found = true
-		isCall = e.role == callRole
-	end 'entries'
-	if not found or not isCall then throw FnError.spansNoEntry(key.clone(), spans: row.spans.clone())
+	if not isCallEntry(runtime, name: row.spans) then throw FnError.spansNoEntry(key.clone(), spans: row.spans.clone())
 	for r in runtime.functions 'functions'
 		if r.entry != row.spans then continue 'functions'
 		let list = Cut.of(Cut.of(r.signature, separator: signatureOpen).after, separator: signatureClose).before.clone()
@@ -579,6 +582,22 @@ function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
 	end 'functions'
 	throw FnError.spansNoFunction(key.clone(), spans: row.spans.clone())
 end 'checkSpans'
+
+// checkEntry holds a row's entry to an entry the IR calls, given the arguments as the lowering evaluates them for any call.
+function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
+	let row = f.row.clone()
+	if row.entry == "" then return
+	if row.ownsOperands or row.spans != "" then throw FnError.entryLowering(key.clone())
+	if not isCallEntry(runtime, name: row.entry) then throw FnError.entryNoEntry(key.clone(), entry: row.entry.clone())
+end 'checkEntry'
+
+// isCallEntry is whether the runtime's table has an entry of the name that the IR calls.
+function isCallEntry(runtime RuntimeTable, name String) returns bool
+	for e in runtime.entries 'entries'
+		if e.name == name then return e.role == callRole
+	end 'entries'
+	return false
+end 'isCallEntry'
 
 // mergeColumn is the value of a column of an intrinsic after one more of its rows: the rows that say it say the same.
 function mergeColumn(intrinsic String, column String, have String, row String) returns String throws FnError

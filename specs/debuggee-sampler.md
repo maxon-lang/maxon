@@ -10,8 +10,8 @@ category: system
 ## Documentation
 
 `DebugPort` (Windows) and `ProcessTrace` (Linux) drive a debuggee, and `SampledProcess` and `SampleTimer`
-(every native lane) sample a process. Each owns a scratch region that `close()` releases; a call that needs the region
-after `close()` panics. Every figure a debuggee hands back is a `RegisterBlock`, a record of words read at a
+(every native lane) sample a process. Each but the timer owns a scratch region that `close()` releases; a call that needs
+the region after `close()` panics, as a wait of a closed timer does. Every figure a debuggee hands back is a `RegisterBlock`, a record of words read at a
 word-aligned byte offset:
 
 - `word(offset)` throws `DebuggeeError.outOfBounds` for an offset that is not a multiple of 8 and for one at or past
@@ -415,15 +415,11 @@ unknownThread
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
-A timer waits for its next deadline, and `close` releases its handle once. A timer reports through `ready` whether
-the host gave it the handle it waits on.
+A timer waits for its next deadline, and a second `close` finds it closed already.
 
 ```maxon
 function main() returns ExitCode
 	var timer = SampleTimer.create(1000000)
-	if not timer.ready() 'notReady'
-		return 1
-	end 'notReady'
 	timer.wait()
 	timer.wait()
 	timer.close()
@@ -1100,8 +1096,7 @@ ready true
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
-A `SampleTimer` that is never closed is dropped like any record: its timer handle is closed with it and the leak
-gate finds nothing.
+A `SampleTimer` that is never closed is dropped like any record, and the leak gate finds nothing.
 
 ```maxon
 function main() returns ExitCode
@@ -1302,31 +1297,6 @@ end 'main'
 ```stdout
 alive true
 dropped false
-```
-```exitcode
-0
-```
-
-<!-- test: a-released-timer-reads-as-empty-and-releases-once -->
-<!-- tier: stdlib -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-`release` closes the timer early and is idempotent: the handle reads back `0` afterwards and the drop that follows
-frees only the box.
-`__ManagedHandle.timer()` opens a Win32 timer, which only x64-windows provides, so the other lanes do not run the program.
-
-```maxon
-function main() returns ExitCode
-	var timer = __ManagedHandle.timer()
-	print("{timer.handle() != 0}\n")
-	timer.release()
-	timer.release()
-	print("{timer.handle()}\n")
-	return 0
-end 'main'
-```
-```stdout
-true
-0
 ```
 ```exitcode
 0

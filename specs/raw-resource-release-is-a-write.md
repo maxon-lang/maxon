@@ -9,9 +9,9 @@ category: memory
 
 ## Documentation
 
-A `SharedSegment`, a `DebugPort` or a `SampleTimer` owns an operating-system resource: a mapping, a window of
-scratch pages, a timer handle on Windows. `close()` hands the resource back, and a method that lets the kernel
-fill the scratch pages writes them. Neither stores into a field, but both change what the value stands for, so the
+A `SharedSegment` or a `DebugPort` owns an operating-system resource: a mapping, a window of scratch pages, and a
+`SampleTimer` the state of its being open. `close()` hands the resource back or closes the timer, and a method that
+lets the kernel fill the scratch pages writes them. Neither stores into a field, but both change what the value stands for, so the
 compiler counts them as writes of the receiver, exactly as it counts `push` on an array.
 
 A write needs a value that is not frozen and that other threads do not read: a registry `default` or
@@ -113,8 +113,8 @@ false
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
-A `SampleTimer`'s `close()` writes it — it marks the timer closed, and on Windows releases its timer handle — and a
-`let` timer is never reassigned, so `close()` is accepted.
+A `SampleTimer`'s `close()` writes it — it marks the timer closed — and a `let` timer is never reassigned, so `close()`
+is accepted.
 
 ```maxon
 function main() returns ExitCode

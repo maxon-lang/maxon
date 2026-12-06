@@ -27,6 +27,13 @@ release's version as its heading when the release is cut.
   compiled from `src`, where it is `lib`. A path that no target's root holds is refused with `E1905`, which names the roots,
   and a project file that does not compile refuses the run.
   Fix: qualify names from the root the target builds.
+- `SampleTimer.wait()` parks the calling green thread until its deadline, as `sleep` does, where it blocked the thread, so
+  the other coroutines of its strand run between the samples (a drain of the sampled child's output started with `async`,
+  which a child that writes more than a pipe holds needs to end). Its deadlines are on the clock of `Clock.nowNanos()` on
+  every system, the first one interval after `create` where it was two. `SampleTimer.ready()`, always true now, is removed,
+  and so is `__ManagedHandle.timer()`, the Windows waitable timer the sampler waited on.
+  Fix: delete the calls of `ready()` and the branch for a timer that was not ready; wait with a `SampleTimer` or `sleep`
+  where a library-tier program waited on `__ManagedHandle.timer()`.
 
 ## 0.6.0 — 2026-12-05
 

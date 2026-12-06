@@ -1,0 +1,98 @@
+// unsupported-targets: wasm32-wasi
+// native-only
+// The sampler's loop: the program runs itself as a child that writes more than a pipe holds to its standard output and then
+// reads its input to the end, opens the child to sample it, drains its output with `async`, and samples it on a SampleTimer
+// until it ends. A wait parks the green thread, so the drain, a coroutine of its strand, runs between the samples and the child
+// gets past its writes; a wait that kept the thread would leave the child on a full pipe until the deadline. On Linux the open
+// pins the sampling green thread to its machine, whose ptrace calls only that thread may make: its waits park and resume there,
+// so the samples after them still read the child's registers.
+//> the child ended true
+//> drained 1126400 bytes
+//> sampled after its waits true
+//> kept its machine true
+
+// The child writes childLines lines of lineBytes bytes, 1.1 MB, past any pipe's buffer.
+let childLines = 1100 as Count
+
+let lineBytes = 1024 as Count
+
+// The samples taken before the child's input is closed, so that some are taken while it lives.
+let samplesBeforeClose = 3 as Count
+
+let sampleIntervalNanos = 1000000 as SampleIntervalNanos
+
+// deadlineNanos ends a loop whose child never ends, which a wait that does not park makes, inside the runner's deadline.
+let deadlineNanos = 4000000000 as DurationNanos
+
+function child() returns ExitCode
+	let line = "{"x".repeated(lineBytes - 1)}\n"
+	for _ in 0 upto childLines 'lines'
+		print(line)
+	end 'lines'
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return 0
+end 'child'
+
+// drained is how many bytes a stream of the child wrote, to its end.
+function drained(consumes reader ChildOutputReader) returns Count
+	var held = reader
+	let bytes = try held.readToEnd() otherwise panic("the child's output cannot be read")
+	return bytes.count()
+end 'drained'
+
+function childEnded(child StreamingSubprocess) returns bool
+	return match child.pollExit() 'running'
+		running gives false
+		reapedElsewhere or
+		exited gives true
+	end 'running'
+end 'childEnded'
+
+// capturedOnce says whether a capture of the thread read its registers.
+function capturedOnce(mutates sampled SampledProcess, thread SampledThread) returns bool
+	let captured = try sampled.capture(thread) otherwise return false
+	return match captured 'capture'
+		threadGone or
+		unreadable gives false
+		captured gives true
+	end 'capture'
+end 'capturedOnce'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var streaming = try StreamingSubprocess.spawn(MxExecutable.path(own), arguments: arguments) otherwise return 3
+	let pid = try streaming.processId() otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 5
+	let out = async drained(try streaming.takeStdout() otherwise panic("the child's standard output is taken once"))
+	let machine = Scheduler.currentMachine()
+	let threads = sampled.threads()
+	var timer = SampleTimer.create(sampleIntervalNanos)
+	let started = Clock.nowNanos()
+	var ended = false
+	var samples = 0 as Count
+	while Clock.elapsedNanos(started) < deadlineNanos 'samples'
+		timer.wait()
+		if childEnded(streaming) 'ended'
+			ended = true
+			break 'samples'
+		end 'ended'
+		if threads.count() > 0 and capturedOnce(sampled, thread: threads.get(0)) then samples = try samples + 1 otherwise samples
+		if samples == samplesBeforeClose then streaming.closeStdin()
+	end 'samples'
+	let kept = Scheduler.pinDepth() == 0 or Scheduler.currentMachine() == machine
+	timer.close()
+	sampled.close()
+	if not ended then _ = streaming.endTree()
+	_ = try streaming.wait() otherwise 0
+	let bytes = await out
+	streaming.release()
+	print("the child ended {ended}\n")
+	print("drained {bytes} bytes\n")
+	print("sampled after its waits {samples >= samplesBeforeClose}\n")
+	print("kept its machine {kept}\n")
+	return 0
+end 'main'

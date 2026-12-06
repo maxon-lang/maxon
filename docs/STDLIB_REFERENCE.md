@@ -2855,10 +2855,9 @@ the executable).
 
 | `SampleTimer` member | Returns | Throws | Description |
 |----------------------|---------|--------|-------------|
-| `SampleTimer.create(interval SampleIntervalNanos)` | `SampleTimer` | — | A periodic timer. On Windows its steps are rounded to 100 ns; elsewhere each wait sleeps to its deadline, rounded up to a microsecond. |
-| `ready()` | `bool` | — | True when the host gave the timer `create` asked for; on Windows a refused timer reads false. |
-| `wait()` | — | — | Sleep until the next tick: each deadline is the previous one plus the interval, so the samples keep their rate. Panics after `close()`, and on a timer that is not `ready()`. |
-| `close()` | — | — | Release the timer. |
+| `SampleTimer.create(interval SampleIntervalNanos)` | `SampleTimer` | — | A periodic timer on the clock of `Clock.nowNanos()`, whose first deadline is `interval` after `create`. |
+| `wait()` | — | — | Park the calling green thread until the next deadline, as `sleep` parks it, so the other coroutines of its strand (a drain of the sampled child's output started with `async`) run meanwhile: each deadline is the previous one plus the interval, so the samples keep their rate, and a deadline already passed yields to them instead. Panics after `close()`. |
+| `close()` | — | — | Mark the timer closed. |
 
 ```maxon
 enum SamplerError implements Error

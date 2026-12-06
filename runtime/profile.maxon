@@ -92,15 +92,20 @@ function profileWriteWord(base Count, offset Count, value Count)
 	__Raw.storeWord(__Raw.wrappingAdd(base, right: offset), offset: 0, value: value)
 end 'profileWriteWord'
 
-// profileTimerCreate is a high-resolution waitable timer of its own, on Windows, or 0 where the system refuses one: maxon's
-// profiler creates it as the scheduler's monitor does its own (runtime/monitor.maxon).
+// profileTimerCreate, profileTimerWait and profileNowFileTime are no entry of this compiler's (the sampler's timer parks on
+// the runtime's timers), but the pinned seed's table names them, and a compiler refuses a runtime that lacks a function its
+// table names. No code that this compiler builds calls them.
 function profileTimerCreate() returns Count
-	#if os(Windows)
-		return __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: createWaitableTimerHighResolution, arg4: timerAllAccess)
-	#else
-		panic("a waitable timer was asked of a system that has none: the sampler's timer is a clock and a sleep there")
-	#endif
+	panic("profileTimerCreate is no entry of this compiler's")
 end 'profileTimerCreate'
+
+function profileTimerWait(a0 Count, a1 Count)
+	panic("profileTimerWait is no entry of this compiler's")
+end 'profileTimerWait'
+
+function profileNowFileTime() returns Count
+	panic("profileNowFileTime is no entry of this compiler's")
+end 'profileNowFileTime'
 
 // osProcessSignal sends a POSIX signal to a process and gives 1 where the system took it, else 0, as maxon's
 // debugProcessSignal does.
@@ -487,10 +492,11 @@ end 'profileMachSample'
 	let machSuccessCode = 0 as Count
 #endif
 
-// profileSleepMicros sleeps the calling thread for a number of microseconds, in the blocking bracket, on macOS and Linux.
+// profileSleepMicros sleeps the calling thread for a number of microseconds, in the blocking bracket, on macOS and Linux:
+// the pause of Linux's poll for a traced thread's stop, inside one ptrace operation, which keeps its strand throughout.
 function profileSleepMicros(a0 Count)
 	#if os(Windows)
-		panic("a microsecond sleep was asked of Windows, whose sampler waits on a timer")
+		panic("a microsecond sleep was asked of Windows, whose sampler polls no traced thread")
 	#else
 		let time = allocUncounted(16)
 		__Raw.storeWord(time, offset: 0, value: a0 / 1000000)
@@ -507,7 +513,7 @@ end 'profileSleepMicros'
 	// target process (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume,
 	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), rsp and rip, the
 	// MEMORY_BASIC_INFORMATION record's base, size and allocation base, the words of the sampler's region record (the cycles at
-	// the suspend, the saved frame of a switched call), TH32CS_SNAPMODULE with SNAPMODULE32, and INFINITE.
+	// the suspend, the saved frame of a switched call), and TH32CS_SNAPMODULE with SNAPMODULE32.
 	let profileProcessAccess = 0x0410 as Count
 
 	let profileThreadAccess = 0x084A as Count
@@ -561,8 +567,6 @@ end 'profileSleepMicros'
 	let threadTebAt = 8 as Count
 
 	let moduleSnapshotFlags = 0x18 as Count
-
-	let waitInfinite = 0xFFFFFFFF as Count
 
 	// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
 	function ntdllFunction(name String) returns Count
@@ -708,35 +712,6 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		panic("a Win32 sample was asked of a system that has none")
 	#endif
 end 'profileSample'
-
-// profileTimerWait arms the waitable timer at an absolute FILETIME and waits for it, in the blocking bracket; a timer the
-// system would not arm is not waited on, since the wait has no end.
-function profileTimerWait(a0 Count, a1 Count)
-	#if os(Windows)
-		let due = alloc(8)
-		__Raw.storeWord(due, offset: 0, value: a1)
-		let armed = dword(__Raw.callImport6("SetWaitableTimer", arg1: a0, arg2: due, arg3: 0, arg4: 0, arg5: 0, arg6: 0)) != 0
-		free(due)
-		if not armed then return
-		enterBlocking()
-		_ = __Raw.callImport2("WaitForSingleObject", arg1: a0, arg2: waitInfinite)
-		exitBlocking()
-	#else
-		panic("a waitable timer was asked of a system that has none")
-	#endif
-end 'profileTimerWait'
-
-function profileNowFileTime() returns Count
-	#if os(Windows)
-		let out = alloc(8)
-		_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: out)
-		let now = __Raw.loadWord(out, offset: 0)
-		free(out)
-		return now
-	#else
-		panic("a FILETIME was asked of a system that has none")
-	#endif
-end 'profileNowFileTime'
 
 function profileModuleSnapshot(a0 Count) returns Count
 	#if os(Windows)

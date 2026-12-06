@@ -264,12 +264,29 @@ function greenTimerClear(g Count)
 	unlockEntry(g)
 end 'greenTimerClear'
 
-// greenSleep is Go's timeSleep: the running green thread parks until at least a number of nanoseconds have passed. A
-// cancelled coroutine's sleep ends at once, after a yield that lets its strand's other members run, as maxon's does.
+// greenSleep is Go's timeSleep: the running green thread parks until at least a number of nanoseconds have passed.
 function greenSleep(nanoseconds Count)
 	let context = __Raw.threadContext()
+	sleepTill(context, wake: try nanotime(context) + nanoseconds otherwise panic("a sleep past the end of the clock"))
+end 'greenSleep'
+
+// greenSleepUntil parks the running green thread until nanotime, the clock of Clock.nowNanos (osClockNanos) on every
+// system, reads at least an instant. An instant already passed is a yield, so a caller that has fallen behind its deadlines
+// still lets its strand's other members run, and the timers' heap never takes a when of noTimer.
+function greenSleepUntil(instant Count)
+	let context = __Raw.threadContext()
+	if instant <= nanotime(context) 'passed'
+		greenYield()
+		return
+	end 'passed'
+	sleepTill(context, wake: instant)
+end 'greenSleepUntil'
+
+// sleepTill parks the running green thread until its timer, due at wake, fires; a pinned green thread wakes on its own
+// thread (startPinned). A cancelled coroutine's sleep ends at once, after a yield that lets its strand's other members run,
+// as maxon's does.
+function sleepTill(context Count, wake Count)
 	let g = greenCurrent()
-	let wake = try nanotime(context) + nanoseconds otherwise panic("a sleep past the end of the clock")
 	if not greenTimerArm(context, g: g, due: wake, checkCancel: true) 'cancelled'
 		greenYield()
 		return
@@ -278,7 +295,7 @@ function greenSleep(nanoseconds Count)
 	if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer 'early'
 		panic("a sleeping green thread was readied before its timer")
 	end 'early'
-end 'greenSleep'
+end 'sleepTill'
 
 // expireSleep makes the sleep of g, if it has one due later, due now, as Go's modtimer moves a timer earlier, under g's
 // timer lock alone: the heap's earliest modified when is lowered, and the next search for work on any processor readies g.

@@ -445,10 +445,9 @@ end 'main'
 	end 'abandoned'
 
 	// drained is what a stream of the child wrote, to its end.
-	function drained(consumes reader ChildOutputReader) returns String
+	function drained(consumes reader ChildOutputReader) returns String throws StreamError
 		var held = reader
-		let bytes = try held.readToEnd() otherwise ByteArray.create(0)
-		return String.from(bytes)
+		return String.from(try held.readToEnd())
 	end 'drained'
 
 	// Looked is a thread that -threads samples, by its id, with its cycle count when it was last looked at.
@@ -554,10 +553,28 @@ end 'main'
 		end 'samples'
 		timer.close()
 		sampled.close()
-		let code = try child.wait() otherwise 1
+		let code = try child.wait() otherwise (e) 'unwaited'
+			printError("sampler: cannot wait for {exe} to end: {e.displayReason()}\n")
+			_ = child.endTree()
+			out.cancel()
+			err.cancel()
+			child.release()
+			return exitError
+		end 'unwaited'
 		let wall = Clock.elapsedNanos(start) as Count
-		print(await out)
-		printError(await err)
+		let output = try await out otherwise (e) 'outUnread'
+			printError("sampler: cannot read the standard output of {exe}: {e.displayReason()}\n")
+			err.cancel()
+			child.release()
+			return exitError
+		end 'outUnread'
+		print(output)
+		let errors = try await err otherwise (e) 'errUnread'
+			printError("sampler: cannot read the standard error of {exe}: {e.displayReason()}\n")
+			child.release()
+			return exitError
+		end 'errUnread'
+		printError(errors)
 		child.release()
 		let text = report(profile, target: target, wallNanos: wall, top: options.top, focus: options.focus)
 		if options.out == "" 'stderr'

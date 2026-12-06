@@ -1104,13 +1104,13 @@ declared
 <!-- test: error.a-managed-handle-static-is-refused-outside-the-library-tiers -->
 ```maxon
 function main() returns ExitCode
-	let timer = __ManagedHandle.timer()
-	print("{timer.handle() != 0}\n")
+	let held = __ManagedHandle.adopting(0)
+	print("{held.handle() == 0}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:14: '__ManagedHandle' named outside the library tiers: the raw OS handle type is nameable only from a source file under stdlib/ or runtime/ — it has no public replacement
+error E3185: <fragment>:3:13: '__ManagedHandle' named outside the library tiers: the raw OS handle type is nameable only from a source file under stdlib/ or runtime/ — it has no public replacement
 ```
 
 <!-- test: error.the-managed-handle-type-is-refused-outside-the-library-tiers -->
@@ -1150,13 +1150,11 @@ declared
 
 <!-- test: a-managed-handle-static-compiles-in-the-library-tier -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The same program in the library tier.
-`__ManagedHandle.timer()` opens a Win32 timer, which only x64-windows provides, so the other lanes do not run the program.
 ```maxon
 function main() returns ExitCode
-	let timer = __ManagedHandle.timer()
-	print("{timer.handle() != 0}\n")
+	let held = __ManagedHandle.adopting(0)
+	print("{held.handle() == 0}\n")
 	return 0
 end 'main'
 ```

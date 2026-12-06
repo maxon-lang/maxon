@@ -164,8 +164,6 @@
 
 		let NonAsciiPlaceholder = 0x3F
 
-		let NanosPerFileTimeTick = 100
-
 		let ModuleHasNoFileType = 0
 	#endif
 
@@ -410,8 +408,6 @@
 
 	#if not os(Windows)
 		let StackReadChunkBytes = 4096
-
-		let SamplerNanosPerMicro = 1000
 
 		let SamplerNanosPerMilli = 1000000
 	#endif
@@ -1590,59 +1586,25 @@
 
 	public typealias SampledModuleArray = Array with SampledModule
 
-	/// A periodic timer: each `wait()` blocks until `interval` past the previous deadline. `wait()` after
-	/// `close()` panics.
+	/// A periodic timer: each `wait()` parks the green thread until `interval` past the previous deadline, the first
+	/// `interval` past `create`, so the other coroutines of its strand run between the samples. `wait()` after `close()`
+	/// panics.
 	public type SampleTimer
-		#if os(Windows) and arch(x64)
-			var timer as debuggee.__ManagedHandle
-			let stepTicks as debuggee.RegisterWord
-			export var deadline as debuggee.RegisterWord
-		#else
-			let stepNanos as SampleIntervalNanos
-			export var deadline as InstantNanos
-		#endif
+		let stepNanos as SampleIntervalNanos
+		export var deadline as InstantNanos
 		export var closed as bool
 
 		public static function create(interval SampleIntervalNanos) returns SampleTimer
-			#if os(Windows) and arch(x64)
-				let ticks = (interval / NanosPerFileTimeTick) as debuggee.RegisterWord
-				let step = ticks if ticks > 0 else 1
-				return Self{timer: debuggee.__ManagedHandle.timer(), stepTicks: step, deadline: try (__Builtins.profileNowFileTime() as debuggee.RegisterWord) + step otherwise panic("out of range"), closed: false}
-			#else
-				return Self{stepNanos: interval, deadline: try Clock.nowNanos() + (interval as InstantNanos) otherwise panic("out of range"), closed: false}
-			#endif
+			return Self{stepNanos: interval, deadline: Clock.nowNanos(), closed: false}
 		end 'create'
-
-		/// False when the host refused the timer `create` asked for; `wait()` panics on such a timer.
-		public function ready() returns bool
-			#if os(Windows) and arch(x64)
-				return self.timer.handle() != 0
-			#else
-				return true
-			#endif
-		end 'ready'
 
 		public function wait(mutates self)
 			if self.closed then panic("SampleTimer.wait: the timer was closed")
-			if not self.ready() 'neverOpened'
-				panic("SampleTimer.wait: the timer never opened — a caller checks ready() after create")
-			end 'neverOpened'
-			#if os(Windows) and arch(x64)
-				self.deadline = try self.deadline + self.stepTicks otherwise panic("out of range")
-				__Builtins.profileTimerWait(self.timer.handle() as debuggee.RegisterWord, self.deadline)
-			#else
-				self.deadline = try self.deadline + (self.stepNanos as InstantNanos) otherwise panic("out of range")
-				let now = Clock.nowNanos()
-				if self.deadline > now 'early'
-					__Builtins.profileSleepMicros(try ((self.deadline - now + SamplerNanosPerMicro - 1) / SamplerNanosPerMicro) as debuggee.RegisterWord otherwise panic("out of range"))
-				end 'early'
-			#endif
+			self.deadline = try self.deadline + (self.stepNanos as InstantNanos) otherwise panic("out of range")
+			__Builtins.sleepUntil(self.deadline)
 		end 'wait'
 
 		public function close(mutates self)
-			#if os(Windows) and arch(x64)
-				self.timer.release()
-			#endif
 			self.closed = true
 		end 'close'
 	end 'SampleTimer'
