@@ -655,6 +655,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | e4a2c6b9 | The language server publishes from the checked text, stamps project-file inputs in a service, and checks completions through the one door | 222335 | 2703 | 2734 | 2774 | 9462133 | 875.3 | 909.8 | desky x64-windows |  | 1865 |
 | 2026-12-06 | 5f36113c | The language server's generateIR compiles in the build service and is answered by a deferred reply | 222436 | 2917 | 2824 | 2992 | 9467125 | 878.8 | 911.7 | desky x64-windows | C2 +10.5%, ms per 1000 lines +10.2% | 1922 |
 | 2026-12-06 | a4846a15 | The debugger has one command interpreter and one session driver, a stdin batch framed by ready lines, and a host refusal | 223587 | 2895 | 2889 | 2825 | 10058229 | 953.4 | 993.1 | desky x64-windows | C2 +4.3%, ms per 1000 lines +3.5% | 1918 |
+| 2026-12-06 | 427939c4 | The debugger's batch carries the program's output in its event stream, through a traced spawn with one pipe | 223640 | 3031 | 2880 | 2904 | 10069813 | 958.2 | 995.7 | desky x64-windows | C2 +4.7%, ms per 1000 lines +4.1% | 1956 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
