@@ -1199,7 +1199,7 @@ export let libraryServiceModule = "services"
 // isLibraryModule is whether the module of the id is one of the standard library's.
 export function isLibraryModule(p Project, modID diag.ModuleID) returns bool
 	for candidate in p.modules 'modules'
-		if candidate.id == modID then return candidate.isLibrary
+		if candidate.id == modID then return candidate.tier.isLibrary
 	end 'modules'
 	panic("project: no module has the id {modID}")
 end 'isLibraryModule'
@@ -1207,7 +1207,7 @@ end 'isLibraryModule'
 // isRuntimeModule is whether the module of the id is the runtime's source.
 export function isRuntimeModule(p Project, modID diag.ModuleID) returns bool
 	for candidate in p.modules 'modules'
-		if candidate.id == modID then return candidate.isRuntime
+		if candidate.id == modID then return candidate.tier.isRuntime
 	end 'modules'
 	panic("project: no module has the id {modID}")
 end 'isRuntimeModule'
@@ -1324,7 +1324,7 @@ let intLinkAliasMark = "="
 // moduleLinkPath is how a link name names the module that declares something.
 export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
 	if modID == diag.stdlibID then return stdlibQualifier
-	if p.moduleAt(modIndex(modID)).isRuntime then return runtimeQualifier
+	if p.moduleAt(modIndex(modID)).tier.isRuntime then return runtimeQualifier
 	let path = p.moduleAt(modIndex(modID)).path.clone()
 	if path == "" then return rootQualifier
 	return path
@@ -1505,13 +1505,13 @@ end 'describeModuleOf'
 
 // isVisibleFrom is whether something that the module owner declares with the visibility v can be named from the module
 // from. A program staged in the library tier is compiled as maxon's runner compiles it, as a file of the library (stagedPath),
-// so it sees what the library's modules see of one another, and one staged in a module of the library (Module.stagedModule)
+// so it sees what the library's modules see of one another, and one staged in a module of the library (ModuleTier.stagedModule)
 // sees that module's unmarked declarations too. An `export` of a library module reaches the whole library and
 // never the program: a group directory only names the modules below it and is no parent for visibility (docs/COMPILER.md, "Modules").
 export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
-	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).isLibrary 'library'
-		let inside = from != diag.stdlibID and p.moduleAt(modIndex(from)).isLibrary
-		let staged = from != diag.stdlibID and p.moduleAt(modIndex(from)).stagedInLibrary
+	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary 'library'
+		let inside = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.isLibrary
+		let staged = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.stagedInLibrary
 		var fromPath = modulePath(p, modID: from)
 		if staged then fromPath = stagedPath(p)
 		return match v 'v'
@@ -1539,7 +1539,7 @@ end 'funcVisibleFrom'
 // module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
 export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then continue 'modules'
+		if not p.modules.get(m).tier.isLibrary then continue 'modules'
 		var slot as Count
 		if not p.modules.get(m).names.find(name, slot: slot) then continue 'modules'
 		let ref = DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot))
@@ -1548,11 +1548,11 @@ export function libraryHider(p Project, name String, from diag.ModuleID) returns
 	return Option.none
 end 'libraryHider'
 
-// stagedModuleOf is the path of the library module that the module of the program is staged in (Module.stagedModule), "" for
+// stagedModuleOf is the path of the library module that the module of the program is staged in (ModuleTier.stagedModule), "" for
 // none.
 function stagedModuleOf(p Project, module diag.ModuleID) returns String
 	for candidate in p.modules 'modules'
-		if candidate.id == module then return candidate.stagedModule.clone()
+		if candidate.id == module then return candidate.tier.stagedModule.clone()
 	end 'modules'
 	return ""
 end 'stagedModuleOf'
@@ -1560,7 +1560,7 @@ end 'stagedModuleOf'
 // qualifierRoot is the module that a qualified name written in module starts from: the library's root for a module of the
 // standard library, the project's root for every other.
 export function qualifierRoot(p Project, module diag.ModuleID) returns diag.ModuleID
-	if module != diag.stdlibID and p.moduleAt(modIndex(module)).isLibrary 'library'
+	if module != diag.stdlibID and p.moduleAt(modIndex(module)).tier.isLibrary 'library'
 		return match p.library 'root'
 			some(root) gives root
 			none gives panic("a module of the standard library in a project that holds no library")
@@ -1629,7 +1629,7 @@ end 'firstName'
 // visibility v, which isVisibleFrom refused.
 export function notVisible(p Project, name String, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns String
 	var tree = parentPath(modulePath(p, modID: owner)).clone()
-	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).isLibrary then tree = stdlibQualifier.clone()
+	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary then tree = stdlibQualifier.clone()
 	return notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, fromWord: describeModule(p, modID: from))
 end 'notVisible'
 

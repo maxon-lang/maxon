@@ -223,10 +223,10 @@ function isCompilerDirectory(home ast.Home, path String) returns bool
 end 'isCompilerDirectory'
 
 // markCompiler marks every module of p but the standard library's as the compiler's own source, a library tier
-// (ast.Module.isCompiler).
+// (ast.ModuleTier.isCompiler).
 function markCompiler(mutates p ast.Project)
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then p.modules.get(m).isCompiler = true
+		if not p.modules.get(m).tier.isLibrary then p.modules.get(m).tier.isCompiler = true
 	end 'modules'
 end 'markCompiler'
 
@@ -274,7 +274,7 @@ function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mut
 	let first = p.modules.count()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	for m in first upto p.modules.count() 'modules'
-		p.modules.get(m).isLibrary = true
+		p.modules.get(m).tier.isLibrary = true
 	end 'modules'
 	p.moduleAt(ast.modIndex(root)).leaves = libraryLeavesOf(p, first: first)
 	p.library = Option.some(root)
@@ -1127,7 +1127,7 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 	var digest = table.Digest.none()
 	if digests then digest = sourceDigest(mPath, filePaths: fPaths, fileTexts: fTexts)
 	let modID = ms.source.id
-	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, target: p.target, debugStream: p.debugStream, libraryTier: ms.source.inLibraryTier(), recovers: true, minted: p.minted)
+	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, target: p.target, debugStream: p.debugStream, libraryTier: ms.source.tier.inLibraryTier(), recovers: true, minted: p.minted)
 	match consumes res 'pr'
 		ok(parsedMod) then copyParsedIntoModule(ms, p: p, parsedMod: parsedMod, digest: digest)
 		err(found) then appendErrors(errs, found: found)
@@ -1297,7 +1297,7 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 	if nodes.count() > 0 'collect'
 		let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 		p.rootModule = rootMid
-		p.moduleAt(ast.modIndex(rootMid)).isRuntime = isRuntimeDirectory(p.home, path: rootPath)
+		p.moduleAt(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
 		if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
 		addLibrary(p, rootPath: rootPath, errs: errs)
 	end 'collect'
@@ -1368,7 +1368,7 @@ export function discoverRuntime(mutates p ast.Project)
 	end 'found'
 	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, text: "", files: ast.FileSpanList.create(0))
 	m.dir = dir.clone()
-	m.isRuntime = true
+	m.tier.isRuntime = true
 	var listing = DiskListing.of(dir)
 	m.filePaths = exchange(listing.files, value: ast.StringList.create(0))
 	let mid = ast.addModule(p, m: m)

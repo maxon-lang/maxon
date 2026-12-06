@@ -104,7 +104,7 @@ export function callerFilePath(m Module, offset diag.U32) returns String
 	let location = locateModuleOffset(m, offset: offset)
 	let name = fileNameOf(location.file)
 	if m.isQualifierRoot() then return name.clone()
-	let modulePath = libraryPathOf(m) if m.isLibrary else m.path.clone()
+	let modulePath = libraryPathOf(m) if m.tier.isLibrary else m.path.clone()
 	return "{directoryOfModulePath(modulePath)}/{name}"
 end 'callerFilePath'
 
@@ -149,7 +149,7 @@ end 'locateSite'
 // library's root (`crypto.chacha`) where one does (docs/COMPILER.md, "Modules").
 export function qualifierOf(mods ModuleList, m Module) returns String
 	if m.isQualifierRoot() then return rootQualifier
-	if m.isLibrary 'library'
+	if m.tier.isLibrary 'library'
 		let path = libraryPathOf(m)
 		let leaf = leafOf(path)
 		if libraryClashes(mods, leaf: leaf) then return path
@@ -187,7 +187,7 @@ end 'headOf'
 // libraryClashes is whether more than one module of the library ends its path with the name leaf.
 function libraryClashes(mods ModuleList, leaf String) returns bool
 	for candidate in mods 'modules'
-		if candidate.isLibrary and candidate.isQualifierRoot() then return candidate.leaves.clashes(leaf)
+		if candidate.tier.isLibrary and candidate.isQualifierRoot() then return candidate.leaves.clashes(leaf)
 	end 'modules'
 	return false
 end 'libraryClashes'
@@ -197,7 +197,7 @@ end 'libraryClashes'
 export function libraryPathsEnding(mods ModuleList, leaf String) returns StringList
 	var paths = StringList.create(0)
 	for candidate in mods 'modules'
-		if candidate.isLibrary and candidate.filePaths.count() > 0 and leafOf(candidate.path) == leaf 'ends'
+		if candidate.tier.isLibrary and candidate.filePaths.count() > 0 and leafOf(candidate.path) == leaf 'ends'
 			paths.push(libraryPathOf(candidate))
 		end 'ends'
 	end 'modules'
@@ -207,9 +207,9 @@ end 'libraryPathsEnding'
 // sameTier is whether the module candidate of mods is named from the module m by a qualified name: a module of the standard
 // library names only the library's, and a program's module only the program's.
 function sameTier(mods ModuleList, candidate Module, m diag.ModuleID) returns bool
-	if m == diag.stdlibID or modIndex(m) >= mods.count() then return not candidate.isLibrary
+	if m == diag.stdlibID or modIndex(m) >= mods.count() then return not candidate.tier.isLibrary
 	for named in mods 'modules'
-		if named.id == m then return candidate.isLibrary == named.isLibrary
+		if named.id == m then return candidate.tier.isLibrary == named.tier.isLibrary
 	end 'modules'
 	panic("positions: no module has the id {m}")
 end 'sameTier'
@@ -299,14 +299,14 @@ end 'qualifyHint'
 // as maxon refuses a declaration that its visibility does not reach (E3008).
 export function hiddenElsewhere(mods ModuleList, e diag.CompileError) returns String
 	let m = e.site.module
-	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= mods.count() or (try mods.get(modIndex(m)) otherwise panic("mods: index out of range")).isLibrary 'notProgram'
+	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= mods.count() or (try mods.get(modIndex(m)) otherwise panic("mods: index out of range")).tier.isLibrary 'notProgram'
 		return ""
 	end 'notProgram'
 	let from = modIndex(m)
 	var why = ""
 	var hiders = 0 as Count
 	for i in 0 upto mods.count() 'each'
-		if i == from or mods.get(i).isLibrary then continue 'each'
+		if i == from or mods.get(i).tier.isLibrary then continue 'each'
 		if not mods.get(i).names.has(e.unqualified) then continue 'each'
 		let level = levelOf(mods.get(i), name: e.unqualified)
 		if declaresConstant(mods.get(i), name: e.unqualified) or isVisible(level, owner: mods.get(i).id, ownerPath: mods.get(i).path, from: m, fromPath: (try mods.get(from) otherwise panic("mods: index out of range")).path) 'reached'

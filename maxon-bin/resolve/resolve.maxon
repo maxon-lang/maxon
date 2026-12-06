@@ -224,7 +224,7 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	end 'fileScope'
 	var stdSlot as Count
 	if p.stdlib.names.find(name, slot: stdSlot) 'std'
-		if not p.moduleAt(ownIdx).isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
+		if not p.moduleAt(ownIdx).tier.isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
 		return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(stdSlot)))
 	end 'std'
 	if r.extended != "" 'extension'
@@ -246,9 +246,9 @@ end 'bareLookup'
 // captures a name of the program, which the module then writes qualified. That is asked only of a name the library has, so a
 // program pays for it only where it names the library.
 function libraryLookup(r Resolver, p ast.Project, name String) returns LookupResult
-	if p.moduleAt(ast.modIndex(r.modID)).isLibrary then return LookupResult.miss()
+	if p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary then return LookupResult.miss()
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then continue 'modules'
+		if not p.modules.get(m).tier.isLibrary then continue 'modules'
 		let hit = libraryModuleLookup(r, p: p, module: p.modules.get(m).id, name: name)
 		if hit.found 'visible'
 			if programDeclares(r, p: p, name: name) then return LookupResult.miss()
@@ -272,7 +272,7 @@ end 'hiddenLibraryDecl'
 // sees it.
 function programDeclares(r Resolver, p ast.Project, name String) returns bool
 	for m in 0 upto p.modules.count() 'modules'
-		if p.modules.get(m).isLibrary or p.modules.get(m).id == r.modID then continue 'modules'
+		if p.modules.get(m).tier.isLibrary or p.modules.get(m).id == r.modID then continue 'modules'
 		if declaresVisibly(r, p: p, module: p.modules.get(m).id, name: name) then return true
 	end 'modules'
 	return false
@@ -284,7 +284,7 @@ end 'programDeclares'
 function hiddenInProgram(r Resolver, p ast.Project, name String) returns Option with ast.DeclRef
 	if programDeclares(r, p: p, name: name) then return Option.none
 	for m in 0 upto p.modules.count() 'modules'
-		if p.modules.get(m).isLibrary or p.modules.get(m).id == r.modID then continue 'modules'
+		if p.modules.get(m).tier.isLibrary or p.modules.get(m).id == r.modID then continue 'modules'
 		var declaredSlot as Count
 		if p.modules.get(m).names.find(name, slot: declaredSlot) 'foundDeclared'
 			let ord = p.modules.get(m).names.valueAt(declaredSlot)
@@ -384,7 +384,7 @@ end 'walkQualified'
 function libraryDeclaring(p ast.Project, name String) returns Option with ast.DeclRef
 	var hidden = Option.none as Option with ast.DeclRef
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then continue 'modules'
+		if not p.modules.get(m).tier.isLibrary then continue 'modules'
 		var slot as Count
 		if not p.modules.get(m).names.find(name, slot: slot) then continue 'modules'
 		let ref = ast.DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot))
@@ -1153,7 +1153,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	if not isModuleRoot(p, module: r.modID, name: headName) 'notRoot'
 		// A head that only another module's declaration short of the module's reach names is refused here, as the same name
 		// in a type is (E3008), so that the refusals of a module go together whatever else of it is refused.
-		if not p.moduleAt(ast.modIndex(r.modID)).isLibrary 'program'
+		if not p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary 'program'
 			let hidden = hiddenInProgram(r, p: p, name: headName)
 			if hidden.isSome() and isRefType(p, ref: hidden.clone().unwrap()) 'type'
 				refuseHidden(r, p: p, ref: hidden.unwrap(), off: r.tree.startOf(cur), errs: errs)
@@ -1448,7 +1448,7 @@ end 'narrower'
 // library to the rule that it names no less visible type (E3167), since the library's visibility is the library's design and
 // no author's, and neither does minimaxon.
 function declaredByTheCorpus(p ast.Project, modID diag.ModuleID) returns bool
-	return ast.isLibraryModule(p, modID: modID) or (modID != diag.stdlibID and p.moduleAt(ast.modIndex(modID)).stagedInLibrary)
+	return ast.isLibraryModule(p, modID: modID) or (modID != diag.stdlibID and p.moduleAt(ast.modIndex(modID)).tier.stagedInLibrary)
 end 'declaredByTheCorpus'
 
 // signatureType resolves a type that the surface's signature writes at position, and refuses a declaration that it or
@@ -2097,7 +2097,7 @@ function refuseLibraryCollisions(mutates r Resolver, p ast.Project, mutates errs
 		if ast.declLevel(p, ref: ref) != ast.Visibility.everyone then continue 'decls'
 		let name = ast.declName(p, ref: ref)
 		for m in 0 upto own 'earlier'
-			if not p.moduleAt(m).isLibrary then continue 'earlier'
+			if not p.moduleAt(m).tier.isLibrary then continue 'earlier'
 			var declaredSlot as Count
 			if p.moduleAt(m).names.find(name, slot: declaredSlot) 'foundDeclared'
 				let ord = p.moduleAt(m).names.valueAt(declaredSlot)
@@ -2129,10 +2129,10 @@ end 'refuseCollision'
 // names (check.libraryNamingFix), so that a method name any type has does not make the library's modules a cycle.
 function noteLibraryMember(mutates r Resolver, p ast.Project, name String, receiver ast.NodeID)
 	let own = ast.modIndex(r.modID)
-	let ofLibrary = p.moduleAt(own).isLibrary
+	let ofLibrary = p.moduleAt(own).tier.isLibrary
 	if not r.libraryRead 'unread'
 		r.libraryRead = true
-		if p.library.isSome() and not p.moduleAt(own).isRuntime then r.libraryMembers = libraryMembersOf(p, besides: own)
+		if p.library.isSome() and not p.moduleAt(own).tier.isRuntime then r.libraryMembers = libraryMembersOf(p, besides: own)
 	end 'unread'
 	if ofLibrary 'library'
 		match consumes receiverOf(r, p: p, receiver: receiver) 'receiver'
@@ -2257,7 +2257,7 @@ end 'LibraryMembers'
 function libraryMembersOf(p ast.Project, besides Count) returns LibraryMembers
 	var members = LibraryMembers.new()
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary or m == besides then continue 'modules'
+		if not p.modules.get(m).tier.isLibrary or m == besides then continue 'modules'
 		let conforms = givesConformance(p.modules.get(m))
 		for decl in p.modules.get(m).decls 'decls'
 			match decl 'd'
@@ -2333,7 +2333,7 @@ end 'addMember'
 // namesLibraryAlias is whether a module of the library declares a typealias of the name.
 function namesLibraryAlias(p ast.Project, name String) returns bool
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then continue 'modules'
+		if not p.modules.get(m).tier.isLibrary then continue 'modules'
 		let isAlias = match p.modules.get(m).names.copied(name) 'declared'
 			some(ordinal) gives p.modules.get(m).declAt(ordinal as Count).kind() == ast.DeclKind.aliasDecl
 			none gives false
@@ -2474,7 +2474,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
 	end 'eachD'
 	walkAliases(r, p: p, errs: errs)
-	if p.moduleAt(modIdx).isLibrary then refuseLibraryCollisions(r, p: p, errs: errs)
+	if p.moduleAt(modIdx).tier.isLibrary then refuseLibraryCollisions(r, p: p, errs: errs)
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: ""))
