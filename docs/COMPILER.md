@@ -337,7 +337,8 @@ the rows scoped without `x64-linux` runs under WSL with the same `--only=` set (
 when one is a `.manual.maxtest`, since a file of tests may call the helpers of the other files of tests of its module, which
 `test <file>` does not compile; a file of a project of tests of its own is run as that project (`test tests/servers
 --filter=<file>...`), since it may name the project's other modules, which a run of its directory does not compile. A filter is the file's path from the root, which no sibling's path holds (`golden.maxtest`'s selects
-none of `x64_golden_gen.maxtest`'s), and a changed file that declares no test runs its directory with no filter, as what it changes
+none of `x64_golden_gen.maxtest`'s), and a changed file that declares no test in any branch of its `#if`s (as `test <file> --list
+--json` lists them, the compiler asked once for each file of tests) runs its directory with no filter, as what it changes
 is the tests that call it. `real git tests` runs its file the same way. A case step with no case prints
 `ran no case` and why. A missing case kind fails the gate's build, as a `match` over `PathKind` and `CaseStep` names every member.
 

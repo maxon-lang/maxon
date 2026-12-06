@@ -4812,6 +4812,16 @@ without running them. A test binary's heap is checked for leaks like any program
 reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the library tiers
 alone. See the [CLI reference](CLI_REFERENCE.md#commands) for its flags.
 
+A test inside an [`#if`](#conditional-compilation) branch that the target does not build is left out: it is
+never compiled or run, `--list` marks it `left out by #if`, and the count line counts it:
+
+```text
+ 2 tests across 1 file, 1 left out by #if.
+```
+
+A `--filter` that matches only left-out tests names them (`1 test matching 'windows' is left out by #if on
+x64-linux`) and exits `0`. A file of tests that does not parse stops the run with its diagnostics and exit `2`.
+
 ---
 
 ## Namespaces

@@ -3626,7 +3626,10 @@ of a directory only, so a `.maxtest` file is no part of a build, and `fmt` lays 
 a project held in memory, as a spec test's files, names its files itself and its `.maxtest` files are checked with the rest.
 `maxon test <dir>` is maxon's runner (`maxon-bin/driver/testrun.maxon`, from maxon's `maxon-bin/Testing`: `TestCommand`,
 `TestDispatcher`, `SelectedRun`, `TestExecutor`, `TestProtocolReader`, `TestRunReport` and `TestRender`). It finds the tests
-of the files of tests under the directory (a line that starts with `test '`), copies every source file of the project around the
+of the files of tests under the directory from the parse of each file for the run's target, the build's own view of its `#if`
+branches, and the tests that a branch the target does not build holds from a parse of every branch: those it never compiles,
+selects or runs, and it counts and names them (`discoverTests`). A file of tests that does not parse stops the run with its
+diagnostics and exit 2. It copies every source file of the project around the
 directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree,
 `<dir>/.maxon/test/staged` (`<dir>/.maxon/test/<file>/staged` for one file of tests), emptied first with
 `Directory.removeContents` and its bounded wait for a busy file, under a `.maxonignore` marker that keeps it out of any build;

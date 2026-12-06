@@ -47,8 +47,8 @@ type TestRun
 end 'TestRun'
 
 // testFileRuns are the runs of the named files of tests, each a path from the repository's root with slashes: one for each
-// directory that holds one, in the order of the files.
-export function testFileRuns(files StringArray) returns TestRuns throws sys.Failure
+// directory that holds one, in the order of the files. declaring are those of them that declare a test (declaringTests).
+export function testFileRuns(files StringArray, declaring StringArray) returns TestRuns throws sys.Failure
 	var dirs = StringArray.create(0)
 	for file in files 'files'
 		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
@@ -62,7 +62,7 @@ export function testFileRuns(files StringArray) returns TestRuns throws sys.Fail
 			if runDirectoryOf(file) != dir then continue 'files'
 			run.files.push(file.clone())
 			if file.endsWith(manualTestFileSuffix) then run.manual = true
-			if not try declaresTest(file) then run.whole = true
+			if not declaring.contains(file) then run.whole = true
 		end 'files'
 		runs.push(run.args())
 	end 'dirs'
@@ -80,10 +80,35 @@ function runDirectoryOf(file String) returns String
 	return parts.joined(separator: pathSeparator)
 end 'runDirectoryOf'
 
-// declaresTest is whether the file of tests declares a test, found as `maxon test` finds one: a line that starts with testStart.
-function declaresTest(file String) returns bool throws sys.Failure
-	for line in sys.lines(try sys.readText(file)) 'lines'
-		if line.startsWith(testStart) then return true
-	end 'lines'
-	return false
-end 'declaresTest'
+// declaringTests are the named files that declare a test in any branch of their directives, as the compiler's `test <file>
+// --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another. Only
+// a file of tests declares one.
+export function declaringTests(compiler String, env EnvMap, files StringArray) returns StringArray throws sys.Failure
+	var declaring = StringArray.create(0)
+	for file in files 'files'
+		if not file.endsWith(testFileExtension) then continue 'files'
+		var args = words("test")
+		args.append([file.clone(), listFlag, jsonFlag])
+		let out = try sys.ran("", env: env, name: compiler, args: args)
+		if not out.exitedWith(listedSomeExit) and not out.exitedWith(listedNoneExit) then throw sys.fail("{sys.commandText(compiler, args: args)}: {out.ending}\n{out.output}")
+		let declares = try listsATest(out.standardOutput, file: file)
+		if declares then declaring.push(file.clone())
+	end 'files'
+	return declaring
+end 'declaringTests'
+
+let listFlag = "--list"
+
+let jsonFlag = "--json"
+
+// listedSomeExit and listedNoneExit are how `maxon test --list` ends when it lists a test, and when it lists none in any branch.
+let listedSomeExit = 0
+
+let listedNoneExit = 1
+
+// listsATest is whether a listing of `maxon test --list --json` names a test.
+function listsATest(listing String, file String) returns bool throws sys.Failure
+	let doc = try Json.parse(listing) otherwise throw sys.fail("{file}: `maxon test --list --json` wrote no JSON: {listing}")
+	let tests = try doc.getChild(doc.root, key: "tests") otherwise throw sys.fail("{file}: `maxon test --list --json` listed no `tests`: {listing}")
+	return (try doc.arrayLength(tests) otherwise throw sys.fail("{file}: the `tests` of `maxon test --list --json` are no array: {listing}")) > 0
+end 'listsATest'

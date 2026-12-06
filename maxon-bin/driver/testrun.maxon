@@ -291,30 +291,125 @@ type TestSubject
 	end 'isFile'
 end 'TestSubject'
 
-// discoverTests are the tests of the files, each file that declares one a group, in the order of the files and of the
-// tests in each: a test is a line that starts with `test '`, whose name runs to the line's last quote.
-function discoverTests(files ast.StringList) returns TestGroups
-	var groups = TestGroups.create(0)
+// LeftOutTest is a test of a file of tests that a branch of a directive the target does not build holds: it is never compiled,
+// selected or run, and the reports name and count it.
+type LeftOutTest
+	var name as String
+	var line as Count
+	var file as String
+	var display as String
+
+	static function make(consumes name String, line Count, file String) returns LeftOutTest
+		return LeftOutTest{name: name, line: line, file: file.clone(), display: reportPathDisplay(file)}
+	end 'make'
+end 'LeftOutTest'
+
+typealias LeftOutTests = Array with LeftOutTest
+
+// Discovery is what the files of a run declare: a group for each file that declares a test the target builds, and the tests
+// that `#if` leaves out of the target's build, in the order of the files and of the tests in each.
+type Discovery
+	var groups as TestGroups
+	var leftOut as LeftOutTests
+
+	static function new() returns Discovery
+		return Discovery{groups: TestGroups.create(0), leftOut: LeftOutTests.create(0)}
+	end 'new'
+end 'Discovery'
+
+// DiscoveryError is a file of tests that could not be read or parsed, whose diagnostics discovery printed.
+enum DiscoveryError implements Error
+	unparsed
+end 'DiscoveryError'
+
+// DeclaredTest is a test that a parse of a file of tests holds: its name and its line.
+type DeclaredTest
+	var name as String
+	var line as Count
+
+	static function make(consumes name String, line Count) returns DeclaredTest
+		return DeclaredTest{name: name, line: line}
+	end 'make'
+end 'DeclaredTest'
+
+typealias DeclaredTests = Array with DeclaredTest
+
+// discoveredModule numbers the module of the parse of one file of tests, which no compile reads.
+let discoveredModule = 0 as diag.ModuleID
+
+// discoverTests are the tests of the files as the build for the target sees them, from the target's parse of each file, and
+// those a branch of a directive leaves out of it, from a parse of every branch. A test is known by its file and its line, since
+// one name may be declared in an `#if` and in its `#else`. A file that cannot be read or parsed stops discovery, with its
+// diagnostics printed: what the build would see is never guessed.
+function discoverTests(files ast.StringList, target ast.Target, debugStream bool) returns Discovery throws DiscoveryError
+	var discovery = Discovery.new()
+	var errs = diag.ErrorList.create(0)
 	var index = 0 as Count
 	for file in files 'files'
-		let path = try FilePath.from(file) otherwise continue 'files'
-		let text = try File.readText(path) otherwise continue 'files'
-		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{groups.count()}")
-		var line = 0 as Count
-		for raw in text.split("\n") 'lines'
-			line = plusOne(line)
-			if raw.trimEnd() == runsAloneLine then group.alone = true
-			if not raw.startsWith("test '") then continue 'lines'
-			let body = raw.trimEnd()
-			let quote = try body.byteLength() - 1 otherwise continue 'lines'
-			if quote <= ast.testKeywordLength or body.byteAt(quote) != 39 as Byte then continue 'lines'
-			group.tests.push(DiscoveredTest.make(body.sliceBytes(ast.testKeywordLength + 1, endPos: quote).clone(), line: line, index: index))
+		let path = try FilePath.from(file) otherwise panic("test: {file}, a file of tests, is not a path")
+		let text = try File.readText(path) otherwise 'unread'
+			project.pushUnreadableSource(errs, path: file)
+			continue 'files'
+		end 'unread'
+		var paths = ast.StringList.create(0)
+		paths.push(file.clone())
+		var texts = ast.StringList.create(0)
+		texts.push(text.clone())
+		// Every tier refuses the names that the library tier refuses, so the library tier's parse refuses nothing that the
+		// build accepts: a name the build refuses outside the tier is reported by the build.
+		let built = declaredTests(syntax.parseModuleFiles(discoveredModule, path: file.clone(), filePaths: paths, fileTexts: texts, target: target, debugStream: debugStream, libraryTier: true, recovers: false, minted: ast.StringList.create(0)), errs: errs)
+		let every = declaredTests(syntax.parseEveryBranch(discoveredModule, path: file, text: text.clone()), errs: errs)
+		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{discovery.groups.count()}")
+		group.alone = saysRunsAlone(text)
+		for test in built 'built'
+			group.tests.push(DiscoveredTest.make(test.name.clone(), line: test.line, index: index))
 			index = plusOne(index)
-		end 'lines'
-		if group.tests.count() > 0 then groups.push(group)
+		end 'built'
+		for test in every 'every'
+			if not declaresLine(built, line: test.line) then discovery.leftOut.push(LeftOutTest.make(test.name.clone(), line: test.line, file: file))
+		end 'every'
+		if group.tests.count() > 0 then discovery.groups.push(group)
 	end 'files'
-	return groups
+	if errs.count() > 0 'unparsed'
+		_ = report(errs)
+		throw DiscoveryError.unparsed
+	end 'unparsed'
+	return discovery
 end 'discoverTests'
+
+// declaredTests are the tests of a parse of a file of tests, in source order; a parse that found errors adds them and holds none.
+function declaredTests(consumes parsed syntax.ParseResult, mutates errs diag.ErrorList) returns DeclaredTests
+	var tests = DeclaredTests.create(0)
+	match consumes parsed 'parsed'
+		ok(m) then addDeclaredTests(m, into: tests)
+		recovered(_, found) then appendErrors(errs, found: found)
+		err(found) then appendErrors(errs, found: found)
+	end 'parsed'
+	return tests
+end 'declaredTests'
+
+function addDeclaredTests(m ast.ParsedModule, mutates into DeclaredTests)
+	for d in m.decls 'decls'
+		let name = d.testName()
+		if name == "" then continue 'decls'
+		into.push(DeclaredTest.make(name, line: ast.locateTextOffset(m.tree.text, files: m.files, offset: m.tree.startOf(d.nodeID())).line))
+	end 'decls'
+end 'addDeclaredTests'
+
+function declaresLine(tests DeclaredTests, line Count) returns bool
+	for test in tests 'tests'
+		if test.line == line then return true
+	end 'tests'
+	return false
+end 'declaresLine'
+
+// saysRunsAlone is whether the text of a file of tests says runsAloneLine on a line of its own.
+function saysRunsAlone(text String) returns bool
+	for raw in text.split("\n") 'lines'
+		if raw.trimEnd() == runsAloneLine then return true
+	end 'lines'
+	return false
+end 'saysRunsAlone'
 
 function testCount(groups TestGroups) returns Count
 	var n = 0 as Count
@@ -357,41 +452,48 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'file' else 'dir'
 		files = project.testFilesUnder(subject.dir, includesManual: flags.includesManual or flags.compilesOnly)
 	end 'dir'
-	let groups = discoverTests(files)
-	let total = testCount(groups)
-	var selected = Selection.create(0)
-	var matched = Selection.create(0)
-	for _ in 0 upto patterns.count() 'patterns'
-		matched.push(false)
-	end 'patterns'
+	let discovery = try discoverTests(files, target: options.target, debugStream: options.debugStream) otherwise return usageExitCode
+	let total = testCount(discovery.groups)
 	var lowered = ast.StringList.create(0)
+	var activeMatches = Indices.create(0)
+	var leftOutMatches = Indices.create(0)
 	for pattern in patterns 'lowered'
 		lowered.push(pattern.toLower())
+		activeMatches.push(0)
+		leftOutMatches.push(0)
 	end 'lowered'
-	for group in groups 'groups'
-		let path = group.display.toLower()
+	var selected = Selection.create(0)
+	for group in discovery.groups 'groups'
 		for test in group.tests 'tests'
-			var admitted = lowered.count() == 0
-			let name = test.name.toLower()
-			for k in 0 upto lowered.count() 'patterns'
-				if name.contains(lowered.get(k)) or path.contains(lowered.get(k)) 'matches'
-					admitted = true
-					try matched.set(k, value: true) otherwise panic("test: a pattern past the run's")
-				end 'matches'
-			end 'patterns'
-			selected.push(admitted)
+			selected.push(admitted(test.name, display: group.display, lowered: lowered, counts: activeMatches))
 		end 'tests'
 	end 'groups'
+	var leftSelected = Selection.create(0)
+	for test in discovery.leftOut 'leftOut'
+		leftSelected.push(admitted(test.name, display: test.display, lowered: lowered, counts: leftOutMatches))
+	end 'leftOut'
+	let leftOut = chosenCount(leftSelected)
 	let color = colorEnabled(flags.color)
-	if flags.listOnly then return listTests(subject, groups: groups, selected: selected, options: options, flags: flags, color: color)
-	if total == 0 then return reportNothingToRun(noTestsFoundReason(subject), flags: flags, color: color)
+	if flags.listOnly then return listTests(subject, discovery: discovery, selected: selected, leftSelected: leftSelected, options: options, flags: flags, color: color)
+	if total == 0 and discovery.leftOut.count() == 0 then return reportNothingToRun(noTestsFoundReason(subject), flags: flags, color: color, exit: 1, leftOut: 0)
 	var unmatched = ast.StringList.create(0)
-	for k in 0 upto patterns.count() 'unmatched'
-		if not (try matched.get(k) otherwise true) then unmatched.push("'{patterns.get(k)}'")
-	end 'unmatched'
-	if unmatched.count() > 0 then return reportNothingToRun("no test matched {joinWith(unmatched, separator: ", ")}", flags: flags, color: color)
+	var notices = ast.StringList.create(0)
+	for k in 0 upto patterns.count() 'patterns'
+		let active = try activeMatches.get(k) otherwise panic("test: a pattern past the run's")
+		let left = try leftOutMatches.get(k) otherwise panic("test: a pattern past the run's")
+		if active == 0 and left == 0 then unmatched.push("'{patterns.get(k)}'")
+		if active == 0 and left > 0 then notices.push(leftOutNotice(left, matching: " matching '{patterns.get(k)}'", target: options.target))
+	end 'patterns'
+	if unmatched.count() > 0 then return reportNothingToRun("no test matched {joinWith(unmatched, separator: ", ")}", flags: flags, color: color, exit: 1, leftOut: leftOut)
+	if patterns.count() == 0 and total == 0 then notices.push(leftOutNotice(leftOut, matching: "", target: options.target))
+	if chosenCount(selected) == 0 then return reportNothingToRun(joinWith(notices, separator: "\n"), flags: flags, color: color, exit: 0, leftOut: leftOut)
+	if not flags.json 'notices'
+		for notice in notices 'each'
+			print("{painted(notice, code: sgrYellow, color: color)}\n")
+		end 'each'
+	end 'notices'
 	let compileStarted = Clock.nowMs()
-	let exe = match consumes buildTestBinary(subject, groups: groups, options: options, flags: flags) 'built'
+	let exe = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
 		some(path) gives path
 		none gives ""
 	end 'built'
@@ -400,8 +502,39 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
 		return 0
 	end 'compileOnly'
-	return runBuiltTests(exe, groups: groups, selected: selected, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
+	return runBuiltTests(exe, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
 end 'runSubject'
+
+// admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
+// the count of each pattern that matches it goes up.
+function admitted(name String, display String, lowered ast.StringList, mutates counts Indices) returns bool
+	var admits = lowered.count() == 0
+	let lowName = name.toLower()
+	let lowPath = display.toLower()
+	for k in 0 upto lowered.count() 'patterns'
+		if lowName.contains(lowered.get(k)) or lowPath.contains(lowered.get(k)) 'matches'
+			admits = true
+			let n = try counts.get(k) otherwise panic("test: a pattern past the run's")
+			try counts.set(k, value: plusOne(n)) otherwise panic("test: a pattern past the run's")
+		end 'matches'
+	end 'patterns'
+	return admits
+end 'admitted'
+
+function chosenCount(selected Selection) returns Count
+	var n = 0 as Count
+	for slot in selected 'count'
+		if slot then n = plusOne(n)
+	end 'count'
+	return n
+end 'chosenCount'
+
+// leftOutNotice says how many tests, of those matching a pattern where matching names one, `#if` leaves out of the target's
+// build.
+function leftOutNotice(count Count, matching String, target ast.Target) returns String
+	let tests = "1 test{matching} is" if count == 1 else "{count} tests{matching} are"
+	return "{tests} left out by #if on {target.name()}"
+end 'leftOutNotice'
 
 function noTestsFoundReason(subject TestSubject) returns String
 	if subject.isFile() then return "no `test` declarations found in {reportPathDisplay(subject.file)}"
@@ -450,40 +583,135 @@ function isSelected(selected Selection, index Count) returns bool
 	return try selected.get(index) otherwise false
 end 'isSelected'
 
-function testCountLine(tests Count, files Count) returns String
+// testCountLine is the line that counts a report's tests and their files, and the tests `#if` left out of it where there are any.
+function testCountLine(tests Count, files Count, leftOut Count) returns String
 	let testWord = "test" if tests == 1 else "tests"
-	let fileWord = "file." if files == 1 else "files."
-	return " {tests} {testWord} across {files} {fileWord}"
+	let fileWord = "file" if files == 1 else "files"
+	let leftOutText = "" if leftOut == 0 else ", {leftOut} {leftOutMark}"
+	return " {tests} {testWord} across {files} {fileWord}{leftOutText}."
 end 'testCountLine'
 
-// listTests is --list: the selected tests by file, and with --build the executable built for them.
-function listTests(subject TestSubject, groups TestGroups, selected Selection, options Options, flags TestFlags, color bool) returns ExitCode
-	var chosen = 0 as Count
-	for slot in selected 'count'
-		if slot then chosen = plusOne(chosen)
-	end 'count'
+let leftOutMark = "left out by #if"
+
+// ListedTest is a test that --list names: its index in the run, or none where `#if` leaves it out of the target's build.
+type ListedTest
+	var name as String
+	var symbol as String
+	var line as Count
+	var index as Option with Count
+
+	static function make(name String, line Count, consumes index Option with Count) returns ListedTest
+		return ListedTest{name: name.clone(), symbol: ast.testSymbol(name), line: line, index: index}
+	end 'make'
+end 'ListedTest'
+
+typealias ListedTests = Array with ListedTest
+
+// ListedFile is a file of tests that --list names, with its tests in source order.
+type ListedFile
+	var display as String
+	var tests as ListedTests
+
+	static function make(display String) returns ListedFile
+		return ListedFile{display: display.clone(), tests: ListedTests.create(0)}
+	end 'make'
+end 'ListedFile'
+
+typealias ListedFiles = Array with ListedFile
+
+// listedFiles are the selected tests of the discovery, those `#if` leaves out among them, by file in the order a report names
+// the files, by their displayed paths' bytes, and in source order in each.
+function listedFiles(discovery Discovery, selected Selection, leftSelected Selection) returns ListedFiles
+	var files = ListedFiles.create(0)
+	for display in listedDisplays(discovery) 'files'
+		var built = ListedTests.create(0)
+		for group in discovery.groups 'groups'
+			if group.display != display then continue 'groups'
+			for test in group.tests 'tests'
+				if isSelected(selected, index: test.index) then built.push(ListedTest.make(test.name, line: test.line, index: Option.some(test.index)))
+			end 'tests'
+		end 'groups'
+		var left = ListedTests.create(0)
+		var k = 0 as Count
+		for test in discovery.leftOut 'leftOut'
+			if test.display == display and isSelected(leftSelected, index: k) then left.push(ListedTest.make(test.name, line: test.line, index: Option.none))
+			k = plusOne(k)
+		end 'leftOut'
+		var file = ListedFile.make(display)
+		file.tests = mergedByLine(built, left: left)
+		if file.tests.count() > 0 then files.push(file)
+	end 'files'
+	return files
+end 'listedFiles'
+
+// listedDisplays are the displayed paths of the discovery's files, each once, by their bytes.
+function listedDisplays(discovery Discovery) returns ast.StringList
+	var displays = ast.StringList.create(0)
+	for group in discovery.groups 'groups'
+		addDisplay(displays, display: group.display)
+	end 'groups'
+	for test in discovery.leftOut 'leftOut'
+		addDisplay(displays, display: test.display)
+	end 'leftOut'
+	return displays
+end 'listedDisplays'
+
+function addDisplay(mutates displays ast.StringList, display String)
+	var at = displays.count()
+	while at > 0 and (try displays.get(at - 1) otherwise panic("test: a display past the list's")) > display 'back'
+		at = at - 1
+	end 'back'
+	if at > 0 and (try displays.get(at - 1) otherwise panic("test: a display past the list's")) == display then return
+	displays.insert(at, value: display.clone())
+end 'addDisplay'
+
+// mergedByLine are the tests of two lists, each in source order, in source order.
+function mergedByLine(built ListedTests, left ListedTests) returns ListedTests
+	var merged = ListedTests.create(0)
+	var j = 0 as Count
+	for test in built 'built'
+		while j < left.count() and left.get(j).line < test.line 'earlier'
+			merged.push(left.get(j).clone())
+			j = plusOne(j)
+		end 'earlier'
+		merged.push(test.clone())
+	end 'built'
+	while j < left.count() 'rest'
+		merged.push(left.get(j).clone())
+		j = plusOne(j)
+	end 'rest'
+	return merged
+end 'mergedByLine'
+
+// listTests is --list: the selected tests by file, those `#if` leaves out marked so, and with --build the executable built for
+// them. It fails when it lists no test in any branch.
+function listTests(subject TestSubject, discovery Discovery, selected Selection, leftSelected Selection, options Options, flags TestFlags, color bool) returns ExitCode
+	let chosen = chosenCount(selected)
+	let leftOut = chosenCount(leftSelected)
 	var binary = ""
 	if flags.build and chosen > 0 'build'
-		binary = match consumes buildTestBinary(subject, groups: groups, options: options, flags: flags) 'built'
+		binary = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
 			some(path) gives path
 			none gives ""
 		end 'built'
 		if binary == "" then return usageExitCode
 	end 'build'
+	let files = listedFiles(discovery, selected: selected, leftSelected: leftSelected)
 	if flags.json 'json'
 		var doc = JsonDoc.create()
 		var listed = JsonNodeIdArray.create(0)
-		for g in reportOrder(groups) 'files'
-			let group = try groups.get(g).clone() otherwise continue 'files'
-			for test in group.tests 'tests'
-				if not isSelected(selected, index: test.index) then continue 'tests'
+		for file in files 'files'
+			for test in file.tests 'tests'
 				var keys = StringArray.create(0)
 				var children = JsonNodeIdArray.create(0)
-				pushJsonString(doc, keys: keys, children: children, key: "file", value: group.display)
+				pushJsonString(doc, keys: keys, children: children, key: "file", value: file.display)
 				pushJsonString(doc, keys: keys, children: children, key: "name", value: test.name)
 				pushJsonString(doc, keys: keys, children: children, key: "symbol", value: test.symbol)
 				pushJsonNumber(doc, keys: keys, children: children, key: "line", value: test.line)
-				pushJsonString(doc, keys: keys, children: children, key: "select", value: "{testSelectBracket}{test.index}{testSelectBracket}")
+				match test.index 'index'
+					some(index) then pushJsonString(doc, keys: keys, children: children, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
+					none then pushJsonBool(doc, keys: keys, children: children, key: "leftOut", value: true)
+				end 'index'
 				listed.push(doc.add(JsonNode.objectNode(keys, children: children)))
 			end 'tests'
 		end 'files'
@@ -497,29 +725,29 @@ function listTests(subject TestSubject, groups TestGroups, selected Selection, o
 		print("{Json.stringify(doc)}\n")
 	end 'json' else 'text'
 		var listing = ""
-		var tests = 0 as Count
-		var files = 0 as Count
-		for g in reportOrder(groups) 'files'
-			let group = try groups.get(g).clone() otherwise continue 'files'
-			var names = ""
-			var here = 0 as Count
-			for test in group.tests 'tests'
-				if not isSelected(selected, index: test.index) then continue 'tests'
-				names = "{names}{reportIndent}{test.name}\n"
-				here = plusOne(here)
+		var counted = 0 as Count
+		for file in files 'files'
+			listing = "{listing}{painted(file.display, code: sgrBold, color: color)}:\n"
+			for test in file.tests 'tests'
+				let mark = "" if test.index.isSome() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
+				listing = "{listing}{reportIndent}{test.name}{mark}\n"
 			end 'tests'
-			if here == 0 then continue 'files'
-			files = plusOne(files)
-			tests = try tests + here otherwise panic("test: a count past its range")
-			listing = "{listing}{painted(group.display, code: sgrBold, color: color)}:\n{names}"
+			if listsBuiltTest(file) then counted = plusOne(counted)
 		end 'files'
-		listing = "{listing}\n{testCountLine(tests, files: files)}\n"
+		listing = "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut)}\n"
 		if binary != "" then listing = "{listing} binary: {reportPathDisplay(binary)}\n"
 		print(listing)
 	end 'text'
-	if chosen == 0 then return 1
+	if chosen == 0 and leftOut == 0 then return 1
 	return 0
 end 'listTests'
+
+function listsBuiltTest(file ListedFile) returns bool
+	for test in file.tests 'tests'
+		if test.index.isSome() then return true
+	end 'tests'
+	return false
+end 'listsBuiltTest'
 
 function pushJsonString(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value String)
 	keys.push(key.clone())
@@ -536,14 +764,15 @@ function pushJsonBool(mutates doc JsonDoc, mutates keys StringArray, mutates chi
 	children.push(doc.add(JsonNode.boolNode(value)))
 end 'pushJsonBool'
 
-// reportNothingToRun is a run that found nothing to run, which fails and says why in the report's own voice, on stdout.
-function reportNothingToRun(reason String, flags TestFlags, color bool) returns ExitCode
+// reportNothingToRun is a run that found nothing to run, which says why in the report's own voice, on stdout, and ends with the
+// exit: it fails unless what it selected is only tests that `#if` leaves out.
+function reportNothingToRun(reason String, flags TestFlags, color bool, exit ExitCode, leftOut Count) returns ExitCode
 	if flags.json 'json'
-		print("{runJson(UnitResultFiles.create(0), flags: flags, reason: reason, compileMs: 0, runMs: 0, bailed: false, pins: HashPins.forRun())}\n")
+		print("{runJson(UnitResultFiles.create(0), flags: flags, reason: reason, compileMs: 0, runMs: 0, bailed: false, leftOut: leftOut, pins: HashPins.forRun())}\n")
 	end 'json' else 'text'
 		print("{painted(reason, code: sgrYellow, color: color)}\n")
 	end 'text'
-	return 1
+	return exit
 end 'reportNothingToRun'
 
 // buildTestBinary stages the subject and compiles the staged tree into the executable of its tests, maxon's buildTestBinary,
@@ -1537,7 +1766,7 @@ end 'runShard'
 // processors the runtime has (Scheduler.processorCount), where maxon runs them one after another; a file that says it runs
 // alone (runsAloneLine) runs after the others, one process at a time. Each file's block is printed once every file before it
 // in report order has run, and then the summary, maxon's runBuiltTests.
-function runBuiltTests(exe String, groups TestGroups, selected Selection, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
+function runBuiltTests(exe String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
 	let runStarted = Clock.nowMs()
 	var shards = ShardList.create(0)
 	var shardGroup = Indices.create(0)
@@ -1586,9 +1815,9 @@ function runBuiltTests(exe String, groups TestGroups, selected Selection, flags 
 	board.wait()
 	let runMs = Clock.elapsedMs(runStarted) as Count
 	if flags.json 'json'
-		print("{runJson(report.files, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, pins: pins)}\n")
+		print("{runJson(report.files, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins)}\n")
 	end 'json' else 'text'
-		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, pins: pins))
+		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins))
 		if manual != "" then print("{manual}\n")
 	end 'text'
 	for file in report.files 'files'
@@ -1642,7 +1871,7 @@ function testFileBlock(file UnitResultFile, color bool, showTiming bool) returns
 	return block
 end 'testFileBlock'
 
-function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, pins HashPins) returns String
+function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
 	var summary = ""
 	var total = 0 as Count
 	var failed = 0 as Count
@@ -1658,7 +1887,7 @@ function testRunSummary(files UnitResultFiles, color bool, showTiming bool, comp
 	let failText = "{failed} fail" if failed == 0 else painted("{failed} fail", code: sgrRed, color: color)
 	summary = "{summary}\n {try total - failed otherwise 0} pass\n {failText}\n"
 	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
-	summary = "{summary}\n{testCountLine(total, files: files.count())}"
+	summary = "{summary}\n{testCountLine(total, files: files.count(), leftOut: leftOut)}"
 	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
 	return "{summary}\n"
 end 'testRunSummary'
@@ -1677,8 +1906,9 @@ function failureDetail(display String, result UnitResult, color bool, pins HashP
 	return "{detail}{reportIndent}{pins.reportLine()}\n"
 end 'failureDetail'
 
-// runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty.
-function runJson(files UnitResultFiles, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, pins HashPins) returns String
+// runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty, and leftOut the
+// selected tests that `#if` left out of the build, counted where there are any.
+function runJson(files UnitResultFiles, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
 	var doc = JsonDoc.create()
 	var keys = StringArray.create(0)
 	var children = JsonNodeIdArray.create(0)
@@ -1695,6 +1925,7 @@ function runJson(files UnitResultFiles, flags TestFlags, reason String, compileM
 	pushJsonNumber(doc, keys: keys, children: children, key: "passed", value: try total - failed otherwise 0)
 	pushJsonNumber(doc, keys: keys, children: children, key: "failed", value: failed)
 	pushJsonNumber(doc, keys: keys, children: children, key: "files", value: files.count())
+	if leftOut > 0 then pushJsonNumber(doc, keys: keys, children: children, key: "leftOut", value: leftOut)
 	if flags.showTiming 'timing'
 		pushJsonBool(doc, keys: keys, children: children, key: "compiled", value: true)
 		pushJsonNumber(doc, keys: keys, children: children, key: "compileMs", value: compileMs)
