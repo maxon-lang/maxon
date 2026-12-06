@@ -25,7 +25,7 @@ end 'scannedAt'
 // written wrong would pass or fail for a reason it does not name.
 function scannedWith(paths StringArray, texts StringArray, options Options) returns Groups
 	for i in 0 upto texts.count() 'texts'
-		requireParses(pathAt(paths, at: i), text: texts.get(i))
+		requireParses(stringAt(paths, at: i), text: texts.get(i))
 	end 'texts'
 	var c = corpusOf(paths, texts: texts)
 	return findGroups(c, options: options)
@@ -40,7 +40,7 @@ end 'scannedDamaged'
 function corpusOf(paths StringArray, texts StringArray) returns Corpus
 	var c = Corpus.new()
 	for i in 0 upto texts.count() 'texts'
-		c.add(pathAt(paths, at: i), text: texts.get(i))
+		c.add(stringAt(paths, at: i), text: texts.get(i))
 	end 'texts'
 	if c.skipped.count() > 0 then panic("dupescan: a test's file does not lex: {c.skipped.get(0).format()}")
 	return c
@@ -54,9 +54,9 @@ function requireParses(path String, text String)
 	end 'parsed'
 end 'requireParses'
 
-function pathAt(paths StringArray, at Count) returns String
-	return (try paths.get(at) otherwise panic("dupescan: a text with no path")).clone()
-end 'pathAt'
+function stringAt(strings StringArray, at Count) returns String
+	return (try strings.get(at) otherwise panic("dupescan: a string past its list")).clone()
+end 'stringAt'
 
 // numberedPaths is file0.maxon, file1.maxon and so on, one for each text.
 function numberedPaths(texts StringArray) returns StringArray
@@ -727,6 +727,23 @@ test 'rows written alike are no group under the size of a copy, and a group of t
 	end 'places'
 end 'rows written alike are no group under the size of a copy, and a group of the rows at it'
 
+test 'a region that ends before the line end of the last statement of a stretch counts the stretch one period'
+	var text = "function rows(t Table)\n"
+	for _ in 0 upto 4 'rows'
+		text = "{text}\tt.push(Entry.make(\"a\", value: 1))\n"
+	end 'rows'
+	var c = corpusOf(["file0.maxon"], texts: ["{text}end 'rows'\n"])
+	let periodic = periodicIn(c, options: Options.make(fewTokens, similarity: alikeEnough))
+	let body = c.scopes.callableAt(0).body()
+	var last = body.limit
+	while c.isLayout(backward(last, by: 1)) 'layout'
+		last = backward(last, by: 1)
+	end 'layout'
+	let whole = sizeOf(c, periodic: periodic, region: body, matches: Matches.create(0), second: false)
+	let short = sizeOf(c, periodic: periodic, region: Region.make(body.start, limit: last), matches: Matches.create(0), second: false)
+	if whole != short or whole * 4 != c.significant(body) then panic("dupescan: the rows count {whole} whole and {short} short of the line end, of {c.significant(body)}")
+end 'a region that ends before the line end of the last statement of a stretch counts the stretch one period'
+
 test 'a near copy of a table of alike rows counts one row, and a verbatim copy all of them'
 	let groups = scannedDefault([outputsFunction("first", param: "t"), outputsFunction("second", param: "types"), outputsFunction("third", param: "t")])
 	requireScopes(groups, scopes: ["first", "third"])
@@ -848,7 +865,7 @@ test 'two seeds whose nearest next seed is one each start a candidate through it
 	let paths = ["file0.maxon", "file1.maxon"]
 	let texts = ["function fa{header}{first}{second}\tcount = count + 1\n{tail}end 'fa'\n", "function fb{header}{first}\tdepth = depth - 2\n{second}{tail}end 'fb'\n"]
 	for i in 0 upto texts.count() 'texts'
-		requireParses(pathAt(paths, at: i), text: texts.get(i))
+		requireParses(stringAt(paths, at: i), text: texts.get(i))
 	end 'texts'
 	var c = corpusOf(paths, texts: texts)
 	c.lay()
@@ -1149,17 +1166,25 @@ end 'a member edited by one token leaves its family for its new class, and no ot
 // stretchesShown is the stretches the scan finds in the texts' blocks by alignment, each as its statements and its period.
 function stretchesShown(texts StringArray) returns String
 	var c = corpusOf(numberedPaths(texts), texts: texts)
+	let periodic = periodicIn(c, options: Options.make(defaultTokens, similarity: alikeEnough))
+	return shownStretches(periodic.stretches)
+end 'stretchesShown'
+
+// periodicIn lays the corpus out and is the stretches and cuts of its blocks and of its overlapping chains.
+function periodicIn(mutates c Corpus, options Options) returns Periodic
 	c.lay()
-	let options = Options.make(defaultTokens, similarity: alikeEnough)
 	let seeds = findSeeds(c)
 	let chained = chainSeeds(c, seeds: seeds, least: options.minTokens)
-	let periodic = periodicOf(c, seeds: seeds, overlapping: chained.overlapping, options: options)
+	return periodicOf(c, seeds: seeds, overlapping: chained.overlapping, options: options)
+end 'periodicIn'
+
+function shownStretches(stretches Stretches) returns String
 	var shown = ""
-	for st in periodic.stretches 'stretches'
+	for st in stretches 'stretches'
 		shown = "{shown} {st.first}-{st.limit}/{st.period}"
 	end 'stretches'
 	return shown
-end 'stretchesShown'
+end 'shownStretches'
 
 // lookup is a function of two adjacent statements alike, each under defaultTokens and the two over it, with later written
 // after a statement not alike them.
@@ -1254,3 +1279,151 @@ test 'a scan of the same files added in the other order reports the same groups'
 	let backward = shownGroups(scannedWith(["c.maxon", "b.maxon", "a.maxon"], texts: [u, w, v], options: options))
 	if forward != backward or forward == "" then panic("dupescan: the groups are{forward} in one order and{backward} in the other")
 end 'a scan of the same files added in the other order reports the same groups'
+
+test 'an overlapping chain across a table of alike rows adds no stretch, and only the tiles of the table as cuts'
+	let text = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", step: 1")}{longRow("gamma", tweak: ", step: 1, scale: 2")}{longRow("delta", tweak: "")}end 'long'\n"
+	var c = corpusOf(["file0.maxon"], texts: [text])
+	let periodic = periodicIn(c, options: Options.make(defaultTokens, similarity: alikeEnough))
+	if chainSeeds(c, seeds: findSeeds(c), least: defaultTokens).overlapping.count() == 0 then panic("dupescan: no chain overlaps across the table")
+	if periodic.stretches.count() != 1 then panic("dupescan: {periodic.stretches.count()} stretches of the table")
+	let st = periodic.stretchAt(0)
+	if st.first != 0 or st.limit != 4 or st.period != 1 then panic("dupescan: the stretch is {st.first}-{st.limit}/{st.period}")
+	for cut in periodic.cuts 'cuts'
+		if not isTile(st, run: cut.a) or not isTile(st, run: cut.b) then panic("dupescan: the cut {cut.a.first}-{cut.a.last} ~ {cut.b.first}-{cut.b.last} is no two tiles of the table")
+	end 'cuts'
+end 'an overlapping chain across a table of alike rows adds no stretch, and only the tiles of the table as cuts'
+
+// oracleStretches is the stretches of the corpus's blocks by alignment, found by brute force and none of the scan's seeds,
+// chains or stretch pass: two sibling statements are joined where an exact key of the first seedLength tokens of a
+// statement each holds is equal, bridged between two joined pairs of one block and period with at most maxGap tokens
+// between them on each side, and a stretch is a maximal run of joined or bridged pairs whose whole statements align alike
+// over two periods, at its least period. Each is shown as its statements and its period, in the scan's order.
+function oracleStretches(c Corpus, options Options) returns String
+	let n = c.scopes.statements.count()
+	var keys = StringArray.create(0)
+	var texts = StringArray.create(0)
+	var textual = Flags.create(0)
+	var ends = Links.create(0)
+	for s in 0 upto n 'keys'
+		let st = c.scopes.statementAt(s)
+		var key = ""
+		var text = ""
+		var taken = 0 as Count
+		var until = st.start
+		for at in st.start upto c.blockLimit(st.block) 'tokens'
+			if c.isLayout(at) then continue 'tokens'
+			if taken == seedLength then break 'tokens'
+			let kind = c.kindAt(at) as Count
+			key = "{key} {kind}" if not c.isNamed(at) else "{key} {kind}:{c.textAt(at)}"
+			text = "{text} {c.textAt(at)}"
+			taken = forward(taken, by: 1)
+			until = forward(at, by: 1)
+		end 'tokens'
+		keys.push(key if taken == seedLength else "")
+		texts.push(text)
+		textual.push(c.isTextual(st.start, until: until))
+		ends.push(until)
+	end 'keys'
+	var joined = Seen.new()
+	for s in 0 upto n 'first'
+		if stringAt(keys, at: s) == "" then continue 'first'
+		for t in forward(s, by: 1) upto n 'second'
+			if stringAt(keys, at: t) == "" or c.callableHolding(c.scopes.statementAt(s).start) != c.callableHolding(c.scopes.statementAt(t).start) then continue 'second'
+			if c.scopes.statementAt(t).start < linkAt(ends, at: s) then continue 'second'
+			let byText = flagAt(textual, at: s) or flagAt(textual, at: t)
+			if byText and stringAt(texts, at: s) != stringAt(texts, at: t) or not byText and stringAt(keys, at: s) != stringAt(keys, at: t) then continue 'second'
+			for i in 0 upto n 'outerA'
+				if not oracleHolds(c, outer: i, inner: s) then continue 'outerA'
+				for j in 0 upto n 'outerB'
+					if i == j or not oracleHolds(c, outer: j, inner: t) or c.scopes.statementAt(i).block != c.scopes.statementAt(j).block then continue 'outerB'
+					let low = i if i < j else j
+					let period = backward(j, by: i) if i < j else backward(i, by: j)
+					joined.insert("{low}/{period}", value: true)
+				end 'outerB'
+			end 'outerA'
+		end 'second'
+	end 'first'
+	var found = Stretches.create(0)
+	var scratch = Scratch.new()
+	for block in 0 upto c.scopes.blocks 'blocks'
+		var members = Links.create(0)
+		for s in 0 upto n 'members'
+			if c.scopes.statementAt(s).block == block then members.push(s)
+		end 'members'
+		for period in 1 upto members.count() 'periods'
+			let pairs = backward(members.count(), by: period)
+			var taken = Flags.create(0)
+			for q in 0 upto pairs 'joined'
+				taken.push(joined.has("{linkAt(members, at: q)}/{period}"))
+			end 'joined'
+			var last = pairs
+			for q in 0 upto pairs 'bridges'
+				if not flagAt(taken, at: q) then continue 'bridges'
+				if last < q and oracleGap(c, from: linkAt(members, at: last), to: linkAt(members, at: q)) <= maxGap and oracleGap(c, from: linkAt(members, at: forward(last, by: period)), to: linkAt(members, at: forward(q, by: period))) <= maxGap 'bridged'
+					for k in forward(last, by: 1) upto q 'between'
+						setFlag(taken, at: k, value: true)
+					end 'between'
+				end 'bridged'
+				last = q
+			end 'bridges'
+			var at = 0 as Count
+			while at < pairs 'runs'
+				var f = at
+				while f < pairs and not (flagAt(taken, at: f) and oracleAlike(c, a: linkAt(members, at: f), b: linkAt(members, at: forward(f, by: period)), options: options, scratch: scratch)) 'start'
+					f = forward(f, by: 1)
+				end 'start'
+				var l = f
+				while l < pairs and flagAt(taken, at: l) and oracleAlike(c, a: linkAt(members, at: l), b: linkAt(members, at: forward(l, by: period)), options: options, scratch: scratch) 'alike'
+					l = forward(l, by: 1)
+				end 'alike'
+				if l > f and backward(l, by: f) >= period then found.push(Stretch.make(linkAt(members, at: f), limit: forward(linkAt(members, at: backward(forward(l, by: period), by: 1)), by: 1), period: period))
+				at = l if l > f else forward(f, by: 1)
+			end 'runs'
+		end 'periods'
+	end 'blocks'
+	found.sortBy(stretchOrder)
+	var kept = Stretches.create(0)
+	for st in found 'least'
+		for other in kept 'kept'
+			if other.first <= st.first and other.limit >= st.limit and (try st.period mod other.period otherwise panic("dupescan: a stretch of no period")) == 0 then continue 'least'
+		end 'kept'
+		kept.push(st.clone())
+	end 'least'
+	return shownStretches(kept)
+end 'oracleStretches'
+
+function oracleHolds(c Corpus, outer Count, inner Count) returns bool
+	let o = c.scopes.statementAt(outer)
+	let i = c.scopes.statementAt(inner)
+	return o.start <= i.start and i.start < o.limit
+end 'oracleHolds'
+
+function oracleGap(c Corpus, from Count, to Count) returns Count
+	var gap = 0 as Count
+	for at in c.scopes.statementAt(from).limit upto c.scopes.statementAt(to).start 'tokens'
+		if not c.isLayout(at) then gap = forward(gap, by: 1)
+	end 'tokens'
+	return gap
+end 'oracleGap'
+
+function oracleAlike(c Corpus, a Count, b Count, options Options, mutates scratch Scratch) returns bool
+	let x = Region.make(c.scopes.statementAt(a).start, limit: c.scopes.statementAt(a).limit)
+	let y = Region.make(c.scopes.statementAt(b).start, limit: c.scopes.statementAt(b).limit)
+	return align(c, a: x, b: y, scratch: scratch).similarity() >= options.similarity
+end 'oracleAlike'
+
+test 'the stretches by alignment of a hand corpus are those a brute-force enumeration of its sibling statements finds'
+	let tail = ", extra: measure(t, from: first, until: last, step: step, scale: scale, width: width)"
+	let fill = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built)))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built)))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built)))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built)))\nend 'fill'\n"
+	let walk = "function walk(xs Items, ys Items, total Count)\n\tfor x in xs 'first'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'first'\n\tfor x in ys 'second'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'second'\nend 'walk'\n"
+	let long = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", step: 1")}{longRow("gamma", tweak: ", step: 1, scale: 2")}{longRow("delta", tweak: "")}end 'long'\n"
+	let spread = "function spread(table Table, origin Count, total Count)\n{spreadCopy("a", k: 1, tweak: "")}{spreadCopy("b", k: 2, tweak: " + 1")}{spreadCopy("c", k: 3, tweak: " - 2")}end 'spread'\n"
+	let shaped = "function g(a Count, b Count, xs Items)\n\txs.push(a)\n\txs.push(b)\n\txs.push(a)\n\txs.push(b)\nend 'g'\n"
+	let texts = [lookup(lookupLater), lookupCopy, fill.clone(), fill.replace("built: built)", with: "built: built{tail})"), walk, long, spread, shaped, outputsFunction("first", param: "t"), outputsFunction("second", param: "types")]
+	var c = corpusOf(numberedPaths(texts), texts: texts)
+	let options = Options.make(defaultTokens, similarity: alikeEnough)
+	let periodic = periodicIn(c, options: options)
+	let scanned = shownStretches(periodic.stretches)
+	let oracle = oracleStretches(c, options: options)
+	if scanned != oracle or periodic.stretches.count() < 5 then panic("dupescan: the scan finds the stretches{scanned} and the oracle{oracle}")
+end 'the stretches by alignment of a hand corpus are those a brute-force enumeration of its sibling statements finds'
