@@ -442,8 +442,19 @@ function callNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if name == "print" or name == "printError" 'print'
 		return callPrint(c, p: p, ms: ms, call: call, name: name, errs: errs)
 	end 'print'
+	if refusedAsHidden(c, p: p, ms: ms, node: callee, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
 	return unknownFunction(c, p: p, ms: ms, call: call, name: name, qualifiers: 0 as Count, fix: diag.Fix.none(), errs: errs)
 end 'callNamed'
+
+// refusedAsHidden refuses, at off, the bare name written at node that the resolve left to the check because only a
+// declaration the module cannot see has it (ast.Resolution.hiders), and is whether it did.
+function refusedAsHidden(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	var slot as Count
+	if not ast.resolutionOf(p, ms: ms).hiders.find(node as Count, slot: slot) then return false
+	let ref = ast.resolutionOf(p, ms: ms).hiders.valueAt(slot)
+	checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: c.modID), errs: errs)
+	return true
+end 'refusedAsHidden'
 
 function callDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let fid = declaredFunction(p, ms: ms, ref: ref)
@@ -929,8 +940,7 @@ end 'callOnType'
 function hiddenOnBuiltin(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, f ast.FuncID) returns bool
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt))
 	if (origin.hasDecl and origin.decl.module != diag.stdlibID) or declares(c, p: p, ms: ms, f: f) then return false
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-	return not ast.isVisibleFrom(p, v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID)
+	return not ast.funcVisibleFrom(p, ms: ms, f: f, from: c.modID)
 end 'hiddenOnBuiltin'
 
 // unknownTypeFunction refuses a call of a function that the type it is written on does not have. A bare type name that the

@@ -1,0 +1,287 @@
+// The digests of the types the table's digest rows name and of every type their values hold: a function a type that adds a
+// value to a table.Hasher, each record field by field, each union by its case, each enum by its ordinal, each array and
+// map with its count. A digest names a function or a type by its link name, never its handle, so that the same source
+// makes the same digest at any place among the compile's modules; a field it cannot write so fails generation, naming it.
+
+// Part is what a digest writes of a record or of a union's case: a field or a part of the payload, its type, and where it
+// is declared, for a message.
+type Part
+	var name as String
+	var t as Count
+	var place as String
+
+	static function make(consumes name String, t Count, consumes place String) returns Part
+		return Part{name: name, t: t, place: place}
+	end 'make'
+end 'Part'
+
+typealias Parts = Array with Part
+
+// CaseParts are the parts of a record, one list, or of each case of a union, in the order of its cases.
+typealias CaseParts = Array with Parts
+
+// heldValue is how a digest reads the value of a map at the key its loop holds.
+let heldValue = "v.expect(key as Count, what: \"a key the map holds\")"
+
+extension Gen
+	// recordParts are the fields a digest of the record rt writes: the one its only row names, or every field.
+	function recordParts(mutates self, rt RType) returns Parts throws Problem
+		let d = w.at(rt.decl)
+		let subst = substOf(rt, d: d)
+		let record = "{d.module}.{d.name}"
+		let restricted = only.contains(record)
+		let onlyField = (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).part(2) if restricted else ""
+		var parts = Parts.create(0)
+		for f in d.fields 'fields'
+			if restricted and f.name != onlyField then continue 'fields'
+			let place = fieldWhere(d, f: f)
+			var ft = try resolve(d.module, text: f.ty, subst: subst, place: place)
+			let field = "{record}.{f.name}"
+			if keyTypes.contains(field) then ft = add(ty(ft).keyedBy(try keyTypes.get(field) otherwise panic("cache: keys the map holds are not there")))
+			parts.push(Part.make(f.name.clone(), t: ft, place: place))
+		end 'fields'
+		return parts
+	end 'recordParts'
+
+	// maskOf is the mask that the only row of the record rt takes its field's bits by, or noMask.
+	function maskOf(rt RType) returns String
+		let d = w.at(rt.decl)
+		let record = "{d.module}.{d.name}"
+		if not only.contains(record) then return noMask
+		return (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).value.clone()
+	end 'maskOf'
+
+	// partsOf are the parts a digest of the record or union t writes.
+	function partsOf(mutates self, t Count) returns CaseParts throws Problem
+		let rt = ty(t)
+		var all = CaseParts.create(0)
+		if rt.kind == Kind.recordKind 'record'
+			all.push(try recordParts(rt))
+			return all
+		end 'record'
+		let d = w.at(rt.decl)
+		let subst = substOf(rt, d: d)
+		for c in d.cases 'cases'
+			var parts = Parts.create(0)
+			for p in c.payload 'payload'
+				let place = "{d.file}:{p.line}: {d.module}.{d.name}.{c.name}.{p.name}"
+				let pt = try resolve(d.module, text: p.ty, subst: subst, place: place)
+				parts.push(Part.make(p.name.clone(), t: pt, place: place))
+			end 'payload'
+			all.push(parts)
+		end 'cases'
+		return all
+	end 'partsOf'
+
+	// namesLinks is whether a digest of t names a function or a type by its link name, so that its function takes what names
+	// them: the link names made so far, the project and the state of the module the digest is made for.
+	function namesLinks(mutates self, t Count) returns bool
+		var seen = Keys.create()
+		return reachesLink(t, seen: seen)
+	end 'namesLinks'
+
+	// reachesLink is namesLinks past the records and unions in seen, whose parts are being asked already.
+	function reachesLink(mutates self, t Count, mutates seen Keys) returns bool
+		let rt = ty(t)
+		return match rt.kind 'kind'
+			scalarKind gives rt.link() != Link.byValue
+			boolKind or
+			stringKind or
+			bytesKind or
+			enumKind gives false
+			arrayKind or
+			frozenKind or
+			stringMapKind gives reachesLink(rt.elem, seen: seen)
+			intMapKind gives rt.keys != notFound or reachesLink(rt.elem, seen: seen)
+			recordKind or
+			unionKind gives partsReachLink(t, seen: seen)
+		end 'kind'
+	end 'reachesLink'
+
+	function partsReachLink(mutates self, t Count, mutates seen Keys) returns bool
+		let rt = ty(t)
+		let key = "{rt.module}.{mangle(t, home: rt.module)}"
+		if seen.contains(key) then return false
+		seen.insert(key)
+		// A part that is refused names nothing here: the digest's body refuses it, and the generator writes no file.
+		let all = try partsOf(t) otherwise return false
+		for parts in all 'cases'
+			for part in parts 'parts'
+				if reachesLink(part.t, seen: seen) then return true
+			end 'parts'
+		end 'cases'
+		return false
+	end 'partsReachLink'
+
+	// digestible is whether a digest can write a part of type t, declared at place, in module home, and refuses it in errs
+	// where it cannot. A record or a union is held to it at its own parts.
+	function digestible(mutates self, t Count, place String, home String) returns bool
+		let rt = ty(t)
+		return match rt.kind 'kind'
+			scalarKind gives (rt.module == "" or rt.link() != Link.byValue) or refused(Problem.position(place.clone(), ty: render(t, home: home)))
+			boolKind or
+			stringKind or
+			bytesKind or
+			enumKind or
+			recordKind or
+			unionKind gives true
+			arrayKind or
+			frozenKind gives digestible(rt.elem, place: place, home: home)
+			intMapKind gives (rt.keys != notFound or refused(Problem.noKeys(place.clone(), ty: render(t, home: home)))) and digestible(rt.elem, place: place, home: home)
+			stringMapKind gives refused(Problem.undigestable(place.clone(), ty: render(t, home: home)))
+		end 'kind'
+	end 'digestible'
+
+	// refused keeps the problem and is false, which digestible gives.
+	function refused(mutates self, problem Problem) returns bool
+		errs.push(problem.text())
+		return false
+	end 'refused'
+
+	// digestStmt is the statement that adds the value at e, of type t, to the digest h, in module home.
+	function digestStmt(mutates self, t Count, e String, home String) returns String
+		let rt = ty(t)
+		return match rt.kind 'kind'
+			scalarKind gives scalarDigest(rt, e: e, home: home)
+			boolKind gives "h.addBool({e})"
+			stringKind gives "h.addText({e})"
+			bytesKind gives "h.addBytes({e})"
+			enumKind gives "h.addCount({e}.ordinal)"
+			frozenKind gives digestStmt(rt.elem, e: e, home: home)
+			arrayKind or
+			intMapKind or
+			stringMapKind or
+			recordKind or
+			unionKind gives "{claim(t, from: home, kind: SpecKind.digest).with(digestVerb)}(h{linkArgs(t)}, v: {e})"
+		end 'kind'
+	end 'digestStmt'
+
+	function scalarDigest(rt RType, e String, home String) returns String
+		let writers = qual(linkModule, home: home)
+		return match rt.link() 'link'
+			byFunctionName gives "{writers}addFuncLinkName(h, p: p, ms: ms, names: names, fid: {e})"
+			byTypeName gives "{writers}addTypeLinkName(h, p: p, ms: ms, t: {e})"
+			byValue gives wordDigest(rt, e: e)
+		end 'link'
+	end 'scalarDigest'
+
+	// wordDigest adds a word that no alias names, which digestible holds every word a digest writes to. The hasher takes a
+	// Count, which no signed word is cast to whole, so a signed word is added as its decimal text, which tells every value
+	// apart as well.
+	function wordDigest(rt RType, e String) returns String
+		if rt.module != "" then panic("cache: a digest of {rt.module}.{rt.name}, which digestible refuses")
+		if rt.name == "Count" then return "h.addCount({e})"
+		return match rt.read 'read'
+			wordRead or
+			checkedRead gives "h.addCount({e} as Count)"
+			signedRead or
+			signedCheckedRead gives "h.addText(\"\{{e}\}\")"
+		end 'read'
+	end 'wordDigest'
+
+	// linkArgs are the arguments that a digest of t that names links is called with after h.
+	function linkArgs(mutates self, t Count) returns String
+		if namesLinks(t) then return ", names: names, p: p, ms: ms"
+		return ""
+	end 'linkArgs'
+
+	// linkParams are the parameters, after h, of a digest that names links, in module home.
+	function linkParams(mutates self, t Count, home String) returns String
+		if not namesLinks(t) then return ""
+		let link = qual(linkModule, home: home)
+		return ", mutates names {link}LinkNames, p {link}Project, ms {link}ModuleState"
+	end 'linkParams'
+
+	// digestBody writes the digest of t, named name, in module home, or nothing place a part of it is refused, which errs
+	// then holds.
+	function digestBody(mutates self, t Count, home String, typeText String, exp String, name String) returns String
+		let rt = ty(t)
+		let head = "{exp}function {name}(mutates h {qual("table", home: home)}Hasher{linkParams(t, home: home)}, v {typeText})\n"
+		if rt.kind == Kind.arrayKind then return "{head}\th.addCount(v.count())\n\tfor item in v 'items'\n\t\t{digestStmt(rt.elem, e: "item", home: home)}\n\tend 'items'\nend '{name}'\n"
+		if rt.kind == Kind.intMapKind then return keyedDigest(rt, home: home, head: head, name: name)
+		if rt.kind == Kind.recordKind then return recordDigest(t, home: home, head: head, name: name)
+		if rt.kind == Kind.unionKind then return unionDigest(t, home: home, head: head, name: name)
+		panic("cache: a digest of its own of a type digestible refuses or writes in place")
+	end 'digestBody'
+
+	// keyedDigest writes a map whose keys are functions, in the order of their link names, which no two of them share.
+	function keyedDigest(mutates self, rt RType, home String, head String, name String) returns String
+		if rt.keys == notFound then panic("cache: a digest of a map with no keys, which digestible refuses")
+		var b = "{head}\th.addCount(v.count())\n"
+		b = "{b}\tfor key in names.inLinkOrder(p, ms: ms, fids: {qual(linkModule, home: home)}heldFuncs(v)) 'keys'\n"
+		b = "{b}\t\t{digestStmt(rt.keys, e: "key", home: home)}\n\t\t{digestStmt(rt.elem, e: heldValue, home: home)}\n"
+		return "{b}\tend 'keys'\nend '{name}'\n"
+	end 'keyedDigest'
+
+	// partStmts are the statements that add each part, which the value at prefix holds, its bits taken by mask unless that is
+	// noMask, or none place one is refused.
+	function partStmts(mutates self, parts Parts, prefix String, home String, mask String) returns Option with String
+		var b = ""
+		var fine = true
+		for part in parts 'parts'
+			let e = "{prefix}{part.name}"
+			if mask != noMask 'masked'
+				b = "{b}\th.addCount(({e} and {mask}) as Count)\n"
+				continue 'parts'
+			end 'masked'
+			if not digestible(part.t, place: part.place, home: home) 'refused'
+				fine = false
+				continue 'parts'
+			end 'refused'
+			b = "{b}\t{digestStmt(part.t, e: e, home: home)}\n"
+		end 'parts'
+		if not fine then return Option.none
+		return Option.some(b)
+	end 'partStmts'
+
+	function recordDigest(mutates self, t Count, home String, head String, name String) returns String
+		let all = try partsOf(t) otherwise (problem) 'refused'
+			errs.push(problem.text())
+			return ""
+		end 'refused'
+		let parts = try all.get(0) otherwise panic("cache: a record with no list of parts")
+		match partStmts(parts, prefix: "v.", home: home, mask: maskOf(ty(t))) 'stmts'
+			some(stmts) then return "{head}{stmts}end '{name}'\n"
+			none then return ""
+		end 'stmts'
+	end 'recordDigest'
+
+	// unionDigest writes a union's case by its index, then the parts of its payload, in a function a case that has some.
+	function unionDigest(mutates self, t Count, home String, head String, name String) returns String
+		let all = try partsOf(t) otherwise (problem) 'refused'
+			errs.push(problem.text())
+			return ""
+		end 'refused'
+		let d = w.at(ty(t).decl)
+		let params = linkParams(t, home: home)
+		let args = linkArgs(t)
+		var b = "{head}\tmatch v 'v'\n"
+		var cases = ""
+		for (i, c) in d.cases.enumerated() 'cases'
+			let parts = try all.get(i) otherwise panic("cache: a case with no list of parts")
+			if parts.count() == 0 'bare'
+				b = "{b}\t\t{c.name} then h.addCount({i})\n"
+				continue 'cases'
+			end 'bare'
+			let caseName = "{name}{output.upperFirst(c.name)}"
+			var binds = StringArray.create(0)
+			var passed = StringArray.create(0)
+			var taken = StringArray.create(0)
+			for (j, part) in parts.enumerated() 'parts'
+				binds.push("p{j}")
+				passed.push("p{j}: p{j}")
+				taken.push("p{j} {render(part.t, home: home)}")
+			end 'parts'
+			b = "{b}\t\t{c.name}({output.joined(binds, separator: ", ")}) then {caseName}(h{args}, {output.joined(passed, separator: ", ")})\n"
+			var renamed = Parts.create(0)
+			for (j, part) in parts.enumerated() 'renamed'
+				renamed.push(Part.make("p{j}", t: part.t, place: part.place.clone()))
+			end 'renamed'
+			match partStmts(renamed, prefix: "", home: home, mask: noMask) 'stmts'
+				some(stmts) then cases = "{cases}\nfunction {caseName}(mutates h {qual("table", home: home)}Hasher{params}, {output.joined(taken, separator: ", ")})\n\th.addCount({i})\n{stmts}end '{caseName}'\n"
+				none then return ""
+			end 'stmts'
+		end 'cases'
+		return "{b}\tend 'v'\nend '{name}'\n{cases}"
+	end 'unionDigest'
+end 'Gen'

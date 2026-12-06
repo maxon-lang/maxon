@@ -1,6 +1,7 @@
 // exportedFacts is the digest of what the check of a module that names the module of ms reads of it that its public text
-// does not show: what its check inferred from bodies (FuncFacts, inferredParamFlags, CallFacts). It names each function and
-// type by its link name, which no place among the modules enters, so every compile of the same source makes the same digest.
+// does not show: what its check inferred from bodies (FuncFacts, inferredParamFlags, CallFacts), each written by its generated
+// digest. It names each function and type by its link name, which no place among the modules enters, so every compile of the
+// same source makes the same digest.
 export function exportedFacts(p Project, ms ModuleState, typing Typing) returns table.Digest
 	var names = LinkNames.new()
 	var own = FuncIDList.create(0)
@@ -10,18 +11,16 @@ export function exportedFacts(p Project, ms ModuleState, typing Typing) returns 
 		end 'functions'
 	end 'lists'
 	var h = table.Hasher.new()
-	var w = table.CacheWriter.new()
 	h.addCount(own.count())
 	for fid in names.inLinkOrder(p, ms: ms, fids: own) 'functions'
 		addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
 		let f = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-		storeFuncFacts(w, v: f.facts)
+		digestFuncFacts(h, v: f.facts)
 		for param in f.params 'params'
-			w.word64((param.flags and inferredParamFlags) as Word64)
+			digestParamSpec(h, v: param)
 		end 'params'
 	end 'functions'
-	h.addBytes(w.finish())
-	typing.facts.addTo(h, p: p, ms: ms, names: names)
+	digestCallFacts(h, names: names, p: p, ms: ms, v: typing.facts)
 	return h.digest()
 end 'exportedFacts'
 
@@ -41,7 +40,7 @@ typealias FuncsByName = table.StringMap with FuncID
 export type LinkNames
 	var made as table.IntMap with String
 
-	static function new() returns LinkNames
+	export static function new() returns LinkNames
 		return LinkNames{made: table.IntMap.new()}
 	end 'new'
 
@@ -51,7 +50,7 @@ export type LinkNames
 	end 'of'
 
 	// inLinkOrder is fids in the byte order of their link names, which no two of them share.
-	function inLinkOrder(mutates self, p Project, ms ModuleState, fids FuncIDList) returns FuncIDList
+	export function inLinkOrder(mutates self, p Project, ms ModuleState, fids FuncIDList) returns FuncIDList
 		var byName = FuncsByName.new()
 		var sorted = StringList.create(0)
 		for fid in fids 'named'
@@ -74,7 +73,8 @@ export type LinkNames
 	end 'inLinkOrder'
 end 'LinkNames'
 
-function heldFuncs(map table.IntMap with V) uses V returns FuncIDList
+// heldFuncs are the keys of a map keyed by function, which a generated digest of the map orders by link name.
+export function heldFuncs(map table.IntMap with V) uses V returns FuncIDList
 	var held = FuncIDList.create(0)
 	for i in 0 upto map.capacity() 'slots'
 		if table.mapSlotOccupied(map.stateAt(i)) then held.push(try map.keyAt(i) as FuncID otherwise panic("a map keyed by function holds a key past a handle's bits"))

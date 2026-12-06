@@ -1523,6 +1523,31 @@ export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from
 	return isVisible(v, owner: owner, ownerPath: modulePath(p, modID: owner), from: from, fromPath: modulePath(p, modID: from))
 end 'isVisibleFrom'
 
+// declVisibleFrom is whether the module from can name the declaration ref.
+export function declVisibleFrom(p Project, ref DeclRef, from diag.ModuleID) returns bool
+	return isVisibleFrom(p, v: declLevel(p, ref: ref), owner: ref.module, from: from)
+end 'declVisibleFrom'
+
+// funcVisibleFrom is whether the module from can name the function f.
+export function funcVisibleFrom(p Project, ms ModuleState, f FuncID, from diag.ModuleID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return isVisibleFrom(p, v: visibilityOf(entry.visibility), owner: entry.module, from: from)
+end 'funcVisibleFrom'
+
+// libraryHider is the declaration of name that the first module of the library the compile parsed makes where the module from
+// cannot see it. Such a declaration is never a candidate of a bare name: it only words the error of a name that nothing the
+// module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
+export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
+	for m in 0 upto p.modules.count() 'modules'
+		if not p.modules.get(m).isLibrary then continue 'modules'
+		var slot as Count
+		if not p.modules.get(m).names.find(name, slot: slot) then continue 'modules'
+		let ref = DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot))
+		if not declVisibleFrom(p, ref: ref, from: from) then return Option.some(ref)
+	end 'modules'
+	return Option.none
+end 'libraryHider'
+
 // stagedModuleOf is the path of the library module that the module of the program is staged in (Module.stagedModule), "" for
 // none.
 function stagedModuleOf(p Project, module diag.ModuleID) returns String

@@ -1129,6 +1129,8 @@ end 'wrap'
   (`Array.Level` for an extension of the built-in `Array`): its own visibility, never the extension's. It is scoped as the
   extension's methods are: seen from the module that writes the extension and from the modules that name it, and two
   extensions seen from one module that add one name to a type are ambiguous at the use, `E3942`, whichever modules they are in.
+  One the module cannot name (its visibility does not reach the module) is no candidate beside one it can, and is refused as
+  hidden, `E3008`, only where it alone has the name.
   The same name twice in the extensions of one module, or in an extension and in the body of its type, is `E3061` at
   the extension's declaration. An extension of an `enum` or a `union` declares none (`E2010`), and a ranged typealias of an
   extension of a generic type is `E2015`, as in the body of one. `Type.Level` does not name a typealias of a generic type
@@ -1629,7 +1631,9 @@ the standard library sees none. A call `x.m()` finds the type's own method, then
 from the module of the call add. Two of those that add one name are ambiguous, `E3942` at the call, whichever module
 they are in: no order of search chooses, and since a call cannot name a method through its module, one of them has to be
 removed or renamed. A method has its own visibility (`export`, `public`, or its module's only); a modifier on the block
-(`export extension`) is accepted and has no meaning. A method that an extension adds to a type of another module has a
+(`export extension`) is accepted and has no meaning. A method whose visibility does not reach the module of the call is
+no candidate beside one that does, there or among the methods that extensions of interfaces add, and the call is refused
+as hidden, `E3008`, only where such a method alone has the name. A method that an extension adds to a type of another module has a
 link name of its own module (see "Link names" in COMPILER.md), so two modules may add one name to a type.
 
 A type implements an interface where a declaration that says so is seen: its own body, seen wherever the type is, or an

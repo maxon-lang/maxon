@@ -1931,7 +1931,9 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   see, the kinds they send that have no policy). A digest names a function or a type by its link name, never by its handle,
   which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries
   in that order, so every compile of the same source makes the same digest at any place among the modules. Two functions of
-  one module with one link name stop the compile.
+  one module with one link name stop the compile. Each of those records is written by its generated digest (`digestFuncFacts`,
+  `digestParamSpec`, `digestCallFacts`), which `tools/gen/cache` writes from their declarations and the `digest`, `only` and
+  `keys` rows of `maxon-bin/driver/cache.tsv`, so a fact added to one is in the digest, or generation fails naming it.
 - **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.findLeaves`; the
   IR printer's text, which names functions and types by link name) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another

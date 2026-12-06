@@ -7,17 +7,22 @@ function worldOf(src String) returns World throws Problem
 	return w
 end 'worldOf'
 
+// storedRoots is the table whose roots are the names of roots, of module ast.
+function storedRoots(roots String) returns Table
+	var table = Table.new()
+	for name in tsv.fields(roots) 'roots'
+		table.roots.push(Root.make("ast", name: name.clone(), line: 1))
+	end 'roots'
+	return table
+end 'storedRoots'
+
 // refusal is what the generator says of the roots of ast in src, or empty where it generates.
 function refusal(src String, roots String) returns String
 	let w = try worldOf(src) otherwise (problem) 'unread'
 		return problem.text()
 	end 'unread'
-	var rs = Roots.create(0)
-	for name in tsv.fields(roots) 'roots'
-		rs.push(Root.make("ast", name: name.clone(), line: 1))
-	end 'roots'
-	var g = Gen.make(w, derived: Derived.create())
-	_ = try g.run(rs) otherwise (error) 'refused'
+	var g = Gen.make(w, table: storedRoots(roots))
+	_ = try g.run() otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	return ""
@@ -26,12 +31,8 @@ end 'refusal'
 // generated is the file of ast that the roots of src generate.
 function generated(src String, roots String) returns String
 	let w = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
-	var rs = Roots.create(0)
-	for name in tsv.fields(roots) 'roots'
-		rs.push(Root.make("ast", name: name.clone(), line: 1))
-	end 'roots'
-	var g = Gen.make(w, derived: Derived.create())
-	let files = try g.run(rs) otherwise (error) 'refused'
+	var g = Gen.make(w, table: storedRoots(roots))
+	let files = try g.run() otherwise (error) 'refused'
 		panic("{output.quoted(src)} is refused: {error.text()}")
 	end 'refused'
 	return (try files.get(layerOf("ast")) otherwise panic("no file of ast")).clone()
@@ -94,6 +95,74 @@ test 'a bound is read as Go reads an integer of base 0'
 	let huge = try integerOf("99999999999999999999999") otherwise panic("a huge bound is refused")
 	if not huge.huge or huge.atMost(maxCount) then panic("a bound past 64 bits is not huge")
 end 'a bound is read as Go reads an integer of base 0'
+
+// tableModule is the part of module table that a digest's map reaches.
+let tableModule = "type IntMap uses V\nend 'IntMap'"
+
+// digestWorld is the world of one file of module ast and of tableModule.
+function digestWorld(src String) returns World throws Problem
+	var w = try worldOf(src)
+	try readFile(w, module: "table", file: "maxon-bin/table/test.maxon", lines: splitLines(tableModule))
+	return w
+end 'digestWorld'
+
+// digestRun is what the generator says of src under the rows of rows: the file of ast it generates, or its refusal.
+function digestRun(src String, rows String) returns String throws CacheError
+	let w = try digestWorld(src) otherwise (problem) 'unread'
+		throw CacheError.problem(problem)
+	end 'unread'
+	let table = try readTable(rows) otherwise (problem) 'table'
+		throw CacheError.problem(problem)
+	end 'table'
+	var g = Gen.make(w, table: table)
+	let files = try g.run()
+	return (try files.get(layerOf("ast")) otherwise panic("no file of ast")).clone()
+end 'digestRun'
+
+function expectDigestRefusal(src String, rows String, says String)
+	let got = try digestRun(src, rows: rows) otherwise (error) 'refused'
+		if not error.text().contains(says) then panic("{output.quoted(src)} is refused with {output.quoted(error.text())}, which does not say {output.quoted(says)}")
+		return
+	end 'refused'
+	panic("{output.quoted(src)} is not refused: {got}")
+end 'expectDigestRefusal'
+
+function digested(src String, rows String) returns String
+	return try digestRun(src, rows: rows) otherwise (error) 'refused'
+		panic("{output.quoted(src)} is refused: {error.text()}")
+	end 'refused'
+end 'digested'
+
+function expectHolds(got String, text String)
+	if not got.contains(text) then panic("the digest does not write {output.quoted(text)}: {got}")
+end 'expectHolds'
+
+test 'a position in a digest is refused, naming its record and field'
+	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
+	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:4: ast.Facts.node: the type NodeID is a position")
+	let inner = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar nodes as Array with NodeID\nend 'Facts'"
+	expectDigestRefusal(inner, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.nodes: the type NodeID is a position")
+end 'a position in a digest is refused, naming its record and field'
+
+test 'a field added to a digest root is in its digest'
+	let before = digested("type Facts\n\tvar diverges as bool\nend 'Facts'", rows: "digest\tast\tFacts")
+	expectHolds(before, text: "export function digestFacts(mutates h table.Hasher, v Facts)")
+	expectHolds(before, text: "h.addBool(v.diverges)")
+	let after = digested("type Facts\n\tvar diverges as bool\n\tvar calls as Count\nend 'Facts'", rows: "digest\tast\tFacts")
+	expectHolds(after, text: "h.addBool(v.diverges)\n\th.addCount(v.calls)\n")
+	let words = digested("type Facts\n\tvar small as int(0 to 9)\n\tvar signed as FullRangeInt\nend 'Facts'", rows: "digest\tast\tFacts")
+	expectHolds(words, text: "h.addCount(v.small as Count)\n\th.addText(\"\{v.signed\}\")\n")
+	let masked = digested("typealias Flags = bits(64)\nlet low = 1 as Flags\ntype Spec\n\tvar name as String\n\tvar flags as Flags\nend 'Spec'", rows: "digest\tast\tSpec\nonly\tast.Spec.flags\tlow")
+	expectHolds(masked, text: "export function digestSpec(mutates h table.Hasher, v Spec)\n\th.addCount((v.flags and low) as Count)\nend 'digestSpec'")
+end 'a field added to a digest root is in its digest'
+
+test 'a map in a digest says what its keys are, and is written in the order of their link names'
+	let src = "typealias FuncID = int(0 to 9223372036854775807)\ntype Facts\n\tvar unseen as table.IntMap with bool\nend 'Facts'"
+	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.unseen: the map table.IntMap with bool has no keys row")
+	let got = digested(src, rows: "digest\tast\tFacts\nkeys\tast.Facts.unseen\tFuncID")
+	expectHolds(got, text: "export function digestFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Facts)")
+	expectHolds(got, text: "for key in names.inLinkOrder(p, ms: ms, fids: heldFuncs(v)) 'keys'\n\t\taddFuncLinkName(h, p: p, ms: ms, names: names, fid: key)\n\t\th.addBool(v.expect(key as Count")
+end 'a map in a digest says what its keys are, and is written in the order of their link names'
 
 test 'a stored record is written with its fields and its load at a place'
 	let got = generated("type Pair\n\tvar a as Count\n\tvar b as bool\nend 'Pair'\ntype Holder\n\tvar pairs as Array with Pair\nend 'Holder'", roots: "Holder")

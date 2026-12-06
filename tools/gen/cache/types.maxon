@@ -32,7 +32,8 @@ typealias TypeIDs = Array with Count
 // RType is a type as the generator stores it: module and name name a scalar's alias (or the built-in, with no module), a
 // record, a union or an enum; width is a scalar's or an enum's tag's bytes, and read how a scalar is read back; elem is an
 // array's, a frozen value's or a map's element, args an instance's type arguments, and decl a record's, a union's or an enum's
-// declaration.
+// declaration. keys is, for an IntMap a digest writes, the type of its keys (a keys row of the table), and notFound for any
+// other type.
 type RType
 	var kind as Kind
 	var module as String
@@ -42,28 +43,58 @@ type RType
 	var elem as Count
 	var args as TypeIDs
 	var decl as Count
+	var keys as Count
 
 	static function make(kind Kind) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: 0, args: TypeIDs.create(0), decl: notFound}
+		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: 0, args: TypeIDs.create(0), decl: notFound, keys: notFound}
 	end 'make'
 
 	static function scalar(consumes name String, width Width, read ReadMode) returns RType
-		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: notFound}
+		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: notFound, keys: notFound}
 	end 'scalar'
 
 	static function of(kind Kind, elem Count) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: notFound}
+		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: notFound, keys: notFound}
 	end 'of'
 
 	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
-		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: decl}
+		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: decl, keys: notFound}
 	end 'named'
 
 	// renamed is a scalar named by an alias.
 	function renamed(owner String, label String) returns RType
-		return RType{kind: kind, module: owner.clone(), name: label.clone(), width: width, read: read, elem: elem, args: args.clone(), decl: decl}
+		var r = self.clone()
+		r.module = owner.clone()
+		r.name = label.clone()
+		return r
 	end 'renamed'
+
+	// keyedBy is the map with its keys of type key.
+	function keyedBy(key Count) returns RType
+		var r = self.clone()
+		r.keys = key
+		return r
+	end 'keyedBy'
+
+	// link is how a digest names a value of the type: a FuncID or a TypeID of ast by its link name, anything else by itself.
+	function link() returns Link
+		if kind != Kind.scalarKind or module != linkModule then return Link.byValue
+		if name == "FuncID" then return Link.byFunctionName
+		if name == "TypeID" then return Link.byTypeName
+		return Link.byValue
+	end 'link'
 end 'RType'
+
+// Link is how a digest names a value: by itself, or a function or a type of the compile by its link name, which names it
+// alike at any place among the compile's modules.
+enum Link
+	byValue
+	byFunctionName
+	byTypeName
+end 'Link'
+
+// linkModule declares the handles a digest names by their link names, and the writers of those names.
+let linkModule = "ast"
 
 typealias RTypes = Array with RType
 
@@ -74,7 +105,7 @@ typealias Subst = Map with String, Count
 
 // layers are the modules the generator reads, each after the modules it may name.
 function layers() returns StringArray
-	return StringArray from ["diag", "table", "ast", "ir", "opt", "check"]
+	return StringArray from ["diag", "table", "ast", "ir", "opt", "check", "driver"]
 end 'layers'
 
 function layerOf(module String) returns Count

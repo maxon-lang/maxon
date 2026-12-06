@@ -1,15 +1,38 @@
 // The store and load functions of every stored type and of every type its values hold, written in the module that hosts them.
 
-// Spec is a pair of functions the generator writes: the store and the load of one type, in the module that hosts them.
+// SpecKind is what the functions of a spec do with a value: store it and load it back, or add it to a digest.
+enum SpecKind
+	store
+	digest
+end 'SpecKind'
+
+// Spec is what the generator writes of one type in the module that hosts it: its store and its load, or its digest.
 type Spec
 	var host as String
 	var t as Count
-	var name as String
+	var kind as SpecKind
 
-	static function make(consumes host String, t Count, consumes name String) returns Spec
-		return Spec{host: host, t: t, name: name}
+	static function make(consumes host String, t Count, kind SpecKind) returns Spec
+		return Spec{host: host, t: t, kind: kind}
 	end 'make'
 end 'Spec'
+
+// specName is how a spec of kind is named among its module's, which orders its file: a store by the type's part of its
+// functions' names, which starts upper case, and a digest by its function's name, which sorts after every store's, so that
+// a digest added leaves the stores where they were.
+function specName(name String, kind SpecKind) returns String
+	return match kind 'kind'
+		store gives name.clone()
+		digest gives "{digestVerb}{name}"
+	end 'kind'
+end 'specName'
+
+// specKey is how the generator knows a spec of kind hosted in host.
+function specKey(host String, name String, kind SpecKind) returns String
+	return "{host}.{specName(name, kind: kind)}"
+end 'specKey'
+
+let digestVerb = "digest"
 
 typealias Specs = Array with Spec
 
@@ -44,7 +67,8 @@ let recordLoadAt = "cacheLoadAt"
 let notFixed = -1 as FullRangeInt
 
 // Gen collects the functions of every module and writes them: the declarations, the arena of types, the specs in the order
-// they were first needed, which of them another module calls, the problems found, and the derived fields.
+// they were first needed, which of them another module calls, the problems found, the table, its only rows by their record
+// (module.Type) and the keys of the maps its keys rows name, by the field.
 export type Gen
 	var w as World
 	var types as RTypes
@@ -52,10 +76,12 @@ export type Gen
 	var specAt as SpecIndex
 	var exported as Keys
 	var errs as StringArray
-	var derived as Derived
+	var table as Table
+	var only as FieldRows
+	var keyTypes as SpecIndex
 
-	static function make(consumes w World, consumes derived Derived) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), errs: StringArray.create(0), derived: derived}
+	static function make(consumes w World, consumes table Table) returns Gen
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), errs: StringArray.create(0), table: table, only: FieldRows.create(), keyTypes: SpecIndex.create()}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -177,7 +203,7 @@ export type Gen
 		return "{qual(rt.module, home: home)}{rt.name}"
 	end 'renderScalar'
 
-	// mangle is the part of the names of t's functions after store and load, in module home.
+	// mangle is the part of the names of t's functions after store, load and digest, in module home.
 	function mangle(t Count, home String) returns String
 		let rt = ty(t)
 		return match rt.kind 'kind'
@@ -190,10 +216,16 @@ export type Gen
 			recordKind or
 			unionKind or
 			enumKind gives mangleNamed(rt, home: home)
-			intMapKind gives "IntMapOf{mangle(rt.elem, home: home)}"
+			intMapKind gives "IntMap{mangleKeys(rt, home: home)}Of{mangle(rt.elem, home: home)}"
 			stringMapKind gives "StringMapOf{mangle(rt.elem, home: home)}"
 		end 'kind'
 	end 'mangle'
+
+	// mangleKeys names the keys of a map a digest writes, which order it, and is empty for a map whose keys say nothing.
+	function mangleKeys(rt RType, home String) returns String
+		if rt.keys == notFound then return ""
+		return "By{mangle(rt.keys, home: home)}"
+	end 'mangleKeys'
 
 	function mangleNamed(rt RType, home String) returns String
 		var s = "{qualified(rt.module, home: home)}{rt.name}"
@@ -239,21 +271,21 @@ export type Gen
 		end 'kind'
 	end 'partHost'
 
-	// need is how module from calls the functions of t, which it adds to the specs the first time.
-	function need(mutates self, t Count, from String) returns Called
+	// claim is how module from calls the functions of kind of t, which it adds to the specs the first time.
+	function claim(mutates self, t Count, from String, kind SpecKind) returns Called
 		let h = host(t, from: from)
 		let name = mangle(t, home: h)
-		let key = "{h}.{name}"
+		let key = specKey(h, name: name, kind: kind)
 		if not specAt.contains(key) 'new'
 			specAt.upsert(key.clone(), value: specs.count())
-			specs.push(Spec.make(h.clone(), t: t, name: name.clone()))
+			specs.push(Spec.make(h.clone(), t: t, kind: kind))
 		end 'new'
 		if h != from 'other'
 			if layerOf(h) > layerOf(from) then errs.push(Problem.unnamable(from.clone(), ty: render(t, home: h), host: h.clone()).text())
 			exported.insert(key.clone())
 		end 'other'
 		return Called.make(qual(h, home: from), name: name)
-	end 'need'
+	end 'claim'
 
 	// storeStmt is the statement that stores the value at e, of type t, in module home.
 	function storeStmt(mutates self, t Count, e String, home String) returns String
@@ -264,7 +296,7 @@ export type Gen
 		if rt.kind == Kind.bytesKind then return "w.run({e})"
 		if rt.kind == Kind.enumKind then return "w.word{8 * rt.width}({e}.ordinal as {wordType})"
 		if rt.kind == Kind.frozenKind then return storeStmt(rt.elem, e: e, home: home)
-		return "{need(t, from: home).with("store")}(w, v: {e})"
+		return "{claim(t, from: home, kind: SpecKind.store).with("store")}(w, v: {e})"
 	end 'storeStmt'
 
 	// scalarRead is how a scalar of t is read back by read (a reader's call that gives a word) or, for a range with negative
@@ -294,10 +326,10 @@ export type Gen
 		end 'enum'
 		if rt.kind == Kind.frozenKind then return "freeze({loadExpr(rt.elem, home: home)})"
 		if rt.kind == Kind.recordKind 'record'
-			_ = need(t, from: home)
+			_ = claim(t, from: home, kind: SpecKind.store)
 			return "{render(t, home: home)}.{recordLoad}(r)"
 		end 'record'
-		return "{need(t, from: home).with("load")}(r)"
+		return "{claim(t, from: home, kind: SpecKind.store).with("load")}(r)"
 	end 'loadExpr'
 
 	// fixedSize is the bytes a stored value of t takes place every value of its type takes the same: a scalar's, a flag's and
@@ -312,7 +344,7 @@ export type Gen
 		let subst = substOf(rt, d: d)
 		var size = 0 as FullRangeInt
 		for f in d.fields 'fields'
-			if derived.contains("{d.module}.{d.name}.{f.name}") then return notFixed
+			if table.derived.contains("{d.module}.{d.name}.{f.name}") then return notFixed
 			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f)) otherwise return notFixed
 			let fs = fixedSize(ft)
 			if fs == notFixed then return notFixed
@@ -334,7 +366,7 @@ export type Gen
 			return "try {name}.fromRawValue(r.word{bits}At({place}) as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
 		end 'enum'
 		if rt.kind == Kind.recordKind 'record'
-			_ = need(t, from: home)
+			_ = claim(t, from: home, kind: SpecKind.store)
 			if offset == 0 then return "{render(t, home: home)}.{recordLoadAt}(r, at: at)"
 			return "{render(t, home: home)}.{recordLoadAt}(r, at: try at + {offset} otherwise panic(\"cache: a place past memory\"))"
 		end 'record'
@@ -356,13 +388,15 @@ export type Gen
 		let home = spec.host.clone()
 		let t = spec.t
 		let rt = ty(t)
+		let typeText = render(t, home: home)
+		let name = mangle(t, home: home)
+		let exp = "export " if exported.contains(specKey(home, name: name, kind: spec.kind)) else ""
+		if spec.kind == SpecKind.digest then return digestBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
 		let writer = "{qual("table", home: home)}CacheWriter"
 		let reader = "{qual("table", home: home)}CacheReader"
-		let typeText = render(t, home: home)
-		let store = "store{spec.name}"
-		var load = "load{spec.name}"
+		let store = "store{name}"
+		var load = "load{name}"
 		if rt.kind == Kind.recordKind then load = recordLoad.clone()
-		let exp = "export " if exported.contains("{home}.{spec.name}") else ""
 		if rt.kind == Kind.arrayKind then return arrayBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
 		if rt.kind == Kind.intMapKind or rt.kind == Kind.stringMapKind then return mapBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
 		if rt.kind == Kind.recordKind then return recordBody(t, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
@@ -429,9 +463,9 @@ export type Gen
 		var derivedFields = StringArray.create(0)
 		for f in d.fields 'fields'
 			let key = "{d.module}.{d.name}.{f.name}"
-			if derived.contains(key) 'derived'
+			if table.derived.contains(key) 'derived'
 				fields.push(notFound)
-				derivedFields.push((try derived.get(key) otherwise panic("cache: a derived field the map holds has no value")).clone())
+				derivedFields.push((try table.derived.get(key) otherwise panic("cache: a derived field the map holds has no value")).clone())
 				continue 'fields'
 			end 'derived'
 			derivedFields.push("")

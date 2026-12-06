@@ -1,9 +1,10 @@
-// The generator of the functions that store a module's checked state in the build cache and load it back:
-// from the declarations of the types of that state in maxon-bin/'s source, each record field by field, each
-// union by its case, each enum by its ordinal, each array with its count, written to each module's cache_gen.maxon. Its
-// source of truth is the Maxon declarations themselves, so a field added to a stored type is stored without a word here,
-// and a field of a type it cannot store fails generation, naming it. The table maxon-bin/driver/cache.tsv names the stored types
-// (its roots) and the fields a stored value leaves out (derived).
+// The generator of the functions that store a module's checked state in the build cache and load it back, and of the digests
+// of what decides whether the cache may be used: from the declarations of the types of that state in maxon-bin/'s source,
+// each record field by field, each union by its case, each enum by its ordinal, each array with its count, written to each
+// module's cache_gen.maxon. Its source of truth is the Maxon declarations themselves, so a field added to a stored or digested
+// type is covered without a word here, and a field of a type it cannot store or digest fails generation, naming it. The
+// table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
+// digested types (digest), the one field a digest of a record writes (only) and the keys of a digested map (keys).
 
 let tablePath = "maxon-bin/driver/cache.tsv"
 
@@ -16,6 +17,15 @@ let rootKind = "root"
 
 let derivedKind = "derived"
 
+let digestKind = "digest"
+
+let onlyKind = "only"
+
+let keysKind = "keys"
+
+// noMask is the mask cell of an only row whose field a digest writes whole.
+let noMask = "-"
+
 // Problem is what the generator refuses: a row of the table, a declaration of the source, or a type of a stored value, at
 // the place it names.
 export union Problem implements Error
@@ -23,12 +33,19 @@ export union Problem implements Error
 	shape(error tsv.ShapeError)
 	noLayer(line Count, module String)
 	notField(line Count, field String)
-	derivedTwice(line Count, field String)
+	namedTwice(line Count, field String, kind String)
+	noField(line Count, field String)
+	notMap(line Count, field String)
+	badKeys(line Count, field String, ty String)
+	notWord(line Count, field String)
 	untypedPayload(file String, line Count, payload String, decl String, name String)
 	unended(file String, line Count, name String)
 	declaredTwice(file String, line Count, module String, name String, prevFile String, prevLine Count)
 	rootUndeclared(line Count, module String, name String)
 	unstorable(place String, ty String)
+	undigestable(place String, ty String)
+	position(place String, ty String)
+	noKeys(place String, ty String)
 	moduleUnread(place String, ty String, module String)
 	noType(place String, module String, name String)
 	typeArguments(place String, decl String, want Count, got Count)
@@ -45,12 +62,19 @@ export union Problem implements Error
 			shape(error) gives "{tablePath}:{error.text()}"
 			noLayer(line, module) gives "{tablePath}:{line}: {module} is no module the generator reads"
 			notField(line, field) gives "{tablePath}:{line}: {field} is no module.Type.field"
-			derivedTwice(line, field) gives "{tablePath}:{line}: {field} is derived twice"
+			namedTwice(line, field, kind) gives "{tablePath}:{line}: {field} has two {kind} rows"
+			noField(line, field) gives "{tablePath}:{line}: {field} is no field of a record the generator reads"
+			notMap(line, field) gives "{tablePath}:{line}: {field} is no table.IntMap, whose keys alone a keys row says"
+			badKeys(line, field, ty) gives "{tablePath}:{line}: the keys of {field} are {ty}, and a digest orders a map's keys by the link names of functions: they are an ast.FuncID"
+			notWord(line, field) gives "{tablePath}:{line}: {field} is no unsigned integer of no handle, which a mask takes bits of"
 			untypedPayload(file, line, payload, decl, name) gives "{file}:{line}: the payload {output.quoted(payload)} of {decl}.{name} has no type"
 			unended(file, line, name) gives "{file}:{line}: {name} has no end '{name}'"
 			declaredTwice(file, line, module, name, prevFile, prevLine) gives "{file}:{line}: {module}.{name} is declared twice (also at {prevFile}:{prevLine})"
 			rootUndeclared(line, module, name) gives "{tablePath}:{line}: the root {module}.{name} is not declared"
 			unstorable(place, ty) gives "{place}: the type {ty}, which the build cache does not know how to store"
+			undigestable(place, ty) gives "{place}: the type {ty}, which a digest does not know how to write"
+			position(place, ty) gives "{place}: the type {ty} is a position, or a word a digest cannot tell from one: a digest names a function or a type by its link name (ast.FuncID, ast.TypeID) and writes a word only of a type no alias names (Count, an int range)"
+			noKeys(place, ty) gives "{place}: the map {ty} has no keys row, which says what its keys are ({tablePath})"
 			moduleUnread(place, ty, module) gives "{place}: the type {ty} is of module {module}, which the generator does not read"
 			noType(place, module, name) gives "{place}: module {module} declares no type {name}"
 			typeArguments(place, decl, want, got) gives "{place}: {decl} takes {want} type arguments, not {got}"
@@ -94,14 +118,43 @@ end 'Root'
 
 typealias Roots = Array with Root
 
-// Table is what the table says: the roots in its order and the derived fields.
+// FieldRow is a row of the table that names a field (module.Type.field), with its other cell and its line.
+type FieldRow
+	var field as String
+	var value as String
+	var line as Count
+
+	static function make(consumes field String, consumes value String, line Count) returns FieldRow
+		return FieldRow{field: field, value: value, line: line}
+	end 'make'
+
+	// part is the module (0), the Type (1) or the field's own name (2), which the table's reader has counted.
+	function part(at Count) returns String
+		return (try field.split(".").get(at) otherwise panic("cache: a field row of no part {at}")).clone()
+	end 'part'
+
+	// record is the module.Type of the field.
+	function record() returns String
+		return "{part(0)}.{part(1)}"
+	end 'record'
+end 'FieldRow'
+
+typealias FieldRowList = Array with FieldRow
+
+typealias FieldRows = Map with String, FieldRow
+
+// Table is what the table says: the stored roots and the digested ones, the only rows and the keys rows, each in its order,
+// and the derived fields.
 type Table
 	var roots as Roots
+	var digests as Roots
+	var only as FieldRowList
+	var keys as FieldRowList
 	var derived as Derived
 
-	static function make(consumes roots Roots, consumes derived Derived) returns Table
-		return Table{roots: roots, derived: derived}
-	end 'make'
+	static function new() returns Table
+		return Table{roots: Roots.create(0), digests: Roots.create(0), only: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create()}
+	end 'new'
 end 'Table'
 
 // run is the generator, which takes no arguments.
@@ -121,8 +174,8 @@ export function run(args StringArray) throws CacheError
 			throw CacheError.problem(problem)
 		end 'decls'
 	end 'layers'
-	var g = Gen.make(w, derived: table.derived.clone())
-	let files = try g.run(table.roots)
+	var g = Gen.make(w, table: table)
+	let files = try g.run()
 	var outs = output.Outputs.create(0)
 	for (i, m) in layers().enumerated() 'layers'
 		let code = try files.get(i) otherwise panic("cache: a layer with no file")
@@ -145,44 +198,58 @@ function readText(path String) returns String throws Problem
 	return try File.readText(at) otherwise throw Problem.unreadable(path.clone())
 end 'readText'
 
-// readTable reads the roots and the derived fields from the table's text.
+// readTable reads the roots, the derived fields and the digests' rows from the table's text.
 function readTable(src String) returns Table throws Problem
-	var roots = Roots.create(0)
-	var derived = Derived.create()
-	let shapes = [tsv.Shape.make(rootKind, columns: 3), tsv.Shape.make(derivedKind, columns: 3)]
+	var table = Table.new()
+	var named = Keys.create()
+	let shapes = [tsv.Shape.make(rootKind, columns: 3), tsv.Shape.make(derivedKind, columns: 3), tsv.Shape.make(digestKind, columns: 3), tsv.Shape.make(onlyKind, columns: 3), tsv.Shape.make(keysKind, columns: 3)]
 	for row in tsv.rows(src) 'rows'
 		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
 			throw Problem.shape(error)
 		end 'shape'
 		let first = row.column(1)
-		if kind == rootKind 'root'
+		if kind == rootKind or kind == digestKind 'types'
 			if not isLayer(first) then throw Problem.noLayer(row.line, module: first)
 			for name in tsv.fields(row.column(2)) 'names'
-				roots.push(Root.make(first.clone(), name: name.clone(), line: row.line))
+				let root = Root.make(first.clone(), name: name.clone(), line: row.line)
+				if kind == rootKind 'stored'
+					table.roots.push(root)
+				end 'stored' else 'digested'
+					table.digests.push(root)
+				end 'digested'
 			end 'names'
 			continue 'rows'
-		end 'root'
+		end 'types'
 		if first.split(".").count() != 3 then throw Problem.notField(row.line, field: first)
-		if derived.contains(first) then throw Problem.derivedTwice(row.line, field: first)
-		derived.upsert(first, value: row.column(2))
+		let fieldRow = FieldRow.make(first.clone(), value: row.column(2), line: row.line)
+		// A record has one only row, which names the one field its digest writes.
+		let subject = fieldRow.record() if kind == onlyKind else first.clone()
+		if named.contains("{kind} {subject}") then throw Problem.namedTwice(row.line, field: subject, kind: kind)
+		named.insert("{kind} {subject}")
+		if kind == derivedKind 'derived'
+			table.derived.upsert(first, value: row.column(2))
+		end 'derived' else if kind == onlyKind 'only'
+			table.only.push(fieldRow)
+		end 'only' else if kind == keysKind 'keys'
+			table.keys.push(fieldRow)
+		end 'keys' else 'unknown'
+			panic("cache: a kind of row its shapes take and readTable does not: {kind}")
+		end 'unknown'
 	end 'rows'
-	return Table.make(roots, derived: derived)
+	return table
 end 'readTable'
 
 extension Gen
-	// run makes the functions of the roots and of every type they reach, and gives each layer's file.
-	function run(mutates self, roots Roots) returns StringArray throws CacheError
+	// run makes the functions of the roots and the digests and of every type they reach, and gives each layer's file.
+	function run(mutates self) returns StringArray throws CacheError
+		try readFieldRows() otherwise (problem) 'rows'
+			throw CacheError.problem(problem)
+		end 'rows'
+		let roots = table.roots.clone()
+		let digests = table.digests.clone()
 		for m in layers() 'layers'
-			for r in roots 'roots'
-				if r.module != m then continue 'roots'
-				let d = w.find(m, name: r.name)
-				if d == notFound then throw CacheError.problem(Problem.rootUndeclared(r.line, module: m.clone(), name: r.name.clone()))
-				let t = try named(d, args: TypeIDs.create(0), place: "{tablePath}:{r.line}: root {m}.{r.name}") otherwise (problem) 'refused'
-					throw CacheError.problem(problem)
-				end 'refused'
-				_ = need(t, from: m)
-				exported.insert("{m}.{mangle(t, home: m)}")
-			end 'roots'
+			try claimRoots(roots, module: m, kind: SpecKind.store)
+			try claimRoots(digests, module: m, kind: SpecKind.digest)
 		end 'layers'
 		var next = 0 as Count
 		while next < specs.count() 'queue'
@@ -200,8 +267,9 @@ extension Gen
 			var places = SpecIndex.create()
 			for (i, s) in specs.enumerated() 'specs'
 				if s.host != m then continue 'specs'
-				names.push(s.name.clone())
-				places.upsert(s.name.clone(), value: i as Count)
+				let name = specName(mangle(s.t, home: m), kind: s.kind)
+				names.push(name.clone())
+				places.upsert(name, value: i as Count)
 			end 'specs'
 			if names.count() == 0 'none'
 				files.push("")
@@ -216,4 +284,56 @@ extension Gen
 		end 'layers'
 		return files
 	end 'run'
+
+	// claimRoots claims the specs of kind of the roots of module, which another module may call.
+	function claimRoots(mutates self, roots Roots, module String, kind SpecKind) throws CacheError
+		let row = match kind 'kind'
+			store gives rootKind
+			digest gives digestKind
+		end 'kind'
+		for r in roots 'roots'
+			if r.module != module then continue 'roots'
+			let d = w.find(module, name: r.name)
+			if d == notFound then throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
+			let t = try named(d, args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row} {module}.{r.name}") otherwise (problem) 'refused'
+				throw CacheError.problem(problem)
+			end 'refused'
+			_ = claim(t, from: module, kind: kind)
+			exported.insert(specKey(module, name: mangle(t, home: module), kind: kind))
+		end 'roots'
+	end 'claimRoots'
+
+	// readFieldRows holds the only and keys rows to fields of the records the generator reads, and resolves the keys each keys
+	// row names.
+	function readFieldRows(mutates self) throws Problem
+		let onlyRows = table.only.clone()
+		for row in onlyRows 'only'
+			let t = try rowField(row)
+			let unsigned = ty(t).kind == Kind.scalarKind and ty(t).link() == Link.byValue and (ty(t).read == ReadMode.wordRead or ty(t).read == ReadMode.checkedRead)
+			if row.value != noMask and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
+			only.upsert(row.record(), value: row.clone())
+		end 'only'
+		let keyRows = table.keys.clone()
+		for row in keyRows 'keys'
+			let t = try rowField(row)
+			if ty(t).kind != Kind.intMapKind then throw Problem.notMap(row.line, field: row.field.clone())
+			let k = try resolve(row.part(0), text: row.value, subst: Subst.create(), place: "{tablePath}:{row.line}: the keys of {row.field}")
+			if ty(k).link() != Link.byFunctionName then throw Problem.badKeys(row.line, field: row.field.clone(), ty: row.value.clone())
+			keyTypes.upsert(row.field.clone(), value: k)
+		end 'keys'
+	end 'readFieldRows'
+
+	// rowField is the type of the field a row names.
+	function rowField(mutates self, row FieldRow) returns Count throws Problem
+		let module = row.part(0)
+		if not isLayer(module) then throw Problem.noLayer(row.line, module: module)
+		let d = w.find(module, name: row.part(1))
+		if d == notFound then throw Problem.noField(row.line, field: row.field.clone())
+		let decl = w.at(d)
+		if decl.kind != DeclKind.recordDecl then throw Problem.noField(row.line, field: row.field.clone())
+		for f in decl.fields 'fields'
+			if f.name == row.part(2) then return try resolve(module, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f))
+		end 'fields'
+		throw Problem.noField(row.line, field: row.field.clone())
+	end 'rowField'
 end 'Gen'

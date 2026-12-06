@@ -176,14 +176,20 @@ end 'appendConformsInModule'
 // interfaceExtensionMethod is what the name finds among the methods that extensions of interfaces add, where code in the
 // module from sees them, for a value whose type implements the interfaces have: one of an interface that one of them is or
 // extends. A method of an interface outranks one of an interface it extends, as a type's own method outranks one an
-// extension adds; two that neither outranks are ambiguous. The standard library sees none.
+// extension adds; two that neither outranks are ambiguous. The standard library sees none. Methods the module cannot name are
+// no candidates beside one it can: they are ranked only where no other is, for the call to be refused as hidden (E3008).
 export function interfaceExtensionMethod(p Project, ms ModuleState, from diag.ModuleID, have TypeIDList, name String) returns MethodLookup
 	if from == diag.stdlibID or have.count() == 0 then return MethodLookup.absent
-	var found = FuncIDList.create(0)
-	collectInterfaceMethodsOf(p, ms: ms, module: from, have: have, name: name, found: found)
+	var collected = FuncIDList.create(0)
+	collectInterfaceMethodsOf(p, ms: ms, module: from, have: have, name: name, found: collected)
 	for i in 0 upto namedCount(p, ms: ms, module: from) 'deps'
-		collectInterfaceMethodsOf(p, ms: ms, module: namedModule(p, ms: ms, module: from, index: i), have: have, name: name, found: found)
+		collectInterfaceMethodsOf(p, ms: ms, module: namedModule(p, ms: ms, module: from, index: i), have: have, name: name, found: collected)
 	end 'deps'
+	var found = FuncIDList.create(0)
+	for fid in collected 'visible'
+		if funcVisibleFrom(p, ms: ms, f: fid, from: from) then found.push(fid)
+	end 'visible'
+	if found.count() == 0 then found = collected
 	var best = FuncIDList.create(0)
 	for i in 0 upto found.count() 'rank'
 		if not outranked(p, ms: ms, found: found, index: i) then best.push(found.get(i))
@@ -283,20 +289,25 @@ export union MethodLookup
 end 'MethodLookup'
 
 // extensionMethod is what the name finds among the methods that extensions add to the type owner where code in the module
-// from sees them: its own module's, and the modules it names. The standard library sees none.
+// from sees them: its own module's, and the modules it names. The standard library sees none. A method the module cannot name
+// is no candidate beside one it can: it is found only where no other is, for the call to be refused as hidden (E3008).
 export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String) returns MethodLookup
 	if from == diag.stdlibID then return MethodLookup.absent
 	var seen = methodOf(p, ms: ms, module: from, owner: owner, name: name)
+	var hidden = noFunc
 	for i in 0 upto namedCount(p, ms: ms, module: from) 'deps'
 		let hit = methodOf(p, ms: ms, module: namedModule(p, ms: ms, module: from, index: i), owner: owner, name: name)
-		if seen == noFunc 'first'
-			seen = hit
-		end 'first' else if hit != noFunc and hit != seen 'second'
-			return MethodLookup.ambiguous(seen, second: hit)
-		end 'second'
+		if hit == noFunc or hit == seen then continue 'deps'
+		if not funcVisibleFrom(p, ms: ms, f: hit, from: from) 'hidden'
+			if hidden == noFunc then hidden = hit
+			continue 'deps'
+		end 'hidden'
+		if seen != noFunc then return MethodLookup.ambiguous(seen, second: hit)
+		seen = hit
 	end 'deps'
-	if seen == noFunc then return MethodLookup.absent
-	return MethodLookup.found(seen)
+	if seen != noFunc then return MethodLookup.found(seen)
+	if hidden != noFunc then return MethodLookup.found(hidden)
+	return MethodLookup.absent
 end 'extensionMethod'
 
 // An AliasLookup is what a typealias's name finds among the ones that extensions add to a type: nothing, one, or two of
@@ -319,18 +330,25 @@ export function extensionStatic(p Project, ms ModuleState, from diag.ModuleID, o
 	return extensionNested(p, ms: ms, from: from, owner: owner, name: name, isStatic: true)
 end 'extensionStatic'
 
+// extensionNested is extensionAlias or extensionStatic. A member the module cannot name is no candidate beside one it can: it is
+// found only where no other is, for the caller to refuse it as hidden (E3008).
 function extensionNested(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, isStatic bool) returns AliasLookup
 	if from == diag.stdlibID then return AliasLookup.absent
 	var seen = aliasOf(p, ms: ms, module: from, owner: owner, name: name, isStatic: isStatic)
+	var hidden as Option with DeclRef
+	hidden = Option.none
 	for i in 0 upto namedCount(p, ms: ms, module: from) 'deps'
 		let hit = aliasOf(p, ms: ms, module: namedModule(p, ms: ms, module: from, index: i), owner: owner, name: name, isStatic: isStatic)
 		if not hit.isSome() then continue 'deps'
-		if not seen.isSome() 'first'
-			seen = hit.clone()
+		let ref = hit.unwrap()
+		if not declVisibleFrom(p, ref: ref, from: from) 'hidden'
+			if not hidden.isSome() then hidden = Option.some(ref.clone())
 			continue 'deps'
-		end 'first'
-		return AliasLookup.ambiguous(seen.unwrap(), second: hit.unwrap())
+		end 'hidden'
+		if seen.isSome() then return AliasLookup.ambiguous(seen.unwrap(), second: ref.clone())
+		seen = Option.some(ref.clone())
 	end 'deps'
+	if not seen.isSome() then seen = hidden
 	match consumes seen 'k'
 		some(ref) then return AliasLookup.found(ref)
 		none then return AliasLookup.absent

@@ -1004,6 +1004,108 @@ error E3008: <fragment>:2:17: type 'ParentComponentRule' is not exported
 error E3008: <fragment>:7:22: type 'stdlib.ParentComponentRule' is not exported
 ```
 
+<!-- test: stdlib-user-shadows.a-method-outranks-a-library-function-the-program-cannot-see -->
+`stdlib/system/process/InterruptWatch.maxon` declares a function `maskOf` with no visibility mark, and the program reaches its
+module through `ProcessPriority`. A declaration the program cannot see is never a candidate for a bare name, so the bare call
+`maskOf(4)` inside the extension names the method of the enclosing type, as it would if the library had no such function.
+```maxon
+type Gen
+	var n as Count
+
+	static function make() returns Gen
+		return Gen{n: 3}
+	end 'make'
+end 'Gen'
+
+extension Gen
+	function maskOf(k Count) returns Count
+		return n or k
+	end 'maskOf'
+
+	function twice() returns Count
+		return maskOf(4)
+	end 'twice'
+end 'Gen'
+
+function main() returns ExitCode
+	let g = Gen.make()
+	let level = ProcessPriority.normal
+	print("{g.twice()} {level.ordinal}\n")
+	return 0
+end 'main'
+```
+```stdout
+7 2
+```
+```exitcode
+0
+```
+
+<!-- test: stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-hidden -->
+Where nothing the program sees has the name, the bare call is refused as naming the library's hidden function, whether or
+not the program reaches its module.
+```maxon
+function main() returns ExitCode
+	let level = ProcessPriority.normal
+	let mask = maskOf(level)
+	print("{mask}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3008: <fragment>:4:13: function 'maskOf' is not exported
+```
+
+<!-- test: stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-hidden -->
+Inside a type's method the bare call is the type's method first; where the type has none of that name and nothing else the
+program sees has it, the call is refused as naming the library's hidden function, as it is outside a type.
+```maxon
+type Gen
+	var n as Count
+
+	function twice() returns Count
+		return maskOf(n)
+	end 'twice'
+
+	static function make() returns Gen
+		return Gen{n: 3}
+	end 'make'
+end 'Gen'
+
+function main() returns ExitCode
+	let g = Gen.make()
+	print("{g.twice()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3008: <fragment>:6:10: function 'maskOf' is not exported
+```
+
+<!-- test: stdlib-user-shadows.an-extension-method-beside-a-library-one-the-program-cannot-see-is-not-ambiguous -->
+`stdlib/text/characterset/CharacterSet.maxon` extends `String` with a method `trimBounds` it keeps short of public, and the
+program reaches its module through `CharacterSet`. A method the program cannot see is never a candidate, so the program's own
+extension method of that name is the one its call names, not one of two.
+```maxon
+extension String
+	function trimBounds() returns Count
+		return 7
+	end 'trimBounds'
+end 'String'
+
+function main() returns ExitCode
+	let trimmed = " ab ".trim(CharacterSet.whitespaces)
+	print("{trimmed} {"xyz".trimBounds()}\n")
+	return 0
+end 'main'
+```
+```stdout
+ab 7
+```
+```exitcode
+0
+```
+
 <!-- test: stdlib-user-shadows.another-files-private-function-leaves-the-library-one-visible -->
 A declaration a file cannot see never counts: `a/`'s unmarked `round` answers its own call, and `b/`'s bare `round` is the library's.
 ```maxon

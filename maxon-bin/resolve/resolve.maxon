@@ -24,18 +24,25 @@ type LookupResult
 	export var hasErr as bool
 	export var errCode as String
 	export var errMsg as String
+	// hider is, where the error is that only a declaration the module cannot see has the name, that declaration, which a method
+	// of the enclosing type outranks (resolveNameExpr).
+	export var hider as Option with ast.DeclRef
 
 	static function hit(consumes d ast.DeclRef) returns LookupResult
-		return LookupResult{found: true, decl: d, hasErr: false, errCode: "", errMsg: ""}
+		return LookupResult{found: true, decl: d, hasErr: false, errCode: "", errMsg: "", hider: Option.none}
 	end 'hit'
 
 	static function miss() returns LookupResult
-		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hasErr: false, errCode: "", errMsg: ""}
+		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hasErr: false, errCode: "", errMsg: "", hider: Option.none}
 	end 'miss'
 
 	static function fail(consumes code String, consumes msg String) returns LookupResult
-		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hasErr: true, errCode: code, errMsg: msg}
+		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hasErr: true, errCode: code, errMsg: msg, hider: Option.none}
 	end 'fail'
+
+	static function hidden(consumes hider ast.DeclRef, consumes msg String) returns LookupResult
+		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hasErr: true, errCode: diag.errNotExported.clone(), errMsg: msg, hider: Option.some(hider)}
+	end 'hidden'
 end 'LookupResult'
 
 type Segment
@@ -70,6 +77,9 @@ type Resolver
 	// extended is the name of the type that the extension being resolved extends, and "" outside an extension: a bare name
 	// that nothing of the program declares may be a typealias that an extension of the library declares for it.
 	export var extended as String
+	// inTypeBody is whether the code being resolved is in the body of a type, an enum, a union or an extension, where the check
+	// finds the methods of the enclosing type that a bare name may call.
+	export var inTypeBody as bool
 	// closureDepth is how many bodies of closures enclose the code being resolved, each of which captures the
 	// names it uses from the one around it.
 	export var closureDepth as Count
@@ -87,7 +97,7 @@ type Resolver
 	export var aliasWalks as AliasWalkList
 
 	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), libraryMembers: LibraryMembers.new(), libraryRead: false, aliasWalks: AliasWalkList.create(0)}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), libraryMembers: LibraryMembers.new(), libraryRead: false, aliasWalks: AliasWalkList.create(0)}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -151,7 +161,7 @@ end 'closeBlock'
 
 function isDeclVisible(r Resolver, p ast.Project, ref ast.DeclRef) returns bool
 	if ref.module == r.modID or ref.module == diag.stdlibID then return true
-	return ast.isVisibleFrom(p, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID)
+	return ast.declVisibleFrom(p, ref: ref, from: r.modID)
 end 'isDeclVisible'
 
 // refuseHidden reports, at off, a name of the declaration ref, which the resolver's module cannot see; the check goes on, and
@@ -219,7 +229,7 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	end 'std'
 	if r.extended != "" 'extension'
 		match consumes hiddenInProgram(r, p: p, name: ast.nestedAliasName(r.extended, name: name)) 'hidden'
-			some(ref) then return LookupResult.fail(diag.errNotExported.clone(), msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID))
+			some(ref) then return LookupResult.hidden(ref.clone(), msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID))
 			none then break
 		end 'hidden'
 		let member = libraryLookup(r, p: p, name: ast.nestedAliasName(r.extended, name: name))
@@ -245,24 +255,17 @@ function libraryLookup(r Resolver, p ast.Project, name String) returns LookupRes
 			return hit
 		end 'visible'
 	end 'modules'
-	return hiddenInLibrary(r, p: p, name: name)
+	match consumes ast.libraryHider(p, name: name, from: r.modID) 'hidden'
+		some(ref) then return hiddenLibraryDecl(r, p: p, ref: ref)
+		none then return LookupResult.miss()
+	end 'hidden'
 end 'libraryLookup'
 
-// hiddenInLibrary refuses name where a module of the standard library declares it short of public and the program declares
-// it nowhere the module sees: it exists, but not for the program, as maxon says (E3008) rather than that nothing declares
-// it. Otherwise it is a miss.
-function hiddenInLibrary(r Resolver, p ast.Project, name String) returns LookupResult
-	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).isLibrary then continue 'modules'
-		let ord = try p.modules.get(m).names.get(name) otherwise continue 'modules'
-		return hiddenLibraryDecl(r, p: p, ref: ast.DeclRef.make(p.modules.get(m).id, ordinal: ord))
-	end 'modules'
-	return LookupResult.miss()
-end 'hiddenInLibrary'
-
+// hiddenLibraryDecl refuses the name of ref, a declaration of the library the module cannot see, where the program declares
+// it nowhere the module sees: it exists, but not for the program, as maxon says (E3008), rather than that nothing declares it.
 function hiddenLibraryDecl(r Resolver, p ast.Project, ref ast.DeclRef) returns LookupResult
 	if programDeclares(r, p: p, name: ast.declName(p, ref: ref)) then return LookupResult.miss()
-	return LookupResult.fail(diag.errNotExported.clone(), msg: hiddenMessage(r, p: p, ref: ref))
+	return LookupResult.hidden(ref.clone(), msg: hiddenMessage(r, p: p, ref: ref))
 end 'hiddenLibraryDecl'
 
 // programDeclares is whether a module of the program other than the resolver's declares name where the resolver's module
@@ -1039,6 +1042,13 @@ function resolveNameExpr(mutates r Resolver, p ast.Project, id ast.NodeID, mutat
 		end 'parameter'
 		let off = r.tree.startOf(id)
 		let lr = bareLookupAt(r, p: p, name: n, off: off)
+		if lr.hider.isSome() and r.inTypeBody 'method'
+			// A method of the enclosing type outranks a hidden declaration, and only the check knows the type's methods: the name
+			// is left unbound, and the check refuses it as hidden (E3008) where nothing answers it.
+			recordUnbound(r, name: n, off: off)
+			r.res.hiders.insert(id as Count, value: lr.hider.unwrap())
+			return
+		end 'method'
 		match consumes takeLookup(r, p: p, lr: lr, off: off, errs: errs) 'hit'
 			some(ref) then r.res.bindDecl(id, d: ref)
 			none then break
@@ -1716,6 +1726,7 @@ end 'resolveStandaloneExpr'
 function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, s Surface, mutates errs diag.ErrorList)
 	checkEnd(r, label: td.name, endNode: td.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: td.name, s: s, params: td.typeParams, constraints: td.whereList, errs: errs)
+	r.inTypeBody = true
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
 	// one that takes the type's own name, which does not shadow it (resolveNestedAliases).
 	ast.nestedMembers(p, declaring: r.modID, owner: td.name, from: r.modID, out: r.members)
@@ -1748,6 +1759,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		end 'inst'
 	end 'meths'
 	r.members = ast.DeclRefIndex.new()
+	r.inTypeBody = false
 	r.typeParams = outer
 end 'resolveTypeDecl'
 
@@ -1781,6 +1793,7 @@ end 'resolveRawValue'
 
 function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, s Surface, mutates errs diag.ErrorList)
 	checkEnd(r, label: ed.name, endNode: ed.endRef, errs: errs)
+	r.inTypeBody = true
 	resolveConforms(r, p: p, s: s, conforms: ed.conforms, errs: errs)
 	for i in 0 upto ed.cases.count() 'cs'
 		resolveRawValue(r, p: p, ms: ms, raw: ed.cases.get(i).raw, errs: errs)
@@ -1801,6 +1814,7 @@ function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		resolveFuncDecl(r, p: p, ms: ms, f: ed.methods.get(i).clone(), s: surface, fieldNames: emptyFields, hasReceiver: not ed.methods.get(i).isStatic, errs: errs)
 	end 'meths'
 	r.members = ast.DeclRefIndex.new()
+	r.inTypeBody = false
 end 'resolveEnumDecl'
 
 // resolveEnumKeys records the declarations of the library's core module that a payload-free enum is a key by (ast.KeyNames),
@@ -1831,6 +1845,7 @@ let hashValueName = "HashValue"
 function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ud ast.UnionDecl, s Surface, mutates errs diag.ErrorList)
 	if not ast.isMessageUnion(ud.name) then checkEnd(r, label: ud.name, endNode: ud.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: ud.name, s: s, params: ud.typeParams, constraints: ud.whereList, errs: errs)
+	r.inTypeBody = true
 	resolveConforms(r, p: p, s: s, conforms: ud.conforms, errs: errs)
 	for i in 0 upto ud.cases.count() 'cs'
 		refuseParamDefaults(r, params: ud.cases.get(i).fields, noun: "union case", errs: errs)
@@ -1848,6 +1863,7 @@ function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 		resolveFuncDecl(r, p: p, ms: ms, f: ud.methods.get(i).clone(), s: surface, fieldNames: emptyFields, hasReceiver: not ud.methods.get(i).isStatic, errs: errs)
 	end 'meths'
 	r.members = ast.DeclRefIndex.new()
+	r.inTypeBody = false
 	r.typeParams = outer
 end 'resolveUnionDecl'
 
@@ -1902,6 +1918,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	enterExtensionAliases(r, p: p, xd: xd)
 	enterExtensionStatics(r, p: p, xd: xd)
 	r.extended = ast.extensionOwnerName(r.tree, xd: xd)
+	r.inTypeBody = true
 	for i in 0 upto xd.aliases.count() 'aliases'
 		let a = xd.aliases.get(i).clone()
 		// maxon holds the target of a top-level typealias alone to its visibility (E3167), and an extension's alias is a member
@@ -1931,6 +1948,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	end 'meths'
 	r.members = ast.DeclRefIndex.new()
 	r.extended = ""
+	r.inTypeBody = false
 	r.typeParams = outer
 end 'resolveExtensionDecl'
 
