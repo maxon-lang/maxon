@@ -1,12 +1,10 @@
 // Regions: seeds chained into runs that two places share, allowing the gaps and the shifts that an inserted, deleted or
 // changed statement makes between seeds.
 
-// maxGap is the most tokens between two seeds of one chain: a changed statement of about four lines.
+// maxGap is the most tokens that are not layout from the end of the statement a chain's last seed starts to the next
+// seed, on each side: a changed statement of about four lines. Nothing else limits how much a copy inserts or deletes
+// between two seeds.
 let maxGap = 40 as Count
-
-// maxDrift is the most a chain's second place may move against its first between two seeds, which is the most tokens a
-// copy inserts or deletes there.
-let maxDrift = 24 as Count
 
 export type Region
 	export var start as Count
@@ -19,10 +17,6 @@ export type Region
 	export function tokens() returns Count
 		return try limit - start otherwise panic("dupescan: a region that ends before it starts")
 	end 'tokens'
-
-	export function holds(other Region) returns bool
-		return start <= other.start and other.limit <= limit
-	end 'holds'
 
 	// overlap is how many tokens two regions share.
 	export function overlap(other Region) returns Count
@@ -45,117 +39,330 @@ export type RegionPair
 	export static function make(consumes a Region, consumes b Region) returns RegionPair
 		return RegionPair{a: a, b: b}
 	end 'make'
+
+	// reaches is whether each region holds least tokens that are not layout: a pair that does not verifies nothing.
+	function reaches(c Corpus, least Count) returns bool
+		return c.significant(a) >= least and c.significant(b) >= least
+	end 'reaches'
 end 'RegionPair'
 
 export typealias RegionPairs = Array with RegionPair
 
+// Candidate is a chain's region pair with its seeded statements taken whole, and the pair ending at its last seeds' runs.
+export type Candidate
+	export var whole as RegionPair
+	export var seeded as RegionPair
+	// seeds is the places in the seeds of the chain's seeds, in order.
+	var seeds as Links
+
+	static function make(consumes whole RegionPair, consumes seeded RegionPair, consumes seeds Links) returns Candidate
+		return Candidate{whole: whole, seeded: seeded, seeds: seeds}
+	end 'make'
+end 'Candidate'
+
+export typealias Candidates = Array with Candidate
+
+// Overlapping is a chain whose two regions lie in one callable and share a statement, and its seeds, in order: a stretch
+// that repeats, which only its seeds' shift tells apart from one place.
+export type Overlapping
+	var pair as RegionPair
+	var seeds as Links
+
+	static function make(consumes pair RegionPair, consumes seeds Links) returns Overlapping
+		return Overlapping{pair: pair, seeds: seeds}
+	end 'make'
+end 'Overlapping'
+
+export typealias Overlappings = Array with Overlapping
+
+// Chained is the chains of the seeds: the candidates, and the chains that overlap themselves, which are never aligned whole.
+export type Chained
+	export var candidates as Candidates
+	export var overlapping as Overlappings
+
+	static function new() returns Chained
+		return Chained{candidates: Candidates.create(0), overlapping: Overlappings.create(0)}
+	end 'new'
+end 'Chained'
+
 type Chain
 	var firstA as Count
 	var firstB as Count
-	var lastA as Count
-	var lastB as Count
+	var statementA as Count
+	var statementB as Count
+	// endA and endB are past every seeded statement: a later seed may start in the nested block of an earlier one.
+	var endA as Count
+	var endB as Count
 
-	static function start(s Seed) returns Chain
-		return Chain{firstA: s.a, firstB: s.b, lastA: s.a, lastB: s.b}
+	static function start(c Corpus, s Seed) returns Chain
+		return Chain{firstA: s.a, firstB: s.b, statementA: s.statementA, statementB: s.statementB, endA: seededEnd(c, statement: s.statementA), endB: seededEnd(c, statement: s.statementB)}
 	end 'start'
 
-	// drift is how far the seed is off the diagonal of the chain's last seed.
-	function drift(s Seed) returns Count
-		let mine = try lastB - lastA otherwise panic("dupescan: a chain whose second place is before its first")
-		let theirs = try s.b - s.a otherwise panic("dupescan: a seed whose second place is before its first")
-		if mine > theirs then return mine - theirs
-		return theirs - mine
-	end 'drift'
+	function followedBy(c Corpus, s Seed) returns Chain
+		var next = self.clone()
+		next.statementA = s.statementA
+		next.statementB = s.statementB
+		let untilA = seededEnd(c, statement: s.statementA)
+		let untilB = seededEnd(c, statement: s.statementB)
+		if untilA > endA then next.endA = untilA
+		if untilB > endB then next.endB = untilB
+		return next
+	end 'followedBy'
 
-	// takes is whether the seed can follow the chain's last.
-	function takes(s Seed) returns bool
-		if s.a <= lastA or s.b <= lastB then return false
-		if s.a - lastA > maxGap or s.b - lastB > maxGap then return false
-		return self.drift(s) <= maxDrift
-	end 'takes'
-
-	function region() returns RegionPair
-		let limitA = try lastA + seedLength otherwise panic("dupescan: a chain past the corpus")
-		let limitB = try lastB + seedLength otherwise panic("dupescan: a chain past the corpus")
+	function region(limitA Count, limitB Count) returns RegionPair
 		return RegionPair.make(Region.make(firstA, limit: limitA), b: Region.make(firstB, limit: limitB))
 	end 'region'
+
+	function wholePair(c Corpus) returns RegionPair
+		return extended(c, pair: self.region(endA, limitB: endB))
+	end 'wholePair'
+
+	function seededPair(c Corpus) returns RegionPair
+		return extended(c, pair: self.region(runEnd(c, statement: statementA), limitB: runEnd(c, statement: statementB)))
+	end 'seededPair'
 end 'Chain'
 
-typealias Chains = Array with Chain
+// Anchor is a seed's places and the ends of its statements, counted in tokens that are not layout, and its callables.
+type Anchor
+	var significantA as Count
+	var significantB as Count
+	// limitA and limitB are what the gap to the next seed is counted from.
+	var limitA as Count
+	var limitB as Count
+	var callableA as Count
+	var callableB as Count
+	var seed as Count
 
-// chainSeeds is the region pairs of the seeds, which findSeeds sorted by their files and then by place. A pair whose two
-// regions overlap is a file repeating itself in place, as a table does, and is left out.
-export function chainSeeds(c Corpus, seeds Seeds) returns RegionPairs
-	var pairs = RegionPairs.create(0)
-	var open = Chains.create(0)
-	var fileA = 0 as Count
-	var fileB = 0 as Count
-	for s in seeds 'seeds'
-		if c.fileAt(s.a) != fileA or c.fileAt(s.b) != fileB 'files'
-			closeChains(c, open: open, pairs: pairs, before: Option.none)
-			fileA = c.fileAt(s.a)
-			fileB = c.fileAt(s.b)
-		end 'files'
-		closeChains(c, open: open, pairs: pairs, before: Option.some(s.a))
-		var best = open.count()
-		var bestDrift = maxDrift
-		for i in 0 upto open.count() 'open'
-			let ch = open.get(i)
-			if not ch.takes(s) then continue 'open'
-			let drift = ch.drift(s)
-			if best == open.count() or drift < bestDrift 'better'
-				best = i
-				bestDrift = drift
-			end 'better'
-		end 'open'
-		if best == open.count() 'fresh'
-			open.push(Chain.start(s))
-			continue 'seeds'
-		end 'fresh'
-		var ch = try open.get(best).clone() otherwise panic("dupescan: a chain past the open chains")
-		ch.lastA = s.a
-		ch.lastB = s.b
-		try open.set(best, value: ch) otherwise panic("dupescan: a chain past the open chains")
+	static function of(c Corpus, s Seed, seed Count) returns Anchor
+		return Anchor{seed: seed, significantA: c.significantTo(s.a), significantB: c.significantTo(s.b), limitA: significantLimit(c, statement: s.statementA), limitB: significantLimit(c, statement: s.statementB), callableA: c.callableHolding(s.a), callableB: c.callableHolding(s.b)}
+	end 'of'
+
+	// takes is whether the seed anchored at next may follow this one: after it on both sides, and starting at most maxGap
+	// past the end of its statement on each.
+	function takes(next Anchor) returns bool
+		if next.significantA <= significantA or next.significantB <= significantB then return false
+		return gapTo(limitA, at: next.significantA) <= maxGap and gapTo(limitB, at: next.significantB) <= maxGap
+	end 'takes'
+
+	// drift is how many tokens a copy inserts or deletes between this seed and the next it takes: an order among the seeds
+	// it takes, never a limit on which it takes.
+	function drift(next Anchor) returns Count
+		let alongA = backward(next.significantA, by: significantA)
+		let alongB = backward(next.significantB, by: significantB)
+		if alongA > alongB then return alongA - alongB
+		return alongB - alongA
+	end 'drift'
+
+	function inPairOf(other Anchor) returns bool
+		return callableA == other.callableA and callableB == other.callableB
+	end 'inPairOf'
+
+	function order(other Anchor) returns Ordering
+		let byA = table.countOrder(callableA, b: other.callableA)
+		if byA != Ordering.equalTo then return byA
+		let byB = table.countOrder(callableB, b: other.callableB)
+		if byB != Ordering.equalTo then return byB
+		let along = table.countOrder(significantA, b: other.significantA)
+		if along != Ordering.equalTo then return along
+		return table.countOrder(significantB, b: other.significantB)
+	end 'order'
+end 'Anchor'
+
+typealias Anchors = Array with Anchor
+
+// SeedLinks is, of each seed, the seed its chain goes on through, if any, whether a chain goes on through it, and whether
+// it starts a chain that is a candidate.
+type SeedLinks
+	var next as Links
+	var goesOn as Flags
+	var followed as Flags
+	var starts as Flags
+
+	static function new(seeds Count) returns SeedLinks
+		return SeedLinks{next: Links.create(seeds), goesOn: Flags.create(seeds), followed: Flags.create(seeds), starts: Flags.create(seeds)}
+	end 'new'
+
+	function link(mutates self, seed Count, to Count)
+		setLink(next, at: seed, value: to)
+		setFlag(goesOn, at: seed, value: true)
+		setFlag(followed, at: to, value: true)
+	end 'link'
+
+	// chainFrom is the seed and each seed its chain goes on through, in order.
+	function chainFrom(seed Count) returns Links
+		var chain = Links.create(0)
+		var at = seed
+		chain.push(at)
+		while flagAt(goesOn, at: at) 'next'
+			at = linkAt(next, at: at)
+			chain.push(at)
+		end 'next'
+		return chain
+	end 'chainFrom'
+end 'SeedLinks'
+
+// linksOf links each seed to the next of its chain: of the seeds of its two callables that it takes, the one nearest its
+// diagonal, the first in place of those as near. Every seed starts a chain of its own, so chains meet and never take a
+// seed from another; a chain starts a candidate when no seed's chain goes on through its first. A pair of two callables
+// where either body is under least links none and starts none: nothing in it verifies.
+function linksOf(c Corpus, seeds Seeds, least Count) returns SeedLinks
+	var order = Anchors.create(0)
+	for at in 0 upto seeds.count() 'anchors'
+		let anchor = Anchor.of(c, s: seeds.get(at), seed: at)
+		if anchor.callableA == anchor.callableB or not bodyUnder(c, callable: anchor.callableA, least: least) and not bodyUnder(c, callable: anchor.callableB, least: least) then order.push(anchor)
+	end 'anchors'
+	order.sortBy(function(x Anchor, y Anchor) gives x.order(y))
+	var links = SeedLinks.new(seeds.count())
+	for i in 0 upto order.count() 'seeds'
+		match nearestNext(order, from: i) 'next'
+			some(t) then links.link(anchorAt(order, at: i).seed, to: t)
+			none then continue 'seeds'
+		end 'next'
 	end 'seeds'
-	closeChains(c, open: open, pairs: pairs, before: Option.none)
-	return pairs
+	for anchor in order 'starts'
+		if not flagAt(links.followed, at: anchor.seed) then setFlag(links.starts, at: anchor.seed, value: true)
+	end 'starts'
+	return links
+end 'linksOf'
+
+// nearestNext is, of the seeds after the one at from in order that it takes, the one nearest its diagonal, the first of
+// those as near. order holds the seeds of each pair of callables together, by place, so those it takes lie after it
+// within the pair's seeds and before the first that starts past the gap on its first side.
+function nearestNext(order Anchors, from Count) returns Option with Count
+	let mine = anchorAt(order, at: from)
+	var found = false
+	var nearest = 0 as Count
+	var drift = 0 as Count
+	var k = forward(from, by: 1)
+	while k < order.count() 'window'
+		let next = anchorAt(order, at: k)
+		if not mine.inPairOf(next) or gapTo(mine.limitA, at: next.significantA) > maxGap then break 'window'
+		if mine.takes(next) and (not found or mine.drift(next) < drift) 'nearer'
+			found = true
+			nearest = next.seed
+			drift = mine.drift(next)
+		end 'nearer'
+		k = forward(k, by: 1)
+	end 'window'
+	if not found then return Option.none
+	return Option.some(nearest)
+end 'nearestNext'
+
+function anchorAt(anchors Anchors, at Count) returns borrowed Anchor
+	return try anchors.get(at) otherwise panic("dupescan: a seed past its anchors")
+end 'anchorAt'
+
+// gapTo is the tokens from limit up to at, none when at is inside what limit ends.
+function gapTo(limit Count, at Count) returns Count
+	if at <= limit then return 0
+	return at - limit
+end 'gapTo'
+
+function significantLimit(c Corpus, statement Count) returns Count
+	return c.significantTo(c.scopes.statementAt(statement).limit)
+end 'significantLimit'
+
+// seededEnd is past the seed's run and past its statement: a place holds whole statements, so every seeded statement is
+// taken whole, nested blocks included, and the cut's verify judges it.
+function seededEnd(c Corpus, statement Count) returns Count
+	let limit = c.scopes.statementAt(statement).limit
+	let until = runEnd(c, statement: statement)
+	if until > limit then return until
+	return limit
+end 'seededEnd'
+
+function runEnd(c Corpus, statement Count) returns Count
+	return match c.runEnds.until(statement) 'run'
+		some(at) gives at
+		none gives panic("dupescan: a seed of a statement with no run")
+	end 'run'
+end 'runEnd'
+
+// chainSeeds is the chains of the seeds that start candidates, in the seeds' order. Copies one after another in one
+// callable chain along them into two regions that overlap, which the repeats' pass splits by their seeds.
+export function chainSeeds(c Corpus, seeds Seeds, least Count) returns Chained
+	var chained = Chained.new()
+	let links = linksOf(c, seeds: seeds, least: least)
+	for at in 0 upto seeds.count() 'seeds'
+		if flagAt(links.starts, at: at) then addChain(c, seeds: seeds, links: links.chainFrom(at), least: least, chained: chained)
+	end 'seeds'
+	return chained
 end 'chainSeeds'
 
-// closeChains moves into pairs the open chains that no seed at or after before can follow, and every open chain when there
-// is no seed to come.
-function closeChains(c Corpus, mutates open Chains, mutates pairs RegionPairs, before Option with Count)
-	var kept = Chains.create(0)
-	for ch in open 'open'
-		if canFollow(ch, before: before) 'live'
-			kept.push(ch.clone())
-			continue 'open'
-		end 'live'
-		let pair = extended(c, pair: ch.region())
-		if c.fileAt(pair.a.start) == c.fileAt(pair.b.start) and pair.b.start < pair.a.limit then continue 'open'
-		pairs.push(pair)
-	end 'open'
-	open = kept
-end 'closeChains'
+// addChain adds the chain of the seeds that links names as a candidate, or as overlapping when its regions lie in one
+// callable and share a statement.
+function addChain(c Corpus, seeds Seeds, links Links, least Count, mutates chained Chained)
+	let candidate = candidateOf(c, ch: chainOf(c, seeds: seeds, links: links), links: links)
+	if c.callableHolding(candidate.whole.a.start) == c.callableHolding(candidate.whole.b.start) and statementsOf(c, region: candidate.whole.a).overlap(statementsOf(c, region: candidate.whole.b)) > 0 'overlapping'
+		chained.overlapping.push(Overlapping.make(candidate.whole.clone(), seeds: links.clone()))
+		return
+	end 'overlapping'
+	// A candidate of one seed has no prefix, so when neither of its pairs reaches the size its verify keeps nothing.
+	if links.count() == 1 and not candidate.whole.reaches(c, least: least) and not candidate.seeded.reaches(c, least: least) then return
+	chained.candidates.push(candidate)
+end 'addChain'
 
-function canFollow(ch Chain, before Option with Count) returns bool
-	return match before 'next'
-		some(at) gives (try ch.lastA + maxGap otherwise panic("dupescan: a chain past the corpus")) >= at
-		none gives false
-	end 'next'
-end 'canFollow'
+function chainOf(c Corpus, seeds Seeds, links Links) returns Chain
+	var ch = Chain.start(c, s: seedAt(seeds, at: linkAt(links, at: 0)))
+	for k in 1 upto links.count() 'seeds'
+		ch = ch.followedBy(c, s: seedAt(seeds, at: linkAt(links, at: k)))
+	end 'seeds'
+	return ch
+end 'chainOf'
 
-// extended is the pair grown at both ends for as long as its regions' tokens have the same kinds: a chain ends at its last
-// seed, which may stop short of the end of what the two places share by up to a seed and a window of tokens.
+// candidateOf is the candidate of the chain of the seeds that links names: of a chain that starts one, of a prefix, and of
+// a suffix.
+function candidateOf(c Corpus, ch Chain, links Links) returns Candidate
+	return Candidate.make(ch.wholePair(c), seeded: ch.seededPair(c), seeds: links.clone())
+end 'candidateOf'
+
+// prefixesOf is the chains the candidate's chain continued, one ending at each of its seeds before its last, as
+// candidates: a seed that continues a chain must not lose the runs that verify without it.
+function prefixesOf(c Corpus, seeds Seeds, candidate Candidate) returns Candidates
+	var prefixes = Candidates.create(0)
+	if candidate.seeds.count() < 2 then return prefixes
+	var ch = Chain.start(c, s: seedAt(seeds, at: linkAt(candidate.seeds, at: 0)))
+	var part = Links.create(0)
+	for k in 1 upto candidate.seeds.count() 'steps'
+		part.push(linkAt(candidate.seeds, at: backward(k, by: 1)))
+		prefixes.push(candidateOf(c, ch: ch, links: part))
+		ch = ch.followedBy(c, s: seedAt(seeds, at: linkAt(candidate.seeds, at: k)))
+	end 'steps'
+	return prefixes
+end 'prefixesOf'
+
+// suffixOf is the chain of the candidate's seed at from, which goes on through the candidate's seeds after it, as a
+// candidate.
+function suffixOf(c Corpus, seeds Seeds, candidate Candidate, from Count) returns Candidate
+	var links = Links.create(0)
+	for k in from upto candidate.seeds.count() 'seeds'
+		links.push(linkAt(candidate.seeds, at: k))
+	end 'seeds'
+	return candidateOf(c, ch: chainOf(c, seeds: seeds, links: links), links: links)
+end 'suffixOf'
+
+function bodyUnder(c Corpus, callable Count, least Count) returns bool
+	return c.significant(c.scopes.callableAt(callable).body()) < least
+end 'bodyUnder'
+
+function seedAt(seeds Seeds, at Count) returns Seed
+	return try seeds.get(at).clone() otherwise panic("dupescan: a chain's seed past the seeds")
+end 'seedAt'
+
+// extended is the pair grown at both ends, inside the bodies its ends are in, for as long as its regions' tokens are
+// alike: a chain ends with its last seed's runs, short of the end of what the two places share.
 function extended(c Corpus, pair RegionPair) returns RegionPair
 	var a = pair.a.clone()
 	var b = pair.b.clone()
-	let fileA = c.fileOfToken(a.start)
-	let fileB = c.fileOfToken(b.start)
-	while a.start > fileA.first and b.start > fileB.first and c.kindAt(a.start - 1) == c.kindAt(b.start - 1) 'back'
+	let firstA = c.scopes.callableAt(c.callableHolding(a.start)).bodyFirst
+	let firstB = c.scopes.callableAt(c.callableHolding(b.start)).bodyFirst
+	let limitA = c.scopes.callableAt(c.callableHolding(backward(a.limit, by: 1))).bodyLimit
+	let limitB = c.scopes.callableAt(c.callableHolding(backward(b.limit, by: 1))).bodyLimit
+	while a.start > firstA and b.start > firstB and c.alike(a.start - 1, b: b.start - 1) 'back'
 		a.start = a.start - 1
 		b.start = b.start - 1
 	end 'back'
-	while a.limit < fileA.limit and b.limit < fileB.limit and a.limit < b.start and c.kindAt(a.limit) == c.kindAt(b.limit) 'ahead'
+	while a.limit < limitA and b.limit < limitB and c.alike(a.limit, b: b.limit) 'ahead'
 		a.limit = a.limit + 1
 		b.limit = b.limit + 1
 	end 'ahead'

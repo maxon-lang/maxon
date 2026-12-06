@@ -1,87 +1,156 @@
-// Seeds: places where two runs of seedLength tokens have the same kinds. Every run of the corpus is hashed, and a file
-// keeps the least hash of each winnowWindow runs in a row, so that a shared run of seedLength + winnowWindow - 1 tokens
-// or more always yields a seed while the index holds a fraction of the runs.
+// Seeds: two statements of callables' bodies whose runs are alike, a statement's run being its first seedLength tokens
+// that are not layout, read on into its nested blocks and the siblings after it but never past the end of its block.
+// A run that holds a statement of a stretch of one shape is written alike too, since every row of a table shares its
+// keys; so it meets only a run written as it is, in a stretch or out of one.
 
-// seedLength is the tokens a seed covers: about one line and a half, long enough that two runs alike by chance are rare.
+// seedLength is the tokens a run covers: about one line and a half, long enough that two runs alike by chance are rare.
 export let seedLength = 12 as Count
 
-let winnowWindow = 8 as Count
+// textBasis starts the hash of a run seeded by its text, so that it never meets a run of the same keys by its keys.
+let textBasis = 0x84222325CBF29CE4 as Word64
 
-// commonLimit is the most places a run may have before it is taken for the language's boilerplate, which every file
-// writes, rather than for code copied: such a run seeds nothing.
-let commonLimit = 48 as Count
+// Hashing is what a fingerprint's hash reads.
+enum Hashing
+	// keys is an ordinary run's keys.
+	keys
+	// text is the text of a run that holds a statement of a stretch.
+	text
+	// verbatim is the text of an ordinary run that is written as a stretch's run is: it meets only those, since by its
+	// keys it meets every other run.
+	verbatim
+end 'Hashing'
 
-let fnvOffset = 0xCBF29CE484222325 as Word64
-
-let fnvPrime = 0x100000001B3 as Word64
-
+// Fingerprint is the hash of a statement's run, from at up to until.
 type Fingerprint
 	var hash as Word64
+	var hashing as Hashing
 	var at as Count
+	var until as Count
+	var statement as Count
 
-	static function make(hash Word64, at Count) returns Fingerprint
-		return Fingerprint{hash: hash, at: at}
+	static function make(hash Word64, hashing Hashing, at Count, until Count, statement Count) returns Fingerprint
+		return Fingerprint{hash: hash, hashing: hashing, at: at, until: until, statement: statement}
 	end 'make'
+
+	// meets is whether the two runs' hashings pair them.
+	function meets(other Fingerprint) returns bool
+		return match hashing 'mine'
+			keys gives other.hashing == Hashing.keys
+			text gives other.hashing != Hashing.keys
+			verbatim gives other.hashing == Hashing.text
+		end 'mine'
+	end 'meets'
 end 'Fingerprint'
 
 typealias Fingerprints = Array with Fingerprint
 
-typealias Hashes = Array with Word64
-
-// Seed is a run of seedLength tokens at a and the run of the same kinds at b, after a in the corpus.
+// Seed is the statement at a and the statement alike at b, after a in the corpus, each named by its handle too.
 export type Seed
 	export var a as Count
 	export var b as Count
+	var statementA as Count
+	var statementB as Count
+	// files orders the seeds by their files: a's, then b's.
+	var files as Count
 
-	static function make(a Count, b Count) returns Seed
-		return Seed{a: a, b: b}
+	static function make(a Count, b Count, statementA Count, statementB Count, files Count) returns Seed
+		return Seed{a: a, b: b, statementA: statementA, statementB: statementB, files: files}
 	end 'make'
 end 'Seed'
 
 export typealias Seeds = Array with Seed
 
-function runHash(c Corpus, at Count) returns Word64
+// RunEnds is, of each statement whose block holds seedLength tokens from its start, past the last token of its run.
+type RunEnds
+	var ends as Links
+	var seeded as Flags
+
+	static function new() returns RunEnds
+		return RunEnds{ends: Links.create(0), seeded: Flags.create(0)}
+	end 'new'
+
+	static function of(c Corpus) returns RunEnds
+		let statements = c.scopes.statements.count()
+		var runs = RunEnds{ends: Links.create(statements), seeded: Flags.create(statements)}
+		for s in 0 upto statements 'statements'
+			let st = c.scopes.statementAt(s)
+			var taken = 0 as Count
+			for at in st.start upto c.blockLimit(st.block) 'tokens'
+				if c.isLayout(at) then continue 'tokens'
+				taken = forward(taken, by: 1)
+				if taken == seedLength 'run'
+					setLink(runs.ends, at: s, value: forward(at, by: 1))
+					setFlag(runs.seeded, at: s, value: true)
+					break 'tokens'
+				end 'run'
+			end 'tokens'
+		end 'statements'
+		return runs
+	end 'of'
+
+	function until(statement Count) returns Option with Count
+		if not (try seeded.get(statement) otherwise panic("dupescan: a statement past the table")) then return Option.none
+		return Option.some(linkAt(ends, at: statement))
+	end 'until'
+end 'RunEnds'
+
+function runHash(c Corpus, at Count, until Count, textual bool) returns Word64
 	var h = fnvOffset
-	for i in 0 upto seedLength 'kinds'
-		h = (h xor (c.kindAt(try at + i otherwise panic("dupescan: a run past the corpus")) as Word64)) * fnvPrime
-	end 'kinds'
+	if textual then h = textBasis
+	for t in at upto until 'tokens'
+		if c.isLayout(t) then continue 'tokens'
+		h = c.mixKeyAt(t, into: h)
+		if textual then h = c.mixText(t, into: h)
+	end 'tokens'
 	return h
 end 'runHash'
 
-// winnow adds the fingerprints of the file: of each winnowWindow runs in a row, the one of least hash, the last of them on
-// a tie, once.
-function winnow(c Corpus, file ScannedFile, mutates prints Fingerprints)
-	let tokens = try file.limit - file.first otherwise panic("dupescan: a file that ends before it starts")
-	if tokens < seedLength then return
-	let runs = tokens - seedLength + 1
-	var hashes = Hashes.create(0)
-	for i in 0 upto runs 'hash'
-		hashes.push(runHash(c, at: try file.first + i otherwise panic("dupescan: a run past the corpus")))
-	end 'hash'
-	var windows = 1 as Count
-	if runs > winnowWindow then windows = runs - winnowWindow + 1
-	let width = try runs - windows + 1 otherwise panic("dupescan: more windows than runs")
-	var taken = 0 as Count
-	var any = false
-	for w in 0 upto windows 'windows'
-		var least = w
-		for i in w upto try w + width otherwise panic("dupescan: a window past its runs") 'runs'
-			if hashAt(hashes, at: i) <= hashAt(hashes, at: least) then least = i
-		end 'runs'
-		if any and least == taken then continue 'windows'
-		prints.push(Fingerprint.make(hashAt(hashes, at: least), at: try file.first + least otherwise panic("dupescan: a run past the corpus")))
-		taken = least
-		any = true
-	end 'windows'
-end 'winnow'
+function addPrint(c Corpus, mutates prints Fingerprints, mutates texts Hashes, at Count, until Count, statement Count)
+	let textual = c.isTextual(at, until: until)
+	let hash = runHash(c, at: at, until: until, textual: textual)
+	prints.push(Fingerprint.make(hash, hashing: Hashing.text if textual else Hashing.keys, at: at, until: until, statement: statement))
+	if textual then texts.push(hash)
+end 'addPrint'
 
-function hashAt(hashes Hashes, at Count) returns Word64
-	return try hashes.get(at) otherwise panic("dupescan: a run past its file")
-end 'hashAt'
+// addVerbatim adds, of each ordinary run written as a run of a stretch is, its text's hash.
+function addVerbatim(c Corpus, mutates prints Fingerprints, mutates texts Hashes)
+	if texts.count() == 0 then return
+	texts.sortBy(hashOrder)
+	let keyed = prints.count()
+	for i in 0 upto keyed 'prints'
+		let p = printAt(prints, at: i).clone()
+		if p.hashing != Hashing.keys then continue 'prints'
+		let hash = runHash(c, at: p.at, until: p.until, textual: true)
+		if holdsHash(texts, hash: hash) then prints.push(Fingerprint.make(hash, hashing: Hashing.verbatim, at: p.at, until: p.until, statement: p.statement))
+	end 'prints'
+end 'addVerbatim'
 
-function placeAt(prints Fingerprints, at Count) returns Count
-	return (try prints.get(at) otherwise panic("dupescan: a fingerprint past the index")).at
-end 'placeAt'
+function hashOrder(a Word64, b Word64) returns Ordering
+	if a < b then return Ordering.lessThan
+	if a > b then return Ordering.greaterThan
+	return Ordering.equalTo
+end 'hashOrder'
+
+// holdsHash is whether the sorted hashes hold the hash.
+function holdsHash(sorted Hashes, hash Word64) returns bool
+	var low = 0 as Count
+	var high = sorted.count()
+	while low < high 'search'
+		let middle = forward(low, by: high) / 2
+		let found = try sorted.get(middle) otherwise panic("dupescan: a hash past the sorted hashes")
+		if found == hash then return true
+		if found < hash 'below'
+			low = forward(middle, by: 1)
+		end 'below' else 'above'
+			high = middle
+		end 'above'
+	end 'search'
+	return false
+end 'holdsHash'
+
+function printAt(prints Fingerprints, at Count) returns borrowed Fingerprint
+	return try prints.get(at) otherwise panic("dupescan: a fingerprint past the index")
+end 'printAt'
 
 function fingerprintOrder(a Fingerprint, b Fingerprint) returns Ordering
 	if a.hash < b.hash then return Ordering.lessThan
@@ -89,50 +158,55 @@ function fingerprintOrder(a Fingerprint, b Fingerprint) returns Ordering
 	return table.countOrder(a.at, b: b.at)
 end 'fingerprintOrder'
 
-// sameRun is whether the seedLength tokens at a and at b have the same kinds, which two runs of one hash need not.
-function sameRun(c Corpus, a Count, b Count) returns bool
-	for i in 0 upto seedLength 'kinds'
-		if c.kindAt(try a + i otherwise panic("dupescan: a run past the corpus")) != c.kindAt(try b + i otherwise panic("dupescan: a run past the corpus")) then return false
-	end 'kinds'
-	return true
+// sameRun is whether two runs are alike, which two runs of one hash need not be: token by token, layout left out, and
+// written alike where either is seeded by its text.
+function sameRun(c Corpus, a Fingerprint, b Fingerprint) returns bool
+	let textual = c.isTextual(a.at, until: a.until) or c.isTextual(b.at, until: b.until)
+	return c.writtenAlike(Region.make(a.at, limit: a.until), b: Region.make(b.at, limit: b.until), byText: textual)
 end 'sameRun'
 
-// findSeeds is every pair of places whose runs share a fingerprint and are not boilerplate, sorted by their files and
-// then by place.
+// findSeeds is every pair of statements whose runs are alike, sorted by their files and then by place. Two runs of one
+// file that share a token are a file repeating itself in place, and are left out.
 export function findSeeds(c Corpus) returns Seeds
 	var prints = Fingerprints.create(0)
-	for f in c.files 'files'
-		winnow(c, file: f, prints: prints)
-	end 'files'
+	var texts = Hashes.create(0)
+	for s in 0 upto c.scopes.statements.count() 'statements'
+		let at = c.scopes.statementAt(s).start
+		match c.runEnds.until(s) 'run'
+			some(until) then addPrint(c, prints: prints, texts: texts, at: at, until: until, statement: s)
+			none then continue 'statements'
+		end 'run'
+	end 'statements'
+	addVerbatim(c, prints: prints, texts: texts)
 	prints.sortBy(fingerprintOrder)
 	var seeds = Seeds.create(0)
 	var from = 0 as Count
 	while from < prints.count() 'hashes'
 		var until = from + 1
-		while until < prints.count() and prints.get(until).hash == prints.get(from).hash 'same'
+		while until < prints.count() and printAt(prints, at: until).hash == printAt(prints, at: from).hash 'same'
 			until = until + 1
 		end 'same'
-		if until >= from + 2 and until <= from + commonLimit 'shared'
-			for i in from upto until 'left'
-				for j in i + 1 upto until 'right'
-					let a = placeAt(prints, at: i)
-					let b = placeAt(prints, at: j)
-					if c.fileAt(a) == c.fileAt(b) and b < (try a + seedLength otherwise panic("dupescan: a run past the corpus")) then continue 'right'
-					if sameRun(c, a: a, b: b) then seeds.push(Seed.make(a, b: b))
-				end 'right'
-			end 'left'
-		end 'shared'
+		for i in from upto until 'left'
+			for j in i + 1 upto until 'right'
+				let a = printAt(prints, at: i)
+				let b = printAt(prints, at: j)
+				if not a.meets(b) or c.fileAt(a.at) == c.fileAt(b.at) and b.at < a.until then continue 'right'
+				if sameRun(c, a: a, b: b) then seeds.push(Seed.make(a.at, b: b.at, statementA: a.statement, statementB: b.statement, files: filesOf(c, a: a.at, b: b.at)))
+			end 'right'
+		end 'left'
 		from = until
 	end 'hashes'
-	seeds.sortBy(function(x Seed, y Seed) gives seedOrder(c, x: x, y: y))
+	seeds.sortBy(seedOrder)
 	return seeds
 end 'findSeeds'
 
-function seedOrder(c Corpus, x Seed, y Seed) returns Ordering
-	let byFileA = table.countOrder(c.fileAt(x.a), b: c.fileAt(y.a))
-	if byFileA != Ordering.equalTo then return byFileA
-	let byFileB = table.countOrder(c.fileAt(x.b), b: c.fileAt(y.b))
-	if byFileB != Ordering.equalTo then return byFileB
+function filesOf(c Corpus, a Count, b Count) returns Count
+	return try c.fileAt(a) * c.files.count() + c.fileAt(b) otherwise panic("dupescan: a pair of files past a count")
+end 'filesOf'
+
+function seedOrder(x Seed, y Seed) returns Ordering
+	let byFiles = table.countOrder(x.files, b: y.files)
+	if byFiles != Ordering.equalTo then return byFiles
 	let byA = table.countOrder(x.a, b: y.a)
 	if byA != Ordering.equalTo then return byA
 	return table.countOrder(x.b, b: y.b)

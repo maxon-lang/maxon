@@ -1,0 +1,479 @@
+// Repeats: the stretches of one block that repeat with a period, found from the chains whose two regions in one callable
+// overlap, and the groups of the runs a callable verified with itself.
+
+// Periodic is the stretches the overlapping chains found, in the order of their statements, each callable's a slice of
+// them, the cuts those chains make: their ordinary cuts, and every two tiles of each stretch, and the pairs of their runs
+// in two blocks, verified as any candidate is.
+type Periodic
+	var stretches as Stretches
+	var callables as Links
+	var cuts as Cuts
+	var apart as RegionPairs
+	// callableStretches is the stretches of whole callables of one sequence, by the callables' numbers, in order.
+	var callableStretches as Stretches
+
+	static function make(consumes stretches Stretches, consumes callables Links, consumes cuts Cuts, consumes apart RegionPairs) returns Periodic
+		return Periodic{stretches: stretches, callables: callables, cuts: cuts, apart: apart, callableStretches: Stretches.create(0)}
+	end 'make'
+
+	function firstOf(callable Count) returns Count
+		return firstAtLeast(callables, from: 0, until: callables.count(), value: callable)
+	end 'firstOf'
+
+	function limitOf(callable Count) returns Count
+		return firstAtLeast(callables, from: 0, until: callables.count(), value: forward(callable, by: 1))
+	end 'limitOf'
+
+	function stretchAt(at Count) returns Stretch
+		return try stretches.get(at).clone() otherwise panic("dupescan: a stretch past the periodic")
+	end 'stretchAt'
+end 'Periodic'
+
+// Part is the outermost statements of an overlapping chain's seeds, from first to last on its first side, whose
+// counterparts are shift statements after them.
+type Part
+	var shift as Count
+	var first as Count
+	var last as Count
+
+	static function make(shift Count, first Count, last Count) returns Part
+		return Part{shift: shift, first: first, last: last}
+	end 'make'
+end 'Part'
+
+typealias Parts = Array with Part
+
+// periodicOf is the stretches and the cuts of the overlapping chains. Every stretch exists before a cut is verified: each
+// cut's size counts the stretches that hold it.
+function periodicOf(c Corpus, seeds Seeds, overlapping Overlappings, options Options) returns Periodic
+	var found = Stretches.create(0)
+	var cuts = Cuts.create(0)
+	var apart = RegionPairs.create(0)
+	for o in overlapping 'overlapping'
+		let parts = partsOf(c, seeds: seeds, o: o, apart: apart)
+		for part in parts 'parts'
+			addPart(part, alike: partAlike(c, part: part, options: options), stretches: found, cuts: cuts)
+		end 'parts'
+	end 'overlapping'
+	found.sortBy(stretchOrder)
+	var stretches = Stretches.create(0)
+	var callables = Links.create(0)
+	for st in found 'found'
+		let n = stretches.count()
+		let callable = c.callableHolding(c.scopes.statementAt(st.first).start)
+		if n > 0 and callable < linkAt(callables, at: n - 1) then panic("dupescan: stretches out of their callables' order")
+		if isMultiple(stretches, from: firstAtLeast(callables, from: 0, until: n, value: callable), st: st) then continue 'found'
+		addTiles(st, cuts: cuts)
+		stretches.push(st.clone())
+		callables.push(callable)
+	end 'found'
+	return Periodic.make(stretches, callables: callables, cuts: cuts, apart: apart)
+end 'periodicOf'
+
+// stretchOrder puts a stretch after every stretch that starts no later and holds it, whose periods it may be a multiple of.
+function stretchOrder(x Stretch, y Stretch) returns Ordering
+	let byFirst = table.countOrder(x.first, b: y.first)
+	if byFirst != Ordering.equalTo then return byFirst
+	let byLimit = table.countOrder(y.limit, b: x.limit)
+	if byLimit != Ordering.equalTo then return byLimit
+	return table.countOrder(x.period, b: y.period)
+end 'stretchOrder'
+
+// isMultiple is whether a stretch from from on holds the stretch's statements with a period that divides its: it is that
+// stretch at a longer period, as a stretch of one shape is only at its least, and its tiles would each be several periods.
+function isMultiple(stretches Stretches, from Count, st Stretch) returns bool
+	for k in from upto stretches.count() 'kept'
+		let other = stretches.get(k)
+		if other.first > st.first or st.limit > other.limit or other.period > st.period then continue 'kept'
+		if (try st.period mod other.period otherwise panic("dupescan: a stretch of no period")) == 0 then return true
+	end 'kept'
+	return false
+end 'isMultiple'
+
+// partsOf is the parts of the chain: each seed's statements taken to the outermost statements of the chain's regions that
+// hold them, split where the shift between them changes and where they are of two blocks. Seeds whose statements are of
+// two blocks add, once for each two blocks, the pair of the runs of those blocks that lie in the chain's regions: neither
+// of two blocks' statements holds the other's, so the chain's overlap is not theirs.
+function partsOf(c Corpus, seeds Seeds, o Overlapping, mutates apart RegionPairs) returns Parts
+	var limit = o.pair.b.limit
+	if o.pair.a.limit > limit then limit = o.pair.a.limit
+	let runs = maximalRuns(c, region: Region.make(o.pair.a.start, limit: limit))
+	var parts = Parts.create(0)
+	var joins = false
+	let from = apart.count()
+	for at in o.seeds 'seeds'
+		let s = seedAt(seeds, at: at)
+		var a = outerOf(c, runs: runs, statement: s.statementA)
+		var b = outerOf(c, runs: runs, statement: s.statementB)
+		if not splitInside(c, a: a, b: b, statementA: s.statementA, statementB: s.statementB) 'held'
+			joins = false
+			continue 'seeds'
+		end 'held'
+		if c.scopes.statementAt(a.statement).block != c.scopes.statementAt(b.statement).block 'apart'
+			joins = false
+			addApart(RegionPair.make(clipped(runRegion(c, run: a.run), to: o.pair.a), b: clipped(runRegion(c, run: b.run), to: o.pair.b)), from: from, apart: apart)
+			continue 'seeds'
+		end 'apart'
+		let shift = backward(b.statement, by: a.statement)
+		let n = parts.count()
+		if joins and n > 0 and parts.get(n - 1).shift == shift and c.scopes.statementAt(parts.get(n - 1).first).block == c.scopes.statementAt(a.statement).block 'same'
+			var part = parts.get(n - 1).clone()
+			part.last = a.statement
+			parts.set(n - 1, value: part)
+			continue 'seeds'
+		end 'same'
+		parts.push(Part.make(shift, first: a.statement, last: a.statement))
+		joins = true
+	end 'seeds'
+	return parts
+end 'partsOf'
+
+// addApart adds the pair from from on unless it is there or one of its regions holds no token.
+function addApart(consumes pair RegionPair, from Count, mutates apart RegionPairs)
+	if pair.a.tokens() == 0 or pair.b.tokens() == 0 then return
+	for k in from upto apart.count() 'apart'
+		let other = apart.get(k)
+		if regionOrder(other.a, y: pair.a) == Ordering.equalTo and regionOrder(other.b, y: pair.b) == Ordering.equalTo then return
+	end 'apart'
+	apart.push(pair)
+end 'addApart'
+
+// clipped is the region's tokens that lie in to, none when they share none.
+function clipped(region Region, to Region) returns Region
+	let start = region.start if region.start > to.start else to.start
+	let limit = region.limit if region.limit < to.limit else to.limit
+	return Region.make(start, limit: limit if limit > start else start)
+end 'clipped'
+
+// Outer is a seeded statement's outermost statement in its chain's regions, and the run of its block that holds it.
+type Outer
+	var statement as Count
+	var run as Run
+
+	static function make(statement Count, consumes run Run) returns Outer
+		return Outer{statement: statement, run: run}
+	end 'make'
+end 'Outer'
+
+// outerOf is the statement of the runs that holds the statement, with its run: a seeded statement lies whole in its
+// chain's regions.
+function outerOf(c Corpus, runs Runs, statement Count) returns Outer
+	let at = c.scopes.statementAt(statement).start
+	for run in runs 'runs'
+		if runHolds(c, run: run, at: at) then return Outer.make(statementHolding(c, run: run, at: at), run: run.clone())
+	end 'runs'
+	panic("dupescan: a seeded statement outside its chain's regions")
+end 'outerOf'
+
+// splitInside takes the seeded statements that one outermost statement holds to its outermost nested statements that
+// each holds but not the other, a block deeper at a time, and is whether there are such: there are none when one holds
+// the other.
+function splitInside(c Corpus, mutates a Outer, mutates b Outer, statementA Count, statementB Count) returns bool
+	while a.statement == b.statement 'deeper'
+		let runs = maximalRuns(c, region: nestedSide(c, run: Run.make(a.statement, last: a.statement), nested: true))
+		if not anyHolds(c, runs: runs, statement: statementA) or not anyHolds(c, runs: runs, statement: statementB) then return false
+		a = outerOf(c, runs: runs, statement: statementA)
+		b = outerOf(c, runs: runs, statement: statementB)
+	end 'deeper'
+	return true
+end 'splitInside'
+
+function anyHolds(c Corpus, runs Runs, statement Count) returns bool
+	let at = c.scopes.statementAt(statement).start
+	for run in runs 'runs'
+		if runHolds(c, run: run, at: at) then return true
+	end 'runs'
+	return false
+end 'anyHolds'
+
+// addPart adds what each maximal run of m units of the part, statements or callables, makes whose every unit is alike the
+// one shift after it, as alike says from the part's first: shorter than the shift, one cut of the two runs; else a stretch
+// of that period from its first unit, whose tiles are each period from there.
+function addPart(part Part, alike Flags, mutates stretches Stretches, mutates cuts Cuts)
+	var k = part.first
+	while k <= part.last 'pairs'
+		if not flagAt(alike, at: backward(k, by: part.first)) 'unlike'
+			k = forward(k, by: 1)
+			continue 'pairs'
+		end 'unlike'
+		var m = 1 as Count
+		while forward(k, by: m) <= part.last and flagAt(alike, at: backward(forward(k, by: m), by: part.first)) 'alike'
+			m = forward(m, by: 1)
+		end 'alike'
+		if m < part.shift 'cut'
+			let b = forward(k, by: part.shift)
+			cuts.push(Cut.make(Run.make(k, last: backward(forward(k, by: m), by: 1)), b: Run.make(b, last: backward(forward(b, by: m), by: 1))))
+		end 'cut' else 'stretch'
+			stretches.push(Stretch.make(k, limit: forward(k, by: forward(m, by: part.shift)), period: part.shift))
+		end 'stretch'
+		k = forward(k, by: m)
+	end 'pairs'
+end 'addPart'
+
+// partAlike is whether each statement of the part, nested blocks included, is alike the one shift after it.
+function partAlike(c Corpus, part Part, options Options) returns Flags
+	var alike = Flags.create(0)
+	var scratch = Scratch.new()
+	for k in part.first upto forward(part.last, by: 1) 'statements'
+		let b = forward(k, by: part.shift)
+		alike.push(regionsAlike(c, a: runRegion(c, run: Run.make(k, last: k)), b: runRegion(c, run: Run.make(b, last: b)), options: options, scratch: scratch))
+	end 'statements'
+	return alike
+end 'partAlike'
+
+// regionsAlike is whether two regions, two whole statements or two callables' bodies, are as alike as options ask.
+function regionsAlike(c Corpus, a Region, b Region, options Options, mutates scratch Scratch) returns bool
+	if not mayReach(c, a: a, b: b, threshold: options.similarity, scratch: scratch) then return false
+	return align(c, a: a, b: b, scratch: scratch).similarity() >= options.similarity
+end 'regionsAlike'
+
+// addTiles adds a cut of every two of the stretch's whole periods; a leftover shorter than a period is no tile.
+function addTiles(st Stretch, mutates cuts Cuts)
+	let tiles = try backward(st.limit, by: st.first) / st.period otherwise panic("dupescan: a stretch of no period")
+	for i in 0 upto tiles 'first'
+		for j in forward(i, by: 1) upto tiles 'second'
+			cuts.push(Cut.make(tileOf(st, at: i), b: tileOf(st, at: j)))
+		end 'second'
+	end 'first'
+end 'addTiles'
+
+function tileOf(st Stretch, at Count) returns Run
+	let first = forward(st.first, by: try at * st.period otherwise panic("dupescan: a tile past a count"))
+	return Run.make(first, last: backward(forward(first, by: st.period), by: 1))
+end 'tileOf'
+
+typealias PlaceSets = Array with Regions
+
+// addRepeats adds the place sets of the units that repeat themselves, each unit's of the pairs it verified with itself.
+function addRepeats(verified Verifieds, mutates placeSets PlaceSets)
+	var inside = Verifieds.create(0)
+	for v in verified 'verified'
+		if v.unitA == v.unitB then inside.push(v.clone())
+	end 'verified'
+	inside.sortBy(function(x Verified, y Verified) gives table.countOrder(x.unitA, b: y.unitA))
+	var from = 0 as Count
+	while from < inside.count() 'units'
+		let unit = inside.get(from).unitA
+		var pairs = RegionPairs.create(0)
+		var until = from
+		while until < inside.count() and inside.get(until).unitA == unit 'same'
+			pairs.push(RegionPair.make(inside.get(until).a.clone(), b: inside.get(until).b.clone()))
+			until = forward(until, by: 1)
+		end 'same'
+		for places in repeatPlaces(pairs) 'sets'
+			placeSets.push(places.clone())
+		end 'sets'
+		from = until
+	end 'units'
+end 'addRepeats'
+
+// familiesOf is the place sets of the families: each class of two or more callables under the size of a copy whose bodies
+// hold seedLength tokens that are not layout, and whose such tokens, header to end, are alike one for one; each place a
+// member's whole declaration, in the order of the corpus. The floor is on the body, so that callables alike only in their
+// headers, a getter's one return, are no family; the size is the whole declaration's, which folding the family removes.
+function familiesOf(c Corpus, options Options) returns PlaceSets
+	var hashed = CallableHashes.create(0)
+	for k in 0 upto c.scopes.callables.count() 'callables'
+		let f = c.scopes.callableAt(k)
+		if c.significant(f.shown()) >= options.minTokens or c.significant(f.body()) < seedLength then continue 'callables'
+		hashed.push(CallableHash.make(c.alikeHash(f.shown()), callable: k))
+	end 'callables'
+	hashed.sortBy(callableHashOrder)
+	var families = PlaceSets.create(0)
+	var from = 0 as Count
+	while from < hashed.count() 'hashes'
+		var until = forward(from, by: 1)
+		while until < hashed.count() and hashed.get(until).hash == hashed.get(from).hash 'same'
+			until = forward(until, by: 1)
+		end 'same'
+		addClasses(c, hashed: hashed, from: from, until: until, families: families)
+		from = until
+	end 'hashes'
+	return families
+end 'familiesOf'
+
+// addClasses adds the classes of two or more of the callables from from up to until, which share a hash: a hash never
+// decides, each member is compared token for token with its class's first.
+function addClasses(c Corpus, hashed CallableHashes, from Count, until Count, mutates families PlaceSets)
+	var taken = Flags.create(backward(until, by: from))
+	for i in from upto until 'firsts'
+		if flagAt(taken, at: backward(i, by: from)) then continue 'firsts'
+		let first = c.scopes.callableAt(hashedCallable(hashed, at: i)).shown()
+		var places = Regions.create(0)
+		places.push(first.clone())
+		for j in forward(i, by: 1) upto until 'members'
+			if flagAt(taken, at: backward(j, by: from)) then continue 'members'
+			let member = c.scopes.callableAt(hashedCallable(hashed, at: j)).shown()
+			if not c.writtenAlike(first, b: member, byText: false) then continue 'members'
+			setFlag(taken, at: backward(j, by: from), value: true)
+			places.push(member)
+		end 'members'
+		if places.count() >= 2 then families.push(places)
+	end 'firsts'
+end 'addClasses'
+
+// CallableHash is a callable and the hash of its alike keys, header to end.
+type CallableHash
+	var hash as Word64
+	var callable as Count
+
+	static function make(hash Word64, callable Count) returns CallableHash
+		return CallableHash{hash: hash, callable: callable}
+	end 'make'
+end 'CallableHash'
+
+typealias CallableHashes = Array with CallableHash
+
+function hashedCallable(hashed CallableHashes, at Count) returns Count
+	return (try hashed.get(at) otherwise panic("dupescan: a callable past the hashed")).callable
+end 'hashedCallable'
+
+function callableHashOrder(x CallableHash, y CallableHash) returns Ordering
+	if x.hash < y.hash then return Ordering.lessThan
+	if x.hash > y.hash then return Ordering.greaterThan
+	return table.countOrder(x.callable, b: y.callable)
+end 'callableHashOrder'
+
+// repeatPlaces is the groups of one unit's verified pairs of runs, each its places in order: the maximal sets of two or
+// more runs every two of which verified. Adding a pair never parts one already added: some group still has its two runs
+// in two of its places.
+function repeatPlaces(pairs RegionPairs) returns PlaceSets
+	var runs = Regions.create(0)
+	for p in pairs 'runs'
+		runs.push(p.a.clone())
+		runs.push(p.b.clone())
+	end 'runs'
+	runs.sortBy(function(x Region, y Region) gives regionOrder(x, y: y))
+	var distinct = Regions.create(0)
+	for r in runs 'distinct'
+		let n = distinct.count()
+		if n > 0 and regionOrder(distinct.get(n - 1), y: r) == Ordering.equalTo then continue 'distinct'
+		distinct.push(r.clone())
+	end 'distinct'
+	var arcs = Pairs.create(0)
+	for p in pairs 'arcs'
+		let a = regionIndex(distinct, region: p.a)
+		let b = regionIndex(distinct, region: p.b)
+		arcs.push(Pair.make(a, head: b))
+		arcs.push(Pair.make(b, head: a))
+	end 'arcs'
+	arcs.sortBy(pairOrder)
+	var once = Pairs.create(0)
+	for arc in arcs 'once'
+		let n = once.count()
+		if n > 0 and pairOrder(once.get(n - 1), y: arc) == Ordering.equalTo then continue 'once'
+		once.push(arc.clone())
+	end 'once'
+	var search = CliqueSearch.of(Arcs.of(distinct.count(), pairs: once))
+	search.run()
+	var found = PlaceSets.create(0)
+	for clique in search.cliques 'cliques'
+		if clique.count() < 2 then continue 'cliques'
+		var members = clique.clone()
+		members.sortBy(function(x Count, y Count) gives table.countOrder(x, b: y))
+		var places = Regions.create(0)
+		for m in members 'members'
+			places.push(regionAt(distinct, at: m))
+		end 'members'
+		found.push(places)
+	end 'cliques'
+	return found
+end 'repeatPlaces'
+
+function regionIndex(regions Regions, region Region) returns Count
+	var low = 0 as Count
+	var high = regions.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if regionOrder(regionAt(regions, at: middle), y: region) == Ordering.lessThan 'before'
+			low = forward(middle, by: 1)
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'search'
+	if low == regions.count() or regionOrder(regionAt(regions, at: low), y: region) != Ordering.equalTo then panic("dupescan: a run of no place")
+	return low
+end 'regionIndex'
+
+// dominatedSets flags each set another holds place by place, each of its places in a different place of the other's; of
+// equal sets, the first is kept. One rule for groups across units and inside one. Only a set with a place holding a
+// set's first place can hold it, and such a place starts no later in its file.
+function dominatedSets(c Corpus, placeSets PlaceSets) returns Flags
+	var starts = Pairs.create(0)
+	for i in 0 upto placeSets.count() 'sets'
+		for r in placeSets.get(i) 'places'
+			starts.push(Pair.make(r.start, head: i))
+		end 'places'
+	end 'sets'
+	starts.sortBy(pairOrder)
+	var dominated = Flags.create(placeSets.count())
+	var checkedFor = Links.create(placeSets.count())
+	for i in 0 upto placeSets.count() 'sets'
+		let mine = setAt(placeSets, at: i)
+		let r = regionAt(mine, at: 0)
+		let file = c.fileAt(r.start)
+		var at = 0 as Count
+		var high = starts.count()
+		while at < high 'search'
+			let middle = at + (high - at) / 2
+			if arcAt(starts, at: middle).tail <= r.start 'atOrBefore'
+				at = forward(middle, by: 1)
+			end 'atOrBefore' else 'after'
+				high = middle
+			end 'after'
+		end 'search'
+		while at > 0 'before'
+			at = backward(at, by: 1)
+			let e = arcAt(starts, at: at)
+			if c.fileAt(e.tail) != file then break 'before'
+			if e.head == i or linkAt(checkedFor, at: e.head) == forward(i, by: 1) then continue 'before'
+			setLink(checkedFor, at: e.head, value: forward(i, by: 1))
+			let theirs = setAt(placeSets, at: e.head)
+			if not holdsEach(theirs, small: mine) then continue 'before'
+			if e.head < i or not holdsEach(mine, small: theirs) 'held'
+				setFlag(dominated, at: i, value: true)
+				break 'before'
+			end 'held'
+		end 'before'
+	end 'sets'
+	return dominated
+end 'dominatedSets'
+
+function arcAt(pairs Pairs, at Count) returns Pair
+	return try pairs.get(at).clone() otherwise panic("dupescan: a pair past its list")
+end 'arcAt'
+
+function setAt(placeSets PlaceSets, at Count) returns Regions
+	return try placeSets.get(at).clone() otherwise panic("dupescan: a set past the sets")
+end 'setAt'
+
+// holdsEach is whether each region of small lies in a different region of big: a matching, grown by augmenting paths.
+function holdsEach(big Regions, small Regions) returns bool
+	if small.count() > big.count() then return false
+	var owner = Links.create(big.count())
+	var taken = Flags.create(big.count())
+	for i in 0 upto small.count() 'small'
+		var seen = Flags.create(big.count())
+		if not placeIn(big, small: small, at: i, seen: seen, owner: owner, taken: taken) then return false
+	end 'small'
+	return true
+end 'holdsEach'
+
+// placeIn is whether small's region at at lies in a region of big not yet seen that is free, or whose owner moves to
+// another.
+function placeIn(big Regions, small Regions, at Count, mutates seen Flags, mutates owner Links, mutates taken Flags) returns bool
+	let r = regionAt(small, at: at)
+	for j in 0 upto big.count() 'big'
+		if flagAt(seen, at: j) or not regionWithin(r, of: regionAt(big, at: j)) then continue 'big'
+		setFlag(seen, at: j, value: true)
+		if flagAt(taken, at: j) and not placeIn(big, small: small, at: linkAt(owner, at: j), seen: seen, owner: owner, taken: taken) then continue 'big'
+		setFlag(taken, at: j, value: true)
+		setLink(owner, at: j, value: at)
+		return true
+	end 'big'
+	return false
+end 'placeIn'
+
+function regionWithin(r Region, of Region) returns bool
+	return of.start <= r.start and r.limit <= of.limit
+end 'regionWithin'

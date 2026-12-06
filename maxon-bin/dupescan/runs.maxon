@@ -1,0 +1,266 @@
+// Runs: two or more consecutive callables of one sequence whose bodies are alike, callable by callable, those of a run of
+// another place are one place, the vertex of its sequence. A sequence alike itself at a distance repeats with that period,
+// its places its whole tiles, as statements do.
+
+// Sequences is each callable's sequence, the maximal chain of whole callables of one file each followed by the next with
+// only layout between, by the callables in order.
+type Sequences
+	var sequence as Links
+	var firsts as Links
+
+	static function of(c Corpus) returns Sequences
+		var sequence = Links.create(0)
+		var firsts = Links.create(0)
+		for k in 0 upto c.scopes.callables.count() 'callables'
+			if k == 0 or not followed(c, callable: backward(k, by: 1)) then firsts.push(k)
+			sequence.push(backward(firsts.count(), by: 1))
+		end 'callables'
+		firsts.push(c.scopes.callables.count())
+		return Sequences{sequence: sequence, firsts: firsts}
+	end 'of'
+
+	function sequenceOf(callable Count) returns Count
+		return linkAt(sequence, at: callable)
+	end 'sequenceOf'
+
+	function length(callable Count) returns Count
+		let s = self.sequenceOf(callable)
+		return backward(linkAt(firsts, at: forward(s, by: 1)), by: linkAt(firsts, at: s))
+	end 'length'
+
+	// unitOf is the vertex of the callable's sequence in a group's graph, numbered after the callables'.
+	function unitOf(callable Count) returns Count
+		return forward(sequence.count(), by: self.sequenceOf(callable))
+	end 'unitOf'
+
+	// together is whether two callables are each the one in a sequence after the other's.
+	function together(a Count, b Count) returns bool
+		return self.sequenceOf(a) == self.sequenceOf(b)
+	end 'together'
+end 'Sequences'
+
+// runPlaces is the pairs of runs that verify, and the callable stretches it records in the periodic: every stretch exists
+// before a run's size counts the stretches it overlaps.
+function runPlaces(c Corpus, joined Links, options Options, mutates periodic Periodic) returns Verifieds
+	let sq = Sequences.of(c)
+	var scratch = Scratch.new()
+	let n = c.scopes.callables.count()
+	let keys = candidatePairs(c, joined: joined, sq: sq)
+	var parts = Pairs.create(0)
+	for key in keys 'same'
+		let a = keyFirst(key, n: n)
+		let b = keySecond(key, n: n)
+		if sq.together(a, b: b) then parts.push(Pair.make(backward(b, by: a), head: a))
+	end 'same'
+	parts.sortBy(pairOrder)
+	var found = Stretches.create(0)
+	var cuts = Cuts.create(0)
+	var at = 0 as Count
+	while at < parts.count() 'parts'
+		let shift = parts.get(at).tail
+		let first = parts.get(at).head
+		var last = first
+		var alike = Flags.create(0)
+		while at < parts.count() and parts.get(at).tail == shift and parts.get(at).head == last and sq.together(first, b: last) 'part'
+			alike.push(regionsAlike(c, a: c.scopes.callableAt(last).body(), b: c.scopes.callableAt(forward(last, by: shift)).body(), options: options, scratch: scratch))
+			last = forward(last, by: 1)
+			at = forward(at, by: 1)
+		end 'part'
+		addPart(Part.make(shift, first: first, last: backward(last, by: 1)), alike: alike, stretches: found, cuts: cuts)
+	end 'parts'
+	found.sortBy(stretchOrder)
+	var stretches = Stretches.create(0)
+	var from = 0 as Count
+	for st in found 'found'
+		if stretches.count() > 0 and not sq.together(stretches.get(stretches.count() - 1).first, b: st.first) then from = stretches.count()
+		if isMultiple(stretches, from: from, st: st) then continue 'found'
+		if st.period > 1 then addTiles(st, cuts: cuts)
+		stretches.push(st.clone())
+	end 'found'
+	periodic.callableStretches = stretches.clone()
+	var kept = Verifieds.create(0)
+	for cut in cuts 'cuts'
+		if cut.a.first == cut.a.last or not runsAreTiles(stretches, cut: cut) then continue 'cuts'
+		addRun(c, periodic: periodic, sq: sq, a: cut.a.first, b: cut.b.first, count: forward(backward(cut.a.last, by: cut.a.first), by: 1), options: options, kept: kept, scratch: scratch)
+	end 'cuts'
+	addDiagonals(c, periodic: periodic, sq: sq, keys: keys, options: options, kept: kept, scratch: scratch)
+	return kept
+end 'runPlaces'
+
+// joinedPairs is the pairs of callables that a seed joins, each once, as keys in order.
+function joinedPairs(c Corpus, seeds Seeds) returns Links
+	let n = c.scopes.callables.count()
+	var joined = Links.create(0)
+	for s in seeds 'seeds'
+		let x = c.callableHolding(c.scopes.statementAt(s.statementA).start)
+		let y = c.callableHolding(c.scopes.statementAt(s.statementB).start)
+		if x == y then continue 'seeds'
+		let key = pairKey(x if x < y else y, b: y if x < y else x, n: n)
+		if joined.count() == 0 or linkAt(joined, at: joined.count() - 1) != key then joined.push(key)
+	end 'seeds'
+	joined.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
+	var keys = Links.create(0)
+	for key in joined 'joined'
+		if keys.count() == 0 or linkAt(keys, at: keys.count() - 1) != key then keys.push(key)
+	end 'joined'
+	return keys
+end 'joinedPairs'
+
+// candidatePairs is the joined pairs of callables of sequences of two or more, but a pair no run or stretch can hold: one
+// with no pair of the callables before or after them on its diagonal.
+function candidatePairs(c Corpus, joined Links, sq Sequences) returns Links
+	let n = c.scopes.callables.count()
+	var keys = Links.create(0)
+	for key in joined 'joined'
+		if sq.length(keyFirst(key, n: n)) >= 2 and sq.length(keySecond(key, n: n)) >= 2 then keys.push(key)
+	end 'joined'
+	var kept = Links.create(0)
+	for key in keys 'keys'
+		let a = keyFirst(key, n: n)
+		let b = keySecond(key, n: n)
+		if (forward(a, by: 1) == b and sq.together(a, b: b)) or hasPair(keys, sq: sq, a: a, b: b, after: false, n: n) or hasPair(keys, sq: sq, a: a, b: b, after: true, n: n) then kept.push(key)
+	end 'keys'
+	return kept
+end 'candidatePairs'
+
+// hasPair is whether the keys hold the pair of the callables after a and b, or before them, each in the sequence of its own.
+function hasPair(keys Links, sq Sequences, a Count, b Count, after bool, n Count) returns bool
+	if not after and a == 0 then return false
+	let x = forward(a, by: 1) if after else backward(a, by: 1)
+	let y = forward(b, by: 1) if after else backward(b, by: 1)
+	if y >= n or not sq.together(x, b: a) or not sq.together(y, b: b) then return false
+	let key = pairKey(x, b: y, n: n)
+	let at = firstAtLeast(keys, from: 0, until: keys.count(), value: key)
+	return at < keys.count() and linkAt(keys, at: at) == key
+end 'hasPair'
+
+function pairKey(a Count, b Count, n Count) returns Count
+	return try a * n + b otherwise panic("dupescan: a pair of callables past a key")
+end 'pairKey'
+
+function keyFirst(key Count, n Count) returns Count
+	return try key / n otherwise panic("dupescan: a key of no callables")
+end 'keyFirst'
+
+function keySecond(key Count, n Count) returns Count
+	return try key mod n otherwise panic("dupescan: a key of no callables")
+end 'keySecond'
+
+// runsAreTiles is whether each callable stretch that holds both runs of the cut has each as one of its whole tiles.
+function runsAreTiles(stretches Stretches, cut Cut) returns bool
+	for st in stretches 'stretches'
+		if cut.a.first < st.first or cut.b.last >= st.limit then continue 'stretches'
+		if not isTile(st, run: cut.a) or not isTile(st, run: cut.b) then return false
+	end 'stretches'
+	return true
+end 'runsAreTiles'
+
+// addDiagonals adds the runs of each maximal diagonal of pairs of two sequences: those whose callables are alike in each
+// pair, two or more in a row, once the diagonal could reach the size on both sides.
+function addDiagonals(c Corpus, periodic Periodic, sq Sequences, keys Links, options Options, mutates kept Verifieds, mutates scratch Scratch)
+	let n = c.scopes.callables.count()
+	for key in keys 'keys'
+		let a = keyFirst(key, n: n)
+		let b = keySecond(key, n: n)
+		if sq.together(a, b: b) or hasPair(keys, sq: sq, a: a, b: b, after: false, n: n) then continue 'keys'
+		var count = 1 as Count
+		while hasPair(keys, sq: sq, a: forward(a, by: backward(count, by: 1)), b: forward(b, by: backward(count, by: 1)), after: true, n: n) 'diagonal'
+			count = forward(count, by: 1)
+		end 'diagonal'
+		if count < 2 then continue 'keys'
+		if sizeBound(c, stretches: periodic.callableStretches, first: a, other: b, count: count) < options.minTokens then continue 'keys'
+		if sizeBound(c, stretches: periodic.callableStretches, first: b, other: a, count: count) < options.minTokens then continue 'keys'
+		var i = 0 as Count
+		while i < count 'twins'
+			var m = 0 as Count
+			while forward(i, by: m) < count and regionsAlike(c, a: c.scopes.callableAt(forward(a, by: forward(i, by: m))).body(), b: c.scopes.callableAt(forward(b, by: forward(i, by: m))).body(), options: options, scratch: scratch) 'alike'
+				m = forward(m, by: 1)
+			end 'alike'
+			if m >= 2 then addRun(c, periodic: periodic, sq: sq, a: forward(a, by: i), b: forward(b, by: i), count: m, options: options, kept: kept, scratch: scratch)
+			i = forward(i, by: forward(m, by: 1))
+		end 'twins'
+	end 'keys'
+end 'addDiagonals'
+
+// sizeBound is at least the size of every run among the count callables from first: a callable stretch counts as many of
+// its largest bodies as its period, but a callable written token for token as the one from other at its place.
+function sizeBound(c Corpus, stretches Stretches, first Count, other Count, count Count) returns Count
+	var bound = 0 as Count
+	var i = 0 as Count
+	while i < count 'callables'
+		let k = forward(first, by: i)
+		let st = firstHolding(stretches, callable: k)
+		if st == stretches.count() 'alone'
+			bound = forward(bound, by: c.significant(c.scopes.callableAt(k).body()))
+			i = forward(i, by: 1)
+			continue 'callables'
+		end 'alone'
+		let stretch = try stretches.get(st).clone() otherwise panic("dupescan: a stretch past its list")
+		var sum = 0 as Count
+		var most = 0 as Count
+		while i < count and forward(first, by: i) < stretch.limit 'stretch'
+			let size = c.significant(c.scopes.callableAt(forward(first, by: i)).body())
+			if sameBody(c, a: forward(first, by: i), b: forward(other, by: i)) 'verbatim'
+				bound = forward(bound, by: size)
+			end 'verbatim' else 'repeated'
+				sum = forward(sum, by: size)
+				if size > most then most = size
+			end 'repeated'
+			i = forward(i, by: 1)
+		end 'stretch'
+		let periods = try most * stretch.period otherwise panic("dupescan: a stretch past a count")
+		bound = forward(bound, by: sum if sum < periods else periods)
+	end 'callables'
+	return bound
+end 'sizeBound'
+
+// firstHolding is the first stretch that holds the callable, or the count of the stretches when none does.
+function firstHolding(stretches Stretches, callable Count) returns Count
+	for at in 0 upto stretches.count() 'stretches'
+		let st = stretches.get(at)
+		if st.first <= callable and callable < st.limit then return at
+	end 'stretches'
+	return stretches.count()
+end 'firstHolding'
+
+// sameBody is whether the two callables' bodies are written token for token alike.
+function sameBody(c Corpus, a Count, b Count) returns bool
+	let ra = c.scopes.callableAt(a).body()
+	let rb = c.scopes.callableAt(b).body()
+	if ra.tokens() != rb.tokens() then return false
+	for i in 0 upto ra.tokens() 'tokens'
+		if not c.sameText(forward(ra.start, by: i), b: forward(rb.start, by: i)) then return false
+	end 'tokens'
+	return true
+end 'sameBody'
+
+// addRun keeps the run of count callables from a and the run from b when each is as large as options ask, each callable
+// stretch it overlaps counted one period: a stretch's periods are copies of one another, so a run holding several is no
+// larger a copy than one.
+function addRun(c Corpus, periodic Periodic, sq Sequences, a Count, b Count, count Count, options Options, mutates kept Verifieds, mutates scratch Scratch)
+	let runA = runOf(c, first: a, count: count)
+	let runB = runOf(c, first: b, count: count)
+	let alignment = align(c, a: runA, b: runB, scratch: scratch)
+	if sizeOf(c, periodic: periodic, region: runA, matches: alignment.matches, second: false) < options.minTokens then return
+	if sizeOf(c, periodic: periodic, region: runB, matches: alignment.matches, second: true) < options.minTokens then return
+	kept.push(Verified.make(runA, b: runB, unitA: sq.unitOf(a), unitB: sq.unitOf(b)))
+end 'addRun'
+
+// runOf is the lines of count callables from first, from its header to the last one's end.
+function runOf(c Corpus, first Count, count Count) returns Region
+	return Region.make(c.scopes.callableAt(first).header, limit: c.scopes.callableAt(backward(forward(first, by: count), by: 1)).endLimit)
+end 'runOf'
+
+// followed is whether the next callable follows the callable in its file with nothing but layout between them: a
+// constant, a field, an alias or the end of a type ends a sequence.
+function followed(c Corpus, callable Count) returns bool
+	let next = forward(callable, by: 1)
+	if next >= c.scopes.callables.count() then return false
+	let limit = c.scopes.callableAt(callable).endLimit
+	let header = c.scopes.callableAt(next).header
+	if header < limit or c.fileAt(header) != c.fileAt(c.scopes.callableAt(callable).header) then return false
+	for at in limit upto header 'between'
+		if not c.isLayout(at) then return false
+	end 'between'
+	return true
+end 'followed'
