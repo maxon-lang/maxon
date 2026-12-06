@@ -316,12 +316,18 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
 	if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
 	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
-		// An eviction or a cancel that came before the state word was the green thread's found no waiter to ready, and is
-		// seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
-		if ending and (__Raw.loadAcquire(entry, offset: entryClosingOffset) == set or isCancelled(g)) 'late'
-			if __Raw.compareExchange(entry, offset: mode, expected: g, desired: eventClaimedByClose) != g 'claimed'
-				parkOnEvent(context)
-			end 'claimed'
+		// An eviction, a cancel or a deadline that came before the state word was the green thread's found no waiter to
+		// ready, and is seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
+		var claim = eventNobody
+		if ending and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set 'closed'
+			claim = eventClaimedByClose
+		end 'closed' else if ending and isCancelled(g) 'cancelled'
+			claim = eventClaimedByCancel
+		end 'cancelled' else if deadline != eventNoDeadline and deadline <= nanotime(context) 'expired'
+			claim = eventClaimedByDeadline
+		end 'expired'
+		if claim != eventNobody 'late'
+			if __Raw.compareExchange(entry, offset: mode, expected: g, desired: claim) != g then parkOnEvent(context)
 		end 'late' else 'park'
 			parkOnEvent(context)
 		end 'park'
@@ -1014,10 +1020,9 @@ end 'tookBreak'
 		var read = false
 		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: pid)
 		if process != 0 'opened'
-			let times = alloc(processTimesBytes)
+			let times = __Raw.frameBuffer(processTimesBytes)
 			read = processInJob(process, job: __Raw.loadWord(entry, offset: entryHandleOffset)) and readProcessTimes(process, times: times)
 			if read then created = __Raw.loadWord(times, offset: 0)
-			free(times)
 			closeHandle(process)
 		end 'opened'
 		if not read then _ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(created))

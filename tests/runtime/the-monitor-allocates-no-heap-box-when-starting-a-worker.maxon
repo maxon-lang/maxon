@@ -1,0 +1,77 @@
+// The monitor thread allocates no heap box when it starts a new worker thread (retake -> handOffProc -> startThread), so
+// liveBoxes never races an in-flight allocation on monitorThread(scheduler)'s heap during quiesceForCount.
+// native-only
+//> monitor heap empty
+
+let testBlockMillis = 5 as Count
+
+let testTimespecBytes = 16 as Count
+
+let testRetakeAttempts = 200 as Count
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let count = procCount(scheduler)
+	let runners = alloc(try count * wordBytes otherwise panic("runners past memory"))
+	let done = alloc(wordBytes)
+	__Raw.storeRelease(done, offset: 0, value: unset)
+	for i in 0 upto count 'spawn'
+		let g = greenSpawn(__Raw.codeAddress("testRunner"))
+		greenSetArgument(g, index: 0, value: done)
+		__Raw.storeWord(runners, offset: try i * wordBytes otherwise panic("index past memory"), value: g)
+		greenReady(g)
+	end 'spawn'
+	for _ in 0 upto testRetakeAttempts 'attempts'
+		if __Raw.loadAcquire(scheduler, offset: schedRetakesOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedMachinesOffset) > count 'started'
+			break 'attempts'
+		end 'started'
+		enterBlocking()
+		testBlock(testBlockMillis)
+		exitBlocking()
+	end 'attempts'
+	let retakes = __Raw.loadAcquire(scheduler, offset: schedRetakesOffset)
+	let machines = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+	__Raw.storeRelease(done, offset: 0, value: set)
+	for i in 0 upto count 'join'
+		_ = greenAwait(__Raw.loadWord(runners, offset: try i * wordBytes otherwise panic("index past memory")))
+	end 'join'
+	free(done)
+	free(runners)
+	if retakes == 0 or machines <= count 'noWorker'
+		panic("the monitor did not retake a processor and start a worker (retakes={retakes}, machines={machines}, procs={count})")
+	end 'noWorker'
+	let monitor = monitorThread(scheduler)
+	if monitor == noThread then panic("the monitor thread was not started")
+	let heap = __Raw.loadAcquire(monitor, offset: contextHeapOffset)
+	if heap != noHeap 'allocated'
+		let out = __Raw.loadWord(heap, offset: heapOutOffset)
+		if out != 0 then panic("the monitor thread took {out} box(es) from its heap while starting a worker")
+		panic("the monitor thread created a heap record while starting a worker")
+	end 'allocated'
+	testWrite("monitor heap empty\n")
+	return 0
+end 'main'
+
+function testBlock(millis Count)
+	#if os(Windows)
+		_ = __Raw.callImport1("Sleep", arg1: millis)
+	#else
+		let time = __Raw.frameBuffer(testTimespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("sleep past a word"))
+		_ = sysNanosleep(time, remaining: 0)
+	#endif
+end 'testBlock'
+
+function testRunner(g Count) returns Count
+	let done = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(done, offset: 0) == unset 'spin'
+		greenYield()
+	end 'spin'
+	return 0
+end 'testRunner'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

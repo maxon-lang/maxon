@@ -375,10 +375,9 @@ function liveBoxes() returns Count
 end 'liveBoxes'
 
 // firstHeapThread and nextHeapThread walk the threads whose heaps a sum of the process's boxes reads: every thread that runs
-// green threads, then the monitor, which runs none but frees boxes of their heaps when it hands off a processor it took and
-// the sweep of the dead timers that may make the scheduler quiet is its (handOffProc, sweepForQuiet). Its heap holds those
-// boxes in its batch for their owners, as any heap's does, until the batch is full or another owner's box comes, so a sum
-// without it counts them live in their owners' heaps.
+// green threads, then the monitor (monitorThread). The monitor allocates and frees no heap box (only keep() runs on it,
+// through the shared page heap), so its heap stays noHeap; walking it too ensures any box freed on the monitor's thread
+// would still be counted if a path ever did.
 function firstHeapThread(scheduler Count) returns Count
 	let first = __Raw.loadWord(scheduler, offset: schedAllThreadsOffset)
 	if first == noThread then return monitorThread(scheduler)
@@ -545,9 +544,15 @@ function processPages(context Count) returns Count
 	return heapPages(main)
 end 'processPages'
 
-// runningPages is the page heap, by the running thread's heap, made if it has none.
+// runningPages is the page heap, by the running thread's heap, or the main thread's where the running thread has none yet,
+// making a heap only before the main thread's first allocation.
 function runningPages() returns Count
-	return heapPages(heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)))
+	let context = __Raw.threadContext()
+	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
+	if heap != noHeap then return heapPages(heap)
+	let main = __Raw.loadWord(mainContext(context), offset: contextHeapOffset)
+	if main != noHeap then return heapPages(main)
+	return heapPages(newHeapRecord())
 end 'runningPages'
 
 // doublingKey is the key of the class of a box of more than linearLimitBytes and at most largestSmallBytes: the power of

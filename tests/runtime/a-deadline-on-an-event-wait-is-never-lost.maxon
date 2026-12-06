@@ -1,0 +1,101 @@
+// Green threads wait with short deadlines on event entries that never fire while sibling green threads run stealTimers on
+// another worker: a deadline that expires between arming the waiter's timer (greenTimerArm) and publishing the waiter in its
+// entry's state word must not leave the waiter parked forever. A watchdog panics naming the lost wake if any waiter stays
+// parked past the bound.
+// native-only
+//> all expired
+
+let testWaiters = 2 as Count
+
+let testThieves = 1 as Count
+
+let testRounds = 2048 as Count
+
+let testMarginStepNanos = 50 as Count
+
+let testMarginBuckets = 32 as Count
+
+let testThiefYieldEvery = 512 as Count
+
+let testMilliDeadlineNanos = 1000000 as Count
+
+let testWatchdogStepNanos = 10000000 as Count
+
+let testWatchdogSteps = 200 as Count
+
+function main() returns ExitCode
+	let waiters = alloc(testWaiters * wordBytes)
+	let entries = alloc(testWaiters * wordBytes)
+	let thieves = alloc(testThieves * wordBytes)
+	let remaining = alloc(wordBytes)
+	__Raw.storeRelease(remaining, offset: 0, value: testWaiters)
+	for i in 0 upto testThieves 'spawnThieves'
+		let g = greenSpawn(__Raw.codeAddress("testThief"))
+		greenSetArgument(g, index: 0, value: remaining)
+		__Raw.storeWord(thieves, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'spawnThieves'
+	for i in 0 upto testWaiters 'spawnWaiters'
+		let at = i * wordBytes
+		let entry = eventUserNew()
+		__Raw.storeWord(entries, offset: at, value: entry)
+		let g = greenSpawn(__Raw.codeAddress("testWaiter"))
+		greenSetArgument(g, index: 0, value: entry)
+		greenSetArgument(g, index: 1, value: remaining)
+		__Raw.storeWord(waiters, offset: at, value: g)
+		greenReady(g)
+	end 'spawnWaiters'
+	for _ in 0 upto testWatchdogSteps 'watch'
+		if __Raw.loadAcquire(remaining, offset: 0) == 0 then break 'watch'
+		greenSleep(testWatchdogStepNanos)
+	end 'watch'
+	let left = __Raw.loadAcquire(remaining, offset: 0)
+	if left != 0 'lost'
+		panic("a deadline wake on an event wait was lost: {left} waiter(s) stayed parked past their deadline")
+	end 'lost'
+	for i in 0 upto testWaiters 'joinWaiters'
+		let at = i * wordBytes
+		_ = greenAwait(__Raw.loadWord(waiters, offset: at))
+		eventUserFree(__Raw.loadWord(entries, offset: at))
+	end 'joinWaiters'
+	for i in 0 upto testThieves 'joinThieves'
+		_ = greenAwait(__Raw.loadWord(thieves, offset: i * wordBytes))
+	end 'joinThieves'
+	free(remaining)
+	free(thieves)
+	free(entries)
+	free(waiters)
+	testWrite("all expired\n")
+	return 0
+end 'main'
+
+function testThief(g Count) returns Count
+	let remaining = greenArgument(g, index: 0)
+	var spin = 0 as Count
+	while __Raw.loadAcquire(remaining, offset: 0) > 0 'spin'
+		let context = __Raw.threadContext()
+		_ = stealTimers(context, proc: runningProc(context))
+		spin = __Raw.wrappingAdd(spin, right: 1)
+		if spin mod testThiefYieldEvery == 0 then greenYield()
+	end 'spin'
+	return 0
+end 'testThief'
+
+function testWaiter(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	let remaining = greenArgument(g, index: 1)
+	for round in 0 upto testRounds 'rounds'
+		let margin = try __Raw.wrappingAdd(round mod testMarginBuckets, right: 1) * testMarginStepNanos otherwise testMarginStepNanos
+		let deadline = eventDeadline(margin)
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status != eventExpired then panic("a wait on an unsignalled entry ended with status {status}")
+	end 'rounds'
+	let milliStatus = eventWait(entry, mode: eventRead, deadline: eventDeadline(testMilliDeadlineNanos))
+	if milliStatus != eventExpired then panic("a 1 ms wait on an unsignalled entry ended with status {milliStatus}")
+	_ = __Raw.atomicAdd(remaining, offset: 0, value: stepDown)
+	return 0
+end 'testWaiter'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'
