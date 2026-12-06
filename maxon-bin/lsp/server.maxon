@@ -93,8 +93,9 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			broken(detail) then return jsonrpc.brokenSession(commandLead(), detail: detail)
 		end 'first'
 		match relayRouteOfFrame(first) 'route'
-			slot(path) then return relayedSession(input, slot: path, initializeBody: first, inProcessAnswer: answerFrame(session, methods: methods, body: first))
-			running then methods.receive(session, text: first, framing: jsonrpc.Framing.contentLength)
+			relayed(root, slot) then return relayedSession(input, checkoutRoot: root, slot: slot, initializeBody: first, inProcessAnswer: answerFrame(session, methods: methods, body: first))
+			unrouted or
+			selfServed then methods.receive(session, text: first, framing: jsonrpc.Framing.contentLength)
 		end 'route'
 	end 'routed'
 	session.listen(input)
@@ -136,25 +137,25 @@ end 'commandLead'
 
 // relayRouteOfFrame is where the session whose first frame is body is answered: in this process, unless it is an `initialize`
 // whose client's checkout builds another compiler.
-function relayRouteOfFrame(body String) returns checkout.Answerer
+function relayRouteOfFrame(body String) returns SessionRoute
 	match consumes jsonrpc.parse(body) 'parsed'
 		accepted(doc, message) then return routeOfFirst(doc, message: message)
-		refused then return checkout.Answerer.running
+		refused then return SessionRoute.unrouted
 	end 'parsed'
 end 'relayRouteOfFrame'
 
-function routeOfFirst(doc JsonDoc, consumes message jsonrpc.Message) returns checkout.Answerer
+function routeOfFirst(doc JsonDoc, consumes message jsonrpc.Message) returns SessionRoute
 	match consumes message 'message'
-		request(_, method, _) then return relayRouteOf(doc) if method == jsonrpc.InitializeMethod else checkout.Answerer.running
+		request(_, method, _) then return relayRouteOf(doc) if method == jsonrpc.InitializeMethod else SessionRoute.unrouted
 		notification or
 		result or
-		failure then return checkout.Answerer.running
+		failure then return SessionRoute.unrouted
 	end 'message'
 end 'routeOfFirst'
 
-function relayedSession(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String) returns ExitCode
+function relayedSession(input jsonrpc.ClientInput.handle, checkoutRoot FilePath, slot FilePath, initializeBody String, inProcessAnswer String) returns ExitCode
 	let childArguments = [commandline.lspCommandName, commandline.relayedFlag]
-	return match consumes relaySession(input, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
+	return match consumes relaySession(input, checkoutRoot: checkoutRoot, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: childArguments) 'end'
 		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
 		broken(detail) gives jsonrpc.brokenSession(commandLead(), detail: detail)
 	end 'end'
@@ -178,6 +179,7 @@ function sessionMethods() returns SessionMethods
 	methods.notification(MethodWatchedFilesChanged, handler: noticeFilesChanged)
 	methods.notification(MethodWorkspaceTrust, handler: noticeTrust)
 	methods.request(MethodListProjects, handler: answerListProjects)
+	methods.request(MethodCompiler, handler: function(mutates session Session, call jsonrpc.Call) gives session.route.compilerReply())
 	methods.request(MethodGenerateIr, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr))
 	methods.add(SessionMethod.request(MethodFormatting, capability: jsonrpc.Capability.flag("documentFormattingProvider"), handler: answerFormatting))
 	addLanguageMethods(methods)
@@ -481,9 +483,10 @@ export type Session
 	var trusted as bool
 	var projectFiles as ProjectFiles
 	var loads as Loads
+	var route as SessionRoute
 
 	static function make(consumes compiler Compiler, consumes capabilities String) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none()}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -1357,6 +1360,7 @@ end 'publishCleared'
 function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	session.folders = foldersOf(clientRootUris(call.doc, params: call.params))
 	session.trusted = isTrusted(call.doc)
+	session.route = relayRouteOf(call.doc)
 	var doc = JsonDoc.create()
 	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
 	let capabilities = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)

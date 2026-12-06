@@ -429,6 +429,17 @@ public type ListProjectsResult
 	end 'of'
 end 'ListProjectsResult'
 
+// What `maxon/compiler` answered: the executable that answers the session, and the root of the checkout the
+// session is routed for, absent where it is routed for none.
+public type CompilerAnswer
+	public var path as String
+	public var checkout as Option with String
+
+	static function of(path String, consumes checkout Option with String) returns CompilerAnswer
+		return Self{path: path.clone(), checkout: checkout}
+	end 'of'
+end 'CompilerAnswer'
+
 public type ProjectCheckReport
 	public var version as String
 	public var outcome as String
@@ -1221,6 +1232,19 @@ public type LspClient
 		end 'eachProject'
 		return ListProjectsResult.of(projects)
 	end 'listProjects'
+
+	// The launcher's request: no parameters, answered with the compiler the session runs under and its checkout.
+	public function compiler(mutates self) returns CompilerAnswer throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodCompiler)
+		var jsonObjectBuilder = JsonObjectBuilder.create()
+		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (replyDoc, result) = try self.sendRequest(doc, message: message)
+		let path = try stringMember(replyDoc, of: result, key: PathKey)
+		if isNull(replyDoc, id: try memberNode(replyDoc, of: result, key: CheckoutKey)) then return CompilerAnswer.of(path, checkout: Option.none)
+		return CompilerAnswer.of(path, checkout: Option.some(try stringMember(replyDoc, of: result, key: CheckoutKey)))
+	end 'compiler'
 
 	// ----------------------------------------------------------------------------------------
 	// Request plumbing
@@ -2183,6 +2207,12 @@ let MethodWorkspaceTrust = "maxon/workspaceTrust"
 let MethodGenerateIr = "maxon/generateIR"
 
 let MethodListProjects = "maxon/listProjects"
+
+let MethodCompiler = "maxon/compiler"
+
+let PathKey = "path"
+
+let CheckoutKey = "checkout"
 
 // JSON-RPC's reserved code for a method the server does not implement. `methodIsServed` tests for it
 // by NUMBER rather than by message text, because the sentence is a server's to word and the code is

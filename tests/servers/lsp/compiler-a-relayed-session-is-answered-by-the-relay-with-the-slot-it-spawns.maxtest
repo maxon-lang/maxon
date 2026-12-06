@@ -1,0 +1,28 @@
+let RelayNamedCaseDirName = "compiler-relay-named"
+
+let RelayNamedDocumentName = "one.maxon"
+
+let RelayNamedDocumentText = "alpha"
+
+test 'compiler: the relay names the slot it spawned and the checkout, though the slot compiler is serving'
+	let caseDir = stagedRelayCase(RelayNamedCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let answer = try askedOfTheServedSession(client, caseDir: caseDir) 'asked'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(namesTheSameFile(answer.path, expected: relaySlotPath(caseDir)), message: "the relay named {answer.path} as the executable that answers the session, not the slot {relaySlotPath(caseDir)} it spawned.")
+		try Expect.isTrue(namesTheRelayCheckout(answer, caseDir: caseDir), message: "the relay did not name the checkout {relayCheckout(caseDir)} the session is routed for.")
+	end 'asked' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'compiler: the relay names the slot it spawned and the checkout, though the slot compiler is serving'
+
+function askedOfTheServedSession(mutates client LspClient, caseDir FilePath) returns CompilerAnswer throws LspClientError
+	let uri = fileUriOf(relayCheckout(caseDir).join(RelayNamedDocumentName))
+	_ = try client.initializeAtRoot(relayCheckout(caseDir))
+	try client.initialized()
+	try client.openDocument(uri, content: RelayNamedDocumentText)
+	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: RelayNamedDocumentText)
+	return try client.compiler()
+end 'askedOfTheServedSession'

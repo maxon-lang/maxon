@@ -258,6 +258,15 @@ project together: `true` when the run begins, `false` when that check ends, or w
 already, and `rootPath` is the project file's directory even where a target describes a subdirectory. A program of its own is
 announced no loading. `rootPath` is spelled as `maxon/listProjects` spells it.
 
+**`maxon/compiler`** is a request that is not advertised and takes no params. It names the compiler that answers the session:
+`{ "path": "/home/me/maxon/maxon-bin/.maxon/maxon", "checkout": "/home/me/maxon" }`. `path` is the absolute path of the executable
+that answers the session's requests, and `checkout` the absolute root of the checkout of the compiler the session is routed for (see
+below), or `null` where the session is routed for none: a workspace the client states untrusted, or one with no checkout among its
+folders. For a session the server passes to a checkout's compiler, `path` is that checkout's `maxon-bin/.maxon/maxon` and the server
+answers the request itself, so it answers while no compiler is built there yet. A server that is its checkout's own build names itself
+and the checkout, and any other session names the server itself and `null`. A client that runs the compiler's commands (`maxon test`,
+`maxon spec-test`) runs `path`.
+
 **Serving a checkout.** When `initialize` names a workspace folder that is a checkout of the compiler (it holds `stdlib/`, `runtime/`
 and `maxon-bin/`) and the workspace is trusted, any server other than that checkout's own build passes the session to it: it starts
 `maxon-bin/.maxon/maxon lsp --relayed`, relays every message both ways and replays the session (`initialize`, `initialized`, the
@@ -266,7 +275,7 @@ workspace notifications and every open document at the version the client last s
 `workspace/didChangeWatchedFiles` (a relative pattern where the client declares `relativePatternSupport`, an absolute one
 otherwise). A client that does not declare dynamic registration of file watchers gets no hot reload, and is told so once, in a
 `window/logMessage`. Each request still waiting when the compiler is replaced is answered with error `-32801` (ContentModified), and while
-no compiler is built into the checkout every request is, and the server answers `initialize` itself. A compiler still open for writing
+no compiler is built into the checkout every request but `maxon/compiler` is, and the server answers `initialize` itself. A compiler still open for writing
 when the server starts it is awaited, not reported as unstartable: the binary is checked again on a pause that doubles from about 10 ms
 to about 1 s, with no bound on the wait, and a wait of about 30 s is reported once in a `window/logMessage`. A compiler that cannot be
 started is reported once, and started again when the binary's size or modification time changes. What the relayed compiler writes to

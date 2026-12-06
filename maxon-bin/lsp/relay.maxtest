@@ -10,10 +10,11 @@ function portable(path FilePath) returns String
 	return "{path}".replace(WindowsSeparator, with: PortableSeparator)
 end 'portable'
 
-function routeText(route checkout.Answerer) returns String
+function routeText(route SessionRoute) returns String
 	return match route 'route'
-		running gives "running"
-		slot(path) gives "slot {portable(path)}"
+		unrouted gives "running"
+		selfServed(root) gives "self {portable(root)}"
+		relayed(root, slot) gives "slot {portable(slot)} of {portable(root)}"
 	end 'route'
 end 'routeText'
 
@@ -61,7 +62,7 @@ function checkoutIn(test String) returns FilePath
 end 'checkoutIn'
 
 function slotText(root FilePath) returns String
-	return "slot {portable(checkout.slotOf(root))}"
+	return "slot {portable(checkout.slotOf(root))} of {portable(root)}"
 end 'slotText'
 
 function watchOf(capabilities String) returns WatchSupport
@@ -108,6 +109,19 @@ test 'the workspace folders are asked before the root uri and the first checkout
 	Directory.removeTree(other)
 	Directory.removeTree(tree)
 end 'the workspace folders are asked before the root uri and the first checkout among them wins'
+
+test 'the compiler answer names its executable, and its checkout or null'
+	let executable = try FilePath.from(ast.temporaryPath("lsp-compiler-answer")) otherwise panic("the scratch path is not a path")
+	var doc = JsonDoc.create()
+	let named = compilerNodeOf(doc, path: executable, root: Option.some(executable.clone()))
+	let namedPath = try doc.getString(named, key: CompilerPathKey) otherwise panic("the answer names no path")
+	let namedCheckout = try doc.getString(named, key: CompilerCheckoutKey) otherwise panic("the answer names no checkout")
+	expectText(namedPath, expected: "{executable}", what: "the executable")
+	expectText(namedCheckout, expected: "{executable}", what: "the checkout")
+	let bare = compilerNodeOf(doc, path: executable, root: Option.none)
+	let bareCheckout = try doc.getChild(bare, key: CompilerCheckoutKey) otherwise panic("the answer holds no checkout member")
+	expectTrue(doc.get(bareCheckout).kind == JsonKind.jsonNull, what: "a session routed for no checkout names null")
+end 'the compiler answer names its executable, and its checkout or null'
 
 test 'a file uri encodes what a uri path cannot hold'
 	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")

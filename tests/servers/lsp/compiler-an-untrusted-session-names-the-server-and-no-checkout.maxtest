@@ -1,0 +1,21 @@
+let UntrustedNamedCaseDirName = "compiler-untrusted-named"
+
+test 'compiler: a workspace the client states untrusted is answered by the server itself, for no checkout'
+	let caseDir = stagedRelayCase(UntrustedNamedCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let answer = try askedUntrusted(client, caseDir: caseDir) 'asked'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(namesTheSameFile(answer.path, expected: harness.testedCompilerPath()), message: "an untrusted workspace's session named {answer.path} as the executable that answers it, not the server {harness.testedCompilerPath()} the client launched.")
+		try Expect.isTrue(not answer.checkout.isSome(), message: "an untrusted workspace's session named a checkout, though it is routed for none.")
+	end 'asked' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'compiler: a workspace the client states untrusted is answered by the server itself, for no checkout'
+
+function askedUntrusted(mutates client LspClient, caseDir FilePath) returns CompilerAnswer throws LspClientError
+	_ = try client.initializeAtRootWithTrust(relayCheckout(caseDir), trusted: false)
+	try client.initialized()
+	return try client.compiler()
+end 'askedUntrusted'

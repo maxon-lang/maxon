@@ -360,6 +360,7 @@ end 'RelayChild'
 
 type Relay
 	let input as jsonrpc.ClientInput.handle
+	let checkoutRoot as FilePath
 	let slot as FilePath
 	let childArguments as StringArray
 	let initializeBody as String
@@ -382,8 +383,8 @@ type Relay
 	var shutdownRequested as bool
 	var arrivals as RelayArrivals
 
-	static function make(input jsonrpc.ClientInput.handle, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
-		return Self{input: input.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
+	static function make(input jsonrpc.ClientInput.handle, checkoutRoot FilePath, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
+		return Self{input: input.clone(), checkoutRoot: checkoutRoot.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
 	end 'make'
 
 	function report(reason String)
@@ -497,12 +498,24 @@ type Relay
 	end 'clientMessage'
 
 	function call(mutates self, body String, id jsonrpc.RequestId, method String)
+		if method == MethodCompiler 'compiler'
+			self.answerCompiler(id)
+			return
+		end 'compiler'
 		if method == MethodShutdown then self.shutdownRequested = true
 		match self.current 'child'
 			some(generation) then self.forwardCall(generation, body: body, id: id, method: method)
 			none then self.refuseWhileDetached(id, method: method)
 		end 'child'
 	end 'call'
+
+	// answerCompiler answers `maxon/compiler` here, whether or not a compiler is built into the slot: the slot is what the relay
+	// spawns, and its own executable path need not follow a rename.
+	function answerCompiler(id jsonrpc.RequestId)
+		var doc = JsonDoc.create()
+		let result = compilerNodeOf(doc, path: self.slot, root: Option.some(self.checkoutRoot.clone()))
+		self.send(jsonrpc.resultResponseText(id, doc: doc, result: result))
+	end 'answerCompiler'
 
 	function forwardCall(mutates self, generation Generation, body String, id jsonrpc.RequestId, method String)
 		self.inFlight.push(InFlightRequest.make(id, method: method))
@@ -1054,16 +1067,16 @@ type Relay
 	end 'releaseChildren'
 end 'Relay'
 
-function relaySession(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+function relaySession(input jsonrpc.ClientInput.handle, checkoutRoot FilePath, slot FilePath, initializeBody String, inProcessAnswer String, childArguments StringArray) returns SessionEnd
 	let parsed = jsonrpc.parse(initializeBody)
 	match consumes parsed 'parsed'
-		accepted(doc, message) then return relayAccepted(input, slot: slot, initializeBody: initializeBody, doc: doc, message: message, inProcessAnswer: inProcessAnswer, childArguments: childArguments)
+		accepted(doc, message) then return relayAccepted(input, checkoutRoot: checkoutRoot, slot: slot, initializeBody: initializeBody, doc: doc, message: message, inProcessAnswer: inProcessAnswer, childArguments: childArguments)
 		refused panic("relaySession: the session routes only an initialize request it has parsed")
 	end 'parsed'
 end 'relaySession'
 
-function relayAccepted(input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
-	var relay = Relay.make(input, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc))
+function relayAccepted(input jsonrpc.ClientInput.handle, checkoutRoot FilePath, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
+	var relay = Relay.make(input, checkoutRoot: checkoutRoot, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc))
 	relay.begin()
 	return relay.run()
 end 'relayAccepted'
