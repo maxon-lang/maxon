@@ -6,6 +6,9 @@
 // tests run under either runner against one server.
 let LspServerCommandName = "lsp"
 
+// The flag that makes a server answer its session itself rather than decide on `initialize` whether to relay it.
+let RelayedServerFlag = "--relayed"
+
 let StagedTierDirName = "tier"
 
 // How long the server is given to exit once its stdin is closed or `exit` has been sent. It is well
@@ -531,6 +534,14 @@ public type WatchRegistration
 	end 'create'
 end 'WatchRegistration'
 
+// Who answers a session. These tests run inside a checkout of the compiler, and a server that is not that checkout's own
+// build hands every session whose client names the checkout to the compiler the checkout's slot holds: another build than
+// the one under test, or none at all on a lane that runs a compiler built elsewhere. Only the relay's own cases are routed.
+public enum SessionRouting
+	answeredByTheSpawnedServer
+	routedOnInitialize
+end 'SessionRouting'
+
 public enum WatchedFileChange
 	created = 1
 	changed = 2
@@ -553,12 +564,13 @@ public type LspClient
 	//
 	// ⛔ Everything that would stop the session happening at all PANICS rather than throwing: neither a
 	// missing binary nor a refused spawn is the server answering wrongly.
-	public static function start(binary FilePath = testedCompilerPath(), environment Environment = Environment.inherit, extraArguments StringArray = StringArray.create(0)) returns LspClient
+	public static function start(binary FilePath = testedCompilerPath(), environment Environment = Environment.inherit, routing SessionRouting = SessionRouting.answeredByTheSpawnedServer) returns LspClient
 		var argv = StringArray.create(0)
 		argv.push(LspServerCommandName)
-		for extra in extraArguments 'eachExtra'
-			argv.push(extra.clone())
-		end 'eachExtra'
+		match routing 'routing'
+			answeredByTheSpawnedServer then argv.push(RelayedServerFlag)
+			routedOnInitialize then break
+		end 'routing'
 		var spawned = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(binary.clone()), arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath()), environment: environment) otherwise (e) 'spawnFailed'
 			panic("LspClient: the test could not run — `{binary} {LspServerCommandName}` did not spawn ({e.displayReason()}).")
 		end 'spawnFailed'
