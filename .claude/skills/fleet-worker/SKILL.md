@@ -63,11 +63,12 @@ skill and never this one.
   while it waits, at its start, every 10 minutes and before it times out, with your last step's model, state
   and task. **Keep it running whenever you are idle**: restart it each time it exits, so the orchestrator
   sees an idle session as alive, not gone.
-- **Stay in the assigned area.** Needing a file outside it is a `PROGRESS` naming the file before you
-  edit it; one that another task owns is a `BLOCKED`.
+- **Stay in the assigned area.** Needing a file outside it, read the open `task` issues
+  (`gh issue list -R <fleet repository> --label task --state open`): a file another task's area names is a
+  `BLOCKED`; any other you edit, and the `DONE` names it.
 - **A defect you find during your task is fixed in your task**, wherever it lies and however old it is
-  (AGENTS.md's first rule): a task that leaves one works around it anyway. Send a `PROGRESS` naming the
-  defect and the files before you edit outside your area; fix the class, not the instance; the fix goes
+  (AGENTS.md's first rule): a task that leaves one works around it anyway. Fix the class, not the
+  instance, and name the defect and its files in your next message that goes anyway; the fix goes
   in the task's commit, or a landing of its own inside the task when it is large, and the `DONE` names
   it. **The one exception:** a fix in files another open task owns is a `FOUND`, and you wait for the
   `RULING` that says which task takes it. You never work around a defect, switch a cache or a check off
@@ -85,14 +86,31 @@ skill and never this one.
   - `sonnet` for a simple, clear piece whose approach is settled and whose change is contained;
   - `opus` for a harder piece, such as one that is cross-pass, soundness-sensitive, involves
     performance or concurrency, or leaves design choices open.
+- **Message the orchestrator only when it has something to do.** Every message wakes it, and each
+  wake is a turn over its whole context. A message goes for: a `QUESTION`, `FOUND` or `BLOCKED`; a
+  landing inside your task (a `PROGRESS` with the `Landed:` line); a `PAUSE` handover; a `PING`; the
+  `DONE`. Everything else — a `RULED:` line, a defect you fixed, a design detail you settled, a
+  measurement, what you are doing next — waits and rides in the next of those, usually the `DONE`.
+- **Keep your own context small: you coordinate, agents read.** Your context is re-read on every tool
+  call for the rest of the task, so what you read yourself costs many times over. Surveys, code
+  reading, logs, gate and test output, traces and measurements go to an agent (`Explore` for finding
+  code, an implementer or `general-purpose` for the rest) that returns its conclusion in a few lines;
+  you read a file or a log yourself only to judge a conclusion you doubt, and then only the part in
+  question. Never read a whole log or a long file into your own context.
+- **A task starts in a fresh context.** When your `DONE` is answered (landed, or the task closed) and
+  your context is over ~150k tokens, put `FRESH` as the `DONE`'s last line, take no further task, and
+  tell the user in one line that this session is ready to be cleared. If you have the desktop app's
+  `clear_session` tool, queue it on yourself (`session_id: "self"`) once the user has said yes. The user
+  then starts you again with `/fleet-worker <id>`, which sends `READY`. Your `wait` stays running until
+  the clear, so you are seen as alive.
 - **Design rulings come from a `planner` you dispatch yourself, not the user, and you do not wait for
   one.** Every halt that `/land` and `/plan-and-land` send "to the user" for a design ruling or an
   approval, and every design question your task raises, goes to a `planner` agent of your own. Tell it
   to load the `fleet-planner` skill, and brief it with the task's goal, the rulings it touches, what the
   code shows, the options and your recommendation. Batch the questions you know together into one
-  dispatch. Carry on with its ruling at once, and send it as
-  `PROGRESS <task> RULED: <the question in a line, the ruling, the option it refused>`: the
-  orchestrator records it and corrects it only if it contradicts a recorded ruling.
+  dispatch. Carry on with its ruling at once, and carry it as a line
+  `RULED: <the question in a line, the ruling, the option it refused>` in your next message that goes
+  anyway: the orchestrator records it and corrects it only if it contradicts a recorded ruling.
   - **A plan the task's issue already carries settles the approach:** there is no approval halt for it.
   - **Send a `QUESTION` and wait only for what a planner cannot give:** whether work is inside your
     scope or another task's area, a ruling that would contradict a recorded one, or an action a rule

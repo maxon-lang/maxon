@@ -53,7 +53,7 @@ account or a usage figure anywhere public.
   publish a session name.
 - **The design rulings and the implementation plans are the `planner`'s; you record and follow
   them.** A worker dispatches its own `planner` for a design question or an approval halt, carries on,
-  and reports the ruling as `PROGRESS <task> RULED: …`; no worker waits on you for one. A `QUESTION`
+  and carries the ruling as a `RULED: …` line in its next message; no worker waits on you for one. A `QUESTION`
   that does reach you (scope, another task's area, a contradiction with a recorded ruling, a worker that
   cannot dispatch a planner) **goes to the `planner` subagent** (Opus,
   `.claude/agents/planner.md`). None is decided by you, however small it looks, because judging which
@@ -115,19 +115,20 @@ on the other account. Your fleet id is `orchestrator`.
 
 - **Waiting:** run `node .claude/fleet/fleet.mjs wake --as orchestrator --model <your model id>` with
   `run_in_background`. It polls GitHub, not you, so waiting costs no usage, and it heartbeats for you (at
-  its start, every 10 minutes and before it times out), so the account has a usage sample even when none
+  its start and every 10 minutes), so the account has a usage sample even when none
   of its workers can report one. It exits with a digest, one line per finding under the check that found
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (the
   latest `ci` run on `main` failed), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
-  account's action changed), `unprioritized` (an open Roadmap issue without a priority), `release` (a
+  account's action changed to `start` or `stop`; a change to `pause` or `hold` asks nothing of you and
+  wakes no one), `unprioritized` (an open Roadmap issue without a priority), `release` (a
   parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
   on the last two landings, or peak MB more than 5% over on the last landing; the median of the last
   five rows, in C2 ms per 1000 lines or peak MB per 1000 lines, more than 10% over the host's pinned
   baseline; or a machine's last recorded landing gate more than 15% over the median of its previous
   five). What already held when it started is listed under
-  `standing`. With nothing fired it exits after 50 minutes, listing `standing`. Either wakes you. Start
-  it again before every turn ends. Never end a turn with it not running.
+  `standing`. It runs until a check fires (`--max <seconds>` bounds it). Start it again before every
+  turn ends. Never end a turn with it not running.
 - `… ack --as orchestrator <id> …` — mark messages read, once acted on.
 - `… send --as orchestrator --to <id> --file <path>` — write the message in your scratchpad first. It
   refuses an `ASSIGN` to a worker whose account `budget` reads `pause`; `--over-budget yes` overrides it
@@ -180,9 +181,9 @@ still gets the `silent` `PING`; idle is not the same as gone.
 | `READY` | the session is free: follow the `assign-task` skill (it replies `PAUSE` when the account has no room) |
 | `REQUEST` | the user started this worker on something directly. No overlap with an open `task` or a ruling → open a `task` for it and reply `ASSIGN`. Overlap → reply `STOP` naming the owner, and ask the user which goes ahead |
 | `QUESTION` | the `planner` rules; record it in its `design` issue, reply `RULING` with the issue number; work the ruling adds follows "Scope and holding" |
-| `FOUND` | a defect whose fix lies in files another open task owns (every other defect a worker finds, it fixes in its own task and names in a `PROGRESS`). **It joins a task; it is not left for an issue**: the task that owns those files, or the finder's once that task has landed. A planner's follow-up that is a defect gets the same decision. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
-| `PROGRESS` | update the `task` issue only when its owner, area or state changed. A `RULED:` line is a ruling the worker's own planner made: record it in its `design` issue, and reply `RULING` only to correct one that contradicts a recorded ruling or leaves the task's scope |
-| `DONE` | land it (below), close the `task` naming the sha; the public issue it fixed is closed by the commit's `Fixes #<n>` — check, and close it yourself with the sha if not. Then treat it as `READY`, or, for a session being retired, reply `RETIRE` |
+| `FOUND` | a defect whose fix lies in files another open task owns (every other defect a worker finds, it fixes in its own task and names in its next message). **It joins a task; it is not left for an issue**: the task that owns those files, or the finder's once that task has landed. A planner's follow-up that is a defect gets the same decision. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
+| `PROGRESS` | update the `task` issue only when its owner, area or state changed. A `RULED:` line (in any message) is a ruling the worker's own planner made: record it in its `design` issue, and reply `RULING` only to correct one that contradicts a recorded ruling or leaves the task's scope. A worker that sends a `PROGRESS` with nothing for you to act on gets the message rule of the `fleet-worker` skill back |
+| `DONE` | land it (below), close the `task` naming the sha; the public issue it fixed is closed by the commit's `Fixes #<n>` — check, and close it yourself with the sha if not. Then treat it as `READY`; a `DONE` whose last line is `FRESH` is not one: the worker is being cleared, and its fresh session's `READY` gets the next task. For a session being retired, reply `RETIRE` |
 | `ARCHIVING` | the session archives itself: `fleet.mjs retire --id <id> --archived yes`. A retired session that does not send it gets `fleet.mjs retire --id <id> --task <n>`, which posts the finished marker the panel shows until the user presses its "Reap" button |
 | `BLOCKED` | a ruling → the `planner`; another task's area → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
 

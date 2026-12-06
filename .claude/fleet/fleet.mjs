@@ -17,7 +17,6 @@ const HISTORY_HOURS = 12;
 const HISTORY_SPACING_SECONDS = 240;
 const SAME_WINDOW_TOLERANCE_SECONDS = 120;
 const DEFAULT_POLL_SECONDS = 30;
-const DEFAULT_WAKE_MAX_SECONDS = 3000;
 const WAITING_HEARTBEAT_SECONDS = 600;
 const WAIT_TIMEOUT_EXIT = 3;
 const ACCOUNT_LABEL_LENGTH = 8;
@@ -1000,6 +999,11 @@ function redMain() {
   return latestVerdict?.conclusion === RUN_FAILED ? [latestVerdict] : [];
 }
 
+// `pause` and `hold` leave every worker as it is, so only a pace the orchestrator acts on wakes it.
+function budgetAsksAction(pace) {
+  return pace.startsWith(PACE.start) || pace.startsWith(STOP_ACTION);
+}
+
 const WAKE_CHECKS = [
   {
     name: 'message',
@@ -1018,7 +1022,7 @@ const WAKE_CHECKS = [
   },
   {
     name: 'budget',
-    findings: ({ fleet }) => budgetPlan(fleet).map(entry => ({
+    findings: ({ fleet }) => budgetPlan(fleet).filter(entry => budgetAsksAction(entry.pace)).map(entry => ({
       key: `${entry.account} ${entry.pace}`,
       line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}`,
     })),
@@ -1055,7 +1059,7 @@ function printFindings(title, results) {
 
 async function commandWake(options) {
   const id = required(options, 'as');
-  const max = seconds(options, 'max', DEFAULT_WAKE_MAX_SECONDS);
+  const max = seconds(options, 'max', Infinity);
   const beat = { ...options, state: STATE.working };
   let lastBeat = nowSeconds();
   await commandHeartbeat(beat);
