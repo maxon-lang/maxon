@@ -21,13 +21,8 @@ function scannedAt(paths StringArray, texts StringArray) returns Groups
 	return scannedWith(paths, texts: texts, options: Options.make(fewTokens, similarity: alikeEnough))
 end 'scannedAt'
 
-// scannedWith refuses a text that does not parse whole: the scan drops a declaration its parse refuses, so a case
-// written wrong would pass or fail for a reason it does not name.
 function scannedWith(paths StringArray, texts StringArray, options Options) returns Groups
-	for i in 0 upto texts.count() 'texts'
-		requireParses(stringAt(paths, at: i), text: texts.get(i))
-	end 'texts'
-	var c = corpusOf(paths, texts: texts)
+	var c = parsedCorpusOf(paths, texts: texts)
 	return findGroups(c, options: options, workers: everyProcessor())
 end 'scannedWith'
 
@@ -45,6 +40,15 @@ function corpusOf(paths StringArray, texts StringArray) returns Corpus
 	if c.skipped.count() > 0 then panic("dupescan: a test's file does not lex: {c.skipped.get(0).format()}")
 	return c
 end 'corpusOf'
+
+// parsedCorpusOf refuses a text that does not parse whole: the scan drops a declaration its parse refuses, so a case
+// written wrong would pass or fail for a reason it does not name.
+function parsedCorpusOf(paths StringArray, texts StringArray) returns Corpus
+	for i in 0 upto texts.count() 'texts'
+		requireParses(stringAt(paths, at: i), text: texts.get(i))
+	end 'texts'
+	return corpusOf(paths, texts: texts)
+end 'parsedCorpusOf'
 
 function requireParses(path String, text String)
 	match consumes syntax.parseEveryBranch(scannedModule, path: path, text: text.clone()) 'parsed'
@@ -202,13 +206,17 @@ test 'what comes earlier in a file leaves the scope of a later place as it is'
 	end 'earlier'
 end 'what comes earlier in a file leaves the scope of a later place as it is'
 
-test 'a path is stored with slashes and the files are in the order of those paths'
+// A backslash is a separator only where the host's separator is one; elsewhere it is part of a file's name.
+test 'a path is stored with slashes for the host separators and the files are in the order of those paths'
 	var c = Corpus.new()
 	c.add("dirA.maxon", text: original)
-	c.add("dir\\b.maxon", text: original)
+	c.add("dir{ast.hostSeparator()}b.maxon", text: original)
+	c.add("back\\slash.maxon", text: original)
 	_ = findGroups(c, options: Options.make(fewTokens, similarity: alikeEnough), workers: everyProcessor())
-	if c.files.get(0).path != "dir/b.maxon" or c.files.get(1).path != "dirA.maxon" then panic("dupescan: the files are {c.files.get(0).path} and {c.files.get(1).path}")
-end 'a path is stored with slashes and the files are in the order of those paths'
+	let backslashed = "back/slash.maxon" if ast.hostSeparator() == "\\" else "back\\slash.maxon"
+	let stored = "{c.files.get(0).path} {c.files.get(1).path} {c.files.get(2).path}"
+	if stored != "{backslashed} dir/b.maxon dirA.maxon" then panic("dupescan: the files are {stored}")
+end 'a path is stored with slashes for the host separators and the files are in the order of those paths'
 
 test 'groups are ranked by what folding them saves, the most first'
 	let groups = scanned([unlike, original, original, original, renamed.replace("addSmall", with: "other"), "{renamed.replace("addSmall", with: "x")}"])
@@ -1929,18 +1937,24 @@ end 'uncoveredCopies'
 // holds lying whole inside two places of one of them (no stretch counts one period here), and to the same groups with the
 // copies, roots and steps in the other order.
 function oracleShown(c Corpus, copies Verifieds, least Count) returns String
-	let placeSets = placeSetsOf(handGroups(c, copies: copies, least: least))
-	let found = handShown(c, placeSets: placeSets)
+	let found = coveredShown(c, copies: copies, least: least)
 	let brute = handShown(c, placeSets: bruteGroups(c, copies: copies, least: least))
 	if found != brute then panic("dupescan: the search finds{found} and the enumeration{brute}")
-	let uncovered = uncoveredCopies(c, copies: copies, placeSets: placeSets)
-	if uncovered != "" then panic("dupescan: copies in no group whole:{uncovered}")
 	for traversal in otherOrders 'orders'
 		let other = handShown(c, placeSets: placeSetsOf(traversedGroups(c, copies: copies, least: least, traversal: traversal)))
 		if other != found then panic("dupescan: the search finds{found} and {traversal}{other}")
 	end 'orders'
 	return found
 end 'oracleShown'
+
+// coveredShown is the places of the search's groups of the copies, held to each copy no other holds lying whole inside
+// two places of one of them.
+function coveredShown(c Corpus, copies Verifieds, least Count) returns String
+	let placeSets = placeSetsOf(handGroups(c, copies: copies, least: least))
+	let uncovered = uncoveredCopies(c, copies: copies, placeSets: placeSets)
+	if uncovered != "" then panic("dupescan: copies in no group whole:{uncovered}")
+	return handShown(c, placeSets: placeSets)
+end 'coveredShown'
 
 function inLarger(set Links, among Vertices) returns bool
 	for other in among 'among'
@@ -2171,11 +2185,7 @@ function runsCorpus(count Count) returns Corpus
 		end 'functions'
 		texts.push(text)
 	end 'files'
-	let paths = numberedPaths(texts)
-	for i in 0 upto texts.count() 'parses'
-		requireParses(stringAt(paths, at: i), text: texts.get(i))
-	end 'parses'
-	var c = corpusOf(paths, texts: texts)
+	var c = parsedCorpusOf(numberedPaths(texts), texts: texts)
 	c.lay()
 	return c
 end 'runsCorpus'
@@ -2298,11 +2308,8 @@ test 'a unit whose copy toward each of twenty others is less alike at its place 
 	for line in expected 'expected'
 		shown = "{shown}{line};"
 	end 'expected'
-	let placeSets = placeSetsOf(handGroups(c, copies: copies, least: fewTokens))
-	let found = handShown(c, placeSets: placeSets)
+	let found = coveredShown(c, copies: copies, least: fewTokens)
 	if found != shown then panic("dupescan: the groups are{found}")
-	let uncovered = uncoveredCopies(c, copies: copies, placeSets: placeSets)
-	if uncovered != "" then panic("dupescan: copies in no group whole:{uncovered}")
 end 'a unit whose copy toward each of twenty others is less alike at its place than they are leaves the twenty one group'
 
 // reportOf is each group's figures and places with theirs, as a scan reports them.
@@ -2322,11 +2329,7 @@ end 'reportOf'
 // wholly inside a distinct place of one group it reports, and its report when the copies, the roots, the sets and the
 // narrowing's steps taken in another order report otherwise.
 function scanFindings(texts StringArray, options Options) returns String
-	let paths = numberedPaths(texts)
-	for i in 0 upto texts.count() 'parses'
-		requireParses(stringAt(paths, at: i), text: texts.get(i))
-	end 'parses'
-	var c = corpusOf(paths, texts: texts)
+	var c = parsedCorpusOf(numberedPaths(texts), texts: texts)
 	let found = verificationOf(c, options: options, spread: everySpread())
 	let groups = verifiedGroups(c, found: found, options: options, spread: everySpread())
 	var findings = ""

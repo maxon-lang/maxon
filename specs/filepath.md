@@ -760,6 +760,50 @@ end 'main'
 /
 ```
 
+<!-- test: filepath-to-slash-replaces-the-host-separator -->
+```maxon
+function main() returns ExitCode
+	let sep = FilePath.separator()
+	#if os(Windows)
+		let backslashed = "back/slash/x.txt"
+	#else
+		let backslashed = "back\\slash/x.txt"
+	#endif
+	print("[{FilePath.toSlash("dir{sep}sub{sep}a.txt")}]\n")
+	print("{FilePath.toSlash("back\\slash/x.txt") == backslashed}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[dir/sub/a.txt]
+true
+```
+
+<!-- test: filepath-from-slash-writes-the-host-separator -->
+```maxon
+function main() returns ExitCode
+	let sep = FilePath.separator()
+	#if os(Windows)
+		let backslashed = "back\\slash\\x.txt"
+	#else
+		let backslashed = "back\\slash/x.txt"
+	#endif
+	print("{FilePath.fromSlash("dir/sub/a.txt") == "dir{sep}sub{sep}a.txt"}\n")
+	print("{FilePath.fromSlash("back\\slash/x.txt") == backslashed}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true
+true
+```
+
 <!-- test: filepath-resolve-relative -->
 ```maxon
 function main() returns ExitCode

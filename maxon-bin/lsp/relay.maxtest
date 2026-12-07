@@ -6,14 +6,10 @@ function expectTrue(holds bool, what String)
 	if not holds then panic("{what} does not hold")
 end 'expectTrue'
 
-function portable(path FilePath) returns String
-	return "{path}".replace(WindowsSeparator, with: PortableSeparator)
-end 'portable'
-
 function routeText(route checkout.Answerer) returns String
 	return match route 'route'
 		running gives "running"
-		slot(path) gives "slot {portable(path)}"
+		slot(path) gives "slot {FilePath.toSlash(path.toString())}"
 	end 'route'
 end 'routeText'
 
@@ -61,7 +57,7 @@ function checkoutIn(test String) returns FilePath
 end 'checkoutIn'
 
 function slotText(root FilePath) returns String
-	return "slot {portable(checkout.slotOf(root))}"
+	return "slot {FilePath.toSlash(checkout.slotOf(root).toString())}"
 end 'slotText'
 
 function watchOf(capabilities String) returns WatchSupport
@@ -113,8 +109,15 @@ test 'a file uri encodes what a uri path cannot hold'
 	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")
 	expectText(fileUriOf(path), expected: "file:///a%20b/c%25d/%23e", what: "an absolute path")
 	let back = try FilePath.from(fileUriOf(path)) otherwise panic("the uri is not a path")
-	expectText(portable(back), expected: "/a b/c%d/#e", what: "a round trip")
+	expectText(FilePath.toSlash(back.toString()), expected: "/a b/c%d/#e", what: "a round trip")
 end 'a file uri encodes what a uri path cannot hold'
+
+test 'a slot is named in its uri and its absolute glob with a slash for each separator of the host'
+	let sep = FilePath.separator()
+	let slot = try FilePath.from("{sep}w{sep}a b{sep}maxon[1].exe") otherwise panic("not a path")
+	expectText(fileUriOf(slot), expected: "file:///w/a%20b/maxon%5B1%5D.exe", what: "the uri")
+	expectText(absoluteGlobOf(slot), expected: "/w/a b/maxon[[]1[]].exe", what: "the absolute glob")
+end 'a slot is named in its uri and its absolute glob with a slash for each separator of the host'
 
 test 'a glob escapes each metacharacter as a one-character class'
 	expectText(globEscaped("a[b]\{c\}*?.exe"), expected: "a[[]b[]][\{]c[\}][*][?].exe", what: "the metacharacters")
