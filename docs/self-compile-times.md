@@ -674,6 +674,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | 0309a6de | One ir.Csr holds every compressed row list, and one ir.Graph every flow graph | 228838 | 3096 | 3037 | 2966 | 10433461 | 986.8 | 1026.7 | desky x64-windows | Cached +3.4% | 2011 |
 | 2026-12-07 | 99bdafa8 | The backend-opt duplication ledger is audited | 228840 | 2953 | 2869 | 2844 | 10433205 | 973.2 | 1014.0 | desky x64-windows |  | 1957 |
 | 2026-12-07 | cfbbbe2b | FilePath.toSlash and fromSlash convert only the host's separator, and every path conversion goes through them | 228831 | 2857 | 3029 | 2890 | 10433141 | 984.6 | 1025.1 | desky x64-windows |  | 1991 |
+| 2026-12-07 | 17f582a3 | One checked item read and write, and one successor, serve every module | 228724 | 2927 | 3025 | 3017 | 10434613 | 982.2 | 1021.4 | desky x64-windows | Cached +3.0% | 2050 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
