@@ -50,8 +50,11 @@
 // copied into it is a reading that will disagree with its original.
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias RoundTally = int(0 to u64.max)
+
 typealias ReplyPromise = Promise with (Integer)
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 // ⭐ ROUNDS × `slowSleepMs` IS THE RUN LENGTH, and each round is one chance at
@@ -71,9 +74,10 @@ let slowSleepMs = 25
 // the line is — one place, and it is the place that also holds the run count.
 //
 // The latency verdict is `exitBase + min(worstMs, worstCap)`, which leaves
-// 150-249 — clear of 101 (the runtime's leak gate), 139 (a segfault), 92 (the
-// scheduler deadlock abort) and 75 (the green-thread leak report).
+// 150-249 — clear of 99 (the leak check, which a green thread still live at
+// main's end fails too), 139 (a segfault) and 92 (the scheduler deadlock abort).
 let exitBase = 150
+
 let worstCap = 99
 
 // The WRONG INDEX gets the one code the latency scale cannot reach, so the two
@@ -83,11 +87,12 @@ let wrongIndexExit = 250
 // The program's own consistency failure — `Slow` replies 1 and `Quick` replies
 // 2, so every round's drain must total 3 whatever order they arrived in.
 let decodeFailureExit = 60
+
 let repliedSum = 3
 
 let nanosPerMilli = 1000000
 
-type Slow
+service Slow
 	var replies as RoundTally
 
 	static function create() returns Self
@@ -96,14 +101,14 @@ type Slow
 
 	// The sleep is what puts a TIMER in the store, which is the only reason
 	// the machine running `main` reaches the timed wait this program is about.
-	export function value(ms Integer) returns Integer
-		self.replies = self.replies + 1
-		sleep(ms as Milliseconds)
+	export function value(mutates self, ms Integer) returns Integer
+		self.replies = try self.replies + 1 otherwise panic("out of range")
+		sleep(try ms as Milliseconds otherwise panic("out of range"))
 		return 1
 	end 'value'
 end 'Slow'
 
-type Quick
+service Quick
 	var replies as RoundTally
 
 	static function create() returns Self
@@ -113,8 +118,8 @@ type Quick
 	// Answers without yielding, so its reply cell is completed on whatever M
 	// picked the handler up — which for `MAXON_MAX_PROCS > 1` is a DIFFERENT M
 	// from the one `main` is blocked on.
-	export function value() returns Integer
-		self.replies = self.replies + 1
+	export function value(mutates self) returns Integer
+		self.replies = try self.replies + 1 otherwise panic("out of range")
 		return 2
 	end 'value'
 end 'Quick'
@@ -124,51 +129,40 @@ function main() returns ExitCode
 	// measure `__cown_spawn` as much as the select.
 	let slow = spawn Slow.create()
 	let quick = spawn Quick.create()
-
 	var worstMs = 0 as Milliseconds
 	var sawWrongIndex = false
+	var decodedWrong = false
 	var r = 0 as RoundTally
-
 	while r < rounds 'eachRound'
-		let ps = ReplyPromiseArray.create(0)
+		var ps = ReplyPromiseArray.create(0)
 		ps.push(try slow.value(slowSleepMs) otherwise panic("awaitany-index-torture: Slow refused a round's only message"))
 		ps.push(try quick.value() otherwise panic("awaitany-index-torture: Quick refused a round's only message"))
-
 		let started = Clock.nowNanos()
 		let ready = ps.awaitAny()
 		let waitedMs = (Clock.elapsedNanos(started) / nanosPerMilli) as Milliseconds
-
 		// The two verdicts are tracked SEPARATELY — see the header for the exit
 		// code that conflated them and what it cost.
-		if ready != 1 'thelosingreplywon'
-			sawWrongIndex = true
-		end 'thelosingreplywon'
-
-		if waitedMs > worstMs 'aworseround'
-			worstMs = waitedMs
-		end 'aworseround'
-
+		if ready != 1 then sawWrongIndex = true
+		if waitedMs > worstMs then worstMs = waitedMs
 		// ⚠ BOTH REPLIES ARE DRAINED. `awaitAny` retires nothing, so the loser is
 		// still in the array and still owned — dropping it un-awaited is the exit
 		// gate's 75, which would mask this program's own reading.
 		var sum = 0 as Integer
-
-		for p in ps 'drainboth'
-			sum = sum + (await p)
+		for p in ps.drain() 'drainboth'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'drainboth'
-
-		if sum != repliedSum 'arepliedwrong'
-			return decodeFailureExit as ExitCode
-		end 'arepliedwrong'
-
-		r = r + 1
+		if sum != repliedSum 'decodeFailure'
+			decodedWrong = true
+			break 'eachRound'
+		end 'decodeFailure'
+		r = try r + 1 otherwise panic("out of range")
 	end 'eachRound'
-
-	if sawWrongIndex 'thescananswereddthelosingslot'
-		return wrongIndexExit as ExitCode
-	end 'thescananswereddthelosingslot'
-
+	quick.handle.shutdown()
+	quick.wait()
+	slow.handle.shutdown()
+	slow.wait()
+	if decodedWrong then return decodeFailureExit as ExitCode
+	if sawWrongIndex then return wrongIndexExit as ExitCode
 	let capped = worstCap if worstMs > worstCap else worstMs
-
 	return (exitBase + capped) as ExitCode
 end 'main'

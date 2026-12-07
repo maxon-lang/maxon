@@ -76,7 +76,7 @@ MAXON="$(maxon_compiler_path .)"
 WORK="temp/stale-binary-gate"
 
 # The exit code the harness returns when it refuses. Distinct from 1 (a suite that RAN and had
-# failures) and from 101 (a leak) on purpose: "nothing ran" and "something failed" are different
+# failures) and from 99 (a leak) on purpose: "nothing ran" and "something failed" are different
 # facts, and a caller reading only the code must be able to tell them apart.
 STALE_EXIT=2
 

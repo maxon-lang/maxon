@@ -57,14 +57,11 @@
 // program contributes to the matrix TODAY are the coroutine ones: `workers=1
 // steals=0` at one processor, deterministic, no crash. The multi-M subject arrives with `spawn`.
 
-typealias Integer = int(i64.min to i64.max)
-typealias IntPromise = Promise with Integer
-typealias IntPromiseArray = Array with IntPromise
-
 // Sized so the park path is walked thousands of times in about fifty
 // milliseconds: 3200 suspensions, which is two orders of magnitude more parks
 // than any spec case makes and still cheap enough to sit in the default matrix.
 let taskCount = 400
+
 let sleepsPerTask = 8
 
 // ⭐ ZERO, and see the header: a deadline of `now` is due the moment it is
@@ -72,64 +69,33 @@ let sleepsPerTask = 8
 // window this program exists to pin.
 let sleepMs = 0
 
-// The modulus that keeps each task's contribution small and index-dependent. It
-// exists so the checksum changes if a task runs twice or not at all, which a
-// constant contribution could not show.
-let mixModulus = 7
-
 function parker(idx Integer) returns Integer
-	// CPU-parallel checkpoint: marks this hand-written function as a legitimate
-	// `async` target (satisfies the E3073 yielding contract) without claiming fake
-	// I/O. No-op at runtime.
-	Scheduler.parallelBoundary()
-
 	var acc = 0 as Integer
-	var j = 0 as Integer
-
-	while j < sleepsPerTask 'sleeps'
+	for j in 0 upto sleepsPerTask 'sleeps'
 		sleep(sleepMs)
-		acc = acc + ((idx + j) mod mixModulus)
-		j = j + 1
+		acc = try acc + mixedSum(1, seed: try idx + j otherwise panic("out of range")) otherwise panic("out of range")
 	end 'sleeps'
-
 	// The +1 is what makes the aggregate COUNT the tasks as well as sum them: a
 	// task that never ran removes a 1 the fixed expectation includes.
-	return acc + 1
+	return try acc + 1 otherwise panic("out of range")
 end 'parker'
 
 function main() returns ExitCode
-	let promises = IntPromiseArray.create(0)
-
+	var promises = HarnessReplies.create(0)
 	// Spawn phase: queue every task before awaiting any, so a backlog exists and
 	// the parks overlap rather than running one at a time.
 	for i in 0 upto taskCount 'spawn'
 		promises.push(async parker(i))
 	end 'spawn'
-
-	// Await phase: collect in spawn order. Each result is index-derived and the
-	// accumulation order is fixed, so the total is fully deterministic even though
-	// the tasks suspended and resumed an arbitrary number of times.
-	var total = 0 as Integer
-
-	for p in promises 'await'
-		total = total + await p
-	end 'await'
-
-	let counters = Scheduler.counters()
-	let steals = counters.steals
-	let workers = counters.maxActiveWorkers
-	let monitor = monitorActions()
-
+	// The tasks suspended and resumed an arbitrary number of times, and the total is the same.
+	let total = sumReplies(promises)
 	// The driver parses these. `aggregate` is the assertion; `workers` and `steals`
 	// are the pin's own reading, and are 1 and 0 for a coroutine-only program at
 	// one processor unless `monitor` says the system monitor stepped in
 	// (`monitor-witness.maxon`).
 	print("aggregate={total}\n")
-	print("steals={steals}\n")
-	print("workers={workers}\n")
-	print("monitor={monitor}\n")
-
+	printSchedulerReadings()
 	// Fixed success ExitCode, as every track-0 program uses: deterministic across
-	// runs and never 101 (the leak-check gate value).
+	// runs and never 99, the leak check's exit.
 	return 42
 end 'main'

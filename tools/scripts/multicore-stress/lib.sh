@@ -9,6 +9,11 @@ MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-$MULTICORE_REPO/tools/scripts/target
 # shellcheck source=tools/scripts/lib/host-binaries.sh
 . "$MULTICORE_REPO/tools/scripts/lib/host-binaries.sh"
 . "$MULTICORE_REPO/tools/scripts/lib/word-lists.sh"
+. "$MULTICORE_REPO/tools/scripts/lib/leak-check.sh"
+
+# Every program here is built with the leak check (build_program), so a run that ends with anything live exits with this
+# in every driver.
+LEAK_EXIT="$(maxon_leak_exit_code "$MULTICORE_REPO")" || exit 1
 
 # Overridable so the same driver can measure a compiler staged elsewhere, which is how a PARENT-commit
 # reading is taken. The binary must sit inside a checkout: it locates `stdlib/` relative to itself.
@@ -18,7 +23,7 @@ MAXON="${MAXON:-$(maxon_compiler_path "$MULTICORE_REPO")}"
 # caller's own coroutine queue. TWO things key off this one list: the worker-arrival prelude a program
 # is compiled with, and the family `pin-matrix.sh` asserts for it. Kept here so a program added to the
 # wrong one cannot inherit the other's expectation.
-SPAWNING_PROGRAMS="${SPAWNING_PROGRAMS:-service-torture service-fanin-torture registry-replace-torture syscall-stack-torture}"
+SPAWNING_PROGRAMS="${SPAWNING_PROGRAMS:-service-torture service-fanin-torture syscall-stack-torture}"
 
 spawns_green_threads() {
 	list_has "$SPAWNING_PROGRAMS" "$1"
@@ -32,7 +37,10 @@ spawns_green_threads() {
 # that one needs it because its ~24,000 BLOCKING CALLS are retaken, and a retake's `__sched_handoffp` starts a
 # machine on the processor it took — so its `workers` reading at ONE processor is the monitor's doing and not a
 # green thread reaching a worker.
-MONITOR_WITNESS_PROGRAMS="${MONITOR_WITNESS_PROGRAMS:-steal-torture drop-running-torture drop-sleeping-torture park-torture alloc-torture remote-free-torture refcount-torture service-torture service-fanin-torture registry-replace-torture syscall-stack-torture}"
+MONITOR_WITNESS_PROGRAMS="${MONITOR_WITNESS_PROGRAMS:-steal-torture drop-running-torture drop-sleeping-torture park-torture alloc-torture remote-free-torture refcount-torture service-torture service-fanin-torture syscall-stack-torture}"
+
+# The programs that sum their replies or spin through `harness.maxon`.
+HARNESS_PROGRAMS="${HARNESS_PROGRAMS:-steal-torture drop-running-torture park-torture alloc-torture remote-free-torture refcount-torture class-churn-bench scavenge-race-torture service-async-strand-torture}"
 
 # ⭐⭐ PROGRAMS THAT MUST NOT COMPILE, AND THE CODE EACH MUST BE REFUSED WITH.
 # `refcount-torture.maxon` has twelve tasks read ONE module-level heap `String` — the
@@ -49,13 +57,10 @@ MONITOR_WITNESS_PROGRAMS="${MONITOR_WITNESS_PROGRAMS:-steal-torture drop-running
 # rules, and one global code would silently accept the wrong one for the second.
 REFUSED_PROGRAMS="${REFUSED_PROGRAMS:-refcount-service-refused:E3102}"
 
-# Built by no driver, and kept out of `REFUSED_PROGRAMS`: `bootstrap-otherwise-binding-hang.maxon`'s
-# header bars it from every suite, and the code it is refused with is incidental to what it pins.
-REPRODUCER_PROGRAMS="${REPRODUCER_PROGRAMS:-bootstrap-otherwise-binding-hang}"
-
 WORKER_ARRIVAL_PRELUDE=worker-arrival
 MONITOR_WITNESS_PRELUDE=monitor-witness
-PRELUDE_SOURCES="$WORKER_ARRIVAL_PRELUDE $MONITOR_WITNESS_PRELUDE"
+HARNESS_PRELUDE=harness
+PRELUDE_SOURCES="$WORKER_ARRIVAL_PRELUDE $MONITOR_WITNESS_PRELUDE $HARNESS_PRELUDE"
 
 refused_program_names() {
 	local entry
@@ -72,7 +77,7 @@ torture_programs() {
 		fi
 
 		name="$(basename "$src" .maxon)"
-		if list_has "$PRELUDE_SOURCES" "$name" || list_has "$REPRODUCER_PROGRAMS" "$name" || list_has "$(refused_program_names)" "$name"; then
+		if list_has "$PRELUDE_SOURCES" "$name" || list_has "$(refused_program_names)" "$name"; then
 			continue
 		fi
 		printf '%s\n' "$name"
@@ -109,26 +114,41 @@ finish_checks() {
 program_preludes() {
 	local prog="$1"
 
-	# The two preludes are INDEPENDENT, because the two lists are: a program may call both, one, or neither,
-	# and each is compiled in exactly where it is called.
+	# The preludes are INDEPENDENT, because the lists are: a program may call any of them or none, and each is
+	# compiled in exactly where it is called.
 	if spawns_green_threads "$prog"; then
 		printf '%s\n' "$MULTICORE_HERE/$WORKER_ARRIVAL_PRELUDE.maxon"
 	fi
 	if list_has "$MONITOR_WITNESS_PROGRAMS" "$prog"; then
 		printf '%s\n' "$MULTICORE_HERE/$MONITOR_WITNESS_PRELUDE.maxon"
 	fi
+	if list_has "$HARNESS_PROGRAMS" "$prog"; then
+		printf '%s\n' "$MULTICORE_HERE/$HARNESS_PRELUDE.maxon"
+	fi
+}
+
+# program_source_dir <program> <output>: a directory beside the output holding the program and its preludes and nothing
+# else, since a program is built from one path, the directory of its every file.
+program_source_dir() {
+	local prog="$1" out="$2" dir prelude
+	dir="$out.src"
+
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	cp "$MULTICORE_HERE/$prog.maxon" "$dir/"
+	for prelude in $(program_preludes "$prog"); do
+		cp "$prelude" "$dir/"
+	done
+	printf '%s' "$dir"
 }
 
 #   build_program <program> <output> [extra compiler flags...]
 build_program() {
-	local prog="$1" out="$2"
+	local prog="$1" out="$2" dir
 	shift 2
 
-	local preludes
-	preludes="$(program_preludes "$prog")"
-
-	# shellcheck disable=SC2086
-	"$MAXON" build "$@" "$MULTICORE_HERE/$prog.maxon" $preludes --output="$out"
+	dir="$(program_source_dir "$prog" "$out")"
+	"$MAXON" build "$MAXON_LEAK_CHECK_FLAG" "$@" "$dir" --output="$out"
 }
 
 build_or_report() {

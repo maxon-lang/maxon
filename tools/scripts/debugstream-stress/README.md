@@ -10,33 +10,19 @@ bash tools/scripts/debugstream-stress/validate.sh
 ```
 
 Exits `0` iff every check passes. Takes ~1 minute. Override the compiler with
-`MAXON=/path/to/maxon.exe` and the producer-pacing band with `PACINGS="80000 120000"`.
-
-## Allocation reports on a traced compiler
-
-```
-bash tools/scripts/debugstream-stress/tag-reports.sh
-```
-
-`tag-reports.sh` builds a `--debugstream` compiler, compiles a one-file program with
-`--allocations-by-tag`, `--allocations-by-tag=parse` and `--census-by-tag=parse`, and checks that the
-`--metrics` rows carry real tag names and that the allocation self-check reads `equal` over a non-zero
-total. Only a traced compiler carries tags, so the untraced compiler the test corpus builds cannot
-catch a report that names none. CI runs it on every native lane. Exits `0` iff every check passes.
-
-Override the compiler that builds the traced one with `MAXON=/path/to/maxon.exe`. `TAG_REPORTS_TREE`
-names the tree the traced compiler is built from and run in (default: this repository); its `temp/tag-reports/`
-holds the build for the length of the run.
+`MAXON=/path/to/maxon` and the producer-pacing band with `PACINGS="80000 120000"`. The stress is built
+with `--count-allocations` (`tools/scripts/lib/leak-check.sh`), so a monitored run that ends with
+anything live exits with the leak check's code, which fails the check.
 
 ## The race
 
-`__ds_reserve` publishes an entry — header written, `write_cursor` advanced, ring lock released —
+`dsReserve` (`runtime/debugstream.maxon`) publishes an entry — header written, `write_cursor` advanced, ring lock released —
 and the **caller** writes the payload afterwards, outside the lock. So there is a window in which
 the monitor (a separate process, polling) can see an entry below `write_cursor` whose payload has
 not been written, copy it, and decode **stale ring bytes as event data**.
 
 It affected every event family — `mm`, `sched`, `dbg` and `log` alike — and it had always been
-there. The commit bit closes it: an entry is born UNCOMMITTED, `__ds_commit` sets the bit with a
+there. The commit bit closes it: an entry is born UNCOMMITTED, `dsCommit` sets the bit with a
 release store once the payload is in, and the monitor decodes nothing — and advances past nothing —
 that does not carry it.
 
@@ -105,7 +91,7 @@ texts decoded exactly, none lost, none duplicated.
 
 ## Check 2 — the monitor must not hang
 
-A producer killed *between* `__ds_reserve` and `__ds_commit` leaves an entry that will never be
+A producer killed *between* `dsReserve` and `dsCommit` leaves an entry that will never be
 committed. The old drain loop (`while readCursor < writeCursor`) would spin on it **forever**. The
 monitor now recognises that its producer is gone, steps over the abandoned entry, and **reports it**:
 

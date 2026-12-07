@@ -28,9 +28,7 @@
 //
 // ⚠ IT IS ORDER-INDEPENDENT ON PURPOSE. `aggregate=` is the sum the services report back, so it is the same
 // number at every processor count however the scavenging interleaves; `pin-matrix.sh`'s assertion 1 is what
-// reads it. A segfault (139), a leak (101) or a changed aggregate is the failure — a slower run is not.
-
-typealias Integer = int(i64.min to i64.max)
+// reads it. A segfault (139), a leak (99) or a changed aggregate is the failure — a slower run is not.
 
 // Enough services that the ring, the global queue and the stealing rounds are all exercised at N >= 2, and
 // enough that a scavenge lands between a publish and a pop rather than after the program is quiet.
@@ -44,7 +42,7 @@ let RoundsPerService = 60 as Integer
 // passes and lets real spawn/drop churn happen underneath it.
 let ScavengePasses = 400 as Integer
 
-type Churn
+service Churn
 	var total as Integer
 
 	static function create() returns Self
@@ -53,63 +51,61 @@ type Churn
 
 	// Allocating work whose memory is handed straight back, which is what leaves whole granules idle and so
 	// gives the scavenger something to decommit while the scheduler is walking its queues.
-	export function grind(seed Integer) returns Integer
+	export function grind(mutates self, seed Integer) returns Integer
 		var sum = 0 as Integer
-
 		for step in 1 to RoundsPerService 'work'
 			let s = "churn-{seed}-{step}"
-			sum = sum + (s.count() as Integer)
+			sum = try sum + (s.count() as Integer) otherwise panic("out of range")
 		end 'work'
-
-		self.total = self.total + sum
+		self.total = try self.total + sum otherwise panic("out of range")
 		return self.total
 	end 'grind'
 end 'Churn'
 
 // The party that pulls the rug: it decommits idle granules while the services above are publishing green
 // threads, stealing them and sweeping dropped coroutines.
-type Scavenger
+service Scavenger
 	var passes as Integer
 
 	static function create() returns Self
 		return Self{passes: 0}
 	end 'create'
 
-	export function sweep() returns Integer
+	export function sweep(mutates self) returns Integer
 		for _ in 1 to ScavengePasses 'passes'
 			_ = HeapStats.scavenge()
-			self.passes = self.passes + 1
-
+			self.passes = try self.passes + 1 otherwise panic("out of range")
 			// Hand the processor on so the scavenge interleaves with the other services' scheduling rather
 			// than running to completion while they wait.
 			Scheduler.yield()
 		end 'passes'
-
 		return self.passes
 	end 'sweep'
 end 'Scavenger'
 
-typealias ChurnHandleArray = Array with Churn.handle
+typealias ChurnOwnerArray = Array with Churn.owner
 
 function main() returns ExitCode
 	let scav = spawn Scavenger.create()
-	_ = try scav.sweep() otherwise panic("scavenge-race-torture: the fresh scavenger refused its only message")
-
-	let workers = ChurnHandleArray.create(0)
-
+	let swept = try scav.sweep() otherwise panic("scavenge-race-torture: the fresh scavenger refused its only message")
+	var workers = ChurnOwnerArray.create(0)
 	for _ in 1 to ServiceCount 'spawnThem'
 		workers.push(spawn Churn.create())
 	end 'spawnThem'
-
+	var ground = HarnessReplies.create(0)
 	var seed = 0 as Integer
-
 	for w in workers 'grindThem'
-		seed = seed + 1
-		_ = try w.grind(seed) otherwise panic("scavenge-race-torture: a fresh churn service refused its only message")
+		seed = try seed + 1 otherwise panic("out of range")
+		ground.push(try w.grind(seed) otherwise panic("scavenge-race-torture: a fresh churn service refused its only message"))
 	end 'grindThem'
-
-	workers.clear()
-
-	print("aggregate={ServiceCount * RoundsPerService}\n")
+	let aggregate = sumReplies(ground)
+	_ = await swept
+	for w in workers.drain() 'endThem'
+		w.handle.shutdown()
+		w.wait()
+	end 'endThem'
+	scav.handle.shutdown()
+	scav.wait()
+	print("aggregate={aggregate}\n")
 	return 42
 end 'main'

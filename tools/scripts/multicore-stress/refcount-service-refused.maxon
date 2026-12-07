@@ -37,7 +37,7 @@ typealias Integer = int(i64.min to i64.max)
 // in some way that matters here. They differ in exactly one way: the send.
 let rounds = 6000
 
-type Hammer
+service Hammer
 	var acc as Integer
 
 	static function create() returns Self
@@ -46,29 +46,29 @@ type Hammer
 
 	// The borrowing handler `service-torture.maxon`'s `take` is, so the loop owes the
 	// payload drop — which is the second half of what would race.
-	export function churn(s String, perRound Integer)
-		self.acc = self.acc + ((s.byteLength() as Integer) * perRound)
+	export function churn(mutates self, s String, perRound Integer)
+		self.acc = try self.acc + ((s.byteLength() as Integer) * perRound) otherwise panic("out of range")
 	end 'churn'
 end 'Hammer'
 
 function main() returns ExitCode
 	let first = spawn Hammer.create()
 	let second = spawn Hammer.create()
-
 	// ⚠ INTERPOLATION, not a literal, for `service-torture`'s reason: an immortal
 	// `.rdata` record takes `__str_retain`'s COPY arm and never touches a refcount, so
 	// a literal would be a program with nothing to race and the refusal would be about
 	// a different thing.
 	let shared = "a shared payload {rounds}"
-
 	// This one is legal and is the whole of what a service may be handed: `main` owns
 	// `shared` alone, gives up its reference, and `first` becomes the box's one owner.
 	try first.churn(shared, perRound: rounds) otherwise panic("refcount-service-refused: a fresh service refused its only message")
-
 	// ⛔ THE LINE THAT MUST NOT COMPILE. `main` no longer holds a reference to give up,
 	// and the only way this could be made to work is the one the language refuses —
 	// two green threads owning one box and stepping one plain refcount word.
 	try second.churn(shared, perRound: rounds) otherwise panic("refcount-service-refused: a fresh service refused its only message")
-
+	second.handle.shutdown()
+	second.wait()
+	first.handle.shutdown()
+	first.wait()
 	return 42
 end 'main'

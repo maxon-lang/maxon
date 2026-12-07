@@ -24,7 +24,7 @@
 //     that step is a plain load/add/store (`MmRuntime.emitAdjustRefcount`).
 //
 // ⇒ the discriminator is the EXIT CODE, exactly as it is for `refcount-torture`:
-// a lost decref is 101 at the leak gate and a lost incref frees the record under
+// a lost decref is 99 at the leak check and a lost incref frees the record under
 // a live holder, which is 139. `aggregate=` is deceptive here for that program's
 // stated reason — it is computed by the SENDER and is byte-identical either way.
 //
@@ -35,7 +35,8 @@
 // for this program's two subjects.
 
 typealias Integer = int(i64.min to i64.max)
-typealias SinkHandleArray = Array with Sink.handle
+
+typealias SinkOwnerArray = Array with Sink.owner
 
 // One service per M the scheduler will plausibly build. 12 is the default worker
 // pool size and the count `refcount-torture` takes its readings at.
@@ -69,9 +70,7 @@ let sinkCount = 12
 // stated there, at the gate that reads these programs.
 let rounds = 4000
 
-let sinkCapacity = rounds * 2
-
-type Sink
+service Sink
 	var taken as Integer
 	var bytes as Integer
 
@@ -83,89 +82,60 @@ type Sink
 	// The loop drops every managed payload a handler did NOT consume; this one
 	// borrows `s`, so the drop is the loop's — and the co-own sabotage puts the
 	// sender's own drop on the same word at the same time.
-	export function take(s String)
-		self.taken = self.taken + 1
-		self.bytes = self.bytes + (s.byteLength() as Integer)
+	export function take(mutates self, s String)
+		self.taken = try self.taken + 1 otherwise panic("out of range")
+		self.bytes = try self.bytes + (s.byteLength() as Integer) otherwise panic("out of range")
 	end 'take'
 
-	export function tick(by Integer)
-		self.taken = self.taken + by
+	export function tick(mutates self, by Integer)
+		self.taken = try self.taken + by otherwise panic("out of range")
 	end 'tick'
 end 'Sink'
 
 function main() returns ExitCode
-	let sinks = SinkHandleArray.create(0)
-
+	var sinks = SinkOwnerArray.create(0)
 	var i = 0 as Integer
-
 	while i < sinkCount 'spawnEach'
-		sinks.push(spawn(capacity: sinkCapacity) Sink.create())
+		sinks.push(spawn Sink.create())
 		i = i + 1
 	end 'spawnEach'
-
 	// The sender's own deterministic tally — an order-independent function of the
 	// inputs, so a difference between two processor counts is a send that ran
 	// twice or not at all rather than a scheduling artefact.
 	var total = 0 as Integer
-
 	var r = 0 as Integer
-
 	while r < rounds 'eachRound'
 		var k = 0 as ElementIndex
-
 		while k < sinkCount 'eachSink'
 			// ⚠ INTERPOLATION, not a literal: an immortal `.rdata` record takes
 			// `__str_retain`'s COPY arm and never touches a refcount, so a literal
 			// would make the co-own sabotage unobservable. This allocates.
 			let payload = "msg {r}:{k}"
-			total = total + (payload.byteLength() as Integer)
-
-			// The element is BORROWED — a send reads the cown out of the handle box
-			// and never takes the handle itself, so nothing here transfers a handle.
+			total = try total + (payload.byteLength() as Integer) otherwise panic("out of range")
 			let sink = try sinks.get(k) otherwise panic("service-torture: sinks.get OOB at {k} — the loop is bounded by the count the pushes above filled")
-			try sink.take(payload) otherwise panic("service-torture: a sink's mailbox holds every message the run sends it")
-			try sink.tick(1) otherwise panic("service-torture: a sink's mailbox holds every message the run sends it")
+			try sink.take(payload) otherwise panic("service-torture: a sink runs until main ends it")
+			try sink.tick(1) otherwise panic("service-torture: a sink runs until main ends it")
 			k = k + 1
 		end 'eachSink'
-
 		r = r + 1
 	end 'eachRound'
-
 	// Blocked on rather than sampled: every message is published, so the work a woken
 	// machine would take exists — what is not yet certain is that the OS has run the
 	// machine.
-	let arrived = awaitWorkerArrival()
-
-	// ⚠ READ BEFORE THE HANDLES DROP. These are cumulative counters, and every worker M
+	printWorkerArrival()
+	print("aggregate={total}\n")
+	// ⚠ READ BEFORE THE SINKS END. These are cumulative counters, and every worker M
 	// this program creates was created by the FIRST `spawn` — long before this line — so
-	// reading here measures what the sends did rather than what the teardown did.
-	let counters = Scheduler.counters()
-	let workers = counters.maxActiveWorkers
-	let steals = counters.steals
-	let cpus = Scheduler.machineCpuCount()
-	let procs = Scheduler.processorCount()
-
-	// ⚠ A LOWER BOUND ON THIS RUN'S CROSS-P FREES, NOT A TOTAL: sinks are still queued
-	// here, so the payloads they have yet to release are not in this number.
-	let remoteFrees = HeapStats.slab().remoteFrees
-
-	// The one-worker pin at ONE processor is conditional on the monitor, for `monitor-witness.maxon`'s
+	// reading here measures what the sends did rather than what the teardown did. The
+	// one-worker pin at ONE processor is conditional on the monitor, for `monitor-witness.maxon`'s
 	// reason: a preemption, a retake or a machine started for an overdue timer can each put a second M
 	// to work that no spawn asked for.
-	let monitor = monitorActions()
-	let waitVerdict = "ok" if arrived else "timeout"
-
-	print("aggregate={total}\n")
-	print("workerwait={waitVerdict}\n")
-	print("workers={workers}\n")
-	print("steals={steals}\n")
-	print("monitor={monitor}\n")
-	print("procs={procs}\n")
-	print("remoteFrees={remoteFrees}\n")
-	print("cpucount={cpus}\n")
-
-	// The array's element drop is the HANDLE drop, so every service is shut down
-	// here — the last handle closes its cown, the queued messages still run and
-	// the finish behaviour drops the state. Nothing else in this program frees them.
+	printSchedulerReadings()
+	// The queued messages still run before each sink ends and drops its state. Nothing else in this program
+	// frees them.
+	for sink in sinks.drain() 'endEach'
+		sink.handle.shutdown()
+		sink.wait()
+	end 'endEach'
 	return 42
 end 'main'

@@ -27,7 +27,22 @@ SEED_BUILD_SCRIPT = "tools/scripts/build-from-seed.sh"
 SEED_TAG_FILE = "tools/scripts/seed-tag"
 SEED_LIB_SCRIPT = "tools/scripts/lib/seed.sh"
 SLOT_LABEL = "slot"
-LEAK_EXIT_CODE = 101
+# Every Maxon arm is built with the leak check, so a run that ends with a box, a behaviour or a green thread live exits
+# with the compiler's leakExitCode, read from its own table so that no harness spells it.
+LEAK_CHECK_FLAG = "--count-allocations"
+ABI_TABLE = os.path.join(REPO, "maxon-bin", "backend", "abi.tsv")
+
+
+def read_leak_exit_code(table=ABI_TABLE):
+    with open(table, encoding="utf-8") as fh:
+        for line in fh:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) > 2 and fields[0] == "const" and fields[1] == "leakExitCode":
+                return int(fields[2])
+    raise RuntimeError(f"no leakExitCode row in {table}")
+
+
+LEAK_EXIT_CODE = read_leak_exit_code()
 EXIT_OK = 0
 EXIT_VERIFICATION = 1
 EXIT_BUILD = 2
@@ -353,15 +368,17 @@ def interleave(runnables, name_of, warmup, runs, measure_one):
 
 
 def compile_in_arm(compiler, label, arm_dir, source, stem, build_args=(), exe_suffix=EXE, companions=()):
-    """Stage `source` as `<stem>.maxon` and each companion source under its own name, then build them as one program."""
-    os.makedirs(arm_dir, exist_ok=True)
-    staged_name = stem + ".maxon"
-    shutil.copyfile(source, os.path.join(arm_dir, staged_name))
-    companion_names = [os.path.basename(companion) for companion in companions]
-    for companion, name in zip(companions, companion_names):
-        shutil.copyfile(companion, os.path.join(arm_dir, name))
-    r = run([compiler, "build", staged_name] + companion_names + list(build_args), cwd=arm_dir)
-    exe = os.path.join(arm_dir, stem + exe_suffix)
+    """Stage `source` as `<stem>.maxon` and each companion source under its own name in a directory of their own, since a
+    program is built from one path, then build that directory as one program into `<arm_dir>/<stem>`."""
+    source_dir = os.path.join(arm_dir, stem + ".src")
+    shutil.rmtree(source_dir, ignore_errors=True)
+    os.makedirs(source_dir)
+    shutil.copyfile(source, os.path.join(source_dir, stem + ".maxon"))
+    for companion in companions:
+        shutil.copyfile(companion, os.path.join(source_dir, os.path.basename(companion)))
+    output = os.path.join(arm_dir, stem)
+    r = run([compiler, "build", LEAK_CHECK_FLAG, source_dir, f"--output={output}"] + list(build_args), cwd=arm_dir)
+    exe = output + exe_suffix
     if r.returncode != 0 or not os.path.exists(exe):
         raise BuildFailure(f"{compiler} build failed for {stem} in arm {label} (exit {r.returncode}):\n{r.stdout}\n{r.stderr}")
     return exe

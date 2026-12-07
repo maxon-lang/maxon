@@ -2,7 +2,7 @@
 #
 # DebugStream commit-bit validation harness.
 #
-# THE RACE IT GATES. `__ds_reserve` publishes an entry (header written, write_cursor advanced, ring
+# THE RACE IT GATES. `dsReserve` publishes an entry (header written, write_cursor advanced, ring
 # lock released) and the CALLER writes the payload afterwards. The monitor, a separate process, can
 # therefore see an entry whose payload has not been written and decode stale ring bytes as event
 # data. The commit bit closes that window. These checks prove it — and, run against the unfixed
@@ -28,10 +28,14 @@ set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-MAXON="${MAXON:-$REPO/maxon-bin/.maxon/maxon.exe}"
+# shellcheck source=tools/scripts/lib/host-binaries.sh
+. "$REPO/tools/scripts/lib/host-binaries.sh"
+. "$REPO/tools/scripts/lib/leak-check.sh"
+MAXON="${MAXON:-$(maxon_compiler_path "$REPO")}"
 SRC="$HERE/ds-race.maxon"
 WORK="$HERE/.work"
-DS="$WORK/ds-race.exe"
+DS_IMAGE="ds-race$MAXON_EXE_EXT"
+DS="$WORK/$DS_IMAGE"
 
 # Must match the constants at the top of ds-race.maxon. The verifier reconstructs (idx, seq) from
 # the payload with them, so a mismatch here is a broken TEST, not a broken compiler.
@@ -45,23 +49,28 @@ CHECK_MUL=3
 CHECK_ADD=11
 LOG_CAT=7
 LOG_LVL=5
+DS_EXIT=42
 
 # The producer-pacing band, fastest first. See CHECK 1 above: too fast and the monitor is backlogged
 # (its memcpy reaches an in-flight entry only after the producer finished); too slow and the ring
-# keeps going empty (the monitor sleeps 1-15 ms and never looks during the window). The bug lives in
+# keeps going empty (the monitor sleeps `tracePollMs` and never looks during the window). The bug lives in
 # between, and exactly where depends on this machine — hence a band, not a number.
 #
 # The FAST end is deliberately fast enough to overflow the ring on some machines. That is fine and
 # it is the point: a run that drops is INCONCLUSIVE about counts but still fully conclusive about
 # torn payloads, and the deep-but-not-empty ring is where the torn payloads actually live.
-PACINGS="${PACINGS:-60000 80000 100000 120000 160000 220000}"
+#
+# The SLOW end is there for the COMPLETENESS check: a monitor that one 12-producer burst outruns while
+# it sleeps or prints fills the 2 MiB ring at every pacing up to ~650000 on a loaded 16-way machine, and
+# one at 1000000 peaked at 16% of the ring, so the band ends with pacings slow enough to run drop-free.
+PACINGS="${PACINGS:-60000 80000 100000 120000 160000 220000 450000 1000000}"
 
 # How long to let the kill-mid-entry monitor run before declaring it HUNG. The stress runs for a
 # couple of seconds; a monitor still alive well after its producer was killed is spinning on an
 # entry that will never be committed.
 KILL_TIMEOUT=30
 
-LEAK_EXIT=101
+LEAK_EXIT="$(maxon_leak_exit_code "$REPO")" || exit 1
 
 FAILED=0
 pass() { echo "  PASS: $1"; }
@@ -71,11 +80,10 @@ hdr()  { echo; echo "== $1 =="; }
 mkdir -p "$WORK"
 rm -f "$DS"
 
-echo "Compiling $SRC (--debugstream) ..."
-if ! "$MAXON" build --debugstream "$SRC" >"$WORK/build.log" 2>&1; then
+echo "Compiling $SRC (--debugstream $MAXON_LEAK_CHECK_FLAG) ..."
+if ! "$MAXON" build --debugstream "$MAXON_LEAK_CHECK_FLAG" "$SRC" --output="$WORK/ds-race" >"$WORK/build.log" 2>&1; then
 	echo "FAIL: --debugstream build errored"; cat "$WORK/build.log"; exit 1
 fi
-cp "$HERE/ds-race.exe" "$DS"
 echo "  built: $DS"
 
 # ============================================================================
@@ -96,6 +104,8 @@ for pacing in $PACINGS; do
 
 	if [ "$rc" = "$LEAK_EXIT" ]; then
 		bad "pacing=$pacing: monitored run exited $LEAK_EXIT (memory leak under tracing)"
+	elif [ "$rc" != "$DS_EXIT" ]; then
+		bad "pacing=$pacing: monitored run exited $rc, not the program's $DS_EXIT"
 	fi
 
 	awk -v threads="$THREADS" -v perThread="$EVENTS_PER_THREAD" -v texts="$TEXTS_PER_THREAD" \
@@ -148,7 +158,7 @@ MON_PID=$!
 # The stress runs for seconds, so any moment in here is mid-flight — this is not a window we are
 # trying to hit precisely.
 sleep 0.6
-taskkill //F //IM ds-race.exe >"$WORK/kill.log" 2>&1
+taskkill //F //IM "$DS_IMAGE" >"$WORK/kill.log" 2>&1
 killed=$?
 
 waited=0
@@ -166,7 +176,7 @@ else
 	echo "  monitor exit=$krc after ${waited}s (taskkill rc=$killed)"
 
 	if [ "$killed" != 0 ]; then
-		bad "taskkill did not find ds-race.exe — the producer had already finished, so nothing was tested"
+		bad "taskkill did not find $DS_IMAGE — the producer had already finished, so nothing was tested"
 	else
 		pass "the monitor terminated after the producer was killed mid-entry"
 	fi

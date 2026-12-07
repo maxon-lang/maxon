@@ -32,12 +32,13 @@
 // observe from — `main` cannot see the senders finish. What covers it is the
 // runtime's own exit leak gate: 48,000 heap
 // `String`s are built by twelve green threads and dropped by a thirteenth, and a
-// single lost decref is exit 101. `pin-matrix.sh` asserts the exit code is identical
-// at every processor count AND never 101, which is the same fact read off the door
+// single lost decref is exit 99 in the drivers' `--count-allocations` build. `pin-matrix.sh`
+// asserts the exit code is identical at every processor count AND never 99, which is the same fact read off the door
 // that can actually see it.
 
 typealias Integer = int(i64.min to i64.max)
-typealias SenderHandleArray = Array with Sender.handle
+
+typealias SenderOwnerArray = Array with Sender.owner
 
 // One sender per M the scheduler will plausibly build — 12 is the default worker
 // pool size and the count every other program here takes its readings at.
@@ -68,7 +69,7 @@ let roundsPerSender = 4000
 // count it reports cannot disagree.
 let expectedTotal = senderCount * roundsPerSender
 
-type Sink
+service Sink
 	var taken as Integer
 	var bytes as Integer
 
@@ -76,95 +77,69 @@ type Sink
 		return Self{taken: 0, bytes: 0}
 	end 'create'
 
-	// ⭐ THE PAYLOAD IS BORROWED HERE AND DROPPED BY THE LOOP, which is what makes
-	// the drop cross a green thread: the `String` was allocated on whichever M ran
-	// its SENDER and is released on whichever M runs this SINK. At N >= 2 those are
-	// routinely different Ps, so this is the allocator's remote-free path driven by
-	// a real producer rather than by a probe. `remoteFrees` below is that path's own
-	// counter, and this is the site that sees almost all of it: every payload but
-	// the last has already crossed by the time the report runs.
-	export function take(s String)
-		self.taken = self.taken + 1
-		self.bytes = self.bytes + (s.byteLength() as Integer)
-
+	// ⭐ THE PAYLOAD IS DROPPED HERE, which is what makes the drop cross a green
+	// thread: the `String` was allocated on whichever M ran its SENDER and is
+	// released on whichever M runs this SINK. At N >= 2 those are routinely
+	// different threads, so this is the heap's remote-free path driven by a real
+	// producer rather than by a probe.
+	export function take(mutates self, s String)
+		self.taken = try self.taken + 1 otherwise panic("out of range")
+		self.bytes = try self.bytes + (s.byteLength() as Integer) otherwise panic("out of range")
 		// The last message to arrive is the only one that can report, and it knows it
 		// is the last because the cown runs one handler at a time.
 		if self.taken == expectedTotal 'lastMessage'
 			print("aggregate={self.bytes}\n")
 			print("taken={self.taken}\n")
-			let counters = Scheduler.counters()
-
-			print("workers={counters.maxActiveWorkers}\n")
-			print("steals={counters.steals}\n")
-
-			// Conditional on the monitor at ONE processor — see `monitor-witness.maxon`.
-			print("monitor={monitorActions()}\n")
-			print("remoteFrees={HeapStats.slab().remoteFrees}\n")
-			print("cpucount={Scheduler.machineCpuCount()}\n")
+			printSchedulerReadings()
 		end 'lastMessage'
 	end 'take'
 end 'Sink'
 
-type Sender
+service Sender
 	var id as Integer
 
 	static function create(id Integer) returns Self
 		return Self{id: id}
 	end 'create'
 
-	// ⚠ `sink` IS MOVED IN AND DROPPED BY THE LOOP once this handler returns — the
-	// un-consumed payload drop a service owes for every message it runs. That drop
-	// is one of the sink's handles going away, so the sink stays alive exactly as
-	// long as one sender still has work.
 	export function run(sink Sink.handle, rounds Integer)
 		var r = 0 as Integer
-
 		while r < rounds 'eachRound'
 			// ⚠ INTERPOLATION, not a literal: an immortal `.rdata` record takes
 			// `__str_retain`'s COPY arm and never touches a refcount, so a literal
 			// would move nothing and the cross-thread drop would not exist.
 			let payload = "msg {self.id}:{r}"
-			try sink.take(payload) otherwise panic("service-fanin-torture: the sink's mailbox holds every payload the run sends it")
+			try sink.take(payload) otherwise panic("service-fanin-torture: the sink runs until every sender has ended")
 			r = r + 1
 		end 'eachRound'
 	end 'run'
 end 'Sender'
 
 function main() returns ExitCode
-	let sink = spawn(capacity: expectedTotal) Sink.create()
-
-	let senders = SenderHandleArray.create(0)
-
+	let sink = spawn Sink.create()
+	var senders = SenderOwnerArray.create(0)
 	var i = 0 as Integer
-
 	while i < senderCount 'spawnEach'
 		senders.push(spawn Sender.create(i))
 		i = i + 1
 	end 'spawnEach'
-
-	// Every sender gets its OWN handle to the one sink. `.clone()` on a handle is a
-	// second handle to the SAME service, so the sink outlives `main`'s own handle
-	// and dies when the last sender has finished with it.
-	var k = 0 as ElementIndex
-
-	while k < senderCount 'startEach'
-		let sender = try senders.get(k) otherwise panic("service-fanin-torture: senders.get OOB at {k} — the loop is bounded by the count the pushes above filled")
-		try sender.run(sink.clone(), rounds: roundsPerSender) otherwise panic("service-fanin-torture: a fresh sender refused its only message")
-		k = k + 1
+	for sender in senders 'startEach'
+		try sender.run(sink.handle, rounds: roundsPerSender) otherwise panic("service-fanin-torture: a fresh sender refused its only message")
 	end 'startEach'
-
 	// ⭐ THE WAIT BELONGS HERE, WHERE THE RACE IS. Twelve `run` messages are queued and
 	// what is not yet certain is that the OS has run the machine created to take them.
 	// By the sink's last message every sender has finished, so a wait there would have
 	// nothing left to wait for.
-	let waitVerdict = "ok" if awaitWorkerArrival() else "timeout"
-	print("workerwait={waitVerdict}\n")
-	print("procs={Scheduler.processorCount()}\n")
-
-	// ⚠ THE AGGREGATE IS THE SINK'S AND CANNOT BE REPORTED HERE. `main` returns before a
-	// single sender has necessarily run; the array's element drop shuts each of them
-	// down, each drains its one `run` message to completion, and the sink reports when
-	// the last payload lands.
-	// Fixed success ExitCode: deterministic across runs, and never 101.
+	printWorkerArrival()
+	// ⚠ THE AGGREGATE IS THE SINK'S AND IS NOT REPORTED HERE: the sink reports when the
+	// last payload lands. The senders end first, once their `run` messages have sent every
+	// payload, so the sink's shutdown comes after all of them.
+	for sender in senders.drain() 'endEach'
+		sender.handle.shutdown()
+		sender.wait()
+	end 'endEach'
+	sink.handle.shutdown()
+	sink.wait()
+	// Fixed success ExitCode: deterministic across runs, and never 99.
 	return 42
 end 'main'

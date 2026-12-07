@@ -19,12 +19,8 @@
 #     figure and different RSS. (Measured: 566.62 MB → 320.20 MB across a scavenge, against a
 #     self-reported 247.06 MiB released — the two agree, which is the point of having both.)
 #
-# ⛔ This header previously cited `__slab_committed_bytes` / `__slab_committed_peak`. **Those
-# counters were specified in the plan and never built.** A comment naming an instrument that does
-# not exist sends the next reader looking for it; corrected here rather than left standing.
-#
-# ⚠ THE CHILD'S EXIT CODE IS REPORTED AND NEVER SWALLOWED. A program that crashed or tripped
-# the leak gate (101) has not produced a valid memory measurement, and a harness that printed
+# ⚠ THE CHILD'S EXIT CODE IS REPORTED AND NEVER SWALLOWED. A program that crashed or failed
+# the leak check (99, in a `--count-allocations` build) has not produced a valid memory measurement, and a harness that printed
 # only a peak would read a crash as a very good result.
 #
 # ⚠ IT REFUSES RATHER THAN REPORTING 0. An unknown platform or an unreadable figure exits 3

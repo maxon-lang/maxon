@@ -7,7 +7,7 @@ exit code, and reports wall time per arm. There is no C reference arm: vendor/ h
 binary-trees, so the ratio column is between Maxon arms only, against the FIRST arm.
 
 It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the run itself is invalid -
-a wrong answer, a leak (exit 101), a crash, or a build that failed.
+a wrong answer, a leak (the leak check's exit), a crash, or a build that failed.
 
 Usage:
   python tools/scripts/bench-binary-trees.py [--n 16] [--runs 5]
@@ -96,7 +96,7 @@ def expected_output(n, smallest_depth):
 
 
 def verify(arm_name, n, result, expect):
-    """Refuse a run whose output or exit code is wrong; a leak is the runtime's exit 101."""
+    """Refuse a run whose output or exit code is wrong; a leak is bench_common.LEAK_EXIT_CODE."""
     where = f"n={n}"
     bench_common.verify_exit(arm_name, where, result)
     bench_common.verify_output(arm_name, where, result, expect)

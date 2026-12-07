@@ -1,203 +1,176 @@
 ---
 title: Cown Runtime
-description: How a service runs on a cown - the cown record, the behaviour chain, the gate word, the batched runner, waiting senders, close, the multi-cown acquire and how the scheduler sees an idle cown.
+description: How a service runs as a cown - the service record and table, a message as a behaviour, the request chain, the gate word, the turn, slowed senders, shutdown and stop, and the end of a program.
 sidebar:
   order: 9
 ---
 
-What a service means for a user is in [Services](../LANGUAGE_REFERENCE.md#services--spawn) and
-[Mailboxes and failed sends](../LANGUAGE_REFERENCE.md#mailboxes-and-failed-sends). This page is the map of
-the runtime underneath: which record holds a service, how a send reaches it, who runs its messages and when
-it stops.
+What a service means for a user is in [Services](../LANGUAGE_REFERENCE.md#services--spawn) and in `docs/SUBSET.md`
+("Services", "Overload policies", "Stops"). This page is the map of the runtime underneath: which record holds a service,
+how a send reaches it, who runs its messages and when it ends.
 
 ## What a service is
 
-A service is a **cown**: a runtime record that owns the service's state and a queue of **behaviours**. No
-green thread belongs to a service. A send appends a behaviour, and when the cown is idle that send starts a
-**runner**, an ordinary green thread that drains the queue and ends. Two sends to different cowns run on
-different processors; two sends to one cown run one after the other, in the order they were appended.
+A service is a **cown** of Verona's behaviour-oriented concurrency (Cheeseman et al., OOPSLA 2023): a record that holds the
+service's state, and the one kind of cown there is. Each message is a **behaviour** on that one cown. A behaviour holds its
+service from the moment it is at the head of the service's queue until its thunk releases it, so two messages of one service
+never run at once, preempted or not; messages to different services run in parallel. No green thread belongs to a service:
+an idle service holds none, and a busy one holds the one that runs its current turn.
 
 | File | What it holds |
 | --- | --- |
-| `Compiler/Runtime/CownRuntime.maxon` | The emitted runtime: `__cown_spawn`, `__cown_send`, `__cown_send_wait`, `__cown_run`, `__cown_close`, the handle drop and clone, and the multi-cown acquire |
-| `Compiler/Runtime/CownInterface.maxon` | The interface handle: a box holding a cown and a witness table, and the per-requirement send stubs |
-| `Compiler/Runtime/CownRegistry.maxon` | The service slots of `default` keys, read and written under the registry's lock |
-| `Compiler/Runtime/ServiceBehaviour.maxon` | `<T>.__behave` and `<T>.__finish`, synthesized per service at the Maxon tier |
-| `Compiler/ServiceCompanions.maxon` | The `<T>.request` union and the `<T>.handle` type |
-| `Compiler/Runtime/GtRuntime.maxon`, `SchedRuntime.maxon` | The green-thread scheduler a runner is scheduled on |
+| `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and `shutdown` lower to: the `when body service [%record] captures [...]` instruction, the reserve before it and the failure blocks |
+| `maxon-bin/backend` (`emitWhen`, `emitBehaviourThunk`) | The behaviour's record and its thunk |
+| `runtime/mailbox.maxon` | The queue: `serviceAcquire`, which queues a behaviour, and `releaseService`, which hands the service on |
+| `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, overload policies, shedding, shutdown and stop, watches of a stop, posted messages |
+| `runtime/servicetable.maxon` | The service table: records, handles, the grace period, completion |
+| `runtime/green.maxon`, `runtime/sched.maxon` | The green thread a behaviour runs on (`runTurn`) and the run queues |
+| `runtime/deadlock.maxon`, `runtime/quiesce.maxon` | The scheduler's deadlock and `Scheduler.quiesce` |
 
-Only the context switch is per target (`Compiler/Targets/X64/X64GtRuntime.maxon`,
-`Compiler/Targets/Arm64/Arm64GtRuntime.maxon`). The queue, gate and runner logic is shared.
+The layouts of the records are rows of `maxon-bin/backend/abi.tsv` (`service*Offset`, `behaviour*Offset`, `request*Offset`).
 
-## The cown record
+## The service record and the table
 
-The record starts with the words below, in this order, followed by the lock.
+Every service's record comes from the service table. A **handle** is one word: the record's index in the table and its
+generation above it, never the record's address. The table is type-stable (its segments never go back to the heap), so a
+record's address is a service's record for the life of the process, and a handle whose generation is not the record's names
+a service that has ended: a send through it fails `serviceStopped`, a watch of it is given at once, a stop does nothing. A
+freed record is reused only after a grace period, once every processor has passed a scheduling point since the free, since a
+sender reads the record and compares the generation in runtime code with no park between.
 
 | Word | Holds |
 | --- | --- |
-| `CownOffLast` | The tail of the behaviour chain, or 0 when no behaviour is queued or running |
-| `CownOffGate` | The gate word (below) |
-| `CownOffShares` | Handle count in the high half, reference count in the low half. Dropping the last handle closes the cown, and the cown is freed when its last reference is given back |
-| `CownOffCapacity` | The mailbox capacity, from `spawn(capacity:)` |
-| `CownOffSlotBytes` | The byte size of a message behaviour record, set at spawn |
-| `CownOffState` | A pointer to the service's state record, 0 until the start behaviour stores it |
-| `CownOffBehave`, `CownOffFinish` | `<T>.__behave` and `<T>.__finish` |
-| `CownOffSendNext`, `CownOffSendPrev` | The queue of senders parked for room |
-| `CownOffLock` | The lock that guards the sender queue |
+| `serviceCountOffset` | The holds that keep the record: the service's life hold, one for each behaviour queued on it and one for each posted record made for it |
+| `serviceTailOffset` | The newest request slot queued on the service, or 0 when the service is idle |
+| `serviceEndingOffset` | The service's `Ends` finish, or 0 |
+| `serviceStateOffset` | The state, which a behaviour is given the address of |
+| `serviceGateOffset` | The gate word (below) |
+| `serviceHandleOffset` | The service's own handle |
+| `serviceHandledOffset` | How many of its messages have started |
+| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
+| `serviceArmedOffset`, `servicePostedOffset`, `serviceSpareOffset` | Posted messages (below) |
+| `serviceChildrenOffset`, `serviceParentOffset` | Completion: the services this one ended as their owner that have not completed |
+| `servicePendingOffset` | The pending words of the kinds of a coalescing policy |
 
-A **behaviour** is a record of a next pointer, a code word, a kind and a payload. The kinds are `message`,
-`start` (the factory), `finish` (drop the state) and `acquire` (a slot of a multi-cown acquire).
+A service **completes** once it has ended itself and every service it ended as their owner has completed; then its
+generation steps, the watches of its stop are given and its parent's count steps down. `o.wait()`, `stopped()` and
+`notifyStopped` come only after that. The record goes back to the table once it has completed and its last drop, which is
+always a behaviour thunk's in compiled code that knows the state's type, has run.
 
-## Sending: the behaviour chain
+## A message is a behaviour
 
-The chain is a queue in the style of an MCS lock. A sender swaps itself in as the new tail
-(`CownOffLast`); if the old tail was 0 the cown was idle and the sender schedules a runner, and otherwise it
-stores its record into the old tail's next pointer. The runner follows next pointers.
+A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a
+compare-exchange of the gate that fails with `SendError` once the service is shut down, dropping the arguments, and that slows
+the sender when the service is behind. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
+`run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, a word each, which
+move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
+so an await of a reply is an await of a coroutine.
 
-- The swap is a load and compare-and-swap loop, and the next-pointer store is a store-release that pairs with
-  the runner's load-acquire of the same word. Every cross-thread edge in the runtime is one of
-  compare-and-swap, store-release and load-acquire.
-- Between the tail swap and the next-pointer store the publisher cannot be stopped, so a runner spinning on a
-  next pointer waits a bounded time. Every publisher is a symbol that asynchronous preemption never stops: an
-  unguarded function, or one that pins its thread. The runner's own finish claim publishes through
-  `__cown_enqueue_finish` rather than inline in `__cown_run`, which is stoppable, and the builder refuses to
-  emit a publish into a function that could be stopped. `__cown_acquire_release` and `__cown_acquire_many` spin on
-  these links and must never gain a park point.
-- A behaviour record is freed only after the runner has decided to release or hand on, so a late reader of a
-  next pointer never reads freed memory. The compare-and-swap that sets `CownOffLast` from the current
-  behaviour to 0 can succeed on an address that was reused, and that is harmless: success means that address
-  is the current tail.
-- The handler runs `<T>.__behave(cown, request)`, which loads the state from `CownOffState`, switches on the
-  request's tag and calls the handler.
-- The start behaviour stores `CownOffState` last. A send or a close from the awaiting spawner links behind the
-  running start behaviour, so no behaviour reads the state before the factory has returned. A factory that
-  throws stores nothing, `__finish` then finds the state word 0, and the runner skips it.
+A spawn whose factory cannot throw runs it as the service's first behaviour, which stores the state; one whose factory throws
+calls it where the spawn is, and the service starts with what it made.
+
+## The request chain
+
+The behaviours waiting on a service are a chain of their request slots, an MCS queue with no lock word, the newest at the
+service's tail.
+
+- `serviceAcquire` fills in the record's slot and exchanges it into the tail. When the tail was 0 the service was idle: the
+  behaviour takes its hold on the service and is pushed on a run queue. Otherwise it stores its slot into the old tail's
+  `next` with a store-release.
+- A behaviour's thunk calls the body with the address of the state and the captures, then `behaviourRelease`, then drops the
+  behaviour's hold on the service and frees the record.
+- `releaseService` follows `next` with a load-acquire. When no slot is linked it sets the tail back to 0 by a compare-exchange
+  from its own slot; when that fails, a sender has exchanged itself in and is about to link, so it spins for the link. The
+  compare-exchange and a concurrent acquire's exchange are locked operations on one word, so exactly one of them wins. The
+  next behaviour's hold is taken here, before the thunk's drop, so the drop that ends a service is the one after the last
+  behaviour that names it.
+- Messages one thread sends to one service run in the order it sent them.
 
 ## The gate word
 
-`CownOffGate` packs the cown's admission state into one word, so a decision and its update are one
-compare-and-swap.
+`serviceGateOffset` packs the mailbox's admission state into one word, so a decision and its update are one compare-exchange.
 
 | Bits | Name | Meaning |
 | --- | --- | --- |
-| 62 | Closed | `shutdown()` or the last handle drop closed the cown; later sends fail `serviceStopped` |
-| 61 | FinishClaimed | One caller owns enqueueing the finish behaviour |
-| 60 | Waiters | At least one sender is parked for room |
-| 0 to 59 | queued | Messages reserved and not yet started |
+| 62 | `serviceClosed` | The service is shut down; later sends fail `serviceStopped` |
+| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued |
+| 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
+| 59 | `serviceStoppedNow` | With `serviceClosed`: the service was stopped at once (`stopNow`) |
+| 32 to 58 | `serviceParked` | The places of slowed tasks that have not queued their messages yet |
+| 0 to 31 | `serviceQueued` | Places taken and not yet started |
 
-`queued` counts a message from its reservation until its handler starts, so a capacity of N admits exactly N
-queued sends and the message being handled does not count. The start and finish behaviours are outside the
-count.
+A mailbox has no capacity. A place counts a sent message from its reservation until its behaviour starts
+(`serviceStart`, which gives the place back and steps `serviceHandledOffset`). Posted messages and a factory's behaviour take
+no place; the behaviour that a shutdown queues takes its place in the shutdown's own exchange (below).
 
-- A send reserves with a compare-and-swap that refuses at `queued == capacity`; the caller then fails
-  `mailboxFull` or, with a timeout, parks.
-- Admitting a waiting sender hands it the slot the runner just freed: the gate is not decremented, so a later
-  send that does not wait sees a full gate and cannot overtake the waiters.
-- Waiters is set only under the cown lock, after a compare-and-swap that proved the gate full. A runner that
-  finds no waiter clears the bit in the same compare-and-swap as its decrement.
-- Claim and decrement share one compare-and-swap. A close with `Closed` and `queued == 0`, and a message start
-  with `Closed` and `queued == 1`, set FinishClaimed in the swap that closes or decrements, so there is no
-  second claim step.
+## The turn
 
-## Finish
+A runnable behaviour runs on a green thread of the behaviour kind. After it, `runTurn` runs on the same green thread the
+behaviours that the releases hand to it (`handOn`), so the messages queued on a busy service run one after another with no
+run queue, no switch and no other green thread between them. A turn is at most `turnBehaviours` (64) behaviours; it ends
+sooner when the system monitor has asked the green thread to stop, or when a behaviour made a coroutine whose strand the green
+thread now roots. The behaviour handed on then goes to the tail of the processor's run queue, behind what waited meanwhile,
+and a turn that ended at 64 with the next message handed on marks the service behind. A behaviour may be preempted or park,
+holding only its own service.
 
-The finish behaviour is always enqueued at the tail and never run inline, so an `acquire` slot already queued
-behind the last message still runs against live state. It runs `<T>.__finish`, which drops the state, and the
-runner stores 0 into `CownOffState`. A sticky `finished` flag in the runner records that the finish ran: after
-the final compare-and-swap of `CownOffLast` from the finished cown's last behaviour to 0, the runner gives back
-the cown's own reference and frees the cown if that was the last.
+Runtime code is never stopped by the monitor or a signal: a preemption only asks, and runtime code never answers
+(docs/COMPILER.md, "Green threads"). So the stretches that read a record and compare-exchange its words, and the spin for a
+link in `releaseService`, never wait on a stopped green thread.
 
-## The runner
+## Slowed senders
 
-`__cown_run` runs one cown's queue.
+The runtime slows the senders of a service that falls behind, as Pony's runtime does, so overload moves upstream and no
+program chooses a number. `runtime/service.maxon`'s header carries the rules, their bounds in messages and the argument that
+muting never stops the program; in short:
 
-- It takes at most 64 messages per turn (`CownBatchMessages`), then calls `__gt_resched` on the same green
-  thread, still holding the cown, so every other runnable service runs before it continues. When the queue is
-  empty it ends.
-- It ends with `__gt_owner_done` on its own green thread: a runner is its own consumer, so nothing else joins it.
-- A handler that sleeps or does I/O parks the runner's green thread with the cown held. Messages queue behind it
-  up to the capacity. No handler waits on another party: the compiler refuses a message that may (E3221).
-- A runner that reaches an `acquire` behaviour decrements the group's count and ends without releasing the
-  cown; the party that brings the count to 0 runs the group's code, and the group's cowns stay held until
-  `__cown_acquire_release`.
+- A send is slowed when the word it took its place with counts a turn's worth (`turnBehaviours`) or a flag below
+  `serviceClosed`: one comparison, so a send to a service that is not behind costs nothing more.
+- A slowed **task** (a green thread that runs no message: `main`, a coroutine) parks at the send with its place taken, until
+  the receiver has started the messages counted ahead of it (its mark) or catches up.
+- A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
+  it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
+  (`behaviourResumed`). Unmutes go a turn's worth at a time onto the global run queue.
+- A type's overload policies (`@policy`) decide what a send does while its service is behind: queue, refuse, discard, replace
+  the pending message of a coalescing kind, or let a shedding policy drop queued messages as a message starts.
 
-## Parked senders
+## Shutdown and stop
 
-`__cown_send_wait` is the send given a positive `sendTimeout:`. It re-tries the reservation, and on a full gate
-takes the cown lock, appends the sending green thread to the cown's sender queue, sets Waiters and parks with
-`GtParkKind.cownSend`. A runner that frees a slot takes the first waiter, delivers its message into that slot
-and readies it. A timeout, a dropped promise or a close removes the waiter and wakes it with a status
-(`CownSendWake`: `delivered`, `cancelled`, `stopped`, `timedOut`).
+`shutdown()` sets `serviceClosed` once and, in the same exchange, takes the place of the behaviour that ends the state
+(`stopReserved`): the messages queued before it still run, and the service has not ended until that behaviour has started.
+`stopNow()` closes it the same way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but
+drops what it holds and fails its reply's await with `serviceStopped` instead of running the handler, and the senders it
+slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
 
-A parked sender is on no timer or I/O store, which is sound: it parks only while `queued == capacity > 0`, so
-a runner exists that will free a slot. Cowns that fill each other and wait on each other form a real deadlock,
-and the scheduler reports it as exit 92 or, when green threads leak, 75.
+## Posted messages
 
-## Close
+A posted message is a behaviour that no send queued and no sender awaits: the runtime queues it once what it waits for comes,
+a timer, a socket's readiness, an interrupt, a process's end or a watched service's end. Its record holds a hold on its
+service, it takes no place in the gate and is never slowed, and the service's armed list lets its end take every arm back. A
+posted message that was cancelled, or whose service was stopped at once or has ended, runs its thunk all the same, which
+drops what it holds without running the handler.
 
-`__cown_close` runs when the last handle drops or on `shutdown()`. It sets Closed, wakes every parked sender
-with `stopped`. When no message is queued it enqueues the finish behaviour itself; otherwise the runner that
-starts the last queued message does, so queued messages run first.
+## How a program ends
 
-## Stack guards
+When `main` returns the process ends on the thread that ran it, as Go's does: every other green thread, behaviour and timer is
+cut off where it is and no service's finish runs. An owner is never dropped (`E3919`), so `main` ends each service it
+started with `shutdown()` and `wait()`, `stopNow()` or `wait()` before it returns. In a build given `--count-allocations`
+the return of `main` stops the start of anything new instead, and the entry goes on once every processor is idle: a behaviour
+or green thread still live then (queued, parked or sleeping) is reported with how many and the exit is 99, and otherwise the
+leak check counts the boxes left (docs/COMPILER.md, "Counting allocations").
 
-A green thread's stack grows on demand, so a runtime function that runs on one carries a stack guard
-(`needsGreenThreadStackGuard`). `__cown_run` is guarded and may be stopped and resumed on another machine,
-because it holds no runtime lock at any program counter of its own. `__cown_close`, `__cown_send_wait`,
-`__cown_reply_refused` and the green-thread spawn are guarded **and pinned** (`pinsItsThread`): runtime code
-may reach them while it holds a lock, so their guard never parks and the body is never stopped asynchronously.
-They are guarded rather than left unguarded because their inlined enqueue, schedule and ready frames exceed the
-stack margin an unguarded runtime function may use, which the compiler reports as E5004.
-
-## The multi-cown acquire
-
-`__cown_acquire(cowns, n)` is what an `acquire` block calls. It answers the group once every named cown is held,
-or `AcquireStoppedBit` with the position of a stopped cown in the low bits; a caller that was cancelled while
-parked answers stopped too. It parks the calling green thread (`GtParkKind.cownAcquire`) until the group is
-granted, so the thread's machine runs other work meanwhile. After the grant it checks each cown's state again:
-a cown whose state has been finished releases the group and answers stopped.
-
-`__cown_acquire_many(cowns, n, code)` takes several cowns for one group so that `code(group)` runs with all of
-them.
-
-1. **Phase 0** sorts the cowns by address and collapses duplicates.
-2. **Lock** takes each cown's exclusive lock in ascending address order.
-3. **Phase 1** swaps the group's slot into each cown's tail. The locks make a group's slots appear in every
-   cown's queue together, so two groups that need the same two cowns never enqueue in opposite orders. Each
-   lock is released once the slots are in.
-4. **Phase 2** subtracts the granted count plus the bias of 1 from the group's count. The party that brings the
-   count to 0 runs `code(group)`.
-
-For an `acquire` block `code` is `__cown_acquire_grant`: it hands the group to the parked acquirer, or, for an
-acquirer that has abandoned the group, releases it. The block ends with `__cown_acquire_release(group)`, which
-hands each cown to its next behaviour; every cown of the group stays held until then. The acquire-exit path does
-not give back the cown's reference, so an acquire is correct only on a cown that is not closed.
-
-`CownTorture.violations(cownCount, workers:, rounds:)` in `stdlib/Testing.maxon` drives the same door an
-`acquire` block uses, with sends and a stopped service in the mix
-([STDLIB_REFERENCE](../STDLIB_REFERENCE.md#cowntorture)). `cownCount` must be a power of two.
-
-## How the scheduler sees a cown
-
-The scheduler needs no cown-specific state. An idle cown owns no green thread, and a cown with queued work
-always has one of: a runner that is running, runnable or parked on a store, or a sender between its tail swap
-and `__gt_ready`, which is itself running or runnable. Each is already a term of the scheduler's exit
-condition, so `__gt_drain_at_exit` waits for queued messages without knowing cowns exist.
-
-`__gt_drain_at_exit` releases the registry and the global cleanup after the drain, which can close an idle cown.
-The close spawns a finish runner from the main thread's scheduler context, and the spawn's trace-id mint is safe
-there because it needs no processor.
-
-`GtParkKind.cownSend` is the park kind of a parked sender, and `GtParkKind.cownAcquire` of a parked acquirer.
+Green threads that can never run again before `main` returns, with no timer or wait on an event pending, are the scheduler's
+deadlock, exit 92 (`runtime/deadlock.maxon`, Go's `checkdead`); the same finding with a green thread in
+`Scheduler.quiesce` answers it with the count of what is live.
 
 ## Where to look when it breaks
 
-- A message handled twice, or never: the gate's `queued` arithmetic and the compare-and-swap that sets
-  FinishClaimed. `tools/scripts/multicore-stress/cown-close-race-torture.maxon` races `shutdown()` against a burst.
-- A send delivered out of order: the tail swap and next-pointer pairing.
-  `cown-handoff-torture.maxon` checks per-sender order across a handoff.
-- One service starving another at one processor: the batch of 64 and the `__gt_resched` after it.
-  `cown-batch-fairness-torture.maxon` pins it.
-- A waiting sender that is lost, doubled or overtaken: the Waiters bit and the slot transfer.
-  `cown-send-wait-torture.maxon` pins delivered plus refused equals attempted.
-- Two groups in one cown at once: the address order and the cown locks. `cown-multi-torture.maxon`.
+The programs are in `tools/scripts/multicore-stress/`, built with the leak check by its drivers.
+
+- A message handled twice, or never: the gate's count and the start that gives the place back. `cown-close-race-torture`
+  races `shutdown()` against a burst and checks that the victim ran every message a send accepted.
+- A send delivered out of order: the tail exchange and the `next` link. `cown-handoff-torture` checks each sender's order.
+- One service starving another at one processor: the turn of 64 and the run queue after it.
+  `cown-batch-fairness-torture` pins it.
+- A lost step of a hold or a count across threads: `service-torture` (one sender, twelve services) and
+  `service-fanin-torture` (twelve senders, one service), whose exit code is the leak check's.
+- A behaviour's coroutine left behind on a service's green thread: `service-async-strand-torture`.

@@ -12,7 +12,7 @@ makes. A row whose best time is under 1000 times its arm's resolution is refused
 cannot resolve it. A Maxon control built before the line existed prints none and is not gated.
 
 It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the run itself is invalid - a
-digest that differs between arms, a row too short for its arm's clock, a leak (exit 101), a crash, or
+digest that differs between arms, a row too short for its arm's clock, a leak (the leak check's exit), a crash, or
 a build that failed.
 
 Usage:

@@ -8,7 +8,7 @@ wall time per arm with the ratio against C. With --note it appends one row per M
 docs/fannkuch-benchmark-log.md.
 
 It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the run itself is invalid -
-a wrong answer, a leak (exit 101), a crash, or a build that failed.
+a wrong answer, a leak (the leak check's exit), a crash, or a build that failed.
 
 Usage:
   python tools/scripts/bench-fannkuch.py [--n 11] [--runs 5] [--profile] [--note "..."]

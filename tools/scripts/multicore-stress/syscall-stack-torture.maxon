@@ -59,7 +59,8 @@
 // it. A crashing run (which is what the sabotage produces) can leave them.
 
 typealias Integer = int(i64.min to i64.max)
-typealias ProbeHandleArray = Array with StackProbe.handle
+
+typealias ProbeOwnerArray = Array with StackProbe.owner
 
 // One service per M the scheduler will plausibly build — `service-torture`'s
 // count, for `service-torture`'s reason (12 is the default worker pool size).
@@ -77,7 +78,7 @@ let rounds = 2000
 // in forty still gives 600 of them per run.
 let fileEvery = 40
 
-type StackProbe
+service StackProbe
 	var id as Integer
 	var checksum as Integer
 
@@ -85,7 +86,7 @@ type StackProbe
 		return Self{id: 0, checksum: 0}
 	end 'create'
 
-	export function identify(n Integer)
+	export function identify(mutates self, n Integer)
 		self.id = n
 	end 'identify'
 
@@ -93,33 +94,26 @@ type StackProbe
 	// mailbox serialises its own messages, so twelve short messages to twelve
 	// services would interleave with the sends; one long message per service
 	// puts twelve green threads into the kernel and leaves them there.
-	export function churn(count Integer)
+	export function churn(mutates self, count Integer)
 		var k = 0 as Integer
-
 		while k < count 'each'
 			// `FindFirstFileW` through the shim. The answer is deterministic
 			// (the path is never created), so the checksum is a pure function of
 			// `count` and cannot move with the scheduling.
-			let absent = FilePath from ".w213-absent-{self.id}-{k}"
-
-			if not File.exists(absent) 'missing'
-				self.checksum = self.checksum + 1
-			end 'missing'
-
+			let absent = try FilePath.from(".w213-absent-{self.id}-{k}") otherwise panic("syscall-stack-torture: a relative name with no separator is a path")
+			if not File.exists(absent) then self.checksum = try self.checksum + 1 otherwise panic("out of range")
 			if k mod fileEvery == 0 'wideCopy'
-				let scratch = FilePath from ".w213-stack-probe-{self.id}.tmp"
+				let scratch = try FilePath.from(".w213-stack-probe-{self.id}.tmp") otherwise panic("syscall-stack-torture: a relative name with no separator is a path")
 				let payload = "probe {self.id}:{k}"
-
 				// ⚠ `otherwise panic` rather than a default, because a swallowed
 				// IO failure would change the checksum SILENTLY — and a torture
 				// whose aggregate can move for a reason that is not its subject
 				// is worse than no torture.
 				try File.writeText(scratch, content: payload) otherwise panic("syscall-stack-torture: writeText failed for service {self.id} at round {k}")
 				let back = try File.readText(scratch) otherwise panic("syscall-stack-torture: readText failed for service {self.id} at round {k}")
-				self.checksum = self.checksum + (back.byteLength() as Integer)
+				self.checksum = try self.checksum + (back.byteLength() as Integer) otherwise panic("out of range")
 				try File.delete(scratch) otherwise panic("syscall-stack-torture: delete failed for service {self.id} at round {k}")
 			end 'wideCopy'
-
 			k = k + 1
 		end 'each'
 	end 'churn'
@@ -130,68 +124,50 @@ type StackProbe
 end 'StackProbe'
 
 function main() returns ExitCode
-	let probes = ProbeHandleArray.create(0)
-
+	var probes = ProbeOwnerArray.create(0)
 	var i = 0 as Integer
-
 	while i < serviceCount 'spawnEach'
 		probes.push(spawn StackProbe.create())
 		i = i + 1
 	end 'spawnEach'
-
 	// ⭐ EVERY SERVICE IS KICKED BEFORE ANY REPLY IS AWAITED, WHICH IS THE WHOLE
 	// SHAPE. `churn` is fire-and-forget, so this loop hands twelve long-running
 	// green threads to the scheduler and returns; the await below then blocks
 	// main while the other eleven are still inside the kernel on other Ms.
 	i = 0
-
 	while i < serviceCount 'kick'
 		let probe = try probes.get(i as ElementIndex) otherwise panic("syscall-stack-torture: probes.get OOB at {i} — the loop is bounded by the count the pushes above filled")
 		try probe.identify(i) otherwise panic("syscall-stack-torture: a fresh service refused its first message")
 		try probe.churn(rounds) otherwise panic("syscall-stack-torture: a fresh service refused its second message")
 		i = i + 1
 	end 'kick'
-
 	// Twelve long-running green threads are queued; what is not yet certain is that the
 	// OS has run the machine created to take them. Waiting here and not after `collect`,
 	// where the replies are already in and there is nothing left to wake for.
-	let arrived = awaitWorkerArrival()
-
+	printWorkerArrival()
 	// The aggregate: an order-independent sum of twelve deterministic checksums,
 	// so a difference between two processor counts is a handler that ran twice,
 	// not at all, or on top of another one's stack.
 	var total = 0 as Integer
-
 	i = 0
-
 	while i < serviceCount 'collect'
 		let probe = try probes.get(i as ElementIndex) otherwise panic("syscall-stack-torture: probes.get OOB at {i} in the collect loop")
-		total = total + (try await probe.total() otherwise panic("syscall-stack-torture: service {i} did not answer — a shut-down service cannot be the reason, since this frame still holds its handle"))
+		total = try total + (try await probe.total() otherwise panic("syscall-stack-torture: service {i} did not answer — a shut-down service cannot be the reason, since this frame still holds its owner")) otherwise panic("out of range")
 		i = i + 1
 	end 'collect'
-
-	// ⚠ READ BEFORE THE HANDLES DROP, for `service-torture`'s reason: these are
+	print("aggregate={total}\n")
+	// ⚠ READ BEFORE THE SERVICES END, for `service-torture`'s reason: these are
 	// cumulative counters, and every worker M was created long before this line.
-	let counters = Scheduler.counters()
-	let workers = counters.maxActiveWorkers
-	let steals = counters.steals
-	let procs = Scheduler.processorCount()
-
 	// ⭐⭐ THE ONE SPAWN-DRIVEN PROGRAM WHOSE `workers` PIN IS CONDITIONAL, AND THE BLOCKING CALLS ARE WHY.
 	// At one processor a spawned green thread has no second M to wake, so every other program here reads
 	// `workers=1` outright. This one spends its run inside the syscall shim: the monitor retakes the processor
 	// from a machine it finds in a kernel call and `__sched_handoffp` starts another on it, which is the
 	// handoff working rather than a green thread reaching a worker. `monitor-witness.maxon` is the reading
 	// that tells the two apart, and `pin-matrix.sh` asserts the pin only where it is 0.
-	let monitor = monitorActions()
-	let waitVerdict = "ok" if arrived else "timeout"
-
-	print("aggregate={total}\n")
-	print("workerwait={waitVerdict}\n")
-	print("workers={workers}\n")
-	print("steals={steals}\n")
-	print("monitor={monitor}\n")
-	print("procs={procs}\n")
-
+	printSchedulerReadings()
+	for probe in probes.drain() 'endEach'
+		probe.handle.shutdown()
+		probe.wait()
+	end 'endEach'
 	return 42
 end 'main'

@@ -1,49 +1,66 @@
 typealias Integer = int(i64.min to i64.max)
+
 typealias NapPromise = Promise with Integer
+
 typealias HeldNaps = Array with NapPromise
+
 typealias RoundTally = int(0 to u64.max)
+
 typealias PhaseTally = int(0 to u64.max)
 
 let NapsPerRound = 16
+
 let NapLengthsMs = 3
+
 let SweepSlots = 24
+
 let SweepStepNs = 25000
+
 let SweepWithinStepStrideNs = 7919
+
 let NanosPerMilli = 1000000
+
 let WarmRounds = 12
+
 let MinMeasuredRounds = 240
+
 let SocketRounds = 96
+
 let SocketDeadlineBaseMs = 2
+
 let SocketDeadlineLengths = 3
+
 let SocketReadBytes = 16
+
 let SocketPayload = "x"
+
 let LoopbackHost = "127.0.0.1"
+
 let AnyPort = 0
+
 let ListSlack = 63
+
 let PeakLiveSlack = 4
 
 function nap(idx Integer, ms Milliseconds) returns Integer
 	let tag = "nap-{idx}-{ms}"
 	sleep(ms)
-
 	return tag.byteLength() as Integer
 end 'nap'
 
-function readOnce(conn TcpClient, idx Integer) returns Integer
+function readOnce(mutates conn TcpClient, idx Integer) returns Integer
 	let tag = "read-{idx}"
 	let heard = try conn.readSome(SocketReadBytes) otherwise 'nothingHeard'
 		return tag.byteLength() as Integer
 	end 'nothingHeard'
-
-	return tag.byteLength() as Integer + (merge heard).count() as Integer
+	return try tag.byteLength() as Integer + (heard).count() as Integer otherwise panic("out of range")
 end 'readOnce'
 
 function spinFor(ns Integer)
 	let began = Clock.nowNanos()
-	let target = ns as DurationNanos
-
+	let target = try ns as DurationNanos otherwise panic("out of range")
 	while Clock.elapsedNanos(began) < target 'spin'
-		Scheduler.parallelBoundary()
+		continue 'spin'
 	end 'spin'
 end 'spinFor'
 
@@ -52,97 +69,69 @@ function sweepOffsetNs(round Integer) returns Integer
 end 'sweepOffsetNs'
 
 function sweepWithinStepNs(round Integer) returns Integer
-	return (round * SweepWithinStepStrideNs) mod SweepStepNs
+	return try (round * SweepWithinStepStrideNs) mod SweepStepNs otherwise panic("out of range")
 end 'sweepWithinStepNs'
 
 function sleepRound(round Integer) returns Integer
-	let held = HeldNaps.create(0)
+	var held = HeldNaps.create(0)
 	var k = 0 as Integer
-
 	while k < NapsPerRound 'spawnEach'
-		held.push(async nap(round * NapsPerRound + k, ms: (1 + (round + k) mod NapLengthsMs) as Milliseconds))
+		held.push(async nap(try round * NapsPerRound + k otherwise panic("out of range"), ms: try (1 + (round + k) mod NapLengthsMs) as Milliseconds otherwise panic("out of range")))
 		k = k + 1
 	end 'spawnEach'
-
 	Scheduler.yield()
-
 	// The drop at return is swept across the deadline of the naps whose length matches this spin, so
 	// across rounds it lands both before and after the timer fires, and the two race to ready one
 	// sleeper.
-	spinFor((1 + round mod NapLengthsMs) * NanosPerMilli + sweepOffsetNs(round))
-
+	spinFor(try (1 + round mod NapLengthsMs) * NanosPerMilli + sweepOffsetNs(round) otherwise panic("out of range"))
 	return held.count() as Integer
 end 'sleepRound'
 
 // The reader's drop lands near both its read deadline and the readiness the send delivers, so the
 // poller arm races the deadline's expiry and the readiness walk.
-function raceReader(client TcpClient, conn TcpClient, round Integer) returns Integer
+function raceReader(mutates client TcpClient, mutates conn TcpClient, round Integer) returns Integer
 	let reader = async readOnce(conn, idx: round)
 	Scheduler.yield()
-	spinFor((SocketDeadlineBaseMs + round mod SocketDeadlineLengths) * NanosPerMilli + sweepOffsetNs(round))
+	spinFor(try (SocketDeadlineBaseMs + round mod SocketDeadlineLengths) * NanosPerMilli + sweepOffsetNs(round) otherwise panic("out of range"))
 	_ = try client.send(SocketPayload) otherwise 0
 	spinFor(sweepWithinStepNs(round))
 	reader.cancel()
-
 	return 1
 end 'raceReader'
 
-function socketRound(listener TcpListener, round Integer) returns Integer
-	let client = try TcpClient.connect(LoopbackHost, port: listener.port()) otherwise panic("drop-sleeping-torture: loopback connect refused")
-	let conn = try listener.accept() otherwise panic("drop-sleeping-torture: loopback accept failed")
+function socketRound(mutates listener TcpListener, round Integer) returns Integer
+	var client = try TcpClient.connect(LoopbackHost, port: listener.port()) otherwise panic("drop-sleeping-torture: loopback connect refused")
+	var conn = try listener.accept() otherwise panic("drop-sleeping-torture: loopback accept failed")
 	try conn.setReadDeadline((SocketDeadlineBaseMs + round mod SocketDeadlineLengths) as SocketDeadlineMs) otherwise panic("drop-sleeping-torture: setReadDeadline refused")
-
 	let raced = raceReader(client, conn: conn, round: round)
-
-	client.close()
-	conn.close()
-
+	try client.close() otherwise panic("drop-sleeping-torture: closing the client failed")
+	try conn.close() otherwise panic("drop-sleeping-torture: closing the accepted connection failed")
 	return raced
 end 'socketRound'
 
 function main() returns ExitCode
 	var napsHeld = 0 as PhaseTally
 	var w = 0 as RoundTally
-
 	while w < WarmRounds 'warm'
-		napsHeld = napsHeld + (sleepRound(w as Integer) as PhaseTally)
+		napsHeld = try napsHeld + (sleepRound(w as Integer) as PhaseTally) otherwise panic("out of range")
 		w = w + 1
 	end 'warm'
-
-	let listener = try TcpListener.bind(LoopbackHost, port: AnyPort) otherwise panic("drop-sleeping-torture: loopback bind refused")
+	var listener = try TcpListener.bind(LoopbackHost, port: AnyPort) otherwise panic("drop-sleeping-torture: loopback bind refused")
 	var socketsRaced = 0 as PhaseTally
 	var s = 0 as RoundTally
-
 	while s < SocketRounds 'sockets'
-		socketsRaced = socketsRaced + (socketRound(listener, round: s as Integer) as PhaseTally)
+		socketsRaced = try socketsRaced + (socketRound(listener, round: s as Integer) as PhaseTally) otherwise panic("out of range")
 		s = s + 1
 	end 'sockets'
-
-	listener.close()
-
-	let bound = (2 * NapsPerRound + PeakLiveSlack) + ListSlack * ((Scheduler.processorCount() as SchedulerEventCount) - 1)
+	try listener.close() otherwise panic("drop-sleeping-torture: closing the listener failed")
+	let bound = try (2 * NapsPerRound + PeakLiveSlack) + ListSlack * ((Scheduler.processorCount() as SchedulerEventCount) - 1) otherwise panic("out of range")
 	var i = 0 as RoundTally
-
-	while i < MinMeasuredRounds or i < 2 * (bound as RoundTally) 'measured'
-		_ = sleepRound((WarmRounds as Integer) + (i as Integer))
-		i = i + 1
+	while i < MinMeasuredRounds or i < (try 2 * (bound as RoundTally) otherwise panic("out of range")) 'measured'
+		_ = sleepRound(try (WarmRounds as Integer) + (i as Integer) otherwise panic("out of range"))
+		i = try i + 1 otherwise panic("out of range")
 	end 'measured'
-
-	let counters = Scheduler.counters()
-	let carved = counters.threadRecordsCarved
-	let leaked = carved - bound if carved > bound else 0
-	let steals = counters.steals
-	let workers = counters.maxActiveWorkers
-	let monitor = monitorActions()
-	let cpus = Scheduler.machineCpuCount()
-
-	print("leaked={leaked}\n")
-	print("carved={carved} bound={bound} rounds={i}\n")
-	print("aggregate={napsHeld + socketsRaced}\n")
-	print("steals={steals}\n")
-	print("workers={workers}\n")
-	print("monitor={monitor}\n")
-	print("cpucount={cpus}\n")
-
+	print("rounds={i}\n")
+	print("aggregate={try napsHeld + socketsRaced otherwise panic("out of range")}\n")
+	printLeakReadings(bound)
 	return 42
 end 'main'

@@ -2,16 +2,16 @@
 #
 # The multi-core validation harness (x64-windows).
 #
-# Compiles three programs, then runs four checks that together prove the emitted per-P sharded
-# lock-free allocator and green-thread scheduler are correct under more than one live P.
+# Compiles three programs, then runs three checks that together prove the emitted per-thread heaps and
+# green-thread scheduler are correct under more than one live P.
 #
-# ⭐ TWO OF THE FOUR NEED A PROGRAM THAT REACHES A WORKER M, WHICH IS WHY THREE ARE BUILT. An `async`
+# ⭐ CHECK 2 NEEDS A PROGRAM THAT REACHES A WORKER M, WHICH IS WHY THREE ARE BUILT. An `async`
 # frame is a COROUTINE of the green thread that called it — published to that thread's own queue,
 # never to a P ring — so `alloc-torture`'s tasks never leave `main`'s strand and can witness neither
-# a second worker nor a cross-P free. `service-torture` and `service-fanin-torture` `spawn` real green threads
+# a second worker nor a cross-thread free. `service-torture` and `service-fanin-torture` `spawn` real green threads
 # and move tens of thousands of heap `String`s between Ms, which IS the remote-free push.
 #
-# ⇒ checks 1 and 3 span both kinds; checks 2 and 4 belong to the service programs alone.
+# ⇒ checks 1 and 3 span both kinds; check 2 belongs to the service programs alone.
 #
 # The only knob is MAXON_MAX_PROCS (the scheduler's P clamp; =1 forces a single M).
 #
@@ -31,14 +31,6 @@ FANIN=service-fanin-torture
 # How many times each core-count config is run in the determinism sweep. >1 both proves determinism
 # and re-exercises the multi-M spawn path, whose crash class is worker-count correlated.
 REPS="${REPS:-15}"
-
-# At MAXON_MAX_PROCS=1 `remoteFrees` is 0 by construction: a free is credited only when another
-# processor holds its span cached. REMOTE_MIN sits an order of magnitude under the smallest unclamped
-# reading, `service-fanin-torture`'s, which falls as the processor count rises.
-REMOTE_MIN=300
-FLOOR_MAX=0
-
-LEAK_EXIT=101   # the runtime's leak-check gate exit code
 
 hdr()  { echo; echo "== $1 =="; }
 
@@ -81,7 +73,6 @@ run_program() {
 	WK="$(number_field "$WORK/out.txt" workers)"
 	CPU="$(number_field "$WORK/out.txt" cpucount)"
 	PROCS="$(number_field "$WORK/out.txt" procs)"
-	RF="$(number_field "$WORK/out.txt" remoteFrees)"
 	WAIT="$(word_field "$WORK/out.txt" workerwait)"
 }
 
@@ -177,11 +168,11 @@ else
 fi
 
 # ============================================================================
-# CHECK 3 — Leak-clean (exit-101 gate) + balanced mm-trace under the monitor.
+# CHECK 3 — Leak-clean (the leak check's exit), untraced and traced under the monitor.
 # ============================================================================
-hdr "Check 3: leak-clean + balanced mm-trace"
+hdr "Check 3: leak-clean, and leak-clean with a complete trace under the monitor"
 
-# 3a: no run of any program exits 101, the exact runtime leak oracle. The fan-in program earns its
+# 3a: no run of any program exits $LEAK_EXIT, the exact runtime leak oracle. The fan-in program earns its
 # place here specifically: 48,000 heap `String`s are built by twelve green threads and dropped by a
 # thirteenth, and a single lost decref is the only thing it reports.
 leak_seen=0
@@ -196,69 +187,32 @@ for binary in "$BIN_ALLOC" "$BIN_SERVICE" "$BIN_FANIN"; do
 done
 [ "$leak_seen" = 0 ] && pass "no run exited $LEAK_EXIT across three programs and every core count"
 
-# 3b: monitor a small single-P run and confirm alloc==free with nothing dropped.
-#
-# ⛔ THIS HALF BELONGS TO `alloc-torture` AND CANNOT MOVE TO A SERVICE PROGRAM. It asserts
-# `dropped == 0`, which needs a workload small enough to fit the debugstream ring — and
-# `alloc-torture` is the only program here that takes a small-workload argument. It runs at one
-# processor for the same reason: a multi-M run floods the ring.
-MAXON_MAX_PROCS=1 "$MAXON" monitor --filter=mm "$BIN_DS" small >"$WORK/mon.txt" 2>&1
+# 3b: the `--debugstream` build under `maxon monitor`: every allocation is freed while the producer writes to the ring,
+# and the trace is complete. The debug stream carries the log family alone (docs/DIFFERENCES.md, "There is no
+# per-allocation trace"), so the balance is the leak check's, read through the monitor, which exits with the program's
+# code: the traced run's exit is the untraced one's. Completeness is `alloc-torture`'s one `alloc-task` event a task:
+# every one decoded, and the monitor's summary counting as many with none dropped.
+run_program "$BIN_ALLOC" 1; PLAIN_RC="$RC"; TASKS="$(number_field "$WORK/out.txt" tasks)"
+MAXON_MAX_PROCS=1 "$MAXON" monitor --filter=log "$BIN_DS" >"$WORK/mon.txt" 2>"$WORK/mon.err"
 MRC=$?
-MALLOC="$(grep -c 'mm_alloc ' "$WORK/mon.txt")"
-MFREE="$(grep -c 'mm_free ' "$WORK/mon.txt")"
-MDROP="$(grep -o '[0-9]* dropped' "$WORK/mon.txt" | grep -o '^[0-9]*' | head -1)"
-: "${MDROP:=0}"
-echo "  monitor: exit=$MRC  mm_alloc=$MALLOC  mm_free=$MFREE  dropped=$MDROP"
+MEVENTS="$(grep -c 'log_event alloc-task ' "$WORK/mon.txt")"
+MSUMMARY="$(grep -o '^\[debugstream\] [0-9]* events, [0-9]* dropped' "$WORK/mon.err" | head -1)"
+MTOTAL="$(printf '%s' "$MSUMMARY" | sed 's/^\[debugstream\] \([0-9]*\) events.*/\1/')"
+MDROP="$(printf '%s' "$MSUMMARY" | sed 's/.* \([0-9]*\) dropped$/\1/')"
+echo "  monitor: exit=$MRC (untraced $PLAIN_RC)  tasks=$TASKS  alloc-task events=$MEVENTS  summary=[${MSUMMARY:-none}]"
 
 if [ "$MRC" = "$LEAK_EXIT" ]; then
 	bad "monitored run exited $LEAK_EXIT (leak under tracing)"
-elif [ "${MALLOC:-0}" -gt 0 ] && [ "$MALLOC" = "$MFREE" ] && [ "$MDROP" = 0 ]; then
-	pass "mm-trace balanced: $MALLOC allocs == $MFREE frees, 0 events dropped, exit=$MRC"
+	sed 's/^/       /' "$WORK/mon.err" | grep -v '^       \[debugstream\]' | head -5
+elif [ "$MRC" != "$PLAIN_RC" ]; then
+	bad "monitored run exited $MRC, the untraced run $PLAIN_RC"
+elif [ -z "$MSUMMARY" ]; then
+	bad "the monitor printed no summary — the traced program never attached to the debug stream"
+elif [ "$TASKS" = "-" ] || [ "$MEVENTS" != "$TASKS" ] || [ "$MTOTAL" != "$TASKS" ] || [ "$MDROP" != 0 ]; then
+	bad "trace incomplete: $MEVENTS alloc-task events decoded, $MTOTAL counted, $MDROP dropped, for $TASKS tasks"
 else
-	bad "mm-trace not balanced/complete (alloc=$MALLOC free=$MFREE dropped=$MDROP exit=$MRC)"
+	pass "traced run leak-clean (exit=$MRC) with a complete trace: $MEVENTS of $TASKS task events, 0 dropped"
 fi
-
-# ============================================================================
-# CHECK 4 — The cross-P remote-free road is TAKEN, not merely built.
-# ============================================================================
-hdr "Check 4: cross-P remote frees"
-
-# `HeapStats.slab().remoteFrees` sums one per-P word over `__sched_procs`, credited at every
-# free onto a span another processor holds cached. A record allocated on the M that built it and
-# released on whichever M ran its handler is exactly that push, so a service program reads its own
-# cross-P traffic.
-check_remote_free() {
-	local binary="$1" label="$2" unclamped serial procs
-
-	run_program "$binary" ""; unclamped="$RF"; procs="$PROCS"
-	run_program "$binary" 1;  serial="$RF"
-	echo "  $label: unclamped=$unclamped procs=1=$serial (over $procs processors)"
-
-	if [ "$unclamped" = "-" ] || [ "$serial" = "-" ]; then
-		bad "$label printed no remoteFrees= field"
-		return
-	fi
-
-	if [ "${procs:-1}" -lt 2 ]; then
-		echo "  NOTE: $label — one processor resolved, so there is no cross-P traffic to require."
-		return
-	fi
-
-	if [ "$unclamped" -ge "$REMOTE_MIN" ] && [ "$unclamped" -gt "$serial" ]; then
-		pass "$label remoteFrees=$unclamped (>=$REMOTE_MIN and >> single-P $serial) — the MPSC path is exercised"
-	else
-		bad "$label remoteFrees=$unclamped (expected >=$REMOTE_MIN and > single-P $serial)"
-	fi
-
-	if [ "$serial" -le "$FLOOR_MAX" ]; then
-		pass "$label MAXON_MAX_PROCS=1 remoteFrees=$serial (at/under $FLOOR_MAX — no worker cross-P frees)"
-	else
-		bad "$label MAXON_MAX_PROCS=1 remoteFrees=$serial (> $FLOOR_MAX — cross-P traffic with one processor)"
-	fi
-}
-
-check_remote_free "$BIN_SERVICE" "$SERVICE"
-check_remote_free "$BIN_FANIN" "$FANIN"
 
 # ----------------------------------------------------------------------------
 finish_checks

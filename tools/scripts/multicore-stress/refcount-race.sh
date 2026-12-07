@@ -10,15 +10,15 @@
 # processor count in passing AND failing runs alike. A driver that asserted on
 # either would call a crashing build correct. See the program's header.
 #
-#   exit 42  = clean            (the program's own success value)
-#   exit 101 = the runtime's leak gate fired   — the LOST-DECREF half
-#   exit 139 = segfault                        — the LOST-INCREF half, freed early
+#   exit 42        = clean            (the program's own success value)
+#   exit LEAK_EXIT = the leak check fired (lib.sh builds with it) — the LOST-DECREF half
+#   exit 139       = segfault                        — the LOST-INCREF half, freed early
 #
 # ⚠ THE RACE IS INTERMITTENT, WHICH IS WHY THIS EXISTS AND A SINGLE RUN DOES NOT.
-# MEASURED with 24 runs per cell, on the FINISHED tree with the pin
-# undone at one publish site: N=2 read 101 twice out of 24 while N=4 read 101
-# fifteen times and 139 nine times — 24 of 24. A one-shot driver pointed at N=2
-# would have called that "fine" five times out of six.
+# MEASURED with 24 runs per cell, with the pin undone at one publish site: N=2
+# read a leak twice out of 24 while N=4 read a leak fifteen times and 139 nine
+# times — 24 of 24. A one-shot driver pointed at N=2 would have called that
+# "fine" five times out of six.
 #
 # Usage:  refcount-race.sh [reps]        (default 12)
 #         MAXON=<path to the compiler binary>    to drive a staged build (e.g. a parent)
@@ -52,25 +52,25 @@ echo
 
 build_or_report refcount-torture "$WORK/refcount-torture" "$WORK/build.log" || exit 1
 
-printf '%6s %8s %9s %9s %7s %14s\n' procs exit42 exit101 exit139 other aggregate
-printf '%6s %8s %9s %9s %7s %14s\n' ----- ------ ------- ------- ----- ---------
+printf '%6s %8s %9s %9s %7s %14s\n' procs exit42 "leak($LEAK_EXIT)" exit139 other aggregate
+printf '%6s %8s %9s %9s %7s %14s\n' ----- ------ -------- ------- ----- ---------
 
 for N in $PROCS_LIST; do
-	c42=0; c101=0; c139=0; other=0; agg="-"
+	c42=0; cleak=0; c139=0; other=0; agg="-"
 	i=0
 	while [ "$i" -lt "$REPS" ]; do
 		out="$(MAXON_MAX_PROCS=$N "$WORK/refcount-torture$MAXON_EXE_EXT" 2>/dev/null)"
 		rc=$?
 		case "$rc" in
-			42)  c42=$((c42+1));  agg="$(printf '%s' "$out" | grep -o '^aggregate=[0-9]*' | head -1)";;
-			101) c101=$((c101+1));;
-			139) c139=$((c139+1));;
-			*)   other=$((other+1));;
+			42)           c42=$((c42+1));  agg="$(printf '%s' "$out" | grep -o '^aggregate=[0-9]*' | head -1)";;
+			"$LEAK_EXIT") cleak=$((cleak+1));;
+			139)          c139=$((c139+1));;
+			*)            other=$((other+1));;
 		esac
 		echo "N=$N run=$((i+1)) exit=$rc | $(printf '%s' "$out" | tr '\n' ' ')" >> "$WORK/runs.log"
 		i=$((i+1))
 	done
-	printf '%6s %8s %9s %9s %7s %14s\n' "$N" "$c42" "$c101" "$c139" "$other" "$agg"
+	printf '%6s %8s %9s %9s %7s %14s\n' "$N" "$c42" "$cleak" "$c139" "$other" "$agg"
 done
 
 echo

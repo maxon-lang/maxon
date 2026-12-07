@@ -34,7 +34,7 @@
 # ⚖ A RED LANE IS A REAL FAILURE AND CANNOT BE ANYTHING ELSE.
 #
 # A suite run exits non-zero ONLY for a wrong exit code, wrong stdout, a diagnostic that did not match,
-# a compile that should have succeeded, a leak (101), or — in `ir-specs` — a `TargetIr` pin the compiler
+# a compile that should have succeeded, a leak (the leak check's exit, 99), or — in `ir-specs` — a `TargetIr` pin the compiler
 # no longer renders. A FAIL row below therefore means a program did the wrong thing or the emitted code
 # moved. Read the log.
 #

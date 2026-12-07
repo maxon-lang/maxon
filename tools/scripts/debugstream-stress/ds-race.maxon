@@ -1,6 +1,6 @@
 // DebugStream commit-bit stress — a SELF-VERIFYING concurrent producer.
 //
-// WHY THIS EXISTS. `__ds_reserve` publishes an entry (header written, `write_cursor` advanced, ring
+// WHY THIS EXISTS. `dsReserve` publishes an entry (header written, `write_cursor` advanced, ring
 // lock released) and the CALLER writes the PAYLOAD afterwards. Between those two moments the
 // monitor — a separate process, polling — can see the entry and copy a payload that has not been
 // written yet: stale ring bytes, decoded and printed as if they were events. The commit bit closes
@@ -41,21 +41,25 @@
 //     seq) was already consumed => a DUPLICATE.
 // verify.awk checks for both, in both streams, plus exact counts and zero drops.
 //
-// The green threads run on real OS worker threads (`Scheduler.parallelBoundary()` marks the
-// CPU-bound task functions as legitimate `async` targets), so producers genuinely interleave.
+// Each producer is a service, whose green thread a worker M can take, so producers genuinely
+// interleave; an `async` task would be a coroutine of `main` and never leave its strand.
 
 typealias Integer = int(i64.min to i64.max)
-typealias IntPromise = Promise with Integer
-typealias IntPromiseArray = Array with IntPromise
+
+typealias ProducerOwnerArray = Array with Producer.owner
+
 typealias TraceName = int(0 to 65535)
+
 typealias DoublingCount = int(0 to 32)
 
 let threadCount = 12
+
 let textsPerThread = 600
 
 // One LOG_TEXT every `eventsPerText` LOG_EVENTs. The event count is DERIVED from these two, so the
 // three can never disagree.
 let eventsPerText = 25
+
 let eventsPerThread = eventsPerText * textsPerThread
 
 // The tail length, as doublings of a single character: 2^14 = 16384 bytes. This IS the window —
@@ -82,14 +86,18 @@ let seqBase = 1000000
 // The self-checking relation arg1 = arg0 * checkMul + checkAdd. checkAdd is non-zero so that a
 // zeroed payload (arg0 = 0) fails it: 0 * checkMul + checkAdd != 0.
 let checkMul = 3
+
 let checkAdd = 11
 
 // Fixed, non-zero category/level. A torn read of the packed fields word reports 0 for both.
 let logCategory = 7
+
 let logLevel = 5
 
 let asciiZero = 48
+
 let asciiNine = 57
+
 let decimalRadix = 10
 
 // The pacer arrives as text on the command line; argv[0] is the program itself.
@@ -99,27 +107,21 @@ function parseDecimal(text String, fallback Integer) returns Integer
 	if text.isEmpty() 'empty'
 		return fallback
 	end 'empty'
-
 	var value = 0 as Integer
 	var i = 0 as BytePos
 	let n = text.byteLength()
-
 	// One view for the whole scan: `String.addressableBytes()` is stdlib-internal, so code out here
 	// reaches the bytes through an independent `toByteArray()`.
 	let bytes = text.toByteArray()
-
 	while i < n 'digits'
 		let b = try bytes.get(i) otherwise panic("parseDecimal: get OOB — i < byteLength invariant")
 		let digit = (b as Integer) - asciiZero
-
 		if digit < 0 or digit > asciiNine - asciiZero 'nonDigit'
 			return fallback
 		end 'nonDigit'
-
-		value = value * decimalRadix + digit
+		value = try value * decimalRadix + digit otherwise panic("out of range")
 		i = i + 1
 	end 'digits'
-
 	return value
 end 'parseDecimal'
 
@@ -129,13 +131,11 @@ end 'parseDecimal'
 function buildTextPad() returns String
 	var pad = "A"
 	var i = 0 as DoublingCount
-
 	// Doubling, not appending: growing to 16 KB one character at a time is quadratic in copies.
 	while i < padDoublings 'grow'
 		pad = "{pad}{pad}"
 		i = i + 1
 	end 'grow'
-
 	return pad
 end 'buildTextPad'
 
@@ -144,93 +144,80 @@ end 'buildTextPad'
 function burnCycles(n Integer) returns Integer
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < n 'burn'
-		acc = acc + i
+		acc = try acc + i otherwise panic("out of range")
 		i = i + 1
 	end 'burn'
-
 	return acc
 end 'burnCycles'
 
-function emitBurst(idx Integer, events Integer, texts Integer, pad String, spin Integer) returns Integer
-	// Marks this CPU-bound function as a legitimate `async` target (the E3073 yielding contract)
-	// without claiming fake I/O. No-op at runtime.
-	Scheduler.parallelBoundary()
-
+function emitBurst(idx Integer, events Integer, texts Integer, pad String, spin Integer)
 	// Interned at COMPILE time into the MXDS_STRS blob, so the loop below builds no name and the
 	// only thing racing on the ring is the event write itself.
 	let name = __DebugStream.nameId("stress") as TraceName
-	let unit = idx + 1
-
+	let unit = try idx + 1 otherwise panic("out of range")
 	var seq = 0 as Integer
 	var textSeq = 0 as Integer
 	var sinceText = 0 as Integer
 	var sink = 0 as Integer
-
 	while seq < events 'emit'
-		let a0 = 1 + idx * seqBase + seq
-		let a1 = a0 * checkMul + checkAdd
-
+		let a0 = try 1 + idx * seqBase + seq otherwise panic("out of range")
+		let a1 = try a0 * checkMul + checkAdd otherwise panic("out of range")
 		__DebugStream.event(name, logCategory, logLevel, unit, a0, a1)
-
-		sinceText = sinceText + 1
-
+		sinceText = try sinceText + 1 otherwise panic("out of range")
 		// Every `eventsPerText`th event, a long one. The message names the thread and its own
 		// sequence, so a torn tail cannot masquerade as another thread's message, and a stale tail
 		// from a previous ring generation shows up as a duplicate.
 		if sinceText == eventsPerText and textSeq < texts 'text'
 			let msg = "t{idx}s{textSeq}-{pad}"
-
 			__DebugStream.text(logCategory, logLevel, unit, msg)
-
 			textSeq = textSeq + 1
 			sinceText = 0
 		end 'text'
-
-		sink = sink + burnCycles(spin)
+		sink = try sink + burnCycles(spin) otherwise panic("out of range")
 		seq = seq + 1
 	end 'emit'
-
 	// Consume the pacer's accumulator so it stays live. It is a sum of triangular numbers, so it is
 	// never negative and this branch never runs — but the compiler cannot fold that away.
-	if sink < 0 'unreachable'
-		return 0
-	end 'unreachable'
-
-	return events
+	if sink < 0 then panic("ds-race: the pacer's sum of triangular numbers went negative")
 end 'emitBurst'
+
+service Producer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function burst(idx Integer, events Integer, texts Integer, pad String, spin Integer)
+		emitBurst(idx, events: events, texts: texts, pad: pad, spin: spin)
+	end 'burst'
+end 'Producer'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
 	var spin = defaultSpin as Integer
-
 	if args.count() > spinArgIndex 'pacer'
-		let raw = try args.get(spinArgIndex) otherwise panic("CommandLine.args: get OOB — index < count invariant")
+		let raw = args.get(spinArgIndex)
 		spin = parseDecimal(raw, fallback: defaultSpin)
 	end 'pacer'
-
 	let pad = buildTextPad()
-
-	let promises = IntPromiseArray.create(0)
-
-	// Queue every task before awaiting any, so the scheduler spins up worker Ms to service the
+	var producers = ProducerOwnerArray.create(0)
+	// Send every burst before ending any producer, so the scheduler spins up worker Ms to service the
 	// backlog — that is what puts more than one producer on the ring at once.
 	for i in 0 upto threadCount 'spawn'
-		promises.push(async emitBurst(i, events: eventsPerThread, texts: textsPerThread, pad: pad.clone(), spin: spin))
+		producers.push(spawn Producer.create())
+		let producer = try producers.get(i) otherwise panic("ds-race: the producer was pushed just above")
+		try producer.burst(i, events: eventsPerThread, texts: textsPerThread, pad: pad.clone(), spin: spin) otherwise panic("ds-race: a fresh producer takes its message")
 	end 'spawn'
-
-	var emitted = 0 as Integer
-
-	for p in promises 'await'
-		emitted = emitted + await p
-	end 'await'
-
+	// A shutdown runs after the messages already queued, so every burst has finished once its
+	// producer's wait returns.
+	for producer in producers.drain() 'end'
+		producer.handle.shutdown()
+		producer.wait()
+	end 'end'
 	// The counts the verifier holds the trace to. Printed AFTER every producer has finished, so they
 	// are the exact numbers of events that went into the ring.
-	print("emitted={emitted}\n")
+	print("emitted={threadCount * eventsPerThread}\n")
 	print("emittedTexts={threadCount * textsPerThread}\n")
-
-	// Fixed, deterministic, and never 101 (the runtime's leak-check gate value).
+	// Fixed, deterministic, and never 99, the leak check's exit.
 	return 42
 end 'main'

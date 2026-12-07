@@ -23,8 +23,8 @@
 #      N=1 answer. Each torture program's result is an order-independent function
 #      of its inputs, so a difference is a thread having run twice, not at all, or
 #      on top of another.
-#   2. The exit code is identical at every N, and is never 101 (the runtime's leak
-#      gate) or 139 (a segfault).
+#   2. The exit code is identical at every N, and is never `LEAK_EXIT` (the leak
+#      check every program here is built with, lib.sh) or 139 (a segfault).
 #   3. `leaked=0` from every program in `LEAK_READING_PROGRAMS` at every N — and a
 #      row of one that prints no `leaked=` at all FAILS, because it died before its
 #      reading and an exit code it shares with every other row asserts nothing.
@@ -226,10 +226,9 @@
 # TABLE. `service-torture` moves 4,800 freshly built heap `String`s across to
 # twelve services and `service-fanin-torture` moves 4,800 the other way — in both,
 # a record allocated on the M that built it is RELEASED on whichever M ran its
-# handler, which is the remote-free push these two were written for. Both now READ that
-# push directly — `HeapStats.slab().remoteFrees`, printed as `remoteFrees=` and
-# asserted by `validate.sh` — so a green run of the two service rows is a cross-P
-# allocation reading rather than a program that merely happens to produce one.
+# handler, which is the remote-free push these two were written for. No library
+# surface counts that push (`HeapStats` reads only what the heap counts), so their
+# rows show the road was driven, not that it was taken.
 #
 # ⭐⭐ syscall-stack-torture IS THE ONLY ONE THAT PUTS TWO Ms INSIDE THE SYSCALL
 # SHIM AT ONCE, WHICH IS WHY THIS PROGRAM EXISTS. Every other program here computes;
@@ -334,12 +333,11 @@ effective_count() {
 		echo "$HOST_CPUS"
 	fi
 }
-PROGRAMS="${PROGRAMS:-steal-torture drop-running-torture drop-sleeping-torture park-torture alloc-torture remote-free-torture refcount-torture service-torture service-fanin-torture registry-replace-torture syscall-stack-torture}"
+PROGRAMS="${PROGRAMS:-steal-torture drop-running-torture drop-sleeping-torture park-torture alloc-torture remote-free-torture refcount-torture service-torture service-fanin-torture syscall-stack-torture}"
 
 # The programs whose `leaked=` is their assertion (3).
 LEAK_READING_PROGRAMS="${LEAK_READING_PROGRAMS:-drop-running-torture drop-sleeping-torture}"
 
-LEAK_EXIT=101
 SEGV_EXIT=139
 
 require_compiler

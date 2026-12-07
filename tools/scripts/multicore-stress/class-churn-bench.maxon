@@ -1,9 +1,9 @@
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
-typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
-typealias TallyPromise = Promise with Tally
-typealias TallyPromiseArray = Array with TallyPromise
+
+typealias ChurnOwnerArray = Array with Churn.owner
+
 typealias SlotBytes = int(1 to u32.max)
 
 enum ChurnMode
@@ -12,11 +12,15 @@ enum ChurnMode
 end 'ChurnMode'
 
 let DefaultWorkers = 12
+
 let DefaultRounds = 5000
+
 let SharedPad = 1000
+
 let BytesPerPopulation = 460000
+
 let SlotOverheadBytes = 90
-let MailboxCapacity = 4
+
 let UsageExit = 2
 
 function distinctPads() returns TallyArray
@@ -24,41 +28,34 @@ function distinctPads() returns TallyArray
 end 'distinctPads'
 
 function population(pad Tally) returns Tally
-	let slot = (pad + SlotOverheadBytes) as SlotBytes
-
+	let slot = try (pad + SlotOverheadBytes) as SlotBytes otherwise panic("out of range")
 	return BytesPerPopulation / slot
 end 'population'
 
 function makePad(length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append("p")
+		sb = "{sb}p"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
 function roundBytes(pad String, index Tally, count Tally) returns Tally
-	let held = StringArray.create(0)
+	var held = StringArray.create(0)
 	held.reserve(count as ElementIndex)
-
 	for k in 0 upto count 'make'
 		held.push("{index}:{k}:{pad}")
 	end 'make'
-
 	var sum = 0 as Tally
-
 	for s in held 'sum'
-		sum = sum + (s.byteLength() as Tally)
+		sum = try sum + (s.byteLength() as Tally) otherwise panic("out of range")
 	end 'sum'
-
 	return sum
 end 'roundBytes'
 
-type Churn
+service Churn
 	var pad as String
 	var count as Tally
 
@@ -66,14 +63,12 @@ type Churn
 		return Self{pad: makePad(length), count: population(length)}
 	end 'create'
 
-	export function run(rounds Tally) returns Tally
+	export function run(rounds Tally) returns Integer
 		var checksum = 0 as Tally
-
 		for index in 0 upto rounds 'eachRound'
-			checksum = checksum + roundBytes(self.pad, index: index, count: self.count)
+			checksum = try checksum + roundBytes(self.pad, index: index, count: self.count) otherwise panic("out of range")
 		end 'eachRound'
-
-		return checksum
+		return try checksum as Integer otherwise panic("out of range")
 	end 'run'
 end 'Churn'
 
@@ -88,39 +83,26 @@ function main() returns ExitCode
 	let rounds = try CommandLine.readOptionalIntArgument(2, otherwise: DefaultRounds) otherwise return usage()
 	let modeName = try args.get(3) otherwise "distinct"
 	let mode = try ChurnMode.fromName(modeName) otherwise return usage()
-
-	if workers == 0 or rounds == 0 'empty'
-		return usage()
-	end 'empty'
-
+	if workers == 0 or rounds == 0 then return usage()
 	let pads = distinctPads()
-	let handles = ChurnHandleArray.create(0)
-
+	var churns = ChurnOwnerArray.create(0)
 	for i in 0 upto workers 'spawnEach'
 		var pad = SharedPad as Tally
-
 		if mode == ChurnMode.distinct 'own'
 			let slot = try (i mod pads.count()) otherwise panic("class-churn-bench: the pad table is never empty")
-
 			pad = try pads.get(slot) otherwise panic("class-churn-bench: pads.get OOB at {slot}")
 		end 'own'
-
-		handles.push(spawn(capacity: MailboxCapacity) Churn.create(pad))
+		churns.push(spawn Churn.create(pad))
 	end 'spawnEach'
-
-	let replies = TallyPromiseArray.create(0)
-
-	for h in handles 'sendEach'
-		replies.push(try h.run(rounds as Tally) otherwise panic("class-churn-bench: a fresh service's mailbox holds its one message"))
+	var replies = HarnessReplies.create(0)
+	for churn in churns 'sendEach'
+		replies.push(try churn.run(rounds as Tally) otherwise panic("class-churn-bench: a fresh service takes its one message"))
 	end 'sendEach'
-
-	var checksum = 0 as Tally
-
-	for p in replies 'join'
-		checksum = checksum + (await p)
-	end 'join'
-
+	let checksum = sumReplies(replies)
+	for churn in churns.drain() 'endEach'
+		churn.handle.shutdown()
+		churn.wait()
+	end 'endEach'
 	print("checksum={checksum} workers={workers} rounds={rounds} mode={mode.name}\n")
-
 	return 0
 end 'main'

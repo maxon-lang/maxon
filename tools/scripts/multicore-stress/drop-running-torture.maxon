@@ -26,7 +26,7 @@
 // defect here strands some of each round's `spawnsPerRound`, not necessarily all.
 //
 // ⛔⛔ **THE SUBJECT IS UNREACHABLE, AND THE PROGRAM READS ITS CONTROL ROW AT ONE
-// PROCESSOR — `started=0 steals=0 workers=1 leaked=0`.** An `async` frame is a
+// PROCESSOR — `steals=0 workers=1 leaked=0`.** An `async` frame is a
 // COROUTINE of the green thread that spawned it: published only to that green thread's
 // queue, run wherever that green thread's strand runs, never handed to an M of its own.
 // `main` never yields, so every drop finds its coroutine queued and never-run. `spawn` does not
@@ -39,11 +39,11 @@
 // makes a dropped-while-running thread safe, and this program is that gate the day an
 // `async` frame can run on another M.
 
-typealias Integer = int(i64.min to i64.max)
 typealias TaskPromise = Promise with Integer
+
 typealias HeldTasks = Array with TaskPromise
+
 typealias RoundTally = int(0 to u64.max)
-typealias StartedCell = SharedValue with Integer
 
 // The fewest spawn-delay-drop rounds that are MEASURED, and how many run before them.
 // The warm-up rounds are not decoration: a worker M is CREATED on demand by
@@ -51,6 +51,7 @@ typealias StartedCell = SharedValue with Integer
 // first `__sched_find_runnable`, so on an idle box the first rounds race an M that does
 // not exist yet.
 let measuredRounds = 40
+
 let warmRounds = 10
 
 // ⛔⛔ **EIGHT SPAWNS PER ROUND, AND THE COUNT IS THE DIFFERENCE BETWEEN TWO AND
@@ -82,6 +83,7 @@ let mainDelayWork = 300000
 // TOTAL must comfortably exceed one `dropWork`, because the last task a worker starts
 // begins as the last drop lands.
 let settleRounds = 10
+
 let settleWork = 500000
 
 // Live at once: `main`, one round's drops, and `drain`'s settle.
@@ -90,52 +92,25 @@ let peakLive = spawnsPerRound + 2
 // A processor's free list holds fewer than 64 records.
 let listSlack = 63
 
-let mixModulus = 7
-
-function spin(work Integer, seed Integer) returns Integer
-	var acc = 0 as Integer
-	var j = 0 as Integer
-
-	while j < work 'innerSpin'
-		acc = acc + ((seed + j) mod mixModulus)
-		j = j + 1
-	end 'innerSpin'
-
-	return acc
-end 'spin'
-
-// Counts the tasks that actually EXECUTED. Several Ms read the cell's value and publish
-// one more than it, so it UNDERCOUNTS and is an approximate reading; `steals` below is the
-// exact one. The ASSERTION is `leaked`.
-function dropped(idx Integer, started StartedCell) returns Integer
-	// CPU-parallel checkpoint: marks this hand-written CPU-bound function as a
-	// legitimate `async` target (satisfies the E3073 yielding contract) without
-	// claiming fake I/O. No-op at runtime.
-	Scheduler.parallelBoundary()
-	started.publish(started.current() + 1)
-
-	return spin(dropWork, seed: idx)
+function dropped(idx Integer) returns Integer
+	return mixedSum(dropWork, seed: idx)
 end 'dropped'
 
 function settle(work Integer) returns Integer
-	Scheduler.parallelBoundary()
-
-	return spin(work, seed: 0)
+	return mixedSum(work, seed: 0)
 end 'settle'
 
 // One round: spawn `spawnsPerRound` tasks, spin for `mainDelayWork` while holding every
 // promise, and renounce them all at the return — a burst of threads other Ms have had the
 // whole spin to take and start.
-function spawnDelayDrop(round Integer, started StartedCell) returns Integer
-	let held = HeldTasks.create(0)
+function spawnDelayDrop(round Integer) returns Integer
+	var held = HeldTasks.create(0)
 	var k = 0 as Integer
-
 	while k < spawnsPerRound 'spawnEach'
-		held.push(async dropped(round + k, started: started.clone()))
+		held.push(async dropped(try round + k otherwise panic("out of range")))
 		k = k + 1
 	end 'spawnEach'
-
-	return spin(mainDelayWork, seed: round)
+	return mixedSum(mainDelayWork, seed: round)
 end 'spawnDelayDrop'
 
 // Await enough work that every started task has completed. Each await DRIVES the
@@ -143,65 +118,38 @@ end 'spawnDelayDrop'
 function drain() returns Integer
 	var acc = 0 as Integer
 	var round = 0 as Integer
-
 	while round < settleRounds 'settlePhase'
-		acc = acc + await async settle(settleWork)
+		acc = try acc + await async settle(settleWork) otherwise panic("out of range")
 		round = round + 1
 	end 'settlePhase'
-
 	return acc
 end 'drain'
 
 function main() returns ExitCode
-	let started = StartedCell.create(0 as Integer)
-
 	// Warm-up: `warmRounds` spawn-delay-drop rounds, so every worker M this box will use
 	// has been created and has reached its loop before the measured rounds.
 	var sink = 0 as Integer
 	var w = 0 as Integer
-
 	while w < warmRounds 'warm'
-		sink = sink + spawnDelayDrop(w, started: started)
+		sink = try sink + spawnDelayDrop(w) otherwise panic("out of range")
 		w = w + 1
 	end 'warm'
-
-	sink = sink + drain()
-
-	let bound = peakLive + listSlack * ((Scheduler.processorCount() as SchedulerEventCount) - 1)
+	sink = try sink + drain() otherwise panic("out of range")
+	let bound = try peakLive + listSlack * ((Scheduler.processorCount() as SchedulerEventCount) - 1) otherwise panic("out of range")
 	var i = 0 as RoundTally
-
-	while i < measuredRounds or i < 2 * (bound as RoundTally) 'measured'
-		sink = sink + spawnDelayDrop(i as Integer, started: started)
-		i = i + 1
+	while i < measuredRounds or i < (try 2 * (bound as RoundTally) otherwise panic("out of range")) 'measured'
+		sink = try sink + spawnDelayDrop(try i as Integer otherwise panic("out of range")) otherwise panic("out of range")
+		i = try i + 1 otherwise panic("out of range")
 	end 'measured'
-
-	sink = sink + drain()
-
-	let counters = Scheduler.counters()
-	let carved = counters.threadRecordsCarved
-	let leaked = carved - bound if carved > bound else 0
-	let ranCount = started.current()
-	let steals = counters.steals
-	let workers = counters.maxActiveWorkers
-	let monitor = monitorActions()
-	let cpus = Scheduler.machineCpuCount()
-
+	sink = try sink + drain() otherwise panic("out of range")
 	// The driver parses these. `leaked` is the ASSERTION. `steals` is the exact
 	// coverage reading — a steal is a worker M taking a thread out of MAIN's ring
 	// while main is still in its spawn-delay-drop loop, which is the only road to the
 	// state under test, and each P's counter is written by its own M so the sum is
-	// exact. `started` is the same question asked approximately; `workers` proves more
-	// than one M went live; `monitor` is what the one-processor pin on `steals` and `workers` is
-	// conditional on (`monitor-witness.maxon`); `cpucount` gives the driver ncpu.
-	print("leaked={leaked}\n")
-	print("carved={carved} bound={bound} rounds={i} sink={sink}\n")
-	print("started={ranCount}\n")
-	print("steals={steals}\n")
-	print("workers={workers}\n")
-	print("monitor={monitor}\n")
-	print("cpucount={cpus}\n")
-
+	// exact.
+	print("rounds={i} sink={sink}\n")
+	printLeakReadings(bound)
 	// Fixed success ExitCode, as every track-0 program uses: deterministic across
-	// runs and never 101 (the leak-check gate value).
+	// runs and never 99, the leak check's exit.
 	return 42
 end 'main'
