@@ -20,6 +20,12 @@ function expectHolds(text String, wants StringArray, what String)
 	end 'wants'
 end 'expectHolds'
 
+// expectHoldsOnly is expectHolds, and panics as well where text holds unwanted.
+function expectHoldsOnly(text String, wants StringArray, unwanted String, what String)
+	expectHolds(text, wants: wants, what: what)
+	if text.contains(unwanted) then panic("{what} holds {output.quoted(unwanted)}:\n{text}")
+end 'expectHoldsOnly'
+
 function problemOf(src String) returns String
 	_ = try generate("g.g4", src: src) otherwise (error) 'refused'
 		return error.text()
@@ -55,8 +61,7 @@ test 'a record keeps its first word and a block for the rest'
 	wants.push("export function threeA(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).a)\n")
 	wants.push("export function threeC(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt(t.blockWordAt(id, offset: 1 as Count))\n")
 	wants.push("export function twoB(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).b)\n")
-	expectHolds(nodes, wants: wants, what: "nodes")
-	if nodes.contains("let id = t.alloc(NodeKind.two, start: start)\n\tlet blk = t.reserve") then panic("a record of two words reserves a block:\n{nodes}")
+	expectHoldsOnly(nodes, wants: wants, unwanted: "let id = t.alloc(NodeKind.two, start: start)\n\tlet blk = t.reserve", what: "nodes")
 end 'a record keeps its first word and a block for the rest'
 
 test 'slot fields are numbered after the parse from their counter'
@@ -84,6 +89,17 @@ test 'the parser converts and climbs'
 	wants.push("\t\tlet v1 = try parseSquare(p)\n\t\tleft = v1\n")
 	expectHolds(generated(tiny, path: parserOutput), wants: wants, what: "parser")
 end 'the parser converts and climbs'
+
+test 'a field names the conversion its token takes'
+	var wants = StringArray.create(0)
+	wants.push("\tlet v2 = try smallV(p, t: v1)\n\tast.setSmallV(p.tree, id: n, value: v2)\n")
+	wants.push("\tlet v2 = try smallV(p, t: v1)\n\tast.setLargeV(p.tree, id: n, value: v2)\n")
+	let src = "grammar T;\nsmall : 'small' v=Integer ;\nlarge : 'large' v=Integer ;\n@ast::Small \{\n\tV I128\n\}\n@ast::Large \{\n\tV I128 by smallV\n\}\nInteger : [0-9]+ ;\n"
+	expectHoldsOnly(generated(src, path: parserOutput), wants: wants, unwanted: "largeV(", what: "parser")
+	expectProblem("grammar G;\na : 'p' x=Name ;\n@ast::A \{\n\tX string by f\n\}\nName : [a-z]+ ;\n", want: "g.g4:4: field X names the conversion f, but no label converts a token into it")
+	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word by f\n\}\n", want: "g.g4:4: field X names the conversion f, but no label converts a token into it")
+	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word to f\n\}\n", want: "g.g4:4: a field is 'Name Type', 'Name Type = initial' or 'Name Type by conversion'")
+end 'a field names the conversion its token takes'
 
 test 'joins come from token commands and carets'
 	let src = "grammar T;\ncall : callee=Name ^'(' arg=neg ')' ;\nneg : op=('-'^ | 'not') v=Integer ;\n@ast::Neg \{\n\tV I128\n\}\nName : [a-z]+ ;\nInteger : [0-9]+ ;\nLParen : '(' -> noSpaceAfter ;\nRParen : ')' -> noSpaceBefore ;\nMinus : '-' ;\n"

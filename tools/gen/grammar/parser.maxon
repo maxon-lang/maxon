@@ -128,10 +128,13 @@ type Pgen
 	// idStacks are the stacks of the numbers that a list of records or of texts holds, one for each list of the grammar: a
 	// node's lists are parsed one after the other, so each takes the numbers above its own mark.
 	var idStacks as StringArray
+	// conversionUsed holds, by field, whether a token is converted into it by the conversion its @ast block names.
+	var conversionUsed as Flags
 
 	static function make(consumes m Model, consumes a Analysis) returns Pgen
 		let rules = m.g.rules.count()
-		return Pgen{m: m, a: a, body: "", depth: 0, fn: "", temps: 0, labels: 0, open: StringArray.create(0), after: Ids.filled(rules, value: noID), setKeys: StringArray.create(0), setTerms: StringLists.create(0), listTypes: StringArray.create(0), idStacks: StringArray.create(0)}
+		let fields = m.fields.count()
+		return Pgen{m: m, a: a, body: "", depth: 0, fn: "", temps: 0, labels: 0, open: StringArray.create(0), after: Ids.filled(rules, value: noID), setKeys: StringArray.create(0), setTerms: StringLists.create(0), listTypes: StringArray.create(0), idStacks: StringArray.create(0), conversionUsed: Flags.filled(fields, value: false)}
 	end 'make'
 
 	// names are the names of the terminals.
@@ -521,8 +524,7 @@ type Pgen
 				let tok = bind(value)
 				try storeStructText(tg, f: f, appendTo: el.appendTo, value: "p.text({tok})")
 			end 'string' else 'converted'
-				let tok = bind(value)
-				let converted = bind(conversion(tg.node, f: f, tok: tok))
+				let converted = convertToken(tg.node, f: f, value: value)
 				try storeStructText(tg, f: f, appendTo: el.appendTo, value: converted)
 			end 'converted'
 			return
@@ -548,17 +550,32 @@ type Pgen
 			let ref = bind("p.textRef({tok})")
 			push(stack, value: ref)
 		end 'texts' else if st == Storage.i128 or st == Storage.word 'converted'
-			let tok = bind(value)
-			let converted = bind(conversion(tg.node, f: f, tok: tok))
+			let converted = convertToken(tg.node, f: f, value: value)
 			line(try setField(tg, f: f, value: converted))
 		end 'converted' else 'nodes'
 			throw Problem.tokenInNodeField(el.line, field: m.field(f).name.clone(), node: m.node(tg.node).name.clone())
 		end 'nodes'
 	end 'assignToken'
 
-	function conversion(n Count, f Count, tok String) returns String
-		return "try {lowerFirst(m.node(n).name)}{m.field(f).name}(p, t: {tok})"
-	end 'conversion'
+	function convertToken(mutates self, n Count, f Count, value String) returns String
+		let tok = bind(value)
+		var call = m.field(f).conversion.clone()
+		if call == "" 'default'
+			call = "{lowerFirst(m.node(n).name)}{m.field(f).name}"
+		end 'default' else 'named'
+			try conversionUsed.set(f, value: true) otherwise panic("grammargen: no field {f}")
+		end 'named'
+		return bind("try {call}(p, t: {tok})")
+	end 'convertToken'
+
+	// checkConversions refuses a conversion that an @ast block names for a field no token is converted into.
+	function checkConversions() throws Problem
+		for f in 0 upto m.fields.count() 'fields'
+			let field = m.field(f)
+			if field.conversion == "" or (try conversionUsed.get(f) otherwise panic("grammargen: no field {f}")) then continue 'fields'
+			throw Problem.conversionUnused(field.conversionLine, field: field.name.clone(), conversion: field.conversion.clone())
+		end 'fields'
+	end 'checkConversions'
 
 	// passToken consumes the literal e where its field records only that it was there.
 	function passToken(mutates self, e Count)
@@ -1278,6 +1295,7 @@ function emitMaxonParser(mutates m Model, consumes a Analysis) returns String th
 			try g.helperRule(r)
 		end 'helper'
 	end 'rules'
+	try g.checkConversions()
 	let text = try g.file()
 	m = exchange(g.m, value: Model.make(Grammar.new()))
 	return text

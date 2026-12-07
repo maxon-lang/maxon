@@ -55,10 +55,22 @@ type Field
 	// elems are the labelled elements that assign the field, which say what it is made of: a name, a label or a
 	// choice of literals.
 	var elems as Ids
+	// conversion is the parser method that converts a token the field takes, when its @ast block names one, and
+	// conversionLine the line that names it.
+	var conversion as String
+	var conversionLine as Count
 
 	static function make(consumes name String, consumes typ String, consumes init String, gap bool, line Count) returns Field
-		return Field{name: name, typ: typ, init: init, gap: gap, slot: "", line: line, elems: Ids.create(0)}
+		return Field{name: name, typ: typ, init: init, gap: gap, slot: "", line: line, elems: Ids.create(0), conversion: "", conversionLine: 0}
 	end 'make'
+
+	// declared is the field the @ast block's line d declares.
+	static function declared(d AstField, gap bool) returns Field
+		var f = Field.make(d.name.clone(), typ: d.typ.clone(), init: d.init.clone(), gap: gap, line: d.line)
+		f.conversion = d.conversion.clone()
+		f.conversionLine = d.line
+		return f
+	end 'declared'
 end 'Field'
 
 typealias Fields = Array with Field
@@ -373,7 +385,7 @@ function buildSets(mutates m Model) throws Problem
 		let b = try m.g.astBlocks.get(try m.astByName.get(baseName) otherwise panic("grammargen: no block {baseName}")) otherwise panic("grammargen: no block {baseName}")
 		var base = Ids.create(0)
 		for f in b.fields.clone() 'fields'
-			base.push(m.addField(Field.make(f.name.clone(), typ: f.typ.clone(), init: f.init.clone(), gap: f.gap, line: f.line)))
+			base.push(m.addField(Field.declared(f, gap: f.gap)))
 		end 'fields'
 		(try m.ruleSets.get(s) otherwise panic("grammargen: no set {s}")).base = base
 	end 'bases'
@@ -549,11 +561,15 @@ function buildFields(mutates m Model, node Count) throws Problem
 		if hasBaseField(m, node: node, name: name) then continue 'elems'
 		var t = try labelType(m, elem: id)
 		var init = ""
+		var conversion = ""
+		var conversionLine = 0 as Count
 		for d in declared 'declared'
 			if d.name != name then continue 'declared'
 			// The last field of the name is the one declared, as a later one replaces an earlier.
 			t = d.typ.clone()
 			init = d.init.clone()
+			conversion = d.conversion.clone()
+			conversionLine = d.line
 		end 'declared'
 		if byName.contains(name) 'known'
 			let f = try byName.get(name) otherwise panic("grammargen: no field {name}")
@@ -562,6 +578,8 @@ function buildFields(mutates m Model, node Count) throws Problem
 			continue 'elems'
 		end 'known'
 		var field = Field.make(name.clone(), typ: t, init: init, gap: false, line: 0)
+		field.conversion = conversion
+		field.conversionLine = conversionLine
 		field.elems.push(id)
 		let f = m.addField(field)
 		byName.upsert(name, value: f)
@@ -573,7 +591,7 @@ function buildFields(mutates m Model, node Count) throws Problem
 		if byName.contains(d.name) then continue 'declared'
 		if hasBaseField(m, node: node, name: d.name) then throw Problem.fieldInBase(d.line, node: nodeName.clone(), field: d.name.clone())
 		let gap = d.gap or (first and m.node(node).fields.count() > 0)
-		let f = m.addField(Field.make(d.name.clone(), typ: d.typ.clone(), init: d.init.clone(), gap: gap, line: d.line))
+		let f = m.addField(Field.declared(d, gap: gap))
 		first = false
 		byName.upsert(d.name.clone(), value: f)
 		(try m.nodes.get(node) otherwise panic("grammargen: no node {node}")).fields.push(f)

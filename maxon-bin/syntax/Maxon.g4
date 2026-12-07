@@ -22,7 +22,8 @@
 //   @ast::Node {...}   Fields of a node that parsing does not set, written `Name Type` or `Name Type = initial`;
 //                      a field with a label's name gives that label its type instead. @ast::SetBase holds the
 //                      fields every member of the set shares. A token label whose field is not a string is
-//                      converted by the hand-written parser method <node><Field>(Token). A field of the type
+//                      converted by the hand-written parser method <node><Field>(Token), or by the one its line
+//                      names, written `Name Type by method`, where nodes share a conversion. A field of the type
 //                      Slot[Counter] stores nothing: it says that the nodes of its kind are numbered from the
 //                      counter of that name, 1 for the first, after the parse (ast.Tree.NumberSlots), so that a
 //                      table a phase fills in for those nodes is that long (ast.Slots).
@@ -733,7 +734,7 @@ byteStrLit
     ;
 
 @ast::ByteStrLit {
-	Parts Word
+	Parts Word by strLitParts
 }
 
 boolLit
