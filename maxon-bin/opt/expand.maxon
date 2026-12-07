@@ -13,6 +13,23 @@
 // than the target has once it is expanded: the backend then tests the function's source form, the IR it had before
 // (opt.sourceOf), and spills the expanded loop where the source form's fits (inline.maxon).
 
+// takeInstrs moves the instructions of f out, to be drained and written anew into the room of held, an empty list, which f
+// then has.
+function takeInstrs(mutates f ir.IrFunction, mutates held ir.InstrList) returns ir.InstrList
+	var old = exchange(f.instrs, value: exchange(held, value: ir.InstrList.create(0)))
+	f.instrs.reserve(old.count())
+	return old
+end 'takeInstrs'
+
+// spanWritten gives what was written for the old instruction k of f, the instructions of f past spans, the span of k,
+// where f keeps spans.
+function spanWritten(mutates spans ir.SpanList, f ir.IrFunction, k Count)
+	if not f.keepsSpans then return
+	while spans.count() < f.instrs.count() 'written'
+		spans.push(f.spanAt(k))
+	end 'written'
+end 'spanWritten'
+
 // Expander is the state of the expansion, kept from one function to the next so that its arrays keep their capacity: how
 // many times each register is read, the operands of one operation, an empty list with the room of the last function's
 // instructions, which the next function's are written into, and the instructions of the trap blocks, each block's ending
@@ -49,8 +66,7 @@ export type Expander
 		ir.countReads(f, counts: reads, scratch: operands)
 		// The instructions are moved out of f and drained, each written anew into the room of the list held, and nothing
 		// between can fail, so f is never left without its instructions.
-		var old = exchange(f.instrs, value: exchange(held, value: ir.InstrList.create(0)))
-		f.instrs.reserve(old.count())
+		var old = takeInstrs(f, held: held)
 		traps.clear()
 		trapEnds.clear()
 		spans.clear()
@@ -88,9 +104,7 @@ export type Expander
 	// spanned gives what instruction k of f expanded to, and the trap it made, the span of k, when f keeps spans.
 	function spanned(mutates self, f ir.IrFunction, k Count)
 		if not f.keepsSpans then return
-		while spans.count() < f.instrs.count() 'out'
-			spans.push(f.spanAt(k))
-		end 'out'
+		spanWritten(spans, f: f, k: k)
 		while trapSpans.count() < traps.count() 'traps'
 			trapSpans.push(f.spanAt(k))
 		end 'traps'

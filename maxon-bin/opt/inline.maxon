@@ -705,10 +705,7 @@ end 'InlinePlan'
 // where bodies, the calls of bodies that the call makes cheap (see the top of this file) while copied, what the copies of
 // bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything.
 function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
-	o.plan.copies.clear()
-	for _ in 0 upto f.instrs.count() 'none'
-		o.plan.copies.push(false)
-	end 'none'
+	ir.resetFlags(o.plan.copies, n: f.instrs.count())
 	o.plan.copiesCalls = false
 	o.plan.unboxesNext = false
 	o.plan.readsFound = false
@@ -766,11 +763,11 @@ end 'planInlining'
 // found before the expansion of the primitives, which may grow one past a body's size.
 function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count) returns bool
 	o.plan.forwardable = false
+	if flattened then return takeWhole(o, k: k, callee: callee, limit: maxCopiedOps, copied: copied)
 	var full as Count
 	var cold as Count
 	var calls as bool
 	if not measure(callee, hot: full, cold: cold, calls: calls) then return false
-	if flattened then return takeCopy(o, k: k, cost: full, limit: maxCopiedOps, calls: calls, copied: copied)
 	if unboxesResult(o.plan, f: f, k: k, callee: callee) 'unboxes'
 		let cost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
 		if cost > siteOps then return false
@@ -808,6 +805,15 @@ function takeCopy(mutates o Optimizer, k Count, cost Count, limit Count, calls b
 	o.plan.copiesCalls = o.plan.copiesCalls or calls
 	return true
 end 'takeCopy'
+
+// takeWhole plans the copy of callee at the call k as takeCopy does, at the size of callee's hot path (measure).
+function takeWhole(mutates o Optimizer, k Count, callee ir.IrFunction, limit Count, mutates copied Count) returns bool
+	var hot as Count
+	var cold as Count
+	var calls as bool
+	if not measure(callee, hot: hot, cold: cold, calls: calls) then return false
+	return takeCopy(o, k: k, cost: hot, limit: limit, calls: calls, copied: copied)
+end 'takeWhole'
 
 // isThin is whether callee, a body whose hot path is hot long and whose cold blocks are cold long (measure), is thin: no
 // longer than thinBodyOps on its hot path and maxLeafColdOps in its cold blocks, with no loop of its own, and with every call
@@ -871,11 +877,7 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir
 	// tree adds (tree) is only held to copiedCost's own bound.
 	var tree as Count
 	if not copiedCost(call, f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, cost: tree) then return false
-	var cost as Count
-	var cold as Count
-	var calls as bool
-	if not measure(callee, hot: cost, cold: cold, calls: calls) then return false
-	return takeCopy(o, k: k, cost: cost, limit: maxStraightOps, calls: calls, copied: copied)
+	return takeWhole(o, k: k, callee: callee, limit: maxStraightOps, copied: copied)
 end 'chooseStraight'
 
 // chooseForwarded plans the copy of callee, a body that chooseBody left (plan.forwardable: a body that may loop, called with a
@@ -926,26 +928,22 @@ end 'unboxesResult'
 
 // The states of a register in InlinePlan.readState: f reads it only as a box whose fields it reads, moves out (a moveat of
 // a field's address) or that it drops; also as an argument of a call that the round copies, which may read it as a box once
-// copied; or as anything else.
+// copied; or as anything else. readAsBox is 0, what findResultReads's reset gives every register.
 let readAsBox = 0 as Count
 
 let readByCopy = 1 as Count
 
 let readOtherwise = 2 as Count
 
-// noAddr is what InlinePlan.addrObj holds for a register that is no field's address.
+// noAddr is what InlinePlan.addrObj holds for a register that is no field's address: 0, what its reset gives.
 let noAddr = 0 as Count
 
 // findResultReads finds the readState of each register of f, by what the instructions and terminators of f read it as. A
 // read of a field's address as anything but the address a moveat moves from is a read of its box.
 function findResultReads(mutates plan InlinePlan, f ir.IrFunction)
 	plan.readsFound = true
-	plan.readState.clear()
-	plan.addrObj.clear()
-	for _ in 0 upto f.regs.count() 'regs'
-		plan.readState.push(readAsBox)
-		plan.addrObj.push(noAddr)
-	end 'regs'
+	ir.resetCounts(plan.readState, n: f.regs.count())
+	ir.resetCounts(plan.addrObj, n: f.regs.count())
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
 			try plan.addrObj.set(regIndex(f.instrs.get(j).dst), value: plusOne(regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
@@ -1013,15 +1011,13 @@ end 'prunedCost'
 
 // resetPruned makes plan hold nothing known of the registers of callee, which prunedCost's walk then learns.
 function resetPruned(mutates plan InlinePlan, callee ir.IrFunction)
-	plan.known.clear()
+	ir.resetFlags(plan.known, n: callee.regs.count())
+	ir.resetFlags(plan.inFrame, n: callee.regs.count())
 	plan.values.clear()
-	plan.inFrame.clear()
 	plan.prunedCalls = false
 	plan.decided = 0
 	for _ in 0 upto callee.regs.count() 'regs'
-		plan.known.push(false)
 		plan.values.push(0)
-		plan.inFrame.push(false)
 	end 'regs'
 end 'resetPruned'
 
@@ -1060,10 +1056,7 @@ end 'dispatchesForCall'
 
 // prunedWalk is the size of callee's hot path with the registers plan knows decided, as prunedCost.
 function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
-	plan.reached.clear()
-	for _ in 0 upto callee.blocks.count() 'blocks'
-		plan.reached.push(false)
-	end 'blocks'
+	ir.resetFlags(plan.reached, n: callee.blocks.count())
 	plan.work.clear()
 	reachBlock(plan, b: 0)
 	var cost = 0 as Count
@@ -1197,12 +1190,8 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 			end 'copied'
 		end 'instrs'
 	end 'flatten'
-	o.plan.constAt.clear()
-	o.plan.areaAt.clear()
-	for _ in 0 upto f.regs.count() 'regs'
-		o.plan.constAt.push(noPlace)
-		o.plan.areaAt.push(false)
-	end 'regs'
+	ir.resetCounts(o.plan.constAt, n: f.regs.count())
+	ir.resetFlags(o.plan.areaAt, n: f.regs.count())
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(regIndex(f.instrs.get(k).dst), value: plusOne(k)) otherwise panic("InlinePlan.constAt: an index past the end")
 		if f.instrs.get(k).op == ir.Opcode.opFrameArea then setFlag(o.plan.areaAt, i: regIndex(f.instrs.get(k).dst), v: true)
@@ -1370,10 +1359,7 @@ end 'passesAnyOf'
 // to a block that is not after its own, which mayLoop looks for, only says a cycle may exist: the join of a branch is often
 // numbered before its arms.)
 function inCycle(mutates plan InlinePlan, f ir.IrFunction, b Count) returns bool
-	plan.seen.clear()
-	for _ in 0 upto f.blocks.count() 'blocks'
-		plan.seen.push(false)
-	end 'blocks'
+	ir.resetFlags(plan.seen, n: f.blocks.count())
 	plan.work.clear()
 	pushSuccessors(plan, f: f, b: b)
 	while plan.work.count() > 0 'walk'
@@ -1392,8 +1378,7 @@ function pushSuccessors(mutates plan InlinePlan, f ir.IrFunction, b Count)
 		let fail = ir.failTarget(f.instrAt(k))
 		if fail != ir.noBlock then pushSuccessor(plan, to: ir.blockIndex(fail))
 	end 'instrs'
-	plan.successors.clear()
-	ir.visitTerm(plan.successors, f: f, t: block.term)
+	ir.visitBlock(plan.successors, f: f, b: b)
 	for i in 0 upto plan.successors.out.count() 'successors'
 		let to = ir.blockIndex(plan.successors.outAt(i))
 		pushSuccessor(plan, to: to)

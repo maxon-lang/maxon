@@ -17,8 +17,20 @@ function sideJump(t ir.Term, holds bool, target ir.BlockID) returns ir.Term
 	return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t)))
 end 'sideJump'
 
-// noChain ends a chain of appended instructions or added blocks, whose links are an index plus 1.
+// noChain ends a chain, whose links are an index plus 1: of appended instructions, of added blocks, of uses.
 let noChain = 0 as Count
+
+// chainAppend puts link at the end of the chain at, whose first and last links are head[at] and tail[at] and whose next
+// link after each is next[its index].
+function chainAppend(mutates head Array with Count, mutates tail Array with Count, mutates next Array with Count, at Count, link Count)
+	let last = try tail.get(at) otherwise panic("opt: a chain past its list")
+	if last == noChain 'first'
+		try head.set(at, value: link) otherwise panic("opt: a chain past its list")
+	end 'first' else 'more'
+		try next.set(linkIndex(last), value: link) otherwise panic("opt: a link past its list")
+	end 'more'
+	try tail.set(at, value: link) otherwise panic("opt: a chain past its list")
+end 'chainAppend'
 
 export type Editor
 	// By instruction: whether it goes, and the first and last of what replaces it. By appended instruction: the next one
@@ -99,12 +111,7 @@ export type Editor
 	export function append(mutates self, b Count, consumes x ir.Instr, span ir.Word)
 		let link = self.extra(x)
 		extraSpans.push(span)
-		if (try extraTail.get(b) otherwise panic("extraTail: index out of range")) == noChain 'first'
-			try extraHead.set(b, value: link) otherwise panic("extraHead: index out of range")
-		end 'first' else 'more'
-			try extraNext.set(linkIndex(try extraTail.get(b) otherwise panic("extraTail: index out of range")), value: link) otherwise panic("extraNext: index out of range")
-		end 'more'
-		try extraTail.set(b, value: link) otherwise panic("extraTail: index out of range")
+		chainAppend(extraHead, tail: extraTail, next: extraNext, at: b, link: link)
 	end 'append'
 
 	// appendDef appends x, which defines a register that nothing defines yet, and gives the register.
@@ -158,12 +165,7 @@ export type Editor
 		try removed.set(k, value: true) otherwise panic("removed: index out of range")
 		let link = self.extra(x)
 		extraSpans.push(ir.noSpan)
-		if (try insteadTail.get(k) otherwise panic("insteadTail: index out of range")) == noChain 'first'
-			try insteadHead.set(k, value: link) otherwise panic("insteadHead: index out of range")
-		end 'first' else 'more'
-			try extraNext.set(linkIndex(try insteadTail.get(k) otherwise panic("insteadTail: index out of range")), value: link) otherwise panic("extraNext: index out of range")
-		end 'more'
-		try insteadTail.set(k, value: link) otherwise panic("insteadTail: index out of range")
+		chainAppend(insteadHead, tail: insteadTail, next: extraNext, at: k, link: link)
 	end 'replace'
 
 	// extra keeps x as an instruction the edits add and gives its link.
@@ -248,6 +250,15 @@ export type Editor
 		changed = true
 	end 'storeEdges'
 
+	// retargetEdges sends each edge of the terminator of block b that goes to from to to instead.
+	export function retargetEdges(mutates self, mutates f ir.IrFunction, b Count, from ir.BlockID, to ir.BlockID)
+		ir.visitBlock(edges, f: f, b: b)
+		for i in 0 upto edges.out.count() 'edges'
+			if edges.outAt(i) == from then edges.out.set(i, value: to)
+		end 'edges'
+		self.storeEdges(f, b: b)
+	end 'retargetEdges'
+
 	function copyArgs(mutates self, mutates f ir.IrFunction, i Count)
 		for j in 0 upto edges.argsCountAt(i) 'each'
 			let r = f.argAt(sum(edges.argsStartAt(i), b: j))
@@ -327,8 +338,7 @@ export type Editor
 			end 'own'
 			let appended = try extraHead.get(b) otherwise panic("extraHead: index out of range")
 			self.reachChain(appended)
-			edges.clear()
-			ir.visitTerm(edges, f: f, t: f.blockAt(b).term)
+			ir.visitBlock(edges, f: f, b: b)
 			for i in 0 upto edges.out.count() 'edges'
 				let target = edges.outAt(i)
 				self.reachTo(target)

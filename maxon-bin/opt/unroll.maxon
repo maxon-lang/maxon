@@ -329,9 +329,7 @@ export type Unroller
 		findLowWordParams(f, defs: defs, params: fits, edges: editor.edges)
 		var start as Count
 		if not self.soleEntry(f, start: start) then return false
-		let t = f.blockAt(latch).term.clone()
-		var back = ir.branchFalseArgsStart(t)
-		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		let back = self.backStart(f)
 		for i in 0 upto f.blockAt(head).paramCount 'params'
 			let entry = f.argAt(sum(start, b: i))
 			let again = f.argAt(sum(back, b: i))
@@ -370,10 +368,8 @@ export type Unroller
 		var start as Count
 		if not self.soleEntry(f, start: start) then return false
 		self.step(f, defs: defs, from: start)
-		let t = f.blockAt(latch).term.clone()
-		let cond = ir.branchCond(t)
-		var back = ir.branchFalseArgsStart(t)
-		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		let cond = ir.branchCond(f.blockAt(latch).term)
+		let back = self.backStart(f)
 		trips = 0
 		while true 'runs'
 			trips = plusOne(trips)
@@ -399,6 +395,12 @@ export type Unroller
 		end 'edges'
 		return into == 1
 	end 'soleEntry'
+
+	// backStart is where the arguments start in f.args that the latch passes on its edge back to the header.
+	function backStart(f ir.IrFunction) returns Count
+		if backOnTrue then return ir.branchTrueArgsStart(f.blockAt(latch).term)
+		return ir.branchFalseArgsStart(f.blockAt(latch).term)
+	end 'backStart'
 
 	// step gives the header's parameters the values of the arguments from pool place from on, evaluated with the values
 	// they have.
@@ -561,11 +563,7 @@ export type Unroller
 			editor.retarget(f, b: latch, t: sideJump(f.blockAt(latch).term, holds: backOnTrue, target: first))
 			return
 		end 'chain'
-		ir.visitBlock(editor.edges, f: f, b: entering)
-		for i in 0 upto editor.edges.out.count() 'enter'
-			if ir.blockIndex(editor.edges.outAt(i)) == head then try editor.edges.out.set(i, value: first) otherwise panic("SuccessorVisitor.out: an index past the end")
-		end 'enter'
-		editor.storeEdges(f, b: entering)
+		editor.retargetEdges(f, b: entering, from: ir.blockOf(head), to: first)
 	end 'rewrite'
 
 	// copyBlock adds a copy of the loop's block b, its registers and blocks moved by at, with a store into its slot of each

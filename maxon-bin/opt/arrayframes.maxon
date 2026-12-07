@@ -254,8 +254,7 @@ export type ArrayFrames
 			ir.instrReads(f, x: x, out: scratch)
 			if x.op == ir.Opcode.opCallRuntime 'call'
 				let symbol = ir.callRuntimeSymbol(x)
-				if isReserve(symbol) then self.useReserve()
-				if isFill(symbol) then self.useFill()
+				if isReserve(symbol) or isFill(symbol) then self.useRoom(isFill(symbol))
 				if isReserve(symbol) or isFill(symbol) or leavesAlone(symbol) 'room'
 					self.keepPlaces()
 					continue 'instrs'
@@ -272,29 +271,24 @@ export type ArrayFrames
 		end 'terms'
 	end 'findUses'
 
-	// useReserve records the count that a reserve of an array gives, which is the array's room: one constant, given once.
-	function useReserve(mutates self)
+	// useRoom records the count that a reserve of an array gives, which is the array's room, or with fill the count that a
+	// fill of it adds: each one constant, given once.
+	function useRoom(mutates self, fill bool)
 		let a = countAt(arrayOfReg, i: regIndex(regAt(scratch, i: 0)))
 		if a == noFrameArray then return
 		let count = regAt(scratch, i: 1)
-		if not boolAt(isConst, i: regIndex(count)) or countAt(reserved, i: a - 1) != 0 'unknown'
+		let given = countAt(filled, i: a - 1) if fill else countAt(reserved, i: a - 1)
+		if not boolAt(isConst, i: regIndex(count)) or given != 0 'unknown'
 			setFlag(kept, i: a - 1, v: true)
 			return
 		end 'unknown'
-		setCount(reserved, i: a - 1, v: countAt(constOf, i: regIndex(count)))
-	end 'useReserve'
-
-	// useFill records the count that a fill of an array adds, which is one constant, given once.
-	function useFill(mutates self)
-		let a = countAt(arrayOfReg, i: regIndex(regAt(scratch, i: 0)))
-		if a == noFrameArray then return
-		let count = regAt(scratch, i: 1)
-		if not boolAt(isConst, i: regIndex(count)) or countAt(filled, i: a - 1) != 0 'unknown'
-			setFlag(kept, i: a - 1, v: true)
-			return
-		end 'unknown'
-		setCount(filled, i: a - 1, v: countAt(constOf, i: regIndex(count)))
-	end 'useFill'
+		let room = countAt(constOf, i: regIndex(count))
+		if fill 'fill'
+			setCount(filled, i: a - 1, v: room)
+		end 'fill' else 'reserve'
+			setCount(reserved, i: a - 1, v: room)
+		end 'reserve'
+	end 'useRoom'
 
 	// slotUse is whether x, which names a slot, is a use of an array's slot that leaves it in the frame: a load, the address,
 	// the one store, or a drop of elements with nothing to drop. Any other use of such a slot keeps its array; x is then no

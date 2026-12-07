@@ -32,9 +32,6 @@ let itemParam = 2 as Count
 
 let itemKinds = 3 as Count
 
-// noLink ends a chain or a use list, whose links are an index plus 1.
-let noLink = 0 as Count
-
 export type Fold
 	// What the pass did, over every function it was given: the instructions before and after, the branches and switches
 	// that became jumps, the block parameters removed, and the checks (guards and checked operations) decided.
@@ -94,7 +91,7 @@ export type Fold
 	var walk as Array with Count
 	var walkTop as Count
 	var into as Array with Count
-	var marks as ir.RegList
+	var marks as Array with Count
 	var marksTop as Count
 	var order as Array with Count
 	// source is the order compact lays the instructions that stay out in, and taken arrange's flags of them.
@@ -117,7 +114,7 @@ export type Fold
 	var raising as bool
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), predStart: Array.create(0), pred: Array.create(0), newID: ir.BlockIDList.create(0), reached: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: ir.RegList.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), predStart: Array.create(0), pred: Array.create(0), newID: ir.BlockIDList.create(0), reached: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -208,8 +205,7 @@ export type Fold
 				let operand = try regs.get(i) otherwise panic("regs: index out of range")
 				self.addUse(operand, item: item(b, kind: itemTerm))
 			end 'reads'
-			successors.clear()
-			ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
+			ir.visitBlock(successors, f: f, b: b)
 			let firstPair = pairFrom.count()
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.outAt(e))
@@ -232,7 +228,7 @@ export type Fold
 		lowParams = exchange(defs.lowWord, value: found)
 		ir.buildCsr(pairTo, targets: pairFrom, nodes: blocks, starts: predStart, list: pred)
 		for b in 0 upto blocks 'unentered'
-			if (try livePreds.get(b) otherwise panic("livePreds: index out of range")) == 0 then self.kill(b)
+			if (try livePreds.get(b) otherwise panic("livePreds: index out of range")) == 0 then markOnce(blockDead, stack: dying, top: dyingTop, i: b)
 		end 'unentered'
 		self.drainDying(f)
 		for b in 0 upto blocks 'queue'
@@ -257,15 +253,9 @@ export type Fold
 	function addUse(mutates self, r ir.Reg, item Count)
 		let i = regIndex(r)
 		put(useItem, at: useCount, v: item)
-		put(useNext, at: useCount, v: noLink)
+		put(useNext, at: useCount, v: noChain)
 		useCount = plusOne(useCount)
-		let link = useCount
-		if (try useTail.get(i) otherwise panic("useTail: index out of range")) == noLink 'first'
-			try useHead.set(i, value: link) otherwise panic("useHead: index out of range")
-		end 'first' else 'more'
-			try useNext.set(linkIndex(try useTail.get(i) otherwise panic("useTail: index out of range")), value: link) otherwise panic("useNext: index out of range")
-		end 'more'
-		try useTail.set(i, value: link) otherwise panic("useTail: index out of range")
+		chainAppend(useHead, tail: useTail, next: useNext, at: i, link: useCount)
 	end 'addUse'
 
 	// dropEdge takes away an edge into target: its parameters may have become trivial, and a block that nothing enters
@@ -274,15 +264,8 @@ export type Fold
 		let t = ir.blockIndex(target)
 		try livePreds.set(t, value: try (try livePreds.get(t) otherwise panic("livePreds: index out of range")) - 1 otherwise panic("opt: an edge into b{t} is dropped twice")) otherwise panic("livePreds: index out of range")
 		self.queueParams(f, b: t)
-		if (try livePreds.get(t) otherwise panic("livePreds: index out of range")) == 0 then self.kill(t)
+		if (try livePreds.get(t) otherwise panic("livePreds: index out of range")) == 0 then markOnce(blockDead, stack: dying, top: dyingTop, i: t)
 	end 'dropEdge'
-
-	function kill(mutates self, b Count)
-		if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
-		try blockDead.set(b, value: true) otherwise panic("blockDead: index out of range")
-		put(dying, at: dyingTop, v: b)
-		dyingTop = plusOne(dyingTop)
-	end 'kill'
 
 	// drainDying drops the edges out of every block that died, which may kill the blocks they entered.
 	function drainDying(mutates self, f ir.IrFunction)
@@ -300,8 +283,7 @@ export type Fold
 	end 'drainDying'
 
 	function dropTermEdges(mutates self, f ir.IrFunction, b Count)
-		successors.clear()
-		ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
+		ir.visitBlock(successors, f: f, b: b)
 		for e in 0 upto successors.out.count() 'edges'
 			let operand = successors.outAt(e)
 			self.dropEdge(f, target: operand)
@@ -346,7 +328,7 @@ export type Fold
 
 	function queueUses(mutates self, r ir.Reg)
 		var link = try useHead.get(regIndex(r)) otherwise panic("useHead: index out of range")
-		while link != noLink 'uses'
+		while link != noChain 'uses'
 			let at = linkIndex(link)
 			let operand = try useItem.get(at) otherwise panic("useItem: index out of range")
 			self.push(operand)
@@ -436,15 +418,15 @@ export type Fold
 		let i = regIndex(r)
 		try repl.set(i, value: root) otherwise panic("repl: index out of range")
 		let j = regIndex(root)
-		if (try useHead.get(i) otherwise panic("useHead: index out of range")) != noLink 'splice'
-			if (try useTail.get(j) otherwise panic("useTail: index out of range")) == noLink 'empty'
+		if (try useHead.get(i) otherwise panic("useHead: index out of range")) != noChain 'splice'
+			if (try useTail.get(j) otherwise panic("useTail: index out of range")) == noChain 'empty'
 				try useHead.set(j, value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useHead: index out of range")
 			end 'empty' else 'append'
 				try useNext.set(linkIndex(try useTail.get(j) otherwise panic("useTail: index out of range")), value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useNext: index out of range")
 			end 'append'
 			try useTail.set(j, value: try useTail.get(i) otherwise panic("useTail: index out of range")) otherwise panic("useTail: index out of range")
-			try useHead.set(i, value: noLink) otherwise panic("useHead: index out of range")
-			try useTail.set(i, value: noLink) otherwise panic("useTail: index out of range")
+			try useHead.set(i, value: noChain) otherwise panic("useHead: index out of range")
+			try useTail.set(i, value: noChain) otherwise panic("useTail: index out of range")
 		end 'splice'
 	end 'copyOf'
 
@@ -719,7 +701,7 @@ export type Fold
 
 	function killChain(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
-		while link != noLink 'chain'
+		while link != noChain 'chain'
 			let j = linkIndex(link)
 			try dead.set(j, value: true) otherwise panic("dead: index out of range")
 			self.killChain(anchorOf(j))
@@ -778,8 +760,8 @@ export type Fold
 			put(repl, at: r, v: ir.regOf(r))
 			put(known, at: r, v: false)
 			put(value, at: r, v: 0)
-			put(useHead, at: r, v: noLink)
-			put(useTail, at: r, v: noLink)
+			put(useHead, at: r, v: noChain)
+			put(useTail, at: r, v: noChain)
 			put(paramOf, at: r, v: 0)
 			put(defs.defined, at: r, v: false)
 			put(defs.instr, at: r, v: ir.noDef)
@@ -798,24 +780,14 @@ export type Fold
 		put(dead, at: j, v: false)
 		put(instrBlock, at: j, v: b)
 		put(queuedInstr, at: j, v: false)
-		put(chainFirst, at: anchorOf(j), v: noLink)
-		put(chainLast, at: anchorOf(j), v: noLink)
-		put(chainNext, at: j, v: noLink)
+		put(chainFirst, at: anchorOf(j), v: noChain)
+		put(chainLast, at: anchorOf(j), v: noChain)
+		put(chainNext, at: j, v: noChain)
 		try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
 		try defs.instr.set(r, value: ir.indexOf(j)) otherwise panic("Defs.instr: an index past the end")
-		self.chainPush(anchor, j: j)
+		chainAppend(chainFirst, tail: chainLast, next: chainNext, at: anchor, link: plusOne(j))
 		return j
 	end 'insert'
-
-	function chainPush(mutates self, anchor Count, j Count)
-		let link = plusOne(j)
-		if (try chainLast.get(anchor) otherwise panic("chainLast: index out of range")) == noLink 'first'
-			try chainFirst.set(anchor, value: link) otherwise panic("chainFirst: index out of range")
-		end 'first' else 'more'
-			try chainNext.set(linkIndex(try chainLast.get(anchor) otherwise panic("chainLast: index out of range")), value: link) otherwise panic("chainNext: index out of range")
-		end 'more'
-		try chainLast.set(anchor, value: link) otherwise panic("chainLast: index out of range")
-	end 'chainPush'
 
 	// visitTerm folds a branch or a switch on a constant, and a branch whose two edges are the same, into a jump; then the
 	// parameters of where it goes are looked at again, since what it passes may have changed.
@@ -903,8 +875,7 @@ export type Fold
 		for at in (try predStart.get(b) otherwise panic("predStart: index out of range")) upto (try predStart.get(plusOne(b)) otherwise panic("predStart: index out of range")) 'preds'
 			let q = try pred.get(at) otherwise panic("pred: index out of range")
 			if (try blockDead.get(q) otherwise panic("blockDead: index out of range")) then continue 'preds'
-			successors.clear()
-			ir.visitTerm(successors, f: f, t: f.blockAt(q).term)
+			ir.visitBlock(successors, f: f, b: q)
 			for edge in 0 upto successors.out.count() 'edges'
 				if ir.blockIndex(successors.out.get(edge)) == b then into.push(successors.argsStartAt(edge))
 			end 'edges'
@@ -924,31 +895,24 @@ export type Fold
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if not (try dead.get(k) otherwise panic("dead: index out of range")) 'live'
 					let fail = ir.failTarget(f.instrAt(k))
-					if fail != ir.noBlock then self.reach(ir.blockIndex(fail))
+					if fail != ir.noBlock then markOnce(reached, stack: walk, top: walkTop, i: ir.blockIndex(fail))
 				end 'live'
 			end 'instrs'
 			ir.visitBlock(successors, f: f, b: b)
 			for e in 0 upto successors.out.count() 'edges'
-				self.reach(ir.blockIndex(successors.outAt(e)))
+				markOnce(reached, stack: walk, top: walkTop, i: ir.blockIndex(successors.outAt(e)))
 			end 'edges'
 		end 'walk'
 		var killed = false
 		for b in 0 upto blocks 'blocks'
 			if not (try reached.get(b) otherwise panic("reached: index out of range")) and not (try blockDead.get(b) otherwise panic("blockDead: index out of range")) 'unreached'
-				self.kill(b)
+				markOnce(blockDead, stack: dying, top: dyingTop, i: b)
 				killed = true
 			end 'unreached'
 		end 'blocks'
 		self.drainDying(f)
 		return killed
 	end 'killUnreached'
-
-	function reach(mutates self, b Count)
-		if (try reached.get(b) otherwise panic("reached: index out of range")) then return
-		try reached.set(b, value: true) otherwise panic("reached: index out of range")
-		put(walk, at: walkTop, v: b)
-		walkTop = plusOne(walkTop)
-	end 'reach'
 
 	// blockOrder lists the instructions of block b as they run, each after the ones a rule put before it.
 	function blockOrder(mutates self, f ir.IrFunction, b Count)
@@ -967,7 +931,7 @@ export type Fold
 
 	function chainInto(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
-		while link != noLink 'chain'
+		while link != noChain 'chain'
 			let j = linkIndex(link)
 			self.chainInto(anchorOf(j))
 			self.ordered(j)
@@ -991,13 +955,12 @@ export type Fold
 			end 'instrs'
 			let kind = f.blockAt(b).term.kind
 			if kind == ir.TermKind.termBranch or kind == ir.TermKind.termSwitch or kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow 'value'
-				self.markReg(f.blockAt(b).term.value)
+				markOnce(regLive, stack: marks, top: marksTop, i: regIndex(f.blockAt(b).term.value))
 			end 'value'
 		end 'blocks'
 		while marksTop > 0 'marks'
 			marksTop = marksTop - 1
-			let r = try marks.get(marksTop) otherwise panic("marks: index out of range")
-			let i = regIndex(r)
+			let i = try marks.get(marksTop) otherwise panic("marks: index out of range")
 			let def = defs.instrAt(i)
 			if def != ir.noDef 'instr'
 				self.markInstr(f, k: def as Count)
@@ -1009,7 +972,7 @@ export type Fold
 			let at = try e - f.blockAt(b).params otherwise panic("opt: a parameter before its block's")
 			self.edgesInto(f, b: b)
 			for edge in 0 upto into.count() 'edges'
-				self.markReg(f.argAt(sum(try into.get(edge) otherwise panic("into: index out of range"), b: at)))
+				markOnce(regLive, stack: marks, top: marksTop, i: regIndex(f.argAt(sum(into.get(edge), b: at))))
 			end 'edges'
 		end 'marks'
 	end 'markLive'
@@ -1021,18 +984,9 @@ export type Fold
 		regs.clear()
 		ir.instrReads(f, x: f.instrAt(k), out: regs)
 		for i in 0 upto regs.count() 'reads'
-			let operand = try regs.get(i) otherwise panic("regs: index out of range")
-			self.markReg(operand)
+			markOnce(regLive, stack: marks, top: marksTop, i: regIndex(regs.get(i)))
 		end 'reads'
 	end 'markInstr'
-
-	function markReg(mutates self, r ir.Reg)
-		let i = regIndex(r)
-		if (try regLive.get(i) otherwise panic("regLive: index out of range")) then return
-		try regLive.set(i, value: true) otherwise panic("regLive: index out of range")
-		put(marks, at: marksTop, v: r)
-		marksTop = plusOne(marksTop)
-	end 'markReg'
 
 	// keeps is whether the parameter blockParams[e] stays: it is not gone and something reads it.
 	function keeps(f ir.IrFunction, e Count) returns bool
@@ -1179,7 +1133,7 @@ function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
 	panic("opt: an instruction that is no operation of one operand is folded as one")
 end 'unaryValue'
 
-// linkIndex is the index that a link of a chain or a use list, which is not noLink, names.
+// linkIndex is the index that a link of a chain or a use list, which is not noChain, names.
 function linkIndex(link Count) returns Count
 	return try link - 1 otherwise panic("opt: a link that ends its list is followed")
 end 'linkIndex'
@@ -1196,6 +1150,14 @@ function zeroFlags(mutates a Array with bool, n Count)
 		put(a, at: i, v: false)
 	end 'each'
 end 'zeroFlags'
+
+// markOnce marks i in flags and pushes it on stack, top high, unless flags marks it already.
+function markOnce(mutates flags Array with bool, mutates stack Array with Count, mutates top Count, i Count)
+	if (try flags.get(i) otherwise panic("opt: a mark past its list")) then return
+	try flags.set(i, value: true) otherwise panic("opt: a mark past its list")
+	put(stack, at: top, v: i)
+	top = plusOne(top)
+end 'markOnce'
 
 // put sets the element at, which is at most the length, to v.
 function put(mutates a Array with T, at Count, consumes v T) uses T where T implements Droppable

@@ -283,14 +283,8 @@ export type Rotator
 		let hb = analysis.flow.segBlockAt(head)
 		let into = self.loopTarget(f, l: l, analysis: analysis, facts: facts)
 		let out = self.exitOf(f, hb: hb, into: into)
-		self.newParams(f, hb: hb, region: regionLoop)
-		self.addParams(f, b: ir.blockIndex(into))
-		let body = analysis.flow.segBaseAt(ir.blockIndex(into))
-		self.renameAs(f, root: body, exit: false, analysis: analysis, facts: facts)
-		self.newParams(f, hb: hb, region: regionExit)
-		self.addParams(f, b: ir.blockIndex(out))
-		let after = analysis.flow.segBaseAt(ir.blockIndex(out))
-		self.renameAs(f, root: after, exit: true, analysis: analysis, facts: facts)
+		self.passToSide(f, hb: hb, side: into, region: regionLoop, analysis: analysis, facts: facts)
+		self.passToSide(f, hb: hb, side: out, region: regionExit, analysis: analysis, facts: facts)
 		for i in 0 upto latches.count() 'latches'
 			let latch = try latches.get(i) otherwise panic("latches: index out of range")
 			self.copyTest(f, hb: hb, latch: latch, into: into)
@@ -307,6 +301,14 @@ export type Rotator
 		editor.storeEdges(f, b: hb)
 		rotated = plusOne(rotated)
 	end 'rotateLoop'
+
+	// passToSide gives the block side, where the header hb's branch goes, a parameter for each of hb's parameters that
+	// region reads, and makes the reads of them in the region side's segment dominates read those.
+	function passToSide(mutates self, mutates f ir.IrFunction, hb Count, side ir.BlockID, region Count, analysis Analysis, facts LoopFacts)
+		self.newParams(f, hb: hb, region: region)
+		self.addParams(f, b: ir.blockIndex(side))
+		self.renameAs(f, root: analysis.flow.segBaseAt(ir.blockIndex(side)), region: region, analysis: analysis, facts: facts)
+	end 'passToSide'
 
 	// newParams makes a register in more for each parameter of the header hb that region reads, which it lists in
 	// loopParams or exitParams.
@@ -345,10 +347,11 @@ export type Rotator
 		f.blockAt(b).paramCount = f.blockParams.count() - first
 	end 'addParams'
 
-	// renameAs makes the reads in the region root dominates of the parameters exitParams or loopParams lists read the
-	// register in more in its place.
-	function renameAs(mutates self, mutates f ir.IrFunction, root Count, exit bool, analysis Analysis, facts LoopFacts)
+	// renameAs makes the reads in the region root dominates of the parameters that region's list, exitParams or loopParams,
+	// holds read the register in more in its place.
+	function renameAs(mutates self, mutates f ir.IrFunction, root Count, region Count, analysis Analysis, facts LoopFacts)
 		if more.count() == 0 then return
+		let exit = region == regionExit
 		for i in 0 upto more.count() 'set'
 			let p = (try exitParams.get(i) otherwise panic("exitParams: index out of range")) if exit else (try loopParams.get(i) otherwise panic("loopParams: index out of range"))
 			try names.set(regIndex(p), value: more.get(i)) otherwise panic("names: index out of range")
