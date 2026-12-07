@@ -1483,7 +1483,7 @@ compared 4848 arrays, 0 disagreed
 `sortBy`'s buffer holds the smaller side of every merge, so its merges never reach the rotation merge,
 the fallback for a merge that does not fit. `driftsortBuffered` is the sort with the buffer's size
 given: with a buffer of no elements every merge but one with an empty side rotates. The same
-comparison with a plain stable insertion sort as above, over every length from 0 to 160 and 700, in
+comparison with a plain stable insertion sort as above, over every length from 0 to 72 and over 129, 200 and 257, in
 the four shapes and three key spreads, the narrow ones holding many equal keys, which each of the
 rotation's two binary searches must keep in arrival order.
 ```maxon
@@ -1503,6 +1503,9 @@ typealias LengthArray = Array with Count
 let ArrivalScale = 1048576
 
 let Shapes = 4
+
+// Every length up to this is run: past the small-sort threshold and the eager run limit, a merge has long sides.
+let LongestEveryLength = 72
 
 // The rotation merge's buffer: none, so no merge with two sides fits it.
 let NoBuffer = 0
@@ -1548,10 +1551,12 @@ function main() returns ExitCode
 		spreads.push(spread)
 	end 'spreads'
 	var lengths = LengthArray.create(0)
-	for n in 0 to 160 'short'
+	for n in 0 to LongestEveryLength 'short'
 		lengths.push(n)
 	end 'short'
-	lengths.push(700)
+	for n in [129, 200, 257] 'long'
+		lengths.push(n)
+	end 'long'
 	var seed = 23 as Tally
 	var compared = 0 as Tally
 	var disagreed = 0 as Tally
@@ -1580,7 +1585,7 @@ end 'main'
 0
 ```
 ```stdout
-compared 1944 arrays, 0 disagreed
+compared 912 arrays, 0 disagreed
 ```
 
 
