@@ -1,0 +1,48 @@
+// The program whose parameters the debug info step holds to a record where a breakpoint on their function stops, on every
+// target: runEnd's jump out of its prologue passes from to the head of its loop, which the loop's own edges enter too, and
+// arm64 gives the loop's parameter from's argument register, so that no copy is left between the prologue and the loop.
+union Refusal
+	refused
+end 'Refusal'
+
+type Source
+	var text as String
+
+	static function make(text String) returns Source
+		return Source{text: text.clone()}
+	end 'make'
+end 'Source'
+
+typealias Complaints = Array with String
+
+function checked(src Source, mutates complaints Complaints, file Count, at Count, limit Count) returns Count throws Refusal
+	if at >= limit 'past'
+		complaints.push("past the end of {file}")
+		throw Refusal.refused
+	end 'past'
+	if src.text.byteAt(at) == 0 as Byte then return try checked(src, complaints: complaints, file: file, at: at + 1, limit: limit)
+	return at + 1
+end 'checked'
+
+function runEnd(src Source, mutates complaints Complaints, file Count, from Count, limit Count, close Byte) returns Count throws Refusal
+	var at = from
+	while at < limit 'chars'
+		let c = src.text.byteAt(at)
+		if c < 32 as Byte or c >= 127 as Byte 'odd'
+			if c == 10 as Byte then return at
+			at = try checked(src, complaints: complaints, file: file, at: at, limit: limit)
+			continue 'chars'
+		end 'odd'
+		if c == close then return at
+		at = at + 1
+	end 'chars'
+	return at
+end 'runEnd'
+
+function main() returns ExitCode
+	let src = Source.make("hello, world\n")
+	var complaints = Complaints.create(0)
+	let stop = try runEnd(src, complaints: complaints, file: 3, from: 0, limit: src.text.byteLength(), close: 44 as Byte) otherwise return 1
+	print("{stop}\n")
+	return 0
+end 'main'

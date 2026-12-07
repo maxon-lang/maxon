@@ -1,12 +1,14 @@
 // The debug info step: debug info is written only with --debug-info and must leave the executable as it is. Programs are
 // built for every target with and without it, and self for the host, with every span verified (--verify-ir), and the
 // executables compared. The sidecar of self must be walkable, and on every target that of a program whose locals are in
-// registers, in frame slots and in two words (a String) must say so, with its record's fields. A stack overflow's fault
-// line, whose address is in a function of one statement, is then symbolized to that statement on every target the host
+// registers, in frame slots and in two words (a String) must say so, with its record's fields. Every parameter word of
+// self, and on every target of the params program, must have a record where a breakpoint on its function stops, which only
+// a call runs: on arm64 no branch of the params program goes there, and on x64 Windows a session's breakpoint stops once. A stack
+// overflow's fault line, whose address is in a function of one statement, is then symbolized to that statement on every target the host
 // runs. On x64 Windows a batch session of the debugger drives the locals program (debug --batch) and its events are held
 // to sessionEvents, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
 // holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
-// back the values that every holder keeps in every way the layout table has. The three programs are the corpus's
+// back the values that every holder keeps in every way the layout table has. The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, and those of
 // one that writes between its stops to the command whose run wrote each line.
@@ -30,7 +32,7 @@ let peDllCharacteristics = 94
 
 let peDynamicBase = 64 as Byte
 
-let debugPrograms = ["overflow", "locals", "holdings"]
+let debugPrograms = ["overflow", "locals", "holdings", "params"]
 
 let debugProgramPrefix = "debug-info-"
 
@@ -480,8 +482,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		let functionsDump = sys.joined(root, rel: "self-functions.txt")
 		let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
-		let unreadable = unreadableParameters(try sys.readText(functionsDump))
-		if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of self are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
+		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
 		let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe, "types"]))
 		if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
 		for t in targets() 'targets'
@@ -496,6 +497,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			for expected in localsExpected() 'locals'
 				if not expected.holds(dump.output) then throw sys.fail("debug info: the locals of the program built for {t} do not match {expected.text()}")
 			end 'locals'
+			try paramsHeld(suite, exe: sys.joined(root, rel: "params-{t}.exe"), t: t)
 			try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
 			let held = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "holdings-{t}.exe"), "functions", "types"]))
 			for expected in holdingsExpected() 'holdings'
@@ -511,6 +513,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 				events.push(s.event.clone())
 			end 'steps'
 			try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
+			try batchEvents(suite, session: sys.joined(root, rel: "params-x64-windows.exe"), commands: "--commands=break {paramsLoop};run;continue", expected: paramsEvents())
 			try outputSessions(suite, root: root)
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
@@ -584,22 +587,25 @@ end 'DumpedWord'
 typealias DumpedWords = Array with DumpedWord
 
 // ParamCheck walks a dump of the functions and keeps, of each function with parameters, the words of its parameters that no
-// record describes at its breakpoint, the function's start plus its prologue.
+// record describes at its breakpoint, the function's start plus its prologue; where held, a record that it is optimized out
+// describes nothing.
 type ParamCheck
 	var owner as String
 	var breakpoint as Count
 	var hasParams as bool
 	var words as DumpedWords
 	var unreadable as StringArray
+	var held as bool
 
-	static function new() returns ParamCheck
-		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0)}
+	static function new(held bool) returns ParamCheck
+		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0), held: held}
 	end 'new'
 
 	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
 	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)]  : <type>`.
 	function line(mutates self, text String)
 		if text.startsWith(localIndent) 'local'
+			if held and text.contains(optimizedOutMark) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
 			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
 			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
@@ -608,13 +614,8 @@ type ParamCheck
 		if not text.startsWith(functionIndent) then return
 		self.flush()
 		let range = lineRange(text, indent: functionIndent, what: "function")
-		let prologueAt = pastMark(text, mark: prologueMark, from: range.nameEnd, what: "function")
-		let prologueEnd = indexFrom(text, needle: " ", from: prologueAt)
-		if not prologueEnd.isSome() then panic("gate: a function's line that ends at its prologue: {text}")
-		let prologue = hexValue(text, from: prologueAt, to: prologueEnd.unwrap())
-		if not prologue.isSome() then panic("gate: a prologue that is not hexadecimal: {text}")
 		owner = text.sliceBytes(functionIndent.byteLength(), endPos: range.nameEnd).clone()
-		breakpoint = try range.lo + prologue.unwrap() otherwise panic("gate: a breakpoint past memory")
+		breakpoint = functionBreakpoint(text, range: range)
 		hasParams = not text.contains(noParamsMark)
 	end 'line'
 
@@ -677,7 +678,19 @@ type ParamCheck
 	end 'checkWord'
 end 'ParamCheck'
 
+// functionBreakpoint is where a breakpoint on the function of a dump's line, of the range, stops: its start plus its prologue.
+function functionBreakpoint(text String, range CodeRange) returns Count
+	let prologueAt = pastMark(text, mark: prologueMark, from: range.nameEnd, what: "function")
+	let prologueEnd = indexFrom(text, needle: " ", from: prologueAt)
+	if not prologueEnd.isSome() then panic("gate: a function's line that ends at its prologue: {text}")
+	let prologue = hexValue(text, from: prologueAt, to: prologueEnd.unwrap())
+	if not prologue.isSome() then panic("gate: a prologue that is not hexadecimal: {text}")
+	return try range.lo + prologue.unwrap() otherwise panic("gate: a breakpoint past memory")
+end 'functionBreakpoint'
+
 let localIndent = "        "
+
+let optimizedOutMark = "  optimized-out"
 
 let functionIndent = "    "
 
@@ -694,9 +707,10 @@ let lineFeed = 10 as Byte
 let carriageReturn = 13 as Byte
 
 // unreadableParameters are the parameter words of the functions of a dump of the functions that are not described at their
-// function's breakpoint, each as `<function> at 0x<breakpoint>: <name> (<first|second> word)`.
-function unreadableParameters(dump String) returns StringArray
-	var check = ParamCheck.new()
+// function's breakpoint, or, where held, not in a register or a slot there, each as `<function> at 0x<breakpoint>: <name>
+// (<first|second> word)`.
+function unreadableParameters(dump String, held bool) returns StringArray
+	var check = ParamCheck.new(held)
 	var start = 0 as Count
 	while start < dump.byteLength() 'lines'
 		var stop = start
@@ -711,6 +725,112 @@ function unreadableParameters(dump String) returns StringArray
 	check.flush()
 	return check.unreadable.clone()
 end 'unreadableParameters'
+
+// describedParameters fails where a parameter word of a function of the dump of the functions of what is not described at its
+// function's breakpoint, or, where held, is not in a register or a slot there.
+function describedParameters(dump String, what String, held bool) throws sys.Failure
+	let unreadable = unreadableParameters(dump, held: held)
+	let how = "held in a register or a slot" if held else "described"
+	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of {what} are not {how} where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
+end 'describedParameters'
+
+// paramsLoop is the function of the params program whose entry falls into the head of its loop.
+let paramsLoop = "runEnd"
+
+// paramsHeld holds the params program built for t to its parameters: every word of each is in a register or a slot where a
+// breakpoint on its function stops, and on arm64, whose branches the step decodes, no branch of paramsLoop goes there, so
+// that its breakpoint stops once per call; on x64 Windows a session holds it to that (paramsEvents).
+function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
+	let dump = try dumpedPart(suite, exe: exe, part: "functions")
+	try describedParameters(dump, what: "the params program built for {t}", held: true)
+	if not t.startsWith("arm64-") then return
+	let layout = try dumpedPart(suite, exe: exe, part: "layout")
+	let rva = textRva(layout)
+	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
+	let name = "export::{paramsLoop}"
+	let marker = "{functionIndent}{name}{rangeOpen}"
+	for line in outputLines(dump) 'lines'
+		if not line.startsWith(marker) then continue 'lines'
+		let range = lineRange(line, indent: functionIndent, what: "function")
+		try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
+		return
+	end 'lines'
+	throw sys.fail("debug info: the dump of {exe} has no {name}: {firstBytes(dump, count: 400)}")
+end 'paramsHeld'
+
+// paramsEvents are the events of the session that breaks on paramsLoop, runs and goes on: it stops there once, and the
+// program then exits.
+function paramsEvents() returns Expects
+	var all = Expects.create(0)
+	all.push(Expect.lineStarts(breakpointSet(paramsLoop, file: "params.maxon")))
+	all.push(Expect.lineStarts(stopped("breakpoint", owner: paramsLoop)))
+	all.push(wholeLine([exitEvent]))
+	return all
+end 'paramsEvents'
+
+let arm64WordBytes = 4
+
+// arm64EntryOnly fails where a branch of the arm64 code of the range, which the image's code holds from rva on, goes to the
+// breakpoint.
+function arm64EntryOnly(code ByteArray, rva Count, range CodeRange, breakpoint Count, what String) throws sys.Failure
+	var at = range.lo
+	while at < range.hi 'words'
+		let offset = try rva + at otherwise throw sys.fail("debug info: the code of {what} is past the image")
+		let word = (try code.readWord32(offset) otherwise throw sys.fail("debug info: the code of {what} is past the image")) as Count
+		let target = arm64BranchTarget(word, at: at)
+		if target.isSome() and target.unwrap() == breakpoint then throw sys.fail("debug info: the branch at {hexText(at)} of {what} goes to where a breakpoint on it stops, {hexText(breakpoint)}, so the breakpoint stops each time it is taken and not once per call")
+		at = try at + arm64WordBytes otherwise throw sys.fail("debug info: the code of {what} is past the image")
+	end 'words'
+end 'arm64EntryOnly'
+
+// The arm64 branches that go to a place in their function, by the bits that tell each and the field that holds its distance
+// in words: b, b.cond, cbz and cbnz, tbz and tbnz.
+let arm64BranchMask = 0xFC000000
+
+let arm64Branch = 0x14000000
+
+let arm64CondMask = 0xFF000010
+
+let arm64CondBranch = 0x54000000
+
+let arm64TestMask = 0x7E000000
+
+let arm64CompareBranch = 0x34000000
+
+let arm64TestBranch = 0x36000000
+
+// FieldShift is where the field of a branch's distance starts in its word, FieldBits how many bits it has.
+typealias FieldShift = int(0 to 31)
+
+typealias FieldBits = int(1 to 32)
+
+// arm64FieldShift is where the field of b.cond, cbz and tbz starts, past the five bits of its register or condition.
+let arm64FieldShift = 5
+
+let arm64BranchBits = 26
+
+let arm64CondBits = 19
+
+let arm64TestBits = 14
+
+// arm64BranchTarget is where the arm64 instruction word at the code offset at goes to, or nothing for one that is no branch
+// within its function.
+function arm64BranchTarget(word Count, at Count) returns Option with Count
+	if (word and arm64BranchMask) == arm64Branch then return branchedTo(word, shift: 0, bits: arm64BranchBits, at: at)
+	if (word and arm64CondMask) == arm64CondBranch or (word and arm64TestMask) == arm64CompareBranch then return branchedTo(word, shift: arm64FieldShift, bits: arm64CondBits, at: at)
+	if (word and arm64TestMask) == arm64TestBranch then return branchedTo(word, shift: arm64FieldShift, bits: arm64TestBits, at: at)
+	return Option.none
+end 'arm64BranchTarget'
+
+// branchedTo is the place a branch at at goes to by the signed field of its word, in words, or nothing before the code.
+function branchedTo(word Count, shift FieldShift, bits FieldBits, at Count) returns Option with Count
+	let span = (1 as Count) shl bits
+	let field = (word shr shift) and (span - 1)
+	if field < span / 2 then return Option.some(try at + field * arm64WordBytes otherwise panic("gate: a branch past memory"))
+	let back = try (span - field) * arm64WordBytes otherwise panic("gate: a field past its span")
+	if back > at then return Option.none
+	return Option.some(at - back)
+end 'branchedTo'
 
 // shownUnreadable is how many of the parameter words a failure names.
 let shownUnreadable = 5

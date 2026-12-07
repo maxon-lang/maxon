@@ -8,8 +8,10 @@
 // a reload is the value it reloads, and so is a copy of it into another virtual register or a block's parameter that no other
 // edge passes. A copy into a fixed register that is a value's last use leaves it in that register up to the call or return
 // that reads the register. A parameter's word that the function never reads is in its argument register from the start until
-// the register is written. Where two values of one name are live, the name is the one defined last, by the layout, which is
-// the order of dominance.
+// the register is written. Every parameter's word is optimized out wherever no record holds it: one whose value the jump
+// out of the prologue passes to a block that other edges enter, in the register that block's parameter takes, is no longer
+// its own at that block's start. Where two values of one name are live, the name
+// is the one defined last, by the layout, which is the order of dominance.
 
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and type, where it is (a location
 // kind of the sidecar and its figure: a register's number, a displacement from the frame pointer), whether it is the
@@ -205,9 +207,6 @@ type LocalHarvest
 	var copyTo as project.CountList
 	var edgesInto as project.CountList
 	var family as project.CountList
-	// The words of parameters that the function never reads, by binding and word: optimized out wherever no record holds them.
-	var goneBinding as project.CountList
-	var goneWord as project.CountList
 	// The pieces of the name being described: the binding, a block, the instructions from lo up to hi, the value whose
 	// register holds it (or noValue for its slot, at disp, or for the fixed register a copy put it in), and the key of the
 	// value it is, where its definition is in the layout.
@@ -251,7 +250,7 @@ type LocalHarvest
 	var outHi as project.CountList
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), goneBinding: project.CountList.create(0), goneWord: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -263,8 +262,6 @@ type LocalHarvest
 		outBlock.clear()
 		outLo.clear()
 		outHi.clear()
-		goneBinding.clear()
-		goneWord.clear()
 		self.findFamilies(fn, s: s, c: c)
 		for i in 0 upto named.count() 'groups'
 			if self.seenBefore(f, i: i) then continue 'groups'
@@ -286,7 +283,7 @@ type LocalHarvest
 					continue 'members'
 				end 'framed'
 				if incoming != noValue and not self.defined(s, r: reg) 'unread'
-					self.addIncoming(fn, s: s, c: c, number: incoming, binding: binding, word: word)
+					self.addIncoming(fn, s: s, c: c, number: incoming, binding: binding)
 					continue 'members'
 				end 'unread'
 				self.addFamily(fn, s: s, c: c, r: reg, binding: binding)
@@ -466,9 +463,7 @@ type LocalHarvest
 	// addIncoming adds where the argument register number holds a parameter's word that the function never reads: from the
 	// start of the prologue block, and on into each block that only the jump ending the one before enters, up to the first
 	// instruction whose code writes the register, which a stop at its start still reads it at.
-	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, number Count, binding Count, word Count)
-		goneBinding.push(binding)
-		goneWord.push(word)
+	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, number Count, binding Count)
 		let register = try number as RegNum otherwise panic("backend: an argument register past the register file")
 		var b as Count
 		_ = frameSetupAt(fn, block: b)
@@ -824,17 +819,26 @@ type LocalHarvest
 		end 'records'
 		settleRecords(u.debugLocals, from: group)
 		let described = u.debugLocals.count()
-		for g in 0 upto goneBinding.count() 'gone'
-			let binding = goneBinding.get(g)
-			try placed.set(binding, value: true) otherwise panic("placed: index out of range")
-			addGaps(u.debugLocals, from: firstRecord, to: described, name: f.debugAt(binding).name, ty: f.debugAt(binding).ty, second: (try goneWord.get(g) otherwise panic("goneWord: index out of range")) == secondWord, byRef: f.debugAt(binding).byRef, start: lay.codeStart, stop: functionEnd)
-		end 'gone'
+		for (j, entry) in named.enumerated() 'params'
+			if f.debugAt(entry.binding).param == ir.noBinding or self.wordBefore(j as Count, entry: entry) then continue 'params'
+			try placed.set(entry.binding, value: true) otherwise panic("placed: index out of range")
+			addGaps(u.debugLocals, from: firstRecord, to: described, name: f.debugAt(entry.binding).name, ty: f.debugAt(entry.binding).ty, second: entry.word == secondWord, byRef: f.debugAt(entry.binding).byRef, start: lay.codeStart, stop: functionEnd)
+		end 'params'
 		for i in 0 upto f.debug.count() 'unplaced'
 			if f.debug.get(i).kind == ir.DebugKind.debugLocal and not (try placed.get(i) otherwise panic("placed: index out of range")) and not namePlaced(f, placed: placed, name: f.debug.get(i).name) and lay.codeStart < functionEnd 'gone'
 				u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: f.debug.get(i).ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
 			end 'gone'
 		end 'unplaced'
 	end 'finish'
+
+	// wordBefore is whether a named word before j is the same word of the same binding as entry, j's.
+	function wordBefore(j Count, entry MNamed) returns bool
+		for (i, other) in named.enumerated() 'before'
+			if i as Count >= j then return false
+			if other.binding == entry.binding and other.word == entry.word then return true
+		end 'before'
+		return false
+	end 'wordBefore'
 end 'LocalHarvest'
 
 // heldThrough is, where the code that instruction k of the function before colouring became (with what colouring put before

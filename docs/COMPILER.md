@@ -2194,8 +2194,10 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   is a copy into a fixed register is in that register after it, up to the last instruction that reads the register before
   one writes it: a call that takes it as an argument, or a return that gives it back, reads it at its own address. A word
   of a parameter that the function never reads, whose copy out of its argument register is gone, is in that register from
-  the prologue's start, through each block that one jump alone enters after it, up to the code that writes the register,
-  and optimized out wherever no other record of its name holds it. A spill slot that more than one value is spilled to
+  the prologue's start, through each block that one jump alone enters after it, up to the code that writes the register.
+  Every word of a parameter is optimized out wherever no record of its name holds it: one whose value the prologue's jump
+  passes to a block that other edges enter, in the register that block's parameter takes, is not its own at that block's
+  start. A spill slot that more than one value is spilled to
   holds, at each reload, the value that the spills reaching it store. Where two values of one name are live, the name is
   the one defined last in the layout, which is the order of dominance. A slot that stays in the frame, and on x64 a
   parameter on the stack, hold their local from the frame setup's end to the function's; arm64 loads a parameter on the
@@ -2205,9 +2207,13 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
   caller's stack pointer, its parameters, and where its prologue ends: past the copies of its parameters out of their
   argument registers, after which each parameter's record has begun (`prologueEndOf`), at the jump to the body, or where the
-  layout leaves that jump out, at the body's first instruction, past the padding before a loop's head; so a breakpoint on
-  the function, which stands there, reads every parameter, and the debug info step holds every parameter word of the
-  compiler's own build to a record there. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
+  layout leaves that jump out, at the body's first instruction, past the padding before a loop's head. Where the jump left
+  out writes no code and the entry would fall into a block that another branch enters too, such as a loop's head, a nop
+  ends the entry (`BlockLayout.entryMark`) and the prologue ends at it, so the address is one only a call runs, once per
+  call, on every target. A breakpoint on the function, which stands there, finds every parameter described, and the debug
+  info step holds every parameter word of the compiler's own build, and of its params program on every target, to a record
+  there; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
+  breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
   fields, cases and elements, numbered in the order of their names: a value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
@@ -2329,7 +2335,9 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
 - **Verified.** `--verify-ir` on a build with the flag holds every span of every function to the source of the function it is
   in, from its header's line to its end, and a span in an inline site to its callee's (`verifySpans`). The gate's
   `debug info` step builds programs on the four targets with and without the flag, compares the executables, verifies the
-  spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds the dump of a program's locals to a register, a frame
+  spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
+  on each target of the params program (`tests/check/debug-info-params.maxon`), to a record where a breakpoint on its
+  function stops, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, on x64 Windows holds a batch session of that program
   to its events (a breakpoint on a line and on a function, the backtrace, a local in a register and one in a slot, a step
   over a line, a String local, a record's fields, a step out and the run to the exit; and, for a program that writes both streams and reads its input, an `output` event for each line in the order written, all before the `ready` of the ended program) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
