@@ -12,21 +12,25 @@ end 'colourOf'
 
 // colourChecked is colourOf for a function spilled already, when spilled says so, which it colours as it is.
 function colourChecked(label String, mutates fn MirFunction, calleeSaved RegMask, spilled bool) returns ColourResult
-	var s = Spiller.under(Conventions.keeping(ast.Target.windowsX64(), calleeSaved: calleeSaved))
+	return colourUnder(label, fn: fn, convs: Conventions.keeping(ast.Target.windowsX64(), calleeSaved: calleeSaved), arch: ast.TargetArch.x64, spilled: spilled)
+end 'colourChecked'
+
+// colourUnder spills (unless spilled says it is) and colours a function of arch under convs, and holds it to
+// verifyPressure and to the checker.
+function colourUnder(label String, mutates fn MirFunction, convs Conventions, arch ast.TargetArch, spilled bool) returns ColourResult
+	var s = Spiller.under(convs.clone())
 	if spilled 'adopt'
 		s.adopt(fn)
 	end 'adopt' else 'spill'
-		let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
-		if result.refusals.count() > 0 then panic("{label}: refused with E5001")
+		_ = spillOn(label, fn: fn, s: s, rule: HotLoops.refuse)
 	end 'spill'
-	let problems = verifyPressureUnder(fn, convs: Conventions.keeping(ast.Target.windowsX64(), calleeSaved: calleeSaved))
-	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
-	var c = Colourer.new(ast.TargetArch.x64)
+	expectFits(label, fn: fn, convs: convs)
+	var c = Colourer.new(arch)
 	let result = colourFunction(fn, s: s, c: c)
 	let wrong = checkColouring(fn, s: s, c: c)
 	if wrong.count() > 0 then panic("{label}: {wrong.get(0)}")
 	return result
-end 'colourChecked'
+end 'colourUnder'
 
 // LoopCost is what the hot blocks of a loop cost per iteration: instructions (a jump to the block laid out next is
 // none), register moves, and stack operations (stores and loads of spill slots).
@@ -84,25 +88,69 @@ end 'oneBlock'
 // colourIterations is how many times the loops of these tests run.
 let colourIterations = 10
 
+// loopHeader and loopBody are the blocks of the first loop of a kernel, which loopExit leaves for when the kernel has
+// three blocks; its exit is the block that mirLoopBack starts.
+let loopHeader = 1 as MBlockID
+
+let loopBody = 2 as MBlockID
+
+let loopExit = 3 as MBlockID
+
+// mirCountedHead enters the loop header with init, whose first register is the counter, and leaves the loop for exit once
+// the counter has reached bound, else goes on to the body; it gives the header's parameters.
+function mirCountedHead(mutates fn MirFunction, init MRegList, bound Imm32, exit MBlockID) returns MRegList
+	let entered = mirEnter(fn, target: loopHeader, args: init)
+	mirSplitOnImm(fn, value: mirAt(entered, at: 0), imm: bound, cond: MCond.greaterEqual, target: exit, other: loopBody)
+	return entered
+end 'mirCountedHead'
+
+// mirZeroHead is mirCountedHead with each of its width parameters, the counter's among them, entered as one zero.
+function mirZeroHead(mutates fn MirFunction, width Count, bound Imm32, exit MBlockID) returns MRegList
+	let zero = mirConst(fn, value: 0)
+	var init = MRegList.create(0)
+	for _ in 0 upto width 'init'
+		init.push(zero)
+	end 'init'
+	return mirCountedHead(fn, init: init, bound: bound, exit: exit)
+end 'mirZeroHead'
+
+// AccumulatorHead is the counter and the accumulator of a counted loop whose header both enter at zero.
+type AccumulatorHead
+	var counter as MReg
+	var acc as MReg
+
+	static function enter(mutates fn MirFunction, bound Imm32, exit MBlockID) returns AccumulatorHead
+		let entered = mirZeroHead(fn, width: 2, bound: bound, exit: exit)
+		return AccumulatorHead{counter: mirAt(entered, at: 0), acc: mirAt(entered, at: 1)}
+	end 'enter'
+end 'AccumulatorHead'
+
+// mirStepBack steps counter by one, jumps back to header with the step followed by carried, and starts the block after
+// the loop.
+function mirStepBack(mutates fn MirFunction, header MBlockID, counter MReg, carried MRegList)
+	let step = mirAddImm(fn, left: counter, imm: 1)
+	mirJump(fn, target: header, args: mirListFrom(mirArgs1(step), rest: carried, start: 0))
+	_ = fn.startBlock()
+end 'mirStepBack'
+
+// mirLoopBack steps back to the loop header and returns result masked from the block after the loop.
+function mirLoopBack(mutates fn MirFunction, counter MReg, carried MRegList, result MReg)
+	mirStepBack(fn, header: loopHeader, counter: counter, carried: carried)
+	mirReturnMasked(fn, value: result)
+	fn.endBlock()
+end 'mirLoopBack'
+
 // mirCountedLoop sums 0 to 9 in a loop whose counter and sum are its header's parameters: 45.
 function mirCountedLoop(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let header = 1 as MBlockID
-	let body = 2 as MBlockID
-	let exit = 3 as MBlockID
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
 	let zero = mirConst(fn, value: 0)
-	let enteredHeader = mirEnter(fn, target: header, args: mirArgs2(zero, b: zero))
+	let enteredHeader = mirEnter(fn, target: loopHeader, args: mirArgs2(zero, b: zero))
 	let i = mirAt(enteredHeader, at: 0)
 	let s = mirAt(enteredHeader, at: 1)
-	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
-	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0), other: body)
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: loopExit, other: loopBody)
 	let sum = mirAdd(fn, left: s, right: i)
-	let step = mirAddImm(fn, left: i, imm: 1)
-	mirJump(fn, target: header, args: mirArgs2(step, b: sum))
-	_ = fn.startBlock()
-	mirReturnMasked(fn, value: s)
-	fn.endBlock()
+	mirLoopBack(fn, counter: i, carried: mirArgs1(sum), result: s)
 	return fn
 end 'mirCountedLoop'
 
@@ -114,32 +162,19 @@ let innerCount = 6
 // mirNestedLoops adds i + j for i below 4 and j below 6: 96.
 function mirNestedLoops(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let outerHead = 1 as MBlockID
-	let outerBody = 2 as MBlockID
 	let innerHead = 3 as MBlockID
 	let innerBody = 4 as MBlockID
 	let outerNext = 5 as MBlockID
-	let exit = 6 as MBlockID
-	let zero = mirConst(fn, value: 0)
-	let enteredOuterHead = mirEnter(fn, target: outerHead, args: mirArgs2(zero, b: zero))
-	let i = mirAt(enteredOuterHead, at: 0)
-	let acc = mirAt(enteredOuterHead, at: 1)
-	mirSplitOnImm(fn, value: i, imm: outerCount, cond: MCond.greaterEqual, target: exit, other: outerBody)
+	let outer = AccumulatorHead.enter(fn, bound: outerCount, exit: 6 as MBlockID)
 	let start = mirConst(fn, value: 0)
-	let enteredInnerHead = mirEnter(fn, target: innerHead, args: mirArgs2(start, b: acc))
+	let enteredInnerHead = mirEnter(fn, target: innerHead, args: mirArgs2(start, b: outer.acc))
 	let j = mirAt(enteredInnerHead, at: 0)
 	let a = mirAt(enteredInnerHead, at: 1)
 	mirSplitOnImm(fn, value: j, imm: innerCount, cond: MCond.greaterEqual, target: outerNext, other: innerBody)
 	let t = mirAdd(fn, left: a, right: j)
-	let u = mirAdd(fn, left: t, right: i)
-	let stepJ = mirAddImm(fn, left: j, imm: 1)
-	mirJump(fn, target: innerHead, args: mirArgs2(stepJ, b: u))
-	_ = fn.startBlock()
-	let stepI = mirAddImm(fn, left: i, imm: 1)
-	mirJump(fn, target: outerHead, args: mirArgs2(stepI, b: a))
-	_ = fn.startBlock()
-	mirReturnMasked(fn, value: acc)
-	fn.endBlock()
+	let u = mirAdd(fn, left: t, right: outer.counter)
+	mirStepBack(fn, header: innerHead, counter: j, carried: mirArgs1(u))
+	mirLoopBack(fn, counter: outer.counter, carried: mirArgs1(a), result: outer.acc)
 	return fn
 end 'mirNestedLoops'
 
@@ -148,17 +183,13 @@ end 'mirNestedLoops'
 function mirCallLoop(symbol String, live Count) returns MirFunction
 	let accs = try live - 2 otherwise panic("fewer than two values live across the call")
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let header = 1 as MBlockID
-	let body = 2 as MBlockID
-	let exit = 3 as MBlockID
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
 	let zero = mirConst(fn, value: 0)
 	let args = accStartArgs(fn, first: mirArgs1(zero), count: accs)
-	let entered = mirEnter(fn, target: header, args: args)
+	let entered = mirEnter(fn, target: loopHeader, args: args)
 	let i = mirAt(entered, at: 0)
 	let acc = mirListFrom(MRegList.create(0), rest: entered, start: 1)
-	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
-	mirSplit(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0), other: body)
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: loopExit, other: loopBody)
 	var back = MRegList.create(0)
 	let doubled = mirCallDouble(fn, value: i)
 	back.push(mirAddImm(fn, left: i, imm: 1))
@@ -167,7 +198,7 @@ function mirCallLoop(symbol String, live Count) returns MirFunction
 		last = mirAdd(fn, left: try acc.get(j) otherwise panic("acc: index out of range"), right: last)
 		back.push(last)
 	end 'update'
-	mirJump(fn, target: header, args: back)
+	mirJump(fn, target: loopHeader, args: back)
 	_ = fn.startBlock()
 	let total = mirSum(fn, first: i, values: acc)
 	mirReturnMasked(fn, value: total)
@@ -200,29 +231,25 @@ let branchyEven = 3
 
 let branchyOdd = 4
 
-// mirReturnWeighted returns once + 2 * twice, masked, and ends the function.
-function mirReturnWeighted(mutates fn MirFunction, once MReg, twice MReg)
+// mirLoopBackWeighted steps back to the loop header and returns once + 2 * twice masked from the block after the loop.
+function mirLoopBackWeighted(mutates fn MirFunction, counter MReg, carried MRegList, once MReg, twice MReg)
+	mirStepBack(fn, header: loopHeader, counter: counter, carried: carried)
 	let doubled = mirAdd(fn, left: twice, right: twice)
 	let result = mirAdd(fn, left: once, right: doubled)
 	mirReturnMasked(fn, value: result)
 	fn.endBlock()
-end 'mirReturnWeighted'
+end 'mirLoopBackWeighted'
 
 // mirBranchyLoop adds the even counters to one sum and the odd ones to another, in arms that rejoin: 20 + 2 * 25.
 function mirBranchyLoop(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let header = 1 as MBlockID
-	let body = 2 as MBlockID
 	let even = branchyEven as MBlockID
 	let odd = branchyOdd as MBlockID
 	let join = 5 as MBlockID
-	let exit = 6 as MBlockID
-	let zero = mirConst(fn, value: 0)
-	let enteredHeader = mirEnter(fn, target: header, args: mirArgs3(zero, b: zero, c: zero))
+	let enteredHeader = mirZeroHead(fn, width: 3, bound: colourIterations, exit: 6 as MBlockID)
 	let i = mirAt(enteredHeader, at: 0)
 	let s = mirAt(enteredHeader, at: 1)
 	let t = mirAt(enteredHeader, at: 2)
-	mirSplitOnImm(fn, value: i, imm: colourIterations, cond: MCond.greaterEqual, target: exit, other: body)
 	let bit = mirDef(fn, form: chooseAndRegImm(1), b: i, c: noMReg, imm: 1)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: odd, other: even)
 	let evenSum = mirAdd(fn, left: s, right: i)
@@ -232,10 +259,7 @@ function mirBranchyLoop(symbol String) returns MirFunction
 	let enteredJoin = mirEnter(fn, target: join, args: mirArgs2(s, b: oddSum))
 	let s2 = mirAt(enteredJoin, at: 0)
 	let t2 = mirAt(enteredJoin, at: 1)
-	let step = mirAddImm(fn, left: i, imm: 1)
-	mirJump(fn, target: header, args: mirArgs3(step, b: s2, c: t2))
-	_ = fn.startBlock()
-	mirReturnWeighted(fn, once: s, twice: t)
+	mirLoopBackWeighted(fn, counter: i, carried: mirArgs2(s2, b: t2), once: s, twice: t)
 	return fn
 end 'mirBranchyLoop'
 
@@ -248,27 +272,16 @@ let shiftMask = 3
 // mirDivShiftLoop divides and shifts by a variable count in a loop, with rax, rdx and rcx fixed.
 function mirDivShiftLoop(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let header = 1 as MBlockID
-	let body = 2 as MBlockID
-	let exit = 3 as MBlockID
-	let zero = mirConst(fn, value: 0)
-	let enteredHeader = mirEnter(fn, target: header, args: mirArgs2(zero, b: zero))
-	let i = mirAt(enteredHeader, at: 0)
-	let acc = mirAt(enteredHeader, at: 1)
-	mirSplitOnImm(fn, value: i, imm: colourIterations, cond: MCond.greaterEqual, target: exit, other: body)
-	let divisor = mirAddImm(fn, left: i, imm: 1)
-	let dividend = mirAddImm(fn, left: acc, imm: divisorBase)
+	let head = AccumulatorHead.enter(fn, bound: colourIterations, exit: loopExit)
+	let divisor = mirAddImm(fn, left: head.counter, imm: 1)
+	let dividend = mirAddImm(fn, left: head.acc, imm: divisorBase)
 	mirDivide(fn, dividend: dividend, divisor: divisor)
 	let quotient = mirCopyOut(fn, src: X64Register.rax)
 	let remainder = mirCopyOut(fn, src: X64Register.rdx)
-	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: i, c: noMReg, imm: shiftMask as FullRangeInt)
+	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: head.counter, c: noMReg, imm: shiftMask as FullRangeInt)
 	let shifted = mirShiftByCl(fn, form: X64Form.shlRegCl, value: quotient, count: count)
 	let next = mirAdd(fn, left: shifted, right: remainder)
-	let step = mirAddImm(fn, left: i, imm: 1)
-	mirJump(fn, target: header, args: mirArgs2(step, b: next))
-	_ = fn.startBlock()
-	mirReturnMasked(fn, value: acc)
-	fn.endBlock()
+	mirLoopBack(fn, counter: head.counter, carried: mirArgs1(next), result: head.acc)
 	return fn
 end 'mirDivShiftLoop'
 
@@ -297,24 +310,26 @@ let swapOther = 100
 // mirSwapLoop swaps two parameters around the back edge nine times and gives p + 2q: 100 + 2.
 function mirSwapLoop(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	let header = 1 as MBlockID
-	let body = 2 as MBlockID
-	let exit = 3 as MBlockID
 	let zero = mirConst(fn, value: 0)
 	let swapped = mirValue(fn, n: swapStart)
 	let kept = mirValue(fn, n: swapOther)
-	let enteredHeader = mirEnter(fn, target: header, args: mirArgs3(zero, b: swapped, c: kept))
+	let trips = colourIterations - 1
+	let enteredHeader = mirCountedHead(fn, init: mirArgs3(zero, b: swapped, c: kept), bound: trips, exit: loopExit)
 	let i = mirAt(enteredHeader, at: 0)
 	let p = mirAt(enteredHeader, at: 1)
 	let q = mirAt(enteredHeader, at: 2)
-	let trips = colourIterations - 1
-	mirSplitOnImm(fn, value: i, imm: trips, cond: MCond.greaterEqual, target: exit, other: body)
-	let step = mirAddImm(fn, left: i, imm: 1)
-	mirJump(fn, target: header, args: mirArgs3(step, b: q, c: p))
-	_ = fn.startBlock()
-	mirReturnWeighted(fn, once: p, twice: q)
+	mirLoopBackWeighted(fn, counter: i, carried: mirArgs2(q, b: p), once: p, twice: q)
 	return fn
 end 'mirSwapLoop'
+
+// mirCountedValues is a register for each of the values 1 to count.
+function mirCountedValues(mutates fn MirFunction, count Count) returns MRegList
+	var values = MRegList.create(0)
+	for k in 0 upto count 'values'
+		values.push(mirValue(fn, n: try (k + 1) as FullRangeInt otherwise panic("a value past 64 bits")))
+	end 'values'
+	return values
+end 'mirCountedValues'
 
 // hallConfined is how many values the fixed-register Hall test keeps live across its division, each of which may be in
 // none of rax and rdx.
@@ -364,10 +379,7 @@ let hallKept = 3
 // into a caller-saved register.
 function mirHallCalls(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	var xs = MRegList.create(0)
-	for k in 0 upto hallKept 'xs'
-		xs.push(mirValue(fn, n: (k + 1) as FullRangeInt))
-	end 'xs'
+	let xs = mirCountedValues(fn, count: hallKept)
 	var last = mirCallDouble(fn, value: try xs.get(0) otherwise panic("xs: index out of range"))
 	var ys = MRegList.create(0)
 	for k in 0 upto hallKept 'ys'
@@ -407,10 +419,7 @@ function mirHallAcross(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
 	let second = 1 as MBlockID
 	let third = 2 as MBlockID
-	var held = MRegList.create(0)
-	for k in 0 upto hallHeld 'held'
-		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
-	end 'held'
+	let held = mirCountedValues(fn, count: hallHeld)
 	let base = mirValue(fn, n: 3)
 	let shifted = mirShlByImm(fn, value: base, by: shiftBy)
 	let v = mirValue(fn, n: 100)
@@ -450,10 +459,7 @@ let subSubtrahend = 30
 // difference needs a fifteenth register, and one value is spilled around the subtraction.
 function mirSubLive(symbol String) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
-	var held = MRegList.create(0)
-	for k in 0 upto subHeld 'held'
-		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
-	end 'held'
+	let held = mirCountedValues(fn, count: subHeld)
 	let minuend = mirValue(fn, n: subMinuend)
 	let subtrahend = mirValue(fn, n: subSubtrahend)
 	let difference = mirDef(fn, form: X64Form.subRegReg, b: minuend, c: subtrahend, imm: 0)

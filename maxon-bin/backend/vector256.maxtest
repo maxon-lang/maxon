@@ -225,21 +225,13 @@ end 'runWhereAvx2'
 
 // ymmXors is how many times code holds the exclusive or of ymm registers, vxorps with the length bit in the two-byte prefix.
 function ymmXors(code ByteArray) returns Count
-	var found = 0 as Count
-	if code.count() < 3 then return found
-	let last = code.count() - 2
-	for at in 0 upto last 'scan'
-		let nextAt = at + 1
-		let thirdAt = at + 2
-		if codeByte(code, at: at) == 0xC5 and (codeByte(code, at: nextAt) and 7) == 4 and codeByte(code, at: thirdAt) == 0x57 then found = nextCount(found)
-	end 'scan'
-	return found
+	return countThree(code, first: 0xC5, second: 4, secondMask: 7, third: 0x57)
 end 'ymmXors'
 
 // ymmMoves is how many times code moves a ymm register to or from memory: vmovups with the length bit, C5 FC or C5 7C 11 and 10.
 function ymmMoves(code ByteArray) returns Count
-	let stores = addCounts(countThree(code, first: 0xC5, second: 0xFC, third: 0x11), b: countThree(code, first: 0xC5, second: 0x7C, third: 0x11))
-	let loads = addCounts(countThree(code, first: 0xC5, second: 0xFC, third: 0x10), b: countThree(code, first: 0xC5, second: 0x7C, third: 0x10))
+	let stores = addCounts(countThree(code, first: 0xC5, second: 0xFC, secondMask: wholeByte, third: 0x11), b: countThree(code, first: 0xC5, second: 0x7C, secondMask: wholeByte, third: 0x11))
+	let loads = addCounts(countThree(code, first: 0xC5, second: 0xFC, secondMask: wholeByte, third: 0x10), b: countThree(code, first: 0xC5, second: 0x7C, secondMask: wholeByte, third: 0x10))
 	return addCounts(stores, b: loads)
 end 'ymmMoves'
 
@@ -300,20 +292,29 @@ test 'a 256-bit vector takes four spill slots and a 128-bit one two'
 	if spillSlotGiven(ast.TargetArch.x64, class: RegClass.gpr, wide: false, free: 3) != 3 or spillSlotsAfter(RegClass.gpr, wide: false, free: 3) != 4 then panic("a general register's slot is not a word")
 end 'a 256-bit vector takes four spill slots and a 128-bit one two'
 
+// avx2Builder begins a function at level avx2.
+function avx2Builder(decl ast.FuncID, name String, paramCount Count) returns ir.FnBuilder
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: paramCount)
+	b.f.level = ast.CpuLevel.avx2
+	return b
+end 'avx2Builder'
+
+// loadedVector is a register of kind that holds the vector at addr.
+function loadedVector(mutates b ir.FnBuilder, kind ir.IrKind, addr ir.Reg) returns ir.Reg
+	let reg = b.regOf(kind)
+	b.emit(ir.newVecLoad(reg, addr: addr))
+	return reg
+end 'loadedVector'
+
 // wideFunction is the IR of a function at level avx2 that loads a 256-bit vector and a 128-bit one, joins the 128-bit one with
 // itself, crosses the result with the 256-bit vector by vperm2i128, blends it with the other by vpblendd, shifts lanes, takes the
 // exclusive or with the first and stores it: the selection of each is its form of AVX2.
 function wideFunction(decl ast.FuncID) returns ir.IrFunction
-	var b = ir.FnBuilder.new(decl, name: "wide", paramCount: 2)
-	b.f.level = ast.CpuLevel.avx2
-	let x = b.reg()
-	b.emit(ir.newLoadParam(x, param: 0))
-	let y = b.reg()
-	b.emit(ir.newLoadParam(y, param: 1))
-	let first = b.regOf(ir.IrKind.kindVector256)
-	b.emit(ir.newVecLoad(first, addr: x))
-	let half = b.regOf(ir.IrKind.kindVector)
-	b.emit(ir.newVecLoad(half, addr: y))
+	var b = avx2Builder(decl, name: "wide", paramCount: 2)
+	let x = loadedParam(b, param: 0)
+	let y = loadedParam(b, param: 1)
+	let first = loadedVector(b, kind: ir.IrKind.kindVector256, addr: x)
+	let half = loadedVector(b, kind: ir.IrKind.kindVector, addr: y)
 	let joined = b.regOf(ir.IrKind.kindVector256)
 	b.emit(ir.newVecHalves(joined, low: half, high: half))
 	let crossed = b.regOf(ir.IrKind.kindVector256)
@@ -349,20 +350,13 @@ end 'a function that holds 256-bit vectors is selected to the forms of AVX2'
 // searchFunction is the IR of a function at level avx2 that is the search of bytes on 256-bit vectors: two vectors loaded from
 // memory are each compared with a third by CompareBytesEqual, the two results are or-ed, and the mask of the or is returned.
 function searchFunction(decl ast.FuncID) returns ir.IrFunction
-	var b = ir.FnBuilder.new(decl, name: "search", paramCount: 3)
-	b.f.level = ast.CpuLevel.avx2
-	let x = b.reg()
-	b.emit(ir.newLoadParam(x, param: 0))
-	let y = b.reg()
-	b.emit(ir.newLoadParam(y, param: 1))
-	let z = b.reg()
-	b.emit(ir.newLoadParam(z, param: 2))
-	let first = b.regOf(ir.IrKind.kindVector256)
-	b.emit(ir.newVecLoad(first, addr: x))
-	let second = b.regOf(ir.IrKind.kindVector256)
-	b.emit(ir.newVecLoad(second, addr: y))
-	let pattern = b.regOf(ir.IrKind.kindVector256)
-	b.emit(ir.newVecLoad(pattern, addr: z))
+	var b = avx2Builder(decl, name: "search", paramCount: 3)
+	let x = loadedParam(b, param: 0)
+	let y = loadedParam(b, param: 1)
+	let z = loadedParam(b, param: 2)
+	let first = loadedVector(b, kind: ir.IrKind.kindVector256, addr: x)
+	let second = loadedVector(b, kind: ir.IrKind.kindVector256, addr: y)
+	let pattern = loadedVector(b, kind: ir.IrKind.kindVector256, addr: z)
 	let equalFirst = b.regOf(ir.IrKind.kindVector256)
 	b.emit(ir.newVecBin(equalFirst, op: ir.VecBinOp.vecCompareBytesEqual, left: first, right: pattern))
 	let equalSecond = b.regOf(ir.IrKind.kindVector256)

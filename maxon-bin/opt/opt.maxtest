@@ -41,16 +41,35 @@ function oneBlockFlow(mutates f ir.IrFunction, ret ir.Reg) returns ir.Flow
 	return flow
 end 'oneBlockFlow'
 
+// operandFirst to operandHigh are the registers of operandFunction: its two parameters, then its two constants.
+let operandFirst = 0 as ir.Reg
+
+let operandSecond = 1 as ir.Reg
+
+let operandLow = 2 as ir.Reg
+
+let operandHigh = 3 as ir.Reg
+
+// operandFunction is a function of two parameters that loads them and makes the constants low and high.
+function operandFunction(name String, low ir.Word, high ir.Word) returns ir.IrFunction
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: 2)
+	for param in 0 upto 2 'params'
+		let reg = f.newReg(ir.IrKind.kindScalar)
+		_ = emitTo(f, x: ir.newLoadParam(reg, param: param))
+	end 'params'
+	let lowReg = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(lowReg, value: low))
+	let highReg = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(highReg, value: high))
+	return f
+end 'operandFunction'
+
 test 'rewrite'
-	var f = ir.IrFunction.new(0 as ast.FuncID, name: "rules", paramCount: 2)
-	let x = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newLoadParam(x, param: 0))
-	let y = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newLoadParam(y, param: 1))
-	let zero = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newConst(zero, value: 0))
-	let eight = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newConst(eight, value: 8))
+	var f = operandFunction("rules", low: 0, high: 8)
+	let x = operandFirst
+	let y = operandSecond
+	let zero = operandLow
+	let eight = operandHigh
 	let fail = 0 as ir.BlockID
 	let addZero = emitBin(f, op: ir.BinOp.binAdd, left: x, right: zero, unsigned: false, fail: fail)
 	let zeroAdd = emitBin(f, op: ir.BinOp.binAdd, left: zero, right: y, unsigned: true, fail: ir.noBlock)
@@ -101,15 +120,11 @@ end 'expectDisplaced'
 // constant added to its displacement, as far as the displacement stays within what its element's size reaches; a checked sum
 // is read as it is.
 test 'an element access at an index that is a register and a constant takes the constant as its displacement'
-	var f = ir.IrFunction.new(0 as ast.FuncID, name: "displaced", paramCount: 2)
-	let data = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newLoadParam(data, param: 0))
-	let i = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newLoadParam(i, param: 1))
-	let three = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newConst(three, value: 3))
-	let past = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newConst(past, value: 0x7FFFFFFF))
+	var f = operandFunction("displaced", low: 3, high: 0x7FFFFFFF)
+	let data = operandFirst
+	let i = operandSecond
+	let three = operandLow
+	let past = operandHigh
 	let fail = 0 as ir.BlockID
 	let plus = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: true, fail: ir.noBlock)
 	let minus = emitBin(f, op: ir.BinOp.binSub, left: i, right: three, unsigned: true, fail: ir.noBlock)
@@ -154,6 +169,15 @@ test 'an element access at an index that is a register and a constant takes the 
 	expectKept(f, defs: flow.defs, at: counterAt, label: "an element at a counter that is added to itself")
 end 'an element access at an index that is a register and a constant takes the constant as its displacement'
 
+// readLaneOfWords makes the vector of two words and reads one lane of it.
+function readLaneOfWords(mutates b ir.BpFn, block ir.BlockID, low ir.Reg, high ir.Reg, lane Count) returns ir.Reg
+	let vector = b.b.f.newReg(ir.IrKind.kindVector)
+	b.b.emit(block, i: ir.newVecFromWords(vector, low: low, high: high))
+	let word = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newVecWord(word, src: vector, lane: lane))
+	return word
+end 'readLaneOfWords'
+
 // A vector of two constant words folds to a vector constant, which the back ends read as one load of read-only data, and a
 // vector of words that are not both constants stays one.
 test 'a vector of two constant words folds to a vector constant'
@@ -162,14 +186,8 @@ test 'a vector of two constant words folds to a vector constant'
 	let entry = b.block()
 	let low = b.konst(entry, value: 0x0123456789ABCDEF)
 	let high = b.konst(entry, value: 7)
-	let held = b.b.f.newReg(ir.IrKind.kindVector)
-	b.b.emit(entry, i: ir.newVecFromWords(held, low: low, high: high))
-	let lane = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newVecWord(lane, src: held, lane: 1))
-	let mixed = b.b.f.newReg(ir.IrKind.kindVector)
-	b.b.emit(entry, i: ir.newVecFromWords(mixed, low: lane, high: high))
-	let other = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newVecWord(other, src: mixed, lane: 0))
+	let lane = readLaneOfWords(b, block: entry, low: low, high: high, lane: 1)
+	let other = readLaneOfWords(b, block: entry, low: lane, high: high, lane: 0)
 	b.b.terminate(entry, t: ir.newRet(other))
 	var f = b.b.finish()
 	var fold = Fold.new()

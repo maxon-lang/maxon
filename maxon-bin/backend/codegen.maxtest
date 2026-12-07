@@ -473,23 +473,34 @@ end 'codegen'
 
 // Two vector constants of the same words share one piece of the unit's read-only data, and each starts on a 16-byte
 // boundary, which the link keeps, so one aligned load reads it.
+// loadedParam is a register that holds the parameter param of the function b builds.
+function loadedParam(mutates b ir.FnBuilder, param Count) returns ir.Reg
+	let reg = b.reg()
+	b.emit(ir.newLoadParam(reg, param: param))
+	return reg
+end 'loadedParam'
+
 // elementReader reads the element of a word at the constant index of the buffer it is given, and fieldReader the word
 // at the offset of the box.
 function elementReader(decl ast.FuncID, index ir.Word) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
-	let buffer = b.reg()
-	b.emit(ir.newLoadParam(buffer, param: 0))
+	let buffer = loadedParam(b, param: 0)
 	let at = b.constant(index)
-	let element = b.reg()
-	b.emit(ir.newElemAt(element, data: buffer, index: at, shift: ir.wordElementShift, disp: ir.noDisplacement))
-	b.finish(ir.newRet(element))
-	return b.f
+	return finishedElementRead(b, buffer: buffer, index: at, disp: ir.noDisplacement)
 end 'elementReader'
+
+// finishedElementRead returns the element of a word of buffer at index, plus disp, and gives the function.
+function finishedElementRead(consumes b ir.FnBuilder, buffer ir.Reg, index ir.Reg, disp ir.Word) returns ir.IrFunction
+	var done = b
+	let element = done.reg()
+	done.emit(ir.newElemAt(element, data: buffer, index: index, shift: ir.wordElementShift, disp: disp))
+	done.finish(ir.newRet(element))
+	return done.f
+end 'finishedElementRead'
 
 function fieldReader(decl ast.FuncID, offset Count) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
-	let box = b.reg()
-	b.emit(ir.newLoadParam(box, param: 0))
+	let box = loadedParam(b, param: 0)
 	let word = b.reg()
 	b.emit(ir.newLoadField(word, obj: box, offset: offset))
 	b.finish(ir.newRet(word))
@@ -510,47 +521,42 @@ end 'an element at a constant index is a displacement'
 // displacedReader reads the element of a word at the index it is given plus disp, of the buffer it is given.
 function displacedReader(decl ast.FuncID, disp ir.Word) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 2)
-	let buffer = b.reg()
-	b.emit(ir.newLoadParam(buffer, param: 0))
-	let index = b.reg()
-	b.emit(ir.newLoadParam(index, param: 1))
-	let element = b.reg()
-	b.emit(ir.newElemAt(element, data: buffer, index: index, shift: ir.wordElementShift, disp: disp))
-	b.finish(ir.newRet(element))
-	return b.f
+	let buffer = loadedParam(b, param: 0)
+	let index = loadedParam(b, param: 1)
+	return finishedElementRead(b, buffer: buffer, index: index, disp: disp)
 end 'displacedReader'
+
+// expectDisplacedGrowth requires the read of an element at the index plus disp to be growth bytes of code longer than the
+// read at the index, on a target, where `more` is what that growth is said to be.
+function expectDisplacedGrowth(target ast.Target, disp ir.Word, growth Count, what String, more String)
+	var p = ir.irProject()
+	p.target = target.clone()
+	let plain = addFunction(p, name: "plain", errTy: ast.noType)
+	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
+	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
+	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: disp)).count()
+	let expectedBytes = try plainBytes + growth otherwise panic("a read longer than memory")
+	if displacedBytes != expectedBytes then panic("a read at the index {what} is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not {more} more")
+end 'expectDisplacedGrowth'
 
 // An element read at an index plus a constant is one instruction on x64, whose indexed mode has a displacement: the read is
 // the read at the index with the displacement's one byte more, where an add of the index first would be four.
 test 'an element read at a displaced index is one x64 instruction'
-	var p = ir.irProject()
-	p.target = ast.Target.linuxX64()
-	let plain = addFunction(p, name: "plain", errTy: ast.noType)
-	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
-	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
-	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: 3)).count()
-	if displacedBytes != plainBytes + 1 then panic("a read at the index plus 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not the one byte of a displacement more")
+	expectDisplacedGrowth(ast.Target.linuxX64(), disp: 3, growth: 1, what: "plus 3", more: "the one byte of a displacement")
 end 'an element read at a displaced index is one x64 instruction'
 
 // arm64's register-offset load takes no displacement beside the index, so a read at the index plus a constant is the read at
 // the index and the one add of the constant before it.
 test 'an element read at a displaced index is the read and one add on arm64'
-	var p = ir.irProject()
-	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
-	let plain = addFunction(p, name: "plain", errTy: ast.noType)
-	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
-	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
-	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: -3)).count()
 	let instructionBytes = 4 as Count
-	if displacedBytes != plainBytes + instructionBytes then panic("a read at the index less 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not one instruction more")
+	expectDisplacedGrowth(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), disp: -3, growth: instructionBytes, what: "less 3", more: "one instruction")
 end 'an element read at a displaced index is the read and one add on arm64'
 
 // swappedReader reads 4 bytes at the address it is given and swaps the bytes of width bits of the word, which is shifted right by
 // down when that is not 0: the four bytes a swap of the whole word moved to the upper half, where down is 32.
 function swappedReader(decl ast.FuncID, width ir.Word, down ir.Word) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
-	let address = b.reg()
-	b.emit(ir.newLoadParam(address, param: 0))
+	let address = loadedParam(b, param: 0)
 	let word = b.reg()
 	b.emit(ir.newLoadRaw(word, addr: address, width: ir.RawWidth.width32))
 	let swapped = b.reg()
@@ -582,10 +588,8 @@ end 'a swap of 32 bits is shorter than a swap of the word and a shift'
 function bmiFunction(decl ast.FuncID, level ast.CpuLevel) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "bmi", paramCount: 2)
 	b.f.level = level
-	let x = b.reg()
-	b.emit(ir.newLoadParam(x, param: 0))
-	let y = b.reg()
-	b.emit(ir.newLoadParam(y, param: 1))
+	let x = loadedParam(b, param: 0)
+	let y = loadedParam(b, param: 1)
 	let turned = b.reg()
 	b.emit(ir.newRotateLeft(turned, src: x, amount: 13))
 	let turned32 = b.reg()
