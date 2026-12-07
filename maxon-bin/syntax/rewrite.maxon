@@ -46,16 +46,7 @@ end 'keywordRunEnd'
 // program does not parse, whose keywords are then all renamed.
 function nameWordsOf(src Source, toks Tokens) returns NameWords
 	var errs = diag.ErrorList.create(0)
-	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
-	try 'directives'
-		resolved = resolveDirectives(src, toks: toks.clone(), target: ast.Target.windowsX64(), formatting: true, errs: errs)
-	end 'directives' otherwise 'unresolved'
-		return NameWords.create(0)
-	end 'unresolved'
-	var p = Parser.new(src.clone(), toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
-	p.layoutOnly = true
-	_ = parseProgram(p)
-	if p.errors.count() > 0 then return NameWords.create(0)
+	var p = try layoutParser(src.clone(), toks: toks.clone(), formatting: false, errs: errs) otherwise return NameWords.create(0)
 	return exchange(p.nameWords, value: NameWords.create(0))
 end 'nameWordsOf'
 
@@ -154,6 +145,13 @@ export type MarkdownEdits
 	end 'firstRefusalAt'
 end 'MarkdownEdits'
 
+// appendMoved appends edits, which count from the start of a block, to out, each moved by the block's offset in its document.
+function appendMoved(mutates out Edits, edits Edits, by Count)
+	for e in 0 upto edits.count() 'moved'
+		out.push(Edit.make(try edits.get(e).begin + by otherwise panic("a source offset overflows"), until: try edits.get(e).until + by otherwise panic("a source offset overflows"), replacement: edits.get(e).replacement.clone()))
+	end 'moved'
+end 'appendMoved'
+
 // holdsBytes is whether the text from begin until until holds needle.
 function holdsBytes(text String, begin Count, until Count, needle String) returns bool
 	let width = needle.byteLength()
@@ -195,9 +193,7 @@ export function markdownKeywordEdits(file String, text String, old String, repla
 				// A block is lexed as a file of its own, so its offsets are moved to where it stands in the document.
 				let blockSource = sourceOf(text.sliceBytes(begin, endPos: until).clone(), path: file)
 				let local = try keywordEdits(blockSource, old: old, replacement: replacement, errs: errs)
-				for e in 0 upto local.count() 'moved'
-					found.push(Edit.make(try local.get(e).begin + begin otherwise panic("a source offset overflows"), until: try local.get(e).until + begin otherwise panic("a source offset overflows"), replacement: local.get(e).replacement.clone()))
-				end 'moved'
+				appendMoved(found, edits: local, by: begin)
 			end 'block' else 'span'
 				found = try keywordEditsInLine(src, file: 0, begin: begin, until: until, old: old, replacement: replacement, errs: errs)
 			end 'span'

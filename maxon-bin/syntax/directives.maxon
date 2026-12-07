@@ -198,9 +198,9 @@ type DirectiveWalker
 			if kind == TokenKind.hashIf 'open'
 				try self.open()
 			end 'open' else if kind == TokenKind.hashElse 'alternate'
-				try self.alternate()
+				try self.continueOrClose(hashElseText, closes: false)
 			end 'alternate' else if kind == TokenKind.hashEndif 'close'
-				try self.close()
+				try self.continueOrClose(hashEndifText, closes: true)
 			end 'close' else if kind == TokenKind.dedent and table.successor(pos) < raw.count() and (self.kindAt(table.successor(pos)) == TokenKind.hashElse or self.kindAt(table.successor(pos)) == TokenKind.hashEndif) 'branchEnd'
 				pos = pos + 1
 			end 'branchEnd' else 'token'
@@ -241,34 +241,26 @@ type DirectiveWalker
 		try self.endLine(at, opens: true)
 	end 'open'
 
-	function alternate(mutates self) throws SyntaxError
+	// continueOrClose reads the `#else` or, with closes, the `#endif` at pos, written text, of the `#if` open last.
+	function continueOrClose(mutates self, text String, closes bool) throws SyntaxError
 		let at = pos
 		if frames.count() == 0 'orphan'
-			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(hashElseText), at: at)
+			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(text), at: at)
 		end 'orphan'
 		if not self.atLineStart(at) 'inLine'
-			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashElseText), at: at)
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: text), at: at)
 		end 'inLine'
-		let top = frames.count() - 1
-		let branchLive = frames.get(top).parentLive and not frames.get(top).taken
-		frames.get(top).live = branchLive
-		frames.get(top).taken = frames.get(top).taken or branchLive
+		if closes 'close'
+			_ = frames.pop()
+		end 'close' else 'alternate'
+			let top = frames.count() - 1
+			let branchLive = frames.get(top).parentLive and not frames.get(top).taken
+			frames.get(top).live = branchLive
+			frames.get(top).taken = frames.get(top).taken or branchLive
+		end 'alternate'
 		pos = table.successor(pos)
-		try self.endLine(at, opens: true)
-	end 'alternate'
-
-	function close(mutates self) throws SyntaxError
-		let at = pos
-		if frames.count() == 0 'orphan'
-			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(hashEndifText), at: at)
-		end 'orphan'
-		if not self.atLineStart(at) 'inLine'
-			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashEndifText), at: at)
-		end 'inLine'
-		_ = frames.pop()
-		pos = table.successor(pos)
-		try self.endLine(at, opens: false)
-	end 'close'
+		try self.endLine(at, opens: not closes)
+	end 'continueOrClose'
 
 	// condition is the value of a condition, which reads from the token at pos on: or binds looser than and, and and looser
 	// than not. Both sides of and and or are read, so the end of the condition is the same whatever it holds.

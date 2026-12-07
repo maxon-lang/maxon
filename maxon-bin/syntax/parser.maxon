@@ -1189,12 +1189,13 @@ function integer(mutates p Parser, t Token) returns ast.I128 throws SyntaxError
 	return try readInteger(p.src, errs: p.errors, file: file, at: t.start as Count, stop: t.endOffset())
 end 'integer'
 
-// strLitParts reads the string literal that t is and gives the parts it holds in the tree: a run of the module's text
-// is its offset and length, text that an escape changed is a string of its own, and an interpolation is the
-// expression that its text parses to.
+// strLitParts reads the string literal or the byte string literal that t is and gives the parts it holds in the tree: a run
+// of the module's text is its offset and length, text that an escape changed is a string of its own, and an interpolation
+// is the expression that its text parses to. A byte string's bytes are one part, a string of them.
 function strLitParts(mutates p Parser, t Token) returns diag.U32 throws SyntaxError
 	let file = p.fileNumber()
-	var r = stringReaderAt(p.src, file: file, open: t.start as Count, collect: true)
+	let bytes = t.kind == TokenKind.byteString
+	var r = byteStringReaderAt(p.src, file: file, open: t.start as Count, collect: true) if bytes else stringReaderAt(p.src, file: file, open: t.start as Count, collect: true)
 	_ = try r.read(p.src, errs: p.errors)
 	let parts = exchange(r.parts, value: StrParts.create(0))
 	var b = ast.StrPartsBuilder.new()
@@ -1226,20 +1227,10 @@ function addInterpolation(mutates p Parser, mutates parts ast.StrPartsBuilder, b
 	parts.formatted(p.tree, e: node, spec: spec.clone())
 end 'addInterpolation'
 
-// byteStrLitParts reads the byte string literal that t is: its bytes are one part, which is a string of them.
+// byteStrLitParts is the conversion the generated parser names for a byte string literal's parts, which strLitParts reads
+// as it reads a string's.
 function byteStrLitParts(mutates p Parser, t Token) returns diag.U32 throws SyntaxError
-	let file = p.fileNumber()
-	var r = byteStringReaderAt(p.src, file: file, open: t.start as Count, collect: true)
-	_ = try r.read(p.src, errs: p.errors)
-	let parts = exchange(r.parts, value: StrParts.create(0))
-	var b = ast.StrPartsBuilder.new()
-	for i in 0 upto parts.count() 'each'
-		match parts.get(i) 'part'
-			text(run, begin, raw) then addTextPart(p, parts: b, text: run, begin: begin, raw: raw)
-			expr(begin, until, _, _) then panic("a byte string holds an interpolation at {begin} to {until}")
-		end 'part'
-	end 'each'
-	return b.finish(p.tree)
+	return try strLitParts(p, t: t)
 end 'byteStrLitParts'
 
 // charLitParts reads the character literal that t is, a label's or a test name's token, and gives its text in the tree, decoded:
@@ -1446,7 +1437,7 @@ function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl, u
 	match d 'k'
 		typeDecl(td) then nestedMemberDecls(td, out: nested, unionNames: unionNames)
 		extensionDecl(xd) then extensionMemberDecls(xd, owner: ast.extensionOwnerName(t, xd: xd), out: nested)
-		interfaceDecl(ifd) then interfaceMemberDecls(ifd, out: nested)
+		interfaceDecl(ifd) then nestedAliasDecls(ifd.aliases, owner: ifd.name, bound: Option.some(ifd.visibility.clone()), out: nested)
 		funcDecl(_) then break
 		constDecl(_) then break
 		enumDecl(ed) then staticMemberDecls(ed.statics, owner: ed.name, visibility: ed.visibility, out: nested)
@@ -1460,15 +1451,30 @@ function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl, u
 end 'pushDecl'
 
 function nestedMemberDecls(td ast.TypeDecl, mutates out ast.DeclList, unionNames ast.StringList)
-	for i in 0 upto td.aliases.count() 'each'
-		var a = td.aliases.get(i).clone()
-		a.visibility = ast.nestedVisibility(td.visibility, member: a.visibility)
-		a.name = ast.nestedAliasName(td.name, name: a.name)
-		out.push(ast.Decl.aliasDecl(a))
-	end 'each'
+	nestedAliasDecls(td.aliases, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)
 	staticMemberDecls(td.statics, owner: td.name, visibility: td.visibility, out: out)
 	messageUnionDecl(td, out: out, unionNames: unionNames)
 end 'nestedMemberDecls'
+
+// nestedAliasDecls files the typealiases that the body of the declaration owner declares; bound, where there is one, is the
+// visibility of the owner, which bounds theirs.
+function nestedAliasDecls(aliases ast.AliasDeclList, owner String, bound Option with String, mutates out ast.DeclList)
+	for i in 0 upto aliases.count() 'each'
+		var a = aliases.get(i).clone()
+		a.visibility = boundedVisibility(bound, member: a.visibility)
+		a.name = ast.nestedAliasName(owner, name: a.name)
+		out.push(ast.Decl.aliasDecl(a))
+	end 'each'
+end 'nestedAliasDecls'
+
+// boundedVisibility is the visibility of a member declared with the modifier member under bound, or its own where there is
+// no bound.
+function boundedVisibility(bound Option with String, member String) returns String
+	match bound 'bounded'
+		some(owner) then return ast.nestedVisibility(owner, member: member)
+		none then return member.clone()
+	end 'bounded'
+end 'boundedVisibility'
 
 // messageUnionDecl files the message union of a type a message of which names a policy (docs/SUBSET.md, "Overload policies"), or
 // whose name the module writes before `.Message` (unionNames), as a posted message names it: a case for each export instance
@@ -1547,26 +1553,13 @@ end 'staticMemberDecls'
 // extensionMemberDecls files the typealiases and the static lets of an extension under the type it extends, as it writes it.
 // Each keeps its own visibility, as the extension's methods do.
 function extensionMemberDecls(xd ast.ExtensionDecl, owner String, mutates out ast.DeclList)
-	for i in 0 upto xd.aliases.count() 'aliases'
-		var a = xd.aliases.get(i).clone()
-		a.name = ast.nestedAliasName(owner, name: a.name)
-		out.push(ast.Decl.aliasDecl(a))
-	end 'aliases'
+	nestedAliasDecls(xd.aliases, owner: owner, bound: Option.none, out: out)
 	for i in 0 upto xd.statics.count() 'statics'
 		var s = xd.statics.get(i).clone()
 		s.name = ast.nestedAliasName(owner, name: s.name)
 		out.push(ast.Decl.constDecl(s))
 	end 'statics'
 end 'extensionMemberDecls'
-
-function interfaceMemberDecls(ifd ast.InterfaceDecl, mutates out ast.DeclList)
-	for i in 0 upto ifd.aliases.count() 'each'
-		var a = ifd.aliases.get(i).clone()
-		a.visibility = ast.nestedVisibility(ifd.visibility, member: a.visibility)
-		a.name = ast.nestedAliasName(ifd.name, name: a.name)
-		out.push(ast.Decl.aliasDecl(a))
-	end 'each'
-end 'interfaceMemberDecls'
 
 // parseDeclaration parses the declaration at the parser: a test, or one that Maxon.g4 names.
 function parseDeclaration(mutates p Parser) returns ast.Decl throws SyntaxError
@@ -2140,10 +2133,6 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	return ParseResult.ok(m)
 end 'parseSourceInto'
 
-export function parseSource(module diag.ModuleID, path String, consumes src String) returns ParseResult
-	return parseSourceInto(module, path: path.clone(), src: sourceOf(src, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: false, recovers: false, minted: ast.StringList.create(0), everyBranch: false)
-end 'parseSource'
-
 export function parseModuleFiles(module diag.ModuleID, consumes path String, consumes filePaths ast.StringList, consumes fileTexts ast.StringList, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
 	var buf = ByteArray.create(0)
 	var files = ast.FileSpanList.create(0)
@@ -2163,8 +2152,9 @@ export function parseModuleFiles(module diag.ModuleID, consumes path String, con
 	return parseSourceInto(module, path: path, src: Source.make(text, files: files), target: target, debugStream: debugStream, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
 end 'parseModuleFiles'
 
-// parseEveryBranch parses one file with every branch of its directives, recovering from a syntax error, as a module of the
-// library tier, whose reserved names it may declare: dupescan names the declaration a place is in whatever target builds it.
-export function parseEveryBranch(module diag.ModuleID, path String, consumes text String) returns ParseResult
-	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: true, recovers: true, minted: ast.StringList.create(0), everyBranch: true)
-end 'parseEveryBranch'
+// parseFile parses one file as a module of its own for the x64 Windows target. With everyBranch it reads every branch of its
+// directives, recovering from a syntax error, as a module of the library tier, whose reserved names it may declare: dupescan
+// and the listing of tests name the declaration a place is in whatever target builds it.
+export function parseFile(module diag.ModuleID, path String, consumes text String, everyBranch bool) returns ParseResult
+	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: everyBranch, recovers: everyBranch, minted: ast.StringList.create(0), everyBranch: everyBranch)
+end 'parseFile'

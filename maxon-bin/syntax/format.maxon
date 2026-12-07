@@ -143,32 +143,33 @@ end 'Formatter'
 export function formatSource(file String, text String) returns FormatResult
 	let normal = normalizeLines(text)
 	var errs = diag.ErrorList.create(0)
-	var toks = Tokens.create(0)
-	var failed = false
-	try 'lex'
-		toks = lexSource(sourceOf(normal.clone(), path: file), errs: errs, lenient: true)
-	end 'lex' otherwise 'refused'
-		failed = true
-	end 'refused'
-	if failed then return FormatResult.refused(errs)
 	let src = sourceOf(normal.clone(), path: file)
-	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
-	try 'directives'
-		resolved = resolveDirectives(src, toks: toks.clone(), target: ast.Target.windowsX64(), formatting: true, errs: errs)
-	end 'directives' otherwise 'refused'
-		return FormatResult.refused(errs)
-	end 'refused'
-	let laidOut = resolved.toks.clone()
-	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
-	p.directives = exchange(resolved.lines, value: ast.StringList.create(0))
-	p.formatting = true
-	p.layoutOnly = true
-	_ = parseProgram(p)
-	if p.errors.count() > 0 then return FormatResult.refused(exchange(p.errors, value: diag.ErrorList.create(0)))
+	let toks = try lexSource(src, errs: errs, lenient: true) otherwise return FormatResult.refused(errs)
+	var p = try layoutParser(src, toks: toks, formatting: true, errs: errs) otherwise return FormatResult.refused(errs)
 	let out = String.from(p.format.out)
-	verifyFormat(file, input: normal, toks: laidOut, out: out)
+	verifyFormat(file, input: normal, toks: p.toks, out: out)
 	return FormatResult.formatted(out)
 end 'formatSource'
+
+// layoutParser is the parser that has read src, lexed into toks, for its layout alone, with every branch of its directives, as
+// the formatter, its check and the rewrites read a program; a formatting one has written the program out in its layout. The
+// tokens it holds are those of the program once its directives are resolved. Where the directives or the parser refuse the
+// source, it throws with their errors in errs.
+function layoutParser(consumes src Source, consumes toks Tokens, formatting bool, mutates errs diag.ErrorList) returns Parser throws SyntaxError
+	var resolved = try resolveDirectives(src, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs)
+	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
+	p.layoutOnly = true
+	if formatting 'formatting'
+		p.directives = exchange(resolved.lines, value: ast.StringList.create(0))
+		p.formatting = true
+	end 'formatting'
+	_ = parseProgram(p)
+	if p.errors.count() > 0 'refused'
+		errs.append(p.errors)
+		throw SyntaxError.refused
+	end 'refused'
+	return p
+end 'layoutParser'
 
 // normalizeLines drops a byte order mark, ends every line with a newline alone and ends the text with one.
 function normalizeLines(text String) returns String
@@ -209,29 +210,15 @@ end 'sameTokenText'
 // output whatever it was in the input.
 function verifyFormat(file String, input String, toks Tokens, out String)
 	var errs = diag.ErrorList.create(0)
+	let src = sourceOf(out.clone(), path: file)
 	var again = Tokens.create(0)
-	var failed = false
-	try 'lex'
-		again = lexSource(sourceOf(out.clone(), path: file), errs: errs, lenient: false)
-	end 'lex' otherwise 'refused'
-		failed = true
+	try 'layout'
+		let lexed = lexSource(src, errs: errs, lenient: false)
+		var p = layoutParser(src, toks: lexed, formatting: false, errs: errs)
+		again = exchange(p.toks, value: Tokens.create(0))
+	end 'layout' otherwise 'refused'
+		if errs.count() == 0 then panic("the check of the formatted {file} failed with no error")
 	end 'refused'
-	if not failed 'parse'
-		let src = sourceOf(out.clone(), path: file)
-		var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
-		try 'directives'
-			resolved = resolveDirectives(src, toks: again.clone(), target: ast.Target.windowsX64(), formatting: true, errs: errs)
-		end 'directives' otherwise 'unresolved'
-			failed = true
-		end 'unresolved'
-		if not failed 'check'
-			again = resolved.toks.clone()
-			var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
-			p.layoutOnly = true
-			_ = parseProgram(p)
-			if p.errors.count() > 0 then errs.push(p.errors.pop())
-		end 'check'
-	end 'parse'
 	if errs.count() > 0 then panic("the formatted {file} does not parse: {errs.get(0).format()}")
 	if again.count() != toks.count() 'count'
 		panic("formatting {file} changed its {toks.count()} tokens into {again.count()}")
