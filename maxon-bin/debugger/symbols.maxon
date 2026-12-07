@@ -26,9 +26,9 @@ export function positionOf(reader mxdbg.MxdbgReader, offset Count) returns Posit
 		if row.isSome() 'row'
 			let r = row.unwrap()
 			p.row = Option.some(r)
-			p.file = reader.lineFile(r)
-			p.line = reader.lineLine(r) as Count
-			p.column = reader.lineColumn(r) as Count
+			p.file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId)
+			p.line = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count
+			p.column = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCol) as Count
 		end 'row'
 	end 'inFunction'
 	return p
@@ -38,7 +38,7 @@ end 'positionOf'
 // a program built from one file, whose root is that file.
 export function fileLabel(reader mxdbg.MxdbgReader, file mxdbg.MxdbgIndex) returns String
 	if file == mxdbg.MxdbgNoSourceFile or file as Count >= reader.fileCount() then return ""
-	let name = reader.fileName(file as Count)
+	let name = reader.nameOf(reader.files, i: file as Count)
 	if isAbsolute(name) then return ast.fileNameOf(name).clone()
 	return name
 end 'fileLabel'
@@ -54,7 +54,7 @@ end 'isAbsolute'
 // sourcePath is where the debugger reads a file of the source: the sidecar's name for it, from the root's directory when it
 // is relative.
 export function sourcePath(reader mxdbg.MxdbgReader, file mxdbg.MxdbgIndex) returns String
-	let name = reader.fileName(file as Count)
+	let name = reader.nameOf(reader.files, i: file as Count)
 	if isAbsolute(name) then return name
 	let root = reader.sourceRoot()
 	if root.endsWith(".maxon") then return "{directoryOf(root)}/{name}"
@@ -63,7 +63,8 @@ end 'sourcePath'
 
 function directoryOf(path String) returns String
 	let base = ast.fileNameOf(path)
-	return path.sliceBytes(0, endPos: try path.byteLength() - base.byteLength() - 1 otherwise 0).clone()
+	if path.byteLength() <= base.byteLength() then return "."
+	return path.sliceBytes(0, endPos: path.byteLength() - base.byteLength() - 1).clone()
 end 'directoryOf'
 
 // sourceRadius is how many lines a stop shows on each side of its own, maxon's SourceWindowRadius.
@@ -73,6 +74,12 @@ let newlineByte = 10 as Byte
 
 let carriageReturnByte = 13 as Byte
 
+// inSourceWindow is whether a line number is within sourceRadius of the line of a stop, whatever that line is.
+function inSourceWindow(number Count, line Count) returns bool
+	if number < line then return line - number <= sourceRadius
+	return number - line <= sourceRadius
+end 'inSourceWindow'
+
 // sourceWindow is the lines of the file around a line, or none when the file cannot be read.
 export function sourceWindow(reader mxdbg.MxdbgReader, file mxdbg.MxdbgIndex, line Count) returns SourceLines
 	var window = SourceLines.create(0)
@@ -81,17 +88,15 @@ export function sourceWindow(reader mxdbg.MxdbgReader, file mxdbg.MxdbgIndex, li
 	let text = try File.readText(path) otherwise return window
 	var number = 1 as Count
 	var start = 0 as Count
-	let first = try line - sourceRadius otherwise 1
-	let last = try line + sourceRadius otherwise line
 	let limit = text.byteLength() + 1
 	for i in 0 upto limit 'bytes'
 		if i == text.byteLength() or text.byteAt(i) == newlineByte 'end'
-			if number >= first and number <= last and not (i == text.byteLength() and start == i) 'held'
+			if inSourceWindow(number, line: line) and not (i == text.byteLength() and start == i) 'held'
 				var finish = i as Count
 				if finish > start and text.byteAt(finish - 1) == carriageReturnByte then finish = finish - 1
 				window.push(SourceLine.make(number, text: text.sliceBytes(start, endPos: finish).clone(), current: number == line))
 			end 'held'
-			number = try number + 1 otherwise number
+			number = try number + 1 otherwise panic("debugger: a line number past memory")
 			start = i + 1
 		end 'end'
 	end 'bytes'
@@ -100,18 +105,18 @@ end 'sourceWindow'
 
 // isAuthored is whether a function's code is the program's own, where a breakpoint may stand and a step stops.
 export function isAuthored(reader mxdbg.MxdbgReader, f Count) returns bool
-	return mxdbg.mxdbgOriginName(reader.funcOrigin(f)) == "authored"
+	return mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin)) == "authored"
 end 'isAuthored'
 
 // isRuntimeCode is whether a function is the runtime's or what the compiler synthesized, which a breakpoint refuses.
 export function isRuntimeCode(reader mxdbg.MxdbgReader, f Count) returns bool
-	let origin = mxdbg.mxdbgOriginName(reader.funcOrigin(f))
+	let origin = mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin))
 	return origin == "runtime" or origin == "synthesized"
 end 'isRuntimeCode'
 
 // bodyStart is the offset where a function's body starts, past its prologue, where a breakpoint on it stands.
 export function bodyStart(reader mxdbg.MxdbgReader, f Count) returns Count
-	return plus(reader.funcStart(f), by: reader.funcPrologueOffset(f) as Count)
+	return plus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count)
 end 'bodyStart'
 
 // siteDepth is how many inline sites hold the code offset.
@@ -119,8 +124,8 @@ export function siteDepth(reader mxdbg.MxdbgReader, offset Count) returns Count
 	var depth = 0 as Count
 	var site = reader.siteAt(offset)
 	while site.isSome() 'sites'
-		depth = try depth + 1 otherwise depth
-		let parent = reader.siteParent(site.unwrap())
+		depth = try depth + 1 otherwise panic("debugger: more inline sites than memory")
+		let parent = reader.word(reader.sites, i: site.unwrap(), field: mxdbg.MxdbgInlineSiteParent)
 		site = Option.none
 		if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
 	end 'sites'
@@ -134,7 +139,7 @@ export function isLineEntry(reader mxdbg.MxdbgReader, offset Count) returns bool
 	let row = reader.rowAt(f.unwrap(), offset: offset)
 	if not row.isSome() then return false
 	let r = row.unwrap()
-	return reader.lineOffset(r) == offset and (reader.lineFlags(r) and mxdbg.MxdbgLineFlagLineEntry) != 0
+	return reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count == offset and (reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagLineEntry) != 0
 end 'isLineEntry'
 
 // PhysicalFrame is a frame of the machine's stack: where its code is (an address), its stack pointer and frame pointer.
@@ -204,7 +209,7 @@ export function returnOf(engine DebugEngine, frame PhysicalFrame) returns Option
 	let read = engine.codeOf(f)
 	if not read.isSome() then return Option.none
 	let code = read.unwrap()
-	let at = minus(offset, by: engine.reader.funcStart(f))
+	let at = minus(offset, by: engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
 	if at >= code.count() then return Option.none
 	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
 	if at == 0 or code.get(at) == returnByte then return returnAt(engine.host, sp: frame.sp, pushes: 0, fp: frame.fp)
@@ -217,15 +222,15 @@ export function returnOf(engine DebugEngine, frame PhysicalFrame) returns Option
 		return callerReturn(engine.host, fp: frame.fp)
 	end 'framed'
 	var pushes = 0 as Count
-	if at < engine.reader.funcPrologueOffset(f) as Count 'prologue'
+	if at < engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count 'prologue'
 		var i = 0 as Count
 		while i < at and isPushAt(code, at: i) 'pushes'
-			i = try i + instructionPushLength(code, at: i) otherwise at
-			pushes = try pushes + 1 otherwise pushes
+			i = try i + instructionPushLength(code, at: i) otherwise panic("debugger: a push past memory")
+			pushes = try pushes + 1 otherwise panic("debugger: more pushes than memory")
 		end 'pushes'
 	end 'prologue' else 'body'
 		let pops = popsBeforeReturn(code, at: at)
-		pushes = (engine.reader.funcFrameSize(f) as Count) / wordBytes
+		pushes = (engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count) / wordBytes
 		if pops >= 0 then pushes = pops as Count
 	end 'body'
 	return returnAt(engine.host, sp: frame.sp, pushes: pushes, fp: frame.fp)
@@ -262,7 +267,7 @@ function popsBeforeReturn(code ByteArray, at Count) returns FullRangeInt
 		end 'popHigh' else 'other'
 			return -1
 		end 'other'
-		pops = try pops + 1 otherwise pops
+		pops = try pops + 1 otherwise panic("debugger: more pops than memory")
 	end 'scan'
 	return -1
 end 'popsBeforeReturn'
@@ -270,7 +275,7 @@ end 'popsBeforeReturn'
 // returnAt is the return of a frame whose return address is above the words it has pushed, with the caller's frame
 // pointer.
 function returnAt(host WindowsHost, sp Count, pushes Count, fp Count) returns Option with Return
-	let slot = plus(sp, by: try pushes * wordBytes otherwise 0)
+	let slot = plus(sp, by: try pushes * wordBytes otherwise panic("debugger: a frame past memory"))
 	let address = host.readWord(slot)
 	if not address.isSome() then return Option.none
 	return Option.some(Return.make(address.unwrap(), sp: plus(slot, by: wordBytes), fp: fp))
@@ -321,15 +326,15 @@ export function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical
 		var site = reader.siteAt(at)
 		while site.isSome() 'sites'
 			let s = site.unwrap()
-			frames.push(Frame.make(frames.count(), functionName: reader.siteName(s), file: frameFile(reader, file: file), line: line, column: column, offset: offset, inlined: true))
-			file = reader.siteCallFile(s)
-			line = reader.siteCallLine(s) as Count
-			column = reader.siteCallColumn(s) as Count
-			let parent = reader.siteParent(s)
+			frames.push(Frame.make(frames.count(), functionName: reader.nameOf(reader.sites, i: s), file: frameFile(reader, file: file), line: line, column: column, offset: offset, inlined: true))
+			file = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallFileId)
+			line = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallLine) as Count
+			column = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallCol) as Count
+			let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
 			site = Option.none
 			if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
 		end 'sites'
-		frames.push(Frame.make(frames.count(), functionName: reader.funcName(p.func.unwrap()), file: frameFile(reader, file: file), line: line, column: column, offset: offset, inlined: false))
+		frames.push(Frame.make(frames.count(), functionName: reader.nameOf(reader.funcs, i: p.func.unwrap()), file: frameFile(reader, file: file), line: line, column: column, offset: offset, inlined: false))
 	end 'physical'
 	return frames
 end 'logicalFrames'
@@ -342,8 +347,8 @@ end 'frameFile'
 // innermostName is the function a position is in, the innermost inlined body's when it is in one.
 export function innermostName(reader mxdbg.MxdbgReader, offset Count) returns String
 	let site = reader.siteAt(offset)
-	if site.isSome() then return reader.siteName(site.unwrap())
+	if site.isSome() then return reader.nameOf(reader.sites, i: site.unwrap())
 	let f = reader.functionAt(offset)
-	if f.isSome() then return reader.funcName(f.unwrap())
+	if f.isSome() then return reader.nameOf(reader.funcs, i: f.unwrap())
 	return ""
 end 'innermostName'

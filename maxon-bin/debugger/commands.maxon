@@ -292,7 +292,7 @@ export type DebugSession
 		if not f.isSome() then return DebugReply.locals("", values: ValueTree.new())
 		let fi = f.unwrap()
 		let offset = minus(engine.programCounter(), by: engine.textBase)
-		return DebugReply.locals(engine.reader.funcName(fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: self.reading()))
+		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: self.reading()))
 	end 'locals'
 
 	function printPath(path String) returns DebugReply
@@ -419,7 +419,7 @@ function resolveTarget(reader mxdbg.MxdbgReader, spelling String) returns BreakA
 	let colon = lastColon(spelling)
 	if colon.isSome() 'fileLine'
 		let at = colon.unwrap()
-		let line = parseNumber(spelling.sliceBytes(try at + 1 otherwise 0, endPos: spelling.byteLength()))
+		let line = parseNumber(spelling.sliceBytes(try at + 1 otherwise panic("debugger: a colon past memory"), endPos: spelling.byteLength()))
 		if line.isSome() 'numbered'
 			return lineTarget(reader, file: spelling.sliceBytes(0, endPos: at).clone(), line: line.unwrap(), spelling: spelling)
 		end 'numbered'
@@ -455,9 +455,10 @@ function lineTarget(reader mxdbg.MxdbgReader, file String, line Count, spelling 
 	var files = project.CountList.create(0)
 	var names = StringArray.create(0)
 	for i in 0 upto reader.fileCount() 'files'
-		if fileMatches(reader.fileName(i), spelling: file) 'match'
+		let name = reader.nameOf(reader.files, i: i)
+		if fileMatches(name, spelling: file) 'match'
 			files.push(i)
-			if not names.contains(reader.fileName(i)) then names.push(reader.fileName(i))
+			if not names.contains(name) then names.push(name.clone())
 		end 'match'
 	end 'files'
 	if names.count() > 1 'ambiguous'
@@ -468,11 +469,13 @@ function lineTarget(reader mxdbg.MxdbgReader, file String, line Count, spelling 
 	if files.count() == 0 then return refusal("no-match", spelling: spelling)
 	var offsets = project.CountList.create(0)
 	for f in 0 upto reader.functionCount() 'functions'
-		let first = reader.funcLineFirst(f)
-		for r in first upto plus(first, by: reader.funcLineCount(f)) 'rows'
-			if reader.lineLine(r) as Count == line and files.contains(reader.lineFile(r) as Count) and (reader.lineFlags(r) and mxdbg.MxdbgLineFlagLineEntry) != 0 'entry'
-				var offset = reader.lineOffset(r)
-				if offset == reader.funcStart(f) then offset = bodyStart(reader, f: f)
+		let rows = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+		for r in rows.first upto rows.stop 'rows'
+			let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
+			if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == line and files.contains(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId) as Count) and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 'entry'
+				var offset = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count
+				if offset == start then offset = bodyStart(reader, f: f)
 				if not offsets.contains(offset) then offsets.push(offset)
 			end 'entry'
 		end 'rows'
@@ -497,9 +500,9 @@ end 'fileMatches'
 // mainFile is the file of the function named main of the program's own code, where a bare line is.
 function mainFile(reader mxdbg.MxdbgReader) returns String
 	for f in 0 upto reader.functionCount() 'functions'
-		if leafName(reader.funcName(f)) == "main" and isAuthored(reader, f: f) 'main'
-			let first = reader.funcLineFirst(f)
-			if reader.funcLineCount(f) > 0 then return reader.fileName(reader.lineFile(first) as Count)
+		if leafName(reader.nameOf(reader.funcs, i: f)) == "main" and isAuthored(reader, f: f) 'main'
+			let rows = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+			if rows.stop > rows.first then return reader.nameOf(reader.files, i: reader.word(reader.lines, i: rows.first, field: mxdbg.MxdbgLineFileId) as Count)
 		end 'main'
 	end 'functions'
 	return ""
@@ -513,7 +516,7 @@ function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns Break
 		var names = StringArray.create(0)
 		var offsets = project.CountList.create(0)
 		for f in 0 upto reader.functionCount() 'functions'
-			let name = reader.funcName(f)
+			let name = reader.nameOf(reader.funcs, i: f)
 			if nameMatches(name, spelling: spelling, pass: pass) and not isRuntimeCode(reader, f: f) and not names.contains(name) 'match'
 				names.push(name.clone())
 				offsets.push(bodyStart(reader, f: f))
@@ -521,11 +524,11 @@ function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns Break
 		end 'functions'
 		if names.count() == 0 'inlined'
 			for r in 0 upto reader.rangeCount() 'ranges'
-				let site = reader.rangeSite(r) as Count
-				let name = reader.siteName(site)
+				let site = reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeSite) as Count
+				let name = reader.nameOf(reader.sites, i: site)
 				if nameMatches(name, spelling: spelling, pass: pass) and isSiteEntry(reader, range: r) 'copy'
 					if not names.contains(name) then names.push(name.clone())
-					offsets.push(reader.rangeStart(r))
+					offsets.push(reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeCodeStart) as Count)
 				end 'copy'
 			end 'ranges'
 		end 'inlined'
@@ -549,9 +552,9 @@ end 'nameMatches'
 
 // isSiteEntry is whether a range of inlined code is the first of its site's, where control enters the copy.
 function isSiteEntry(reader mxdbg.MxdbgReader, range Count) returns bool
-	let site = reader.rangeSite(range)
+	let site = reader.word(reader.ranges, i: range, field: mxdbg.MxdbgInlineRangeSite)
 	for r in 0 upto range 'earlier'
-		if reader.rangeSite(r) == site then return false
+		if reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeSite) == site then return false
 	end 'earlier'
 	return true
 end 'isSiteEntry'

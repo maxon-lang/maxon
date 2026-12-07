@@ -25,6 +25,14 @@ type Trap
 	static function make(offset Count, saved Byte, temporary bool) returns Trap
 		return Trap{offset: offset, saved: saved, user: not temporary, temporary: temporary}
 	end 'make'
+
+	function hold(mutates self, returnPoint bool, held bool)
+		if returnPoint 'returnPoint'
+			temporary = held
+		end 'returnPoint' else 'breakpoint'
+			user = held
+		end 'breakpoint'
+	end 'hold'
 end 'Trap'
 
 export enum ProgramState
@@ -104,11 +112,7 @@ export type DebugEngine
 		let held = self.trapAt(offset)
 		if held.isSome() 'already'
 			let i = held.unwrap()
-			if temporary 'temp'
-				(try traps.get(i) otherwise panic("traps: index out of range")).temporary = true
-			end 'temp' else 'user'
-				(try traps.get(i) otherwise panic("traps: index out of range")).user = true
-			end 'user'
+			(try traps.get(i) otherwise panic("traps: index out of range")).hold(temporary, held: true)
 			return true
 		end 'already'
 		let address = plus(textBase, by: offset)
@@ -125,11 +129,7 @@ export type DebugEngine
 		let held = self.trapAt(offset)
 		if not held.isSome() then return false
 		let i = held.unwrap()
-		if temporary 'temp'
-			(try traps.get(i) otherwise panic("traps: index out of range")).temporary = false
-		end 'temp' else 'user'
-			(try traps.get(i) otherwise panic("traps: index out of range")).user = false
-		end 'user'
+		(try traps.get(i) otherwise panic("traps: index out of range")).hold(temporary, held: false)
 		if (try traps.get(i) otherwise panic("traps: index out of range")).user or (try traps.get(i) otherwise panic("traps: index out of range")).temporary then return true
 		var original = ByteArray.create(0)
 		original.push((try traps.get(i) otherwise panic("traps: index out of range")).saved)
@@ -158,8 +158,8 @@ export type DebugEngine
 	// codeOf is a function's code as the compiler wrote it: the program's bytes with the byte each trap covers put back. It is
 	// the one read of code that decoding and unwinding make, since an int3 of a breakpoint is not the instruction it covers.
 	export function codeOf(f Count) returns Option with ByteArray
-		let start = reader.funcStart(f)
-		let past = reader.funcEnd(f)
+		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+		let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
 		var code = ByteArray.create(0)
 		match consumes host.readMemory(plus(textBase, by: start), count: minus(past, by: start)) 'read'
 			some(bytes) then code = bytes
@@ -176,9 +176,9 @@ export type DebugEngine
 	export function boundaryAt(f Count, offset Count) returns Option with InstructionStart
 		let code = self.codeOf(f)
 		if not code.isSome() then return Option.none
-		let start = reader.funcStart(f)
+		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 		let row = reader.rowAt(f, offset: offset)
-		let anchor = reader.lineOffset(row.unwrap()) if row.isSome() else start
+		let anchor = reader.word(reader.lines, i: row.unwrap(), field: mxdbg.MxdbgLineCodeOffset) as Count if row.isSome() else start
 		return Option.some(instructionStartAt(code.unwrap(), codeStart: start, anchor: anchor, offset: offset))
 	end 'boundaryAt'
 
@@ -454,7 +454,7 @@ export type DebugEngine
 				end 'runOver'
 			end 'called'
 			if entering 'entering'
-				if offset >= bodyStart(reader, f: callee) and offset < reader.funcEnd(callee) 'inBody'
+				if offset >= bodyStart(reader, f: callee) and offset < reader.word(reader.funcs, i: callee, field: mxdbg.MxdbgFuncCodeEnd) as Count 'inBody'
 					return self.settle(Outcome.arrived(thread))
 				end 'inBody'
 				continue 'instructions'
