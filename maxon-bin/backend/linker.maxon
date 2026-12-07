@@ -595,9 +595,8 @@ end 'defineAt'
 // markLive finds the sections and pieces that the entry reaches through the symbols and data their code refers to. The
 // layout does not depend on the order they are found in.
 function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget)
-	try (try links.get(start.unit) otherwise panic("links: index out of range")).liveCode.set(start.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
 	var work = LiveSectionList.create(0)
-	work.push(LiveSection.make(start.unit, index: start.part))
+	reachCode(links, work: work, unit: start.unit, part: start.part)
 	var at = 0 as Count
 	while at < work.count() 'reach'
 		let section = work.get(at).clone()
@@ -631,15 +630,18 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 		end 'undefined' else if target.kind == LinkTargetKind.linkData 'dataTarget'
 			try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 		end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
-			if not (try links.get(target.unit) otherwise panic("links: index out of range")).liveCodeAt(target.part) 'fresh'
-				try (try links.get(target.unit) otherwise panic("links: index out of range")).liveCode.set(target.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
-				work.push(LiveSection.make(target.unit, index: target.part))
-			end 'fresh'
+			reachCode(links, work: work, unit: target.unit, part: target.part)
 		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode 'unknown'
 			panic("link: unknown target kind {target.kind.name}")
 		end 'unknown'
 	end 'symbols'
 end 'markSection'
+
+function reachCode(mutates links LinkUnitList, mutates work LiveSectionList, unit Count, part Count)
+	if (try links.get(unit) otherwise panic("links: index out of range")).liveCodeAt(part) then return
+	try (try links.get(unit) otherwise panic("links: index out of range")).liveCode.set(part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
+	work.push(LiveSection.make(unit, index: part))
+end 'reachCode'
 
 // LinkSizes are how much code, read-only data and data the live parts of every unit take.
 type LinkSizes
@@ -840,9 +842,9 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 	for p in 0 upto l.liveData.count() 'pieces'
 		if not l.liveData.get(p) then continue 'pieces'
 		if l.readOnlyAt(p) 'constant'
-			copyRange(parts.constants, at: try l.constBase + l.dataAtAt(p) otherwise panic("link: data past memory"), src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(p + 1))
+			copyPiece(parts.constants, base: l.constBase, l: l, p: p, src: u.data.bytes)
 		end 'constant' else 'data'
-			copyRange(parts.data, at: try l.dataBase + l.dataAtAt(p) otherwise panic("link: data past memory"), src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(p + 1))
+			copyPiece(parts.data, base: l.dataBase, l: l, p: p, src: u.data.bytes)
 		end 'data'
 	end 'pieces'
 	for d in 0 upto u.data.depths.count() 'depths'
@@ -891,6 +893,10 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		end 'symbolFixups'
 	end 'sections'
 end 'copyAndPatch'
+
+function copyPiece(mutates into ByteArray, base Count, l LinkUnit, p Count, src ByteArray)
+	copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(nextCount(p)))
+end 'copyPiece'
 
 // LinkImports are the library functions an executable imports, which are the ones its live sections call and no other:
 // the names its table binds, in the order of their slots, and the function's name of each slot that a fixup names. A PE

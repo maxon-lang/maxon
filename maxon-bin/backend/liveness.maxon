@@ -110,29 +110,20 @@ type Operands
 
 	function addRead(mutates self, r MReg, slot Count)
 		if isVirtual(r) 'virtual'
-			if readLen < reads.count() 'room'
-				reads.set(readLen, value: r)
-				try slots.set(readLen, value: slot) otherwise panic("slots: index out of range")
-			end 'room' else 'grow'
-				reads.push(r)
-				slots.push(slot)
-			end 'grow'
+			placeAt(reads, at: readLen, value: r)
+			placeAt(slots, at: readLen, value: slot)
 			readLen = nextCount(readLen)
 		end 'virtual' else if isPhysical(r) 'physical'
-			physReads = physReads or (regBit(physicalNumber(r)) and not reserved)
+			physReads = physReads or heldBit(r, reserved: reserved)
 		end 'physical'
 	end 'addRead'
 
 	function addWrite(mutates self, r MReg)
 		if isVirtual(r) 'virtual'
-			if writeLen < writes.count() 'room'
-				writes.set(writeLen, value: r)
-			end 'room' else 'grow'
-				writes.push(r)
-			end 'grow'
+			placeAt(writes, at: writeLen, value: r)
 			writeLen = nextCount(writeLen)
 		end 'virtual' else if isPhysical(r) 'physical'
-			physWrites = physWrites or (regBit(physicalNumber(r)) and not reserved)
+			physWrites = physWrites or heldBit(r, reserved: reserved)
 		end 'physical'
 	end 'addWrite'
 
@@ -220,6 +211,21 @@ type Operands
 		return try writes.get(at) otherwise panic("Operands.writes: an index past the end")
 	end 'writeAt'
 end 'Operands'
+
+// placeAt makes the element at of a value, at at most a's end: a list that keeps its room from one use to the next grows only
+// when at is its end.
+function placeAt(mutates a Array with T, at Count, consumes value T) uses T where T implements Droppable
+	if at < a.count() 'room'
+		a.set(at, value: value)
+	end 'room' else 'grow'
+		a.push(value)
+	end 'grow'
+end 'placeAt'
+
+// heldBit is the bit of the physical register r that allocation may give a value: none of a reserved register.
+function heldBit(r MReg, reserved RegMask) returns RegMask
+	return regBit(physicalNumber(r)) and not reserved
+end 'heldBit'
 
 // useOperand is the register a use of slot slot names in the instruction at k.
 function useOperand(fn MirFunction, k Count, slot Count) returns MReg
@@ -465,24 +471,32 @@ end 'prepareBlocks'
 // does, which the spiller's walks along a block and its use lists read. A block the layout leaves out is left empty.
 function writeLayout(mutates fn MirFunction)
 	if inLayout(fn) then return
-	// order lists the instructions block by block in the layout's order; those of a block it leaves out are dropped.
 	var order = project.CountList.create(0)
-	order.reserve(fn.instrs.count())
 	var spans = ir.SpanList.create(0)
-	// flags has the room of arrange's flags, by instruction, which it then holds.
-	var flags = BoolList.create(fn.instrs.count(), zeroed: false)
+	// flags drops no instruction, and then is the room of arrange's flags, by instruction.
+	var flags = BoolList.create(fn.instrs.count(), zeroed: true)
+	listLayout(fn, dropped: flags, order: order, spans: spans)
+	arrangeLayout(fn, order: order, spans: spans, flags: flags)
+end 'writeLayout'
+
+// listLayout lists in order the instructions of fn that dropped does not flag, block by block in the order of its layout,
+// with their spans, and gives those blocks their new ranges; arrangeLayout then moves them there.
+function listLayout(mutates fn MirFunction, dropped BoolList, mutates order project.CountList, mutates spans ir.SpanList)
+	order.clear()
+	order.reserve(fn.instrs.count())
+	spans.clear()
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		let first = order.count()
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+			if (try dropped.get(k) otherwise panic("dropped: index out of range")) then continue 'instrs'
 			order.push(k)
 			keepSpan(spans, fn: fn, k: k)
 		end 'instrs'
 		fn.blockAt(b).first = first
 		fn.blockAt(b).endAt = order.count()
 	end 'blocks'
-	arrangeLayout(fn, order: order, spans: spans, flags: flags)
-end 'writeLayout'
+end 'listLayout'
 
 // arrangeLayout ends a pass that listed in order the instructions of fn it keeps, block by block in the order of the
 // layout, with their spans beside them, and gave those blocks their new ranges: a block the layout leaves out is left
