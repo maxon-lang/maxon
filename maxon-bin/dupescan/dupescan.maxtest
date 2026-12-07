@@ -433,10 +433,10 @@ function mixedLines() returns StringArray
 	return ["\tvar total = values.count() * scale + 1\n", "\tlet first = try values.get(0) otherwise 0\n", "\treport(total, first: first, scale: scale)\n", "\tif total > first then total = total - first\n", "\t_ = values.slice(first, endPos: total)\n", "\ttotal = try total * 2 otherwise panic(\"big\")\n", "\tassert(total != first, message: \"same\")\n", "\treturn total + first * scale - 1\n"]
 end 'mixedLines'
 
-// longerLines are mixedLines each with names and operators added: so many that no run of them, against the lines of the
-// other parity, is alikeEnough, and so few that half of them among mixedLines are.
+// longerLines are mixedLines each with names and operators added, and no callee or label: so many that no run of them,
+// against the lines of the other parity, is alikeEnough, and so few that half of them among mixedLines are.
 function longerLines() returns StringArray
-	return ["\tvar total = values.count() * scale + 1 + limit * 2 - depth * 3\n", "\tlet first = try values.get(0 + depth * limit - scale * 2) otherwise 0\n", "\treport(total, first: first, scale: scale, depth: depth + limit * 2, limit: limit - scale)\n", "\tif total > first + depth * 2 - limit * 3 + scale then total = total - first\n", "\t_ = values.slice(first, endPos: total + depth * limit - 2 * scale)\n", "\ttotal = try total * 2 + depth * limit - scale * 2 otherwise panic(\"big\")\n", "\tassert(total != first and depth > limit + scale * 2, message: \"same\")\n", "\treturn total + first * scale - 1 + depth * limit - 2 * scale\n"]
+	return ["\tvar total = values.count() * scale + 1 + limit * 2 - depth * 3\n", "\tlet first = try values.get(0 + depth * limit - scale * 2) otherwise 0\n", "\treport(total, first: first, scale: scale + depth * limit * 2 - limit + scale * depth - 1)\n", "\tif total > first + depth * 2 - limit * 3 + scale then total = total - first\n", "\t_ = values.slice(first, endPos: total + depth * limit - 2 * scale)\n", "\ttotal = try total * 2 + depth * limit - scale * 2 otherwise panic(\"big\")\n", "\tassert(total != first and depth > limit + scale * 2, message: \"same\")\n", "\treturn total + first * scale - 1 + depth * limit - 2 * scale\n"]
 end 'longerLines'
 
 // mixed is a function of mixedBody.
@@ -485,12 +485,16 @@ test 'three functions each sharing a different part with each other are three gr
 	if found != "0+1 0+2 1+2" then panic("dupescan: the groups are {found}")
 end 'three functions each sharing a different part with each other are three groups of two'
 
-// boxed is a function of one record literal of the labels given: its labels are a quarter of its tokens.
+// boxed is a function of one record literal of the labels given. Its first field's value is long, so the literal's first 12
+// tokens hold its first label alone: two literals of one first label are seeded whatever their other labels.
 function boxed(name String, labels StringArray) returns String
 	var fields = ""
 	for l in labels 'labels'
-		if fields != "" then fields = "{fields}, "
-		fields = "{fields}{l}: x"
+		if fields == "" 'first'
+			fields = "{l}: x + x * 2 - x / 3 + x * 4"
+		end 'first' else 'other'
+			fields = "{fields}, {l}: x"
+		end 'other'
 	end 'labels'
 	return "function {name}(x Count) returns Box\n\treturn Box\{{fields}\}\nend '{name}'\n"
 end 'boxed'
@@ -501,6 +505,69 @@ test 'two record literals that differ only in their field labels are no group'
 	let groups = scanned([first, second])
 	if groups.count() != 0 then panic("dupescan: {groups.count()} groups of records with other labels")
 end 'two record literals that differ only in their field labels are no group'
+
+test 'two record literals with nine of their ten field labels other are no group'
+	let first = boxed("boxA", labels: ["width", "height", "depth", "weight", "price", "stock", "left", "right", "top", "bottom"])
+	let second = boxed("boxB", labels: ["width", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"])
+	let groups = scanned([first, second])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two record literals with nine of their ten field labels other are no group'
+
+// sixCalls is a function of six statements, each calling one of the callees with the same arguments and labels past its
+// first 12 tokens, which seed it whatever it calls.
+function sixCalls(name String, callees StringArray) returns String
+	let lines = ["\tlet a = n + n * 2 - n / 3 + n * 4 + {stringAt(callees, at: 0)}(xs, from: n, step: 2)\n", "\tlet b = a + n * 3 - a / 2 + n * 5 + {stringAt(callees, at: 1)}(a, by: n, round: true)\n", "\ta = a + b * 2 - n / 4 + b * 6 + {stringAt(callees, at: 2)}(a, b: b, label: \"first\")\n", "\tb = b + a * 3 - n / 5 + a * 7 + {stringAt(callees, at: 3)}(xs, at: n, value: a + b)\n", "\ta = a - b * 4 + n / 6 - b * 8 + {stringAt(callees, at: 4)}(a, count: b, level: 2)\n", "\treturn a + b * 5 - n / 7 + a * 9 + {stringAt(callees, at: 5)}(xs, total: a * b)\n"]
+	var text = "function {name}(xs Items, n Count) returns Count\n"
+	for line in lines 'lines'
+		text = "{text}{line}"
+	end 'lines'
+	return "{text}end '{name}'\n"
+end 'sixCalls'
+
+test 'two functions whose every statement calls another function are no group'
+	let first = sixCalls("first", callees: ["measure", "scale", "report", "store", "log", "finish"])
+	let second = sixCalls("second", callees: ["estimate", "stretch", "announce", "keep", "trace", "conclude"])
+	let groups = scanned([first, second])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two functions whose every statement calls another function are no group'
+
+test 'a copy whose one statement calls another function is a group'
+	let first = sixCalls("first", callees: ["measure", "scale", "report", "store", "log", "finish"])
+	let second = sixCalls("second", callees: ["measure", "scale", "announce", "store", "log", "finish"])
+	requireScopes(scanned([first, second]), scopes: ["first", "second"])
+end 'a copy whose one statement calls another function is a group'
+
+// nestedCall is a function whose loop holds an if whose block calls the callee: only that call's statement is a changed
+// pair, so the loop and the if around it stay alike.
+function nestedCall(name String, callee String) returns String
+	return "function {name}(values Array with Count, limit Count) returns Count\n\tvar total = 0 as Count\n\tfor v in values 'each'\n\t\tif v > limit 'over'\n\t\t\tlet scaled = v * limit + total / 2 - limit * 3\n\t\t\ttotal = try total + scaled * 2 otherwise panic(\"first overflows\")\n\t\t\t{callee}(total, value: v, limit: limit)\n\t\t\tlet shifted = scaled * 4 - total + v * limit\n\t\t\ttotal = try total + shifted otherwise panic(\"first overflows twice\")\n\t\tend 'over'\n\tend 'each'\n\treturn total\nend '{name}'\n"
+end 'nestedCall'
+
+test 'a copy whose call in an if in a loop calls another function is a group of it whole'
+	let g = onlyGroup(scanned([nestedCall("first", callee: "report"), nestedCall("second", callee: "announce")]))
+	requirePlace(g, at: 0, file: 0, firstLine: 1, lastLine: 13)
+	requirePlace(g, at: 1, file: 1, firstLine: 1, lastLine: 13)
+	if g.similarity != 87 then panic("dupescan: a copy with one changed nested call is {g.similarity}% alike")
+end 'a copy whose call in an if in a loop calls another function is a group of it whole'
+
+// The copy's third statement calls another function, and a statement is inserted after it: the two statements before them
+// are a copy of their own, though their cut with the last statement is not as alike as the options ask.
+test 'the statements of a copy before a statement that calls another function are a group'
+	let text = "function open(mutates sel Selector, fn Function, start Count, symbol Rt, box Value, index Value, slow LabelID, done LabelID, keeps Keeps)\n\tif symbol == Rt.rtStrsOpen 'strings'\n\t\tlet atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))\n\t\tlet data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)\n\t\tlet at = sel.elementAddress(data, index: index, shift: stringElementShift)\n\t\tsel.emptyString(at, disp: 0)\n\t\tsel.reach(done, value: at, keeps: keeps)\n\tend 'strings' else if symbol == Rt.rtRecsOpen 'records'\n\t\tlet bytes = sel.constantArg(fn, start: start, index: 2)\n\t\tlet atEnd = sel.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start)))\n\t\tlet data = sel.pushInPlace(box, index: index, atEnd: atEnd, slow: slow)\n\t\tlet at = sel.strideAddress(data, index: index, bytes: bytes)\n\t\tsel.reach(done, value: at, keeps: keeps)\n\tend 'records'\nend 'open'\n"
+	let g = onlyGroup(scanned([text]))
+	requirePlace(g, at: 0, file: 0, firstLine: 3, lastLine: 4)
+	requirePlace(g, at: 1, file: 0, firstLine: 10, lastLine: 11)
+end 'the statements of a copy before a statement that calls another function are a group'
+
+// guarded is a function whose loop an if of the condition holds.
+function guarded(name String, condition String) returns String
+	return "function {name}(values Array with Count, limit Count) returns Count\n\tvar total = 0 as Count\n\tif {condition} 'ok'\n\t\tfor v in values 'each'\n\t\t\ttotal = try total + v * limit otherwise panic(\"guarded overflows\")\n\t\t\treport(total, value: v, limit: limit)\n\t\tend 'each'\n\tend 'ok'\n\treturn total\nend '{name}'\n"
+end 'guarded'
+
+// The header of an if is a statement of its own: its other call leaves the statements of its block alike.
+test 'a copy whose if calls another function in its condition is a group of it whole'
+	requireScopes(scanned([guarded("valid", condition: "limit.isValid()"), guarded("positive", condition: "limit.isPositive()")]), scopes: ["valid", "positive"])
+end 'a copy whose if calls another function in its condition is a group of it whole'
 
 let tally = "function tally(items Array with Entry, limit Count) returns Count\n\tvar total = 0 as Count\n\tfor e in items 'each'\n\t\tif e.kind == Kind.small and e.size > limit then continue 'each'\n\t\ttotal = try total + e.size * 3 otherwise panic(\"tally overflows\")\n\t\treport(total, kind: e.kind)\n\tend 'each'\n\treturn total\nend 'tally'\n"
 
@@ -607,7 +674,7 @@ end 'copies of one function one after another in a file are one group of all of 
 
 test 'a copy whose last seeded statement differs past its first tokens keeps that statement'
 	let first = "function first(xs Array with Count, n Count) returns Count\n\tlet a = n + 1\n\tlet total = combine(xs, from: a, count: n, step: 1).limit + measure(xs)\n\treturn total\nend 'first'\n"
-	let second = "function second(ys Array with Count, m Count) returns Count\n\tlet b = m + 2\n\tlet sum = combine(ys, from: b, count: m, step: 2).limit + estimate(ys)\n\treturn sum\nend 'second'\n"
+	let second = "function second(ys Array with Count, m Count) returns Count\n\tlet b = m + 2\n\tlet sum = combine(ys, from: b, count: m, step: 2).limit + measure(ys) * 3\n\treturn sum\nend 'second'\n"
 	requireScopes(scanned([first, second]), scopes: ["first", "second"])
 end 'a copy whose last seeded statement differs past its first tokens keeps that statement'
 
@@ -627,15 +694,15 @@ test 'a copy whose last seed lies in the block of an earlier seeded statement ke
 end 'a copy whose last seed lies in the block of an earlier seeded statement keeps that statement whole'
 
 test 'a statement alike two of the other place still continues the chain from the seed before them'
-	let first = "function instanceCrossings(tt TypeSlot, reads TypeTable, state TypeID) returns Count\n\tlet orig = typeEntry(tt, reads: reads, t: state).effectiveOrigin()\n\tlet params = cloneTypeArgs(typeEntry(tt, reads: reads, t: orig).typeParams)\n\tif params.count() == 0 then return 0\n\tlet args = cloneTypeArgs(typeEntry(tt, reads: reads, t: state).typeArgs)\n\tlet name = typeEntry(tt, reads: reads, t: orig).name.clone()\n\treturn args.count() + name.byteLength()\nend 'instanceCrossings'\n"
-	let second = "function namesHashable(tt TypeSlot, reads TypeTable, iface TypeID) returns bool\n\tif iface == noType then return false\n\tlet origin = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()\n\tif typeEntry(tt, reads: reads, t: origin).name == hashableName then return true\n\tlet extended = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).conforms)\n\treturn extended.count() > 0\nend 'namesHashable'\n"
+	let first = "function instanceCrossings(tt TypeSlot, reads TypeTable, state TypeID) returns Count\n\tlet orig = typeEntry(tt, reads: reads, t: state).effectiveOrigin()\n\tlet params = cloneTypeArgs(typeEntry(tt, reads: reads, t: orig).typeParams)\n\tif params.count() == 0 or params.count() > orig.count() then return 0\n\tlet args = cloneTypeArgs(typeEntry(tt, reads: reads, t: state).typeArgs)\n\tlet name = typeEntry(tt, reads: reads, t: orig).name.clone()\n\treturn args.count() + name.byteLength()\nend 'instanceCrossings'\n"
+	let second = "function namesHashable(tt TypeSlot, reads TypeTable, iface TypeID) returns bool\n\tif iface == noType then return false\n\tlet origin = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()\n\tif origin.count() == 0 or origin.count() > iface.count() then return true\n\tlet extended = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).conforms)\n\treturn extended.count() > 0\nend 'namesHashable'\n"
 	let g = onlyGroup(scannedWith(["file0.maxon", "file1.maxon"], texts: [first, second], options: Options.make(defaultTokens, similarity: alikeEnough)))
 	requirePlace(g, at: 0, file: 0, firstLine: 2, lastLine: 5)
 	requirePlace(g, at: 1, file: 1, firstLine: 3, lastLine: 5)
 end 'a statement alike two of the other place still continues the chain from the seed before them'
 
 test 'statements copied right after themselves in one function are a group of the two copies'
-	let text = "function record(a Accumulation, e Span)\n\tvar delta = e.clone()\n\tif a.subtract then delta = Span.make(e.hi.neg(), hi: e.lo.neg())\n\tlet local = a.place.root\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).statements = try (try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).statements + 1 otherwise panic(\"ranges: too many accumulator statements\")\n\tlet raise = capped((try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).raise.add(scaled(times, b: ast.maxI128(delta.hi, b: ast.I128.zero()))))\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).raise = raise\n\tlet lower = capped((try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).lower.add(scaled(times, b: ast.maxI128(delta.lo.neg(), b: ast.I128.zero()))))\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).lower = lower\nend 'record'\n"
+	let text = "function record(a Accumulation, e Span)\n\tvar delta = e.clone()\n\tif a.subtract then delta = Span.make(e.hi.neg(), hi: e.lo.neg())\n\tlet local = a.place.root\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).statements = try (try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).statements + 1 otherwise panic(\"ranges: too many accumulator statements\")\n\tlet raise = capped((try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).raise.add(scaled(times, b: ast.maxI128(delta.hi, b: ast.I128.zero()))))\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).raise = raise\n\tlet lower = capped((try accumulated.get(local) otherwise panic(\"accumulated: index out of range\")).lower.add(scaled(times, b: ast.maxI128(delta.lo, b: ast.I128.zero()))))\n\t(try accumulated.get(local) otherwise panic(\"ranges: no element \{local\} in accumulated\")).lower = lower\nend 'record'\n"
 	let g = onlyGroup(scannedWith(["file0.maxon"], texts: [text], options: Options.make(defaultTokens, similarity: alikeEnough)))
 	requirePlace(g, at: 0, file: 0, firstLine: 6, lastLine: 7)
 	requirePlace(g, at: 1, file: 0, firstLine: 8, lastLine: 9)
@@ -653,7 +720,7 @@ end 'a chain from statements of one function into the next keeps its copy across
 
 test 'statements copied whole after statements that a copy changed past their first tokens are a group'
 	let same = "\tprint(total, rest, prefix: name, suffix: label, width: 12)\n\treturn total.add(rest, scaled: depth, rounded: true)\nend 'f'\n"
-	let changed = "function f(values Array with Count, limit Count, depth Count) returns Count\n\tlet total = values.first(where: limit, count: depth).add(x, y, z, w, v, u)\n\tvar rest = [limit, depth, 3].sum(x, y, z, w, v, u, t) as Count\n\tif depth > limit and total < 9 then depth = limit - compute(x, y, z, w, v)\n{same}"
+	let changed = "function f(values Array with Count, limit Count, depth Count) returns Count\n\tlet total = values.first(where: limit, count: depth) + x * y - z * w + v - u * 2 + 1\n\tvar rest = [limit, depth, 3].sum(x, y, z, w, v, u, t) as Count\n\tif depth > limit and total < 9 then depth = limit - (x * y - z + w * v)\n{same}"
 	let kept = "function f(values Array with Count, limit Count, depth Count) returns Count\n\tlet total = values.first(where: limit, count: depth)\n\tvar rest = [limit, depth, 3].sum() as Count\n\tif depth > limit and total < 9 then depth = limit - 1\n{same}"
 	let group = onlyGroup(scanned([changed, kept]))
 	requirePlace(group, at: 0, file: 0, firstLine: 3, lastLine: 6)
@@ -679,9 +746,24 @@ function outputsFunction(name String, param String) returns String
 	return "function {name}({param} Types, runtime RuntimeTable, built Built) returns Outputs\n\tvar outs = Outputs.create(0)\n{outputRows(param)}\treturn outs\nend '{name}'\n"
 end 'outputsFunction'
 
-// longRow is a push of more than defaultTokens tokens, its callee named from name, with tweak written into its last call.
+// alikeRows is a table of eight pushes of one callee, each of a shape of its own, alike but for their outputs and
+// arguments: each row is under defaultTokens.
+function alikeRows(param String) returns String
+	let rows = ["\touts.push(output.Output.make(declareOutput.clone(), code: try tableText({param}, built: built)))\n", "\touts.push(output.Output.make(recordOutput.clone(), code: tableText({param}, built: built)))\n", "\touts.push(output.Output.make(runtimeOutput.clone(), code: tableText({param}, runtime, built: built)))\n", "\touts.push(output.Output.make(intrinsicsOutput.clone(), code: tableText(built, built: built + 1)))\n", "\touts.push(output.Output.make(checkOutput.clone(), code: tableText(built, built: built * 2 + 1)))\n", "\touts.push(output.Output.make(interpOutput.clone(), code: try tableText(runtime, built: built - 1)))\n", "\touts.push(output.Output.make(convertOutput.clone(), code: tableText({param}, built: built * 7)))\n", "\touts.push(output.Output.make(coroutinesOutput.clone(), code: tableText({param}, built: built - 8)))\n"]
+	var text = ""
+	for r in rows 'rows'
+		text = "{text}{r}"
+	end 'rows'
+	return text
+end 'alikeRows'
+
+function tableFunction(name String, param String) returns String
+	return "function {name}({param} Types, runtime RuntimeTable, built Built) returns Outputs\n\tvar outs = Outputs.create(0)\n{alikeRows(param)}\treturn outs\nend '{name}'\n"
+end 'tableFunction'
+
+// longRow is a push of more than defaultTokens tokens, its output named from name, with tweak written into its last call.
 function longRow(name String, tweak String) returns String
-	return "\touts.push(output.Output.make({name}Output.clone(), code: {name}Text(table, built: built, first: measure(table, by: 1), second: limit(table, of: 2), third: count(table, at: 3{tweak}))))\n"
+	return "\touts.push(output.Output.make({name}Output.clone(), code: tableText(table, built: built, first: measure(table, by: 1), second: limit(table, of: 2), third: count(table, at: 3{tweak}))))\n"
 end 'longRow'
 
 test 'a table of rows alike but for their callees, each under the size of a copy, is no group'
@@ -690,7 +772,7 @@ test 'a table of rows alike but for their callees, each under the size of a copy
 end 'a table of rows alike but for their callees, each under the size of a copy, is no group'
 
 test 'three alike rows of other shapes, each the size of a copy, are one group of three'
-	let text = "function fill(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: " + 1")}{longRow("gamma", tweak: ", extra: 4")}end 'fill'\n"
+	let text = "function fill(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: " + 1")}{longRow("gamma", tweak: ", 4")}end 'fill'\n"
 	let g = onlyGroup(scannedDefault([text]))
 	requirePlace(g, at: 0, file: 0, firstLine: 2, lastLine: 2)
 	requirePlace(g, at: 1, file: 0, firstLine: 3, lastLine: 3)
@@ -745,9 +827,15 @@ test 'a region that ends before the line end of the last statement of a stretch 
 end 'a region that ends before the line end of the last statement of a stretch counts the stretch one period'
 
 test 'a near copy of a table of alike rows counts one row, and a verbatim copy all of them'
-	let groups = scannedDefault([outputsFunction("first", param: "t"), outputsFunction("second", param: "types"), outputsFunction("third", param: "t")])
+	let groups = scannedDefault([tableFunction("first", param: "t"), tableFunction("second", param: "types"), tableFunction("third", param: "t")])
 	requireScopes(groups, scopes: ["first", "third"])
 end 'a near copy of a table of alike rows counts one row, and a verbatim copy all of them'
+
+// Rows that call other functions are no stretch, so a near copy of them is a copy of every row.
+test 'a near copy of a table of rows that call other functions is a group of the whole table'
+	let groups = scannedDefault([outputsFunction("first", param: "t"), outputsFunction("second", param: "types"), outputsFunction("third", param: "t")])
+	requireScopes(groups, scopes: ["first", "second", "third"])
+end 'a near copy of a table of rows that call other functions is a group of the whole table'
 
 function regionsOf(bounds Links) returns Regions
 	var regions = Regions.create(0)
@@ -803,11 +891,11 @@ function placeLines(p Place) returns String
 end 'placeLines'
 
 test 'a statement copied into a loop that one region holds whole and the other cuts is a group'
-	requireGroup(scannedDefault(["function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, mutates path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms\n\tselectOrRefuse(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: closure, errs: errs)\n\tlet due = exchange(sel.due, value: ir.WitnessTableList.create(0))\n\tfor i in 0 upto due.count() 'tables'\n\t\temitTable(sel.u, p: p, ms: ms, t: due.get(i), typeSymbol: typeNameSymbol(p, ms: ms, t: due.get(i).concrete))\n\tend 'tables'\n\tlet thunks = exchange(sel.dueThunks, value: ast.FuncIDList.create(0))\n\tfor i in 0 upto thunks.count() 'thunks'\n\t\tlet started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunks.get(i))\n\t\temitAsyncThunk(sel.u, p: p, ms: ms, symbol: asyncThunkSymbol(started), callee: thunks.get(i), calleeSymbol: started)\n\tend 'thunks'\n\tfor i in 0 upto f.bodies.count() 'bodies'\n\t\tlet body = bodySymbol(symbol, index: i)\n\t\tpath.push(i)\n\t\tselectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: not isBehaviourBody(f.bodies.get(i)), errs: errs)\n\t\ttry path.pop() otherwise panic(\"backend: the path of a body ran out\")\n\t\tif isBehaviourBody(f.bodies.get(i)) 'behaviour'\n\t\t\temitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: isPostedBody(f, index: i))\n\t\tend 'behaviour' else if ownsCaptures(f.bodies.get(i)) 'owns'\n\t\t\temitCaptureDrop(sel.u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)\n\t\tend 'owns'\n\tend 'bodies'\nend 'selectFunctionTree'\n\nexport function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms\n\tvar sel = Selector.new(verifies, target: p.target)\n\tsel.allocator.spiller.clock = exchange(clock, value: EmitClock.off())\n\tsel.allocator.spiller.clock.restart()\n\tsel.functionStart = functionStartOf(p, module: ms.module)\n\tvar path = project.CountList.create(0)\n\tvar source = Source.new()\n\tfor i in 0 upto fns.count() 'each'\n\t\tlet symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fns.get(i).decl)\n\t\tlet instance = ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl))\n\t\tsel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: fns.get(i).decl)\n\t\tsource.forget()\n\t\tselectFunctionTree(sel, p: p, ms: ms, fns: fns, at: i, f: fns.get(i), path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: false, errs: errs)\n\tend 'each'\n\tsel.u.asm.endLabels()\n\tsel.allocator.spiller.clock.lap(EmitPhase.selection)\n\tclock = exchange(sel.allocator.spiller.clock, value: EmitClock.off())\n\treturn exchange(sel.u, value: CodeUnit.new())\nend 'emitModule'\n"]), first: "15-15", second: "37-37")
+	requireGroup(scannedDefault(["function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, mutates path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms\n\tselectOrRefuse(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: closure, errs: errs)\n\tlet due = exchange(sel.due, value: ir.WitnessTableList.create(0))\n\tfor i in 0 upto due.count() 'tables'\n\t\temitTable(sel.u, p: p, ms: ms, t: due.get(i), typeSymbol: typeNameSymbol(p, ms: ms, t: due.get(i).concrete))\n\tend 'tables'\n\tlet thunks = exchange(sel.dueThunks, value: ast.FuncIDList.create(0))\n\tfor i in 0 upto thunks.count() 'thunks'\n\t\tlet started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunks.get(i))\n\t\temitAsyncThunk(sel.u, p: p, ms: ms, symbol: asyncThunkSymbol(started), callee: thunks.get(i), calleeSymbol: started)\n\tend 'thunks'\n\tfor i in 0 upto f.bodies.count() 'bodies'\n\t\tlet body = bodySymbol(symbol, index: i)\n\t\tpath.push(i)\n\t\tselectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: not isBehaviourBody(f.bodies.get(i)), errs: errs)\n\t\ttry path.pop() otherwise panic(\"backend: the path of a body ran out\")\n\t\tif isBehaviourBody(f.bodies.get(i)) 'behaviour'\n\t\t\temitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: isPostedBody(f, index: i))\n\t\tend 'behaviour' else if ownsCaptures(f.bodies.get(i)) 'owns'\n\t\t\temitCaptureDrop(sel.u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)\n\t\tend 'owns'\n\tend 'bodies'\nend 'selectFunctionTree'\n\nexport function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms\n\tvar sel = Selector.new(verifies, target: p.target)\n\tsel.allocator.spiller.clock = exchange(clock, value: EmitClock.off())\n\tsel.allocator.spiller.clock.restart()\n\tsel.functionStart = functionStartOf(p, module: ms.module)\n\tvar path = project.CountList.create(0)\n\tvar source = Source.new()\n\tfor i in 0 upto fns.count() 'each'\n\t\tlet symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fns.get(i).decl)\n\t\tlet instance = ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl))\n\t\tsel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: fns.get(i).decl)\n\t\tsource.forget()\n\t\tselectFunctionTree(sel, p: p, ms: ms, fns: fns, at: i, f: fns.get(i), path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: not isBehaviourBody(fns.get(i)), errs: errs)\n\tend 'each'\n\tsel.u.asm.endLabels()\n\tsel.allocator.spiller.clock.lap(EmitPhase.selection)\n\tclock = exchange(sel.allocator.spiller.clock, value: EmitClock.off())\n\treturn exchange(sel.u, value: CodeUnit.new())\nend 'emitModule'\n"]), first: "15-15", second: "37-37")
 end 'a statement copied into a loop that one region holds whole and the other cuts is a group'
 
 test 'a copy whose first seed ties with a later seed of its statement for the next seed is a group'
-	requireGroup(scannedDefault(["function nextIndex(mutates u CodeUnit, a ast.TargetArch, indexDisp Imm32, stride Count, top LabelID)\n\trLoad(u, a: a, dst: rWork, base: rFrame, disp: indexDisp)\n\trAddImm(u, a: a, dst: rWork, imm: imm32Of(stride))\n\trStore(u, a: a, base: rFrame, disp: indexDisp, src: rWork)\n\trJump(u, a: a, label: top)\nend 'nextIndex'\n\nfunction dropServiceRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)\n\tlet done = u.asm.newLabel()\n\troutinePrologue(u, a: a, locals: 3)\n\trLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)\n\tkeepHeld(u, a: a, offset: serviceStateOffset)\n\trLoad(u, a: a, dst: rWork, base: rSecond, disp: imm32Of(serviceEndingOffset))\n\trStore(u, a: a, base: rFrame, disp: routineLocal2, src: rWork)\n\trLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)\n\tcallRuntimeWithWork(u, a: a, entry: ir.Rt.rtServiceFreed)\n\tendHeld(u, a: a, p: p, ms: ms, ty: ty, done: done)\nend 'dropServiceRecord'\n"]), first: "2-4", second: "11-14")
+	requireGroup(scannedDefault(["function nextIndex(mutates u CodeUnit, a ast.TargetArch, indexDisp Imm32, stride Count, top LabelID)\n\trLoad(u, a: a, dst: rWork, base: rFrame, disp: indexDisp)\n\tkeepHeld(u, a: a, offset: stride)\n\trStore(u, a: a, base: rFrame, disp: indexDisp, src: rWork)\n\trJump(u, a: a, label: top)\nend 'nextIndex'\n\nfunction dropServiceRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)\n\tlet done = u.asm.newLabel()\n\troutinePrologue(u, a: a, locals: 3)\n\trLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)\n\tkeepHeld(u, a: a, offset: serviceStateOffset)\n\trLoad(u, a: a, dst: rWork, base: rSecond, disp: serviceEndingOffset)\n\trStore(u, a: a, base: rFrame, disp: routineLocal2, src: rWork)\n\trLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)\n\tcallRuntimeWithWork(u, a: a, entry: ir.Rt.rtServiceFreed)\n\tendHeld(u, a: a, p: p, ms: ms, ty: ty, done: done)\nend 'dropServiceRecord'\n"]), first: "2-4", second: "11-14")
 end 'a copy whose first seed ties with a later seed of its statement for the next seed is a group'
 
 test 'a copy whose next seed lies nearer the diagonal of a chain from another callable is a group'
@@ -816,7 +904,7 @@ test 'a copy whose next seed lies nearer the diagonal of a chain from another ca
 end 'a copy whose next seed lies nearer the diagonal of a chain from another callable is a group'
 
 test 'a copy whose chain a farther seed continues into statements not alike keeps the statements it copied'
-	requireGroup(scannedDefault(["function startMonitor(scheduler Count)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"monitorMain\"))\n\t#if os(Windows)\n\t\t__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment)))\n\t#endif\n\t__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)\nend 'startMonitor'\n", "function initThread(scheduler Count, context Count)\n\t__Raw.storeWord(context, offset: contextRandomOffset, value: __Raw.wrappingAdd(context, right: randomStep))\n\tlockScheduler(scheduler)\n\t__Raw.storeWord(context, offset: contextAllNextOffset, value: __Raw.loadWord(scheduler, offset: schedAllThreadsOffset))\n\tlet machine = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: 1)\n\t__Raw.storeWord(scheduler, offset: schedMachinesOffset, value: machine)\nend 'initThread'\n"]), first: "2-4", second: "2-4")
+	requireGroup(scannedDefault(["function startMonitor(scheduler Count)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.wrappingAdd(context, right: monitorStep))\n\t#if os(Windows)\n\t\t__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: __Raw.loadWord(windowsContextBytes, offset: windowsContextAlignment))\n\t#endif\n\t__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)\nend 'startMonitor'\n", "function initThread(scheduler Count, context Count)\n\t__Raw.storeWord(context, offset: contextRandomOffset, value: __Raw.wrappingAdd(context, right: randomStep))\n\tlockScheduler(scheduler)\n\t__Raw.storeWord(context, offset: contextAllNextOffset, value: __Raw.loadWord(scheduler, offset: schedAllThreadsOffset))\n\tlet machine = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: 1)\n\t__Raw.storeWord(scheduler, offset: schedMachinesOffset, value: machine)\nend 'initThread'\n"]), first: "2-4", second: "2-4")
 end 'a copy whose chain a farther seed continues into statements not alike keeps the statements it copied'
 
 test 'a copy right after its statements, whose regions share only a statement cut at their edges, is a group'
@@ -824,7 +912,7 @@ test 'a copy right after its statements, whose regions share only a statement cu
 end 'a copy right after its statements, whose regions share only a statement cut at their edges, is a group'
 
 test 'a copy nested a block deeper on one side, in loops whose seed reaches it, is a group of the inner copies'
-	requireGroup(scannedDefault(["function rewriteDiscards(toks Tokens) returns Tokens\n\tvar i = 0 as Count\n\twhile (i + 2) < toks.count() 'each'\n\t\tif textAt(toks, at: i) == \"let\" and textAt(toks, at: i + 1) == \"_\" and textAt(toks, at: i + 2) == \"=\" and (i == 0 or textAt(toks, at: i - 1) == \"then\") 'discard'\n\t\t\tvar out = tokensBetween(toks, start: 0, stop: i)\n\t\t\tout.append(tokensFrom(toks, start: i + 1))\n\t\t\treturn out\n\t\tend 'discard'\n\t\ti = i + 1\n\tend 'each'\n\treturn toks.clone()\nend 'rewriteDiscards'\n\nfunction dropRawBufferCasts(toks Tokens) returns Tokens\n\tvar i = 1 as Count\n\twhile (i + 1) < toks.count() 'each'\n\t\tlet declares = i >= 2 and (textAt(toks, at: i - 2) == \"var\" or textAt(toks, at: i - 2) == \"let\")\n\t\tif isWordAt(toks, at: i, word: \"as\") and not declares and (textAt(toks, at: i - 1) == \")\" or kindAt(toks, at: i - 1) == TokKind.ident) 'cast'\n\t\t\tvar at = i + 1\n\t\t\tif isCapabilityWord(textAt(toks, at: at)) then at = at + 1\n\t\t\tif textAt(toks, at: at) == \"__ManagedMemory\" and ((at + 1) == toks.count() or textAt(toks, at: at + 1) != \"with\") 'raw'\n\t\t\t\tvar out = tokensBetween(toks, start: 0, stop: i)\n\t\t\t\tout.append(tokensFrom(toks, start: at + 1))\n\t\t\t\treturn dropRawBufferCasts(out)\n\t\t\tend 'raw'\n\t\tend 'cast'\n\t\ti = i + 1\n\tend 'each'\n\treturn toks.clone()\nend 'dropRawBufferCasts'\n"]), first: "4-8", second: "21-25")
+	requireGroup(scannedDefault(["function rewriteDiscards(toks Tokens) returns Tokens\n\tvar i = 0 as Count\n\twhile (i + 2) < toks.count() 'each'\n\t\tif textAt(toks, at: i) == \"let\" and textAt(toks, at: i + 1) == \"_\" and textAt(toks, at: i + 2) == \"=\" and (i == 0 or textAt(toks, at: i - 1) == \"then\") 'discard'\n\t\t\tvar out = tokensBetween(toks, start: 0, stop: i)\n\t\t\tout.append(tokensFrom(toks, start: i + 1))\n\t\t\treturn out\n\t\tend 'discard'\n\t\ti = i + 1\n\tend 'each'\n\treturn toks.clone()\nend 'rewriteDiscards'\n\nfunction dropRawBufferCasts(toks Tokens) returns Tokens\n\tvar i = 1 as Count\n\twhile (i + 1) < toks.count() 'each'\n\t\tlet declares = i >= 2 and (textAt(toks, at: i - 2) == \"var\" or textAt(toks, at: i - 2) == \"let\")\n\t\tif isWordAt(toks, at: i, word: \"as\") and not declares and (textAt(toks, at: i - 1) == \")\" or kindAt(toks, at: i - 1) == TokKind.ident) 'cast'\n\t\t\tvar at = i + 1\n\t\t\tif isCapabilityWord(textAt(toks, at: at)) then at = at + 1\n\t\t\tif textAt(toks, at: at) == \"__ManagedMemory\" and textAt(toks, at: at + 1) != \"with\" and textAt(toks, at: at + 2) != \"as\" and (at == 1 or textAt(toks, at: at - 2) == \"then\") 'raw'\n\t\t\t\tvar out = tokensBetween(toks, start: 0, stop: i)\n\t\t\t\tout.append(tokensFrom(toks, start: at + 1))\n\t\t\t\treturn out\n\t\t\tend 'raw'\n\t\tend 'cast'\n\t\ti = i + 1\n\tend 'each'\n\treturn toks.clone()\nend 'dropRawBufferCasts'\n"]), first: "4-8", second: "21-25")
 end 'a copy nested a block deeper on one side, in loops whose seed reaches it, is a group of the inner copies'
 
 test 'a copy on another diagonal inside loops whose seed reaches it is a group though the loops are not'
@@ -883,11 +971,11 @@ function requireTogether(groups Groups, first String, second String)
 end 'requireTogether'
 
 test 'arms of one match alike one after another are a group'
-	requireTogether(scannedDefault(["function failJoin(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList)\n\tmatch clash 'k'\n\t\tarms then failArms(c, off: off, got: clashName(p, ms: ms, t: b, other: a), expected: clashName(p, ms: ms, t: a, other: b), errs: errs)\n\t\tbranches then checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.ternaryValueTypeMismatch(clashName(p, ms: ms, t: a, other: b), falseType: clashName(p, ms: ms, t: b, other: a)), errs: errs)\n\t\tfallback then checkFail(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(clashName(p, ms: ms, t: b, other: a), expected: clashName(p, ms: ms, t: a, other: b)), errs: errs)\n\t\tother then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: \"the branches produce \{clashName(p, ms: ms, t: a, other: b)\} and \{clashName(p, ms: ms, t: b, other: a)\}\", errs: errs)\n\t\toperator(op) then panic(\"the operator '\{op\}' joins no types\")\n\tend 'k'\nend 'failJoin'\n"]), first: "4-4", second: "5-5")
+	requireTogether(scannedDefault(["function failJoin(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList)\n\tmatch clash 'k'\n\t\tarms then failArms(c, off: off, got: clashName(p, ms: ms, t: b, other: a), expected: clashName(p, ms: ms, t: a, other: b), errs: errs)\n\t\tbranches then checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.ternaryValueTypeMismatch(clashName(p, ms: ms, t: a, other: b), falseType: clashName(p, ms: ms, t: b, other: a)), errs: errs)\n\t\tfallback then checkFail(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: diag.ternaryValueTypeMismatch(clashName(p, ms: ms, t: b, other: a), falseType: clashName(p, ms: ms, t: a, other: b)), errs: errs)\n\t\tother then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: \"the branches produce \{clashName(p, ms: ms, t: a, other: b)\} and \{clashName(p, ms: ms, t: b, other: a)\}\", errs: errs)\n\t\toperator(op) then panic(\"the operator '\{op\}' joins no types\")\n\tend 'k'\nend 'failJoin'\n"]), first: "4-4", second: "5-5")
 end 'arms of one match alike one after another are a group'
 
 test 'branches of one if alike one after another are a group'
-	requireGroup(scannedDefault(["function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, subject Reg, body BlockID)\n\tlet unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: st)\n\tlet fail = l.b.newBlock()\n\tlet form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)\n\tif form == ast.PatternKind.patCase 'case'\n\t\tvar scrutinee = subject\n\t\tif ast.typeKind(ms.types, reads: p.types, t: st) == ast.TypeKind.unionTy 'union'\n\t\t\tscrutinee = tagReg(l, p: p, ms: ms, t: st, v: subject)\n\t\tend 'union'\n\t\tlet idx = konst(l, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic(\"ir: a case index is out of range\"))\n\t\tlet cmp = compare(l, op: CmpOp.cmpEq, a: scrutinee, b: idx, unsigned: false)\n\t\tl.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))\n\tend 'case' else if form == ast.PatternKind.patLiteral and st == p.builtins.stringTy 'string'\n\t\tlet testBlock = l.cur\n\t\tlet lit = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet eq = runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(subject, b: lit))\n\t\tl.b.terminate(testBlock, t: newBranch(eq, ifTrue: body, ifFalse: fail))\n\tend 'string' else if form == ast.PatternKind.patLiteral and st == p.builtins.characterTy 'character'\n\t\tlet testBlock = l.cur\n\t\tlet lit = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet eq = characterEquals(l, left: subject, right: lit)\n\t\tl.b.terminate(testBlock, t: newBranch(eq, ifTrue: body, ifFalse: fail))\n\tend 'character' else if form == ast.PatternKind.patRange and st == p.builtins.characterTy 'characters'\n\t\tlet lo = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet atLeast = characterOrder(l, op: CmpOp.cmpGe, left: subject, right: lo)\n\t\tlet upper = l.b.newBlock()\n\t\tl.b.terminate(l.cur, t: newBranch(atLeast, ifTrue: upper, ifFalse: fail))\n\t\tl.cur = upper\n\t\tlet hi = lowerExpr(l, p: p, ms: ms, e: ast.patternHigh(p.moduleAt(l.mi).tree, id: pat))\n\t\tvar below = CmpOp.cmpLt\n\t\tif ast.patternInclusive(p.moduleAt(l.mi).tree, id: pat) then below = CmpOp.cmpLe\n\t\tlet atMost = characterOrder(l, op: below, left: subject, right: hi)\n\t\tl.b.terminate(l.cur, t: newBranch(atMost, ifTrue: body, ifFalse: fail))\n\tend 'characters' else if form == ast.PatternKind.patLiteral 'literal'\n\t\tlet valueNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)\n\t\tvar value = 0 as Word\n\t\tif p.moduleAt(l.mi).tree.kindOf(valueNode) == ast.NodeKind.boolLit 'bool'\n\t\t\tif ast.boolLitValue(p.moduleAt(l.mi).tree, id: valueNode) then value = 1\n\t\tend 'bool' else 'int'\n\t\t\tvalue = constBits(p, ms: ms, t: exprType(p, module: l.module, node: valueNode))\n\t\tend 'int'\n\t\tlet c = konst(l, value: value)\n\t\tlet cmp = compare(l, op: CmpOp.cmpEq, a: subject, b: c, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))\n\tend 'literal' else if form == ast.PatternKind.patRange 'range'\n\t\tlet lowNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)\n\t\tlet highNode = ast.patternHigh(p.moduleAt(l.mi).tree, id: pat)\n\t\t// An open bound, maxon's `min` or `max`, is the subject type's own.\n\t\tvar lo = ast.typeEntry(ms.types, reads: p.types, t: st).minVal.clone()\n\t\tif lowNode != 0 then lo = constValueOf(p, ms: ms, t: exprType(p, module: l.module, node: lowNode))\n\t\tvar hi = ast.typeEntry(ms.types, reads: p.types, t: st).maxVal.clone()\n\t\tif highNode != 0 'closedAbove'\n\t\t\thi = constValueOf(p, ms: ms, t: exprType(p, module: l.module, node: highNode))\n\t\t\tif not ast.patternInclusive(p.moduleAt(l.mi).tree, id: pat) then hi = hi.sub(ast.I128.one())\n\t\tend 'closedAbove'\n\t\tif lo.gt(hi) 'empty'\n\t\t\t// An empty range (`0 upto i64.min`) matches nothing, so its arm is never entered.\n\t\t\tl.b.terminate(l.cur, t: newJump(fail))\n\t\t\tl.cur = fail\n\t\t\treturn\n\t\tend 'empty'\n\t\tlet upper = l.b.newBlock()\n\t\tlet loC = konst(l, value: wordOf(lo))\n\t\tlet geCmp = compare(l, op: CmpOp.cmpGe, a: subject, b: loC, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(geCmp, ifTrue: upper, ifFalse: fail))\n\t\tl.cur = upper\n\t\tlet hiC = konst(l, value: wordOf(hi))\n\t\tlet leCmp = compare(l, op: CmpOp.cmpLe, a: subject, b: hiC, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(leCmp, ifTrue: body, ifFalse: fail))\n\tend 'range' else 'other'\n\t\tpanic(\"lower: unhandled pattern kind\")\n\tend 'other'\n\tl.cur = fail\nend 'testPattern'\n"]), first: "14-17", second: "19-22")
+	requireGroup(scannedDefault(["function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, subject Reg, body BlockID)\n\tlet unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: st)\n\tlet fail = l.b.newBlock()\n\tlet form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)\n\tif form == ast.PatternKind.patCase 'case'\n\t\tvar scrutinee = subject\n\t\tif ast.typeKind(ms.types, reads: p.types, t: st) == ast.TypeKind.unionTy 'union'\n\t\t\tscrutinee = tagReg(l, p: p, ms: ms, t: st, v: subject)\n\t\tend 'union'\n\t\tlet idx = konst(l, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic(\"ir: a case index is out of range\"))\n\t\tlet cmp = compare(l, op: CmpOp.cmpEq, a: scrutinee, b: idx, unsigned: false)\n\t\tl.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))\n\tend 'case' else if form == ast.PatternKind.patLiteral and st == p.builtins.stringTy 'string'\n\t\tlet testBlock = l.cur\n\t\tlet lit = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet eq = runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(subject, b: lit))\n\t\tl.b.terminate(testBlock, t: newBranch(eq, ifTrue: body, ifFalse: fail))\n\tend 'string' else if form == ast.PatternKind.patLiteral and st == p.builtins.characterTy 'character'\n\t\tlet testBlock = l.cur\n\t\tlet lit = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet eq = runtime(l, symbol: Rt.rtChareq, kind: IrKind.kindScalar, args: argsOf2(lit, b: subject))\n\t\tl.b.terminate(testBlock, t: newBranch(eq, ifTrue: body, ifFalse: fail))\n\tend 'character' else if form == ast.PatternKind.patRange and st == p.builtins.characterTy 'characters'\n\t\tlet lo = lowerExpr(l, p: p, ms: ms, e: ast.patternValue(p.moduleAt(l.mi).tree, id: pat))\n\t\tlet atLeast = characterOrder(l, op: CmpOp.cmpGe, left: subject, right: lo)\n\t\tlet upper = l.b.newBlock()\n\t\tl.b.terminate(l.cur, t: newBranch(atLeast, ifTrue: upper, ifFalse: fail))\n\t\tl.cur = upper\n\t\tlet hi = lowerExpr(l, p: p, ms: ms, e: ast.patternHigh(p.moduleAt(l.mi).tree, id: pat))\n\t\tvar below = CmpOp.cmpLt\n\t\tif ast.patternInclusive(p.moduleAt(l.mi).tree, id: pat) then below = CmpOp.cmpLe\n\t\tlet atMost = characterOrder(l, op: below, left: subject, right: hi)\n\t\tl.b.terminate(l.cur, t: newBranch(atMost, ifTrue: body, ifFalse: fail))\n\tend 'characters' else if form == ast.PatternKind.patLiteral 'literal'\n\t\tlet valueNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)\n\t\tvar value = 0 as Word\n\t\tif p.moduleAt(l.mi).tree.kindOf(valueNode) == ast.NodeKind.boolLit 'bool'\n\t\t\tif ast.boolLitValue(p.moduleAt(l.mi).tree, id: valueNode) then value = 1\n\t\tend 'bool' else 'int'\n\t\t\tvalue = constBits(p, ms: ms, t: exprType(p, module: l.module, node: valueNode))\n\t\tend 'int'\n\t\tlet c = konst(l, value: value)\n\t\tlet cmp = compare(l, op: CmpOp.cmpEq, a: subject, b: c, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))\n\tend 'literal' else if form == ast.PatternKind.patRange 'range'\n\t\tlet lowNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)\n\t\tlet highNode = ast.patternHigh(p.moduleAt(l.mi).tree, id: pat)\n\t\t// An open bound, maxon's `min` or `max`, is the subject type's own.\n\t\tvar lo = ast.typeEntry(ms.types, reads: p.types, t: st).minVal.clone()\n\t\tif lowNode != 0 then lo = constValueOf(p, ms: ms, t: exprType(p, module: l.module, node: lowNode))\n\t\tvar hi = ast.typeEntry(ms.types, reads: p.types, t: st).maxVal.clone()\n\t\tif highNode != 0 'closedAbove'\n\t\t\thi = constValueOf(p, ms: ms, t: exprType(p, module: l.module, node: highNode))\n\t\t\tif not ast.patternInclusive(p.moduleAt(l.mi).tree, id: pat) then hi = hi.sub(ast.I128.one())\n\t\tend 'closedAbove'\n\t\tif lo.gt(hi) 'empty'\n\t\t\t// An empty range (`0 upto i64.min`) matches nothing, so its arm is never entered.\n\t\t\tl.b.terminate(l.cur, t: newJump(fail))\n\t\t\tl.cur = fail\n\t\t\treturn\n\t\tend 'empty'\n\t\tlet upper = l.b.newBlock()\n\t\tlet loC = konst(l, value: wordOf(lo))\n\t\tlet geCmp = compare(l, op: CmpOp.cmpGe, a: subject, b: loC, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(geCmp, ifTrue: upper, ifFalse: fail))\n\t\tl.cur = upper\n\t\tlet hiC = konst(l, value: wordOf(hi))\n\t\tlet leCmp = compare(l, op: CmpOp.cmpLe, a: subject, b: hiC, unsigned: unsigned)\n\t\tl.b.terminate(l.cur, t: newBranch(leCmp, ifTrue: body, ifFalse: fail))\n\tend 'range' else 'other'\n\t\tpanic(\"lower: unhandled pattern kind\")\n\tend 'other'\n\tl.cur = fail\nend 'testPattern'\n"]), first: "14-17", second: "19-22")
 end 'branches of one if alike one after another are a group'
 
 test 'a statement written as the row of a table of one shape later in its function is a group with that row'
@@ -1177,12 +1265,12 @@ end 'shownStretches'
 // lookup is a function of two adjacent statements alike, each under defaultTokens and the two over it, with later written
 // after a statement not alike them.
 function lookup(later String) returns String
-	return "function lookup(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner\n\tif mode == Mode.none then return name\n{later}\treturn describe(name, owner: owner)\nend 'lookup'\n"
+	return "function lookup(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner.clone() as Owner\n\tif mode == Mode.none then return name\n{later}\treturn describe(name, owner: owner)\nend 'lookup'\n"
 end 'lookup'
 
-let lookupLater = "\tlet args = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).args\n"
+let lookupLater = "\tlet args = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).args.clone() as Args\n"
 
-let lookupCopy = "function find(t Table, r Reads, i Id, s Scope, d Count, m Mode) returns String\n\tlet label = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).name.clone()\n\tlet holder = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).owner\n\treturn join(label, with: holder, sep: sep)\nend 'find'\n"
+let lookupCopy = "function find(t Table, r Reads, i Id, s Scope, d Count, m Mode) returns String\n\tlet label = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).name.clone()\n\tlet holder = entry(t, reads: r, at: i, scope: s, depth: d, mode: m).owner.clone() as Owner\n\treturn join(label, with: holder, sep: sep)\nend 'find'\n"
 
 function holdsPlace(groups Groups, file Count, lines String) returns bool
 	for g in groups 'groups'
@@ -1208,20 +1296,25 @@ test 'two adjacent alike statements copied near into another function are one pe
 end 'two adjacent alike statements copied near into another function are one period on each side'
 
 test 'two adjacent alike statements copied word for word into another function are a group at their full size'
-	let verbatim = "function find(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner\n\treturn join(name, with: owner, sep: sep)\nend 'find'\n"
+	let verbatim = "function find(table Table, reads Reads, id Id, scope Scope, depth Count, mode Mode) returns String\n\tlet name = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).name.clone()\n\tlet owner = entry(table, reads: reads, at: id, scope: scope, depth: depth, mode: mode).owner.clone() as Owner\n\treturn join(name, with: owner, sep: sep)\nend 'find'\n"
 	requireGroup(scannedDefault([lookup(""), verbatim]), first: "2-3", second: "2-3")
 end 'two adjacent alike statements copied word for word into another function are a group at their full size'
 
+// fillTable is a function of four pushes of one callee, each of a shape of its own, the last two starting unalike the first
+// two, with tail written into each push's call.
+function fillTable(tail String) returns String
+	return "function fill(t Table, built Built, outs Outputs, list Holder)\n\touts.push(Output.make(declareOutput.clone(), code: tableText(t, built: built{tail})))\n\touts.push(Output.make(recordOutput.clone(), code: tableText(t, built: built + 1{tail})))\n\tlist.outs.push(Output.make(runtimeOutput.clone(), code: tableText(t, built: built{tail})))\n\tlist.outs.push(Output.make(checkOutput.clone(), code: tableText(t, built: built * 2{tail})))\nend 'fill'\n"
+end 'fillTable'
+
+let fillTail = ", extra: measure(t, from: first, until: last, step: step, scale: scale, width: width)"
+
 test 'a table of alike rows whose third row starts unalike the second is one stretch across it'
-	let text = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built)))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built)))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built)))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built)))\nend 'fill'\n"
-	let shown = stretchesShown([text])
+	let shown = stretchesShown([fillTable("")])
 	if shown != " 0-4/1" then panic("dupescan: the stretches are{shown}")
 end 'a table of alike rows whose third row starts unalike the second is one stretch across it'
 
 test 'a table of alike rows whose rows starting unalike lie more than the gap apart is two stretches'
-	let tail = ", extra: measure(t, from: first, until: last, step: step, scale: scale, width: width)"
-	let text = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built{tail})))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built{tail})))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built{tail})))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built{tail})))\nend 'fill'\n"
-	let shown = stretchesShown([text])
+	let shown = stretchesShown([fillTable(fillTail)])
 	if shown != " 0-2/1 2-4/1" then panic("dupescan: the stretches are{shown}")
 end 'a table of alike rows whose rows starting unalike lie more than the gap apart is two stretches'
 
@@ -1269,7 +1362,7 @@ test 'a scan of the same files added in the other order reports the same groups'
 end 'a scan of the same files added in the other order reports the same groups'
 
 test 'an overlapping chain across a table of alike rows adds no stretch, and only the tiles of the table as cuts'
-	let text = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", step: 1")}{longRow("gamma", tweak: ", step: 1, scale: 2")}{longRow("delta", tweak: "")}end 'long'\n"
+	let text = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", 1")}{longRow("gamma", tweak: ", 1, 2")}{longRow("delta", tweak: "")}end 'long'\n"
 	var c = corpusOf(["file0.maxon"], texts: [text])
 	let periodic = periodicIn(c, options: Options.make(defaultTokens, similarity: alikeEnough))
 	if chainSeeds(c, seeds: findSeeds(c), least: defaultTokens, spread: everySpread()).overlapping.count() == 0 then panic("dupescan: no chain overlaps across the table")
@@ -1302,7 +1395,8 @@ function oracleStretches(c Corpus, options Options) returns String
 			if c.isLayout(at) then continue 'tokens'
 			if taken == seedLength then break 'tokens'
 			let kind = c.kindAt(at) as Count
-			key = "{key} {kind}" if not c.isNamed(at) else "{key} {kind}:{c.textAt(at)}"
+			let names = oracleNames(c, at: at)
+			key = "{key} {kind}@{names}" if not c.isNamed(at) else "{key} {kind}:{c.textAt(at)}@{names}"
 			text = "{text} {c.textAt(at)}"
 			taken = forward(taken, by: 1)
 			until = forward(at, by: 1)
@@ -1380,6 +1474,40 @@ function oracleStretches(c Corpus, options Options) returns String
 	return shownStretches(kept)
 end 'oracleStretches'
 
+// oracleNames is, by brute force, the texts of the callees' names and labels of the token's statement: the tokens about it
+// whose innermost holding statement is its own, none for a token no statement holds.
+function oracleNames(c Corpus, at Count) returns String
+	let owner = oracleOwner(c, at: at)
+	if owner == "" then return ""
+	var first = at
+	while first > 0 and oracleOwner(c, at: backward(first, by: 1)) == owner 'back'
+		first = backward(first, by: 1)
+	end 'back'
+	var names = ""
+	var t = first
+	while t < c.count() and oracleOwner(c, at: t) == owner 'names'
+		if c.isNamed(t) then names = "{names} {c.textAt(t)}"
+		t = forward(t, by: 1)
+	end 'names'
+	return names
+end 'oracleNames'
+
+// oracleOwner is the innermost statement that holds the token, the one of them that starts last, as text; none when no
+// statement holds it.
+function oracleOwner(c Corpus, at Count) returns String
+	var owner = ""
+	var start = 0 as Count
+	for s in 0 upto c.scopes.statements.count() 'statements'
+		let st = c.scopes.statementAt(s)
+		if st.start > at or at >= st.limit then continue 'statements'
+		if owner == "" or st.start > start 'inner'
+			owner = "{s}"
+			start = st.start
+		end 'inner'
+	end 'statements'
+	return owner
+end 'oracleOwner'
+
 function oracleHolds(c Corpus, outer Count, inner Count) returns bool
 	let o = c.scopes.statementAt(outer)
 	let i = c.scopes.statementAt(inner)
@@ -1397,17 +1525,15 @@ end 'oracleGap'
 function oracleAlike(c Corpus, a Count, b Count, options Options, mutates scratch Scratch) returns bool
 	let x = Region.make(c.scopes.statementAt(a).start, limit: c.scopes.statementAt(a).limit)
 	let y = Region.make(c.scopes.statementAt(b).start, limit: c.scopes.statementAt(b).limit)
-	return align(c, a: x, b: y, scratch: scratch).similarity() >= options.similarity
+	return align(c, a: x, b: y, threshold: options.similarity, scratch: scratch).similarity() >= options.similarity
 end 'oracleAlike'
 
 test 'the stretches by alignment of a hand corpus are those a brute-force enumeration of its sibling statements finds'
-	let tail = ", extra: measure(t, from: first, until: last, step: step, scale: scale, width: width)"
-	let fill = "function fill(t Table, built Built, outs Outputs, list Outputs)\n\touts.push(Output.make(declareOutput.clone(), code: declareText(t, built: built)))\n\touts.push(Output.make(recordOutput.clone(), code: recordText(t, built: built)))\n\tlist.add(Output.make(runtimeOutput.clone(), code: runtimeText(t, built: built)))\n\tlist.add(Output.make(checkOutput.clone(), code: checkText(t, built: built)))\nend 'fill'\n"
 	let walk = "function walk(xs Items, ys Items, total Count)\n\tfor x in xs 'first'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'first'\n\tfor x in ys 'second'\n\t\ttotal = record(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\t\ttotal = adjust(x, label: name, width: 12, pad: zero, align: left, scale: total, depth: depth)\n\tend 'second'\nend 'walk'\n"
-	let long = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", step: 1")}{longRow("gamma", tweak: ", step: 1, scale: 2")}{longRow("delta", tweak: "")}end 'long'\n"
+	let long = "function long(table Table, built Built)\n{longRow("alpha", tweak: "")}{longRow("beta", tweak: ", 1")}{longRow("gamma", tweak: ", 1, 2")}{longRow("delta", tweak: "")}end 'long'\n"
 	let spread = "function spread(table Table, origin Count, total Count)\n{spreadCopy("a", k: 1, tweak: "")}{spreadCopy("b", k: 2, tweak: " + 1")}{spreadCopy("c", k: 3, tweak: " - 2")}end 'spread'\n"
 	let shaped = "function g(a Count, b Count, xs Items)\n\txs.push(a)\n\txs.push(b)\n\txs.push(a)\n\txs.push(b)\nend 'g'\n"
-	let texts = [lookup(lookupLater), lookupCopy, fill.clone(), fill.replace("built: built)", with: "built: built{tail})"), walk, long, spread, shaped, outputsFunction("first", param: "t"), outputsFunction("second", param: "types")]
+	let texts = [lookup(lookupLater), lookupCopy, fillTable(""), fillTable(fillTail), walk, long, spread, shaped, outputsFunction("first", param: "t"), outputsFunction("second", param: "types"), tableFunction("third", param: "t"), tableFunction("fourth", param: "types")]
 	var c = corpusOf(numberedPaths(texts), texts: texts)
 	let options = Options.make(defaultTokens, similarity: alikeEnough)
 	let periodic = periodicIn(c, options: options)
@@ -1490,7 +1616,7 @@ function runCopy(c Corpus, a Count, b Count, count Count, unitA Count, unitB Cou
 	let runA = runOf(c, first: a, count: count)
 	let runB = runOf(c, first: b, count: count)
 	var scratch = Scratch.new()
-	let matches = align(c, a: runA, b: runB, scratch: scratch).matches.clone()
+	let matches = align(c, a: runA, b: runB, threshold: alikeEnough, scratch: scratch).matches.clone()
 	return Verified.make(runA, b: runB, unitA: unitA, unitB: unitB, matches: matches)
 end 'runCopy'
 

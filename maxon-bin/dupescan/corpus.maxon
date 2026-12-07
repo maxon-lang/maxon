@@ -13,6 +13,46 @@ let kindCount = 256 as Count
 // textNumberLimit is past every number a token's text is given: a record holds it in 32 bits.
 let textNumberLimit = 4294967296 as Count
 
+// A trie step's code is a name's text number, below textNumberLimit; a token's kind past it; or, for a callee's name or
+// a label, its kind past those, a step that its text number follows.
+let stepCodeLimit = textNumberLimit + kindCount + kindCount
+
+// trieRoot is the node of a statement that holds no callee's name and no label.
+let trieRoot = 0 as Count
+
+// outsideStatements is the owner of a token that no statement holds.
+let outsideStatements = 0 as Count
+
+typealias TrieSteps = table.IntMap with Count
+
+// KeyTrie numbers alike keys as the nodes of a trie: one node for each distinct path of codes from the root.
+type KeyTrie
+	var steps as TrieSteps
+	var nodes as Count
+
+	static function new() returns KeyTrie
+		return KeyTrie{steps: TrieSteps.new(), nodes: forward(trieRoot, by: 1)}
+	end 'new'
+
+	// step is the node one code on from the node.
+	function step(mutates self, from Count, code Count) returns Count
+		let packed = try from * stepCodeLimit + code otherwise panic("dupescan: more alike keys than a count holds")
+		var slot as Count
+		if steps.find(packed, slot: slot) then return steps.valueAt(slot)
+		let node = nodes
+		nodes = forward(nodes, by: 1)
+		steps.insert(packed, value: node)
+		return node
+	end 'step'
+
+	// keyOf is the node of a token's key, from the node of its statement's names.
+	function keyOf(mutates self, names Count, kind Byte, named bool, text Count) returns Count
+		let kindCode = forward(textNumberLimit, by: kind as Count)
+		if not named then return self.step(names, code: kindCode)
+		return self.step(self.step(names, code: forward(kindCode, by: kindCount)), code: text)
+	end 'keyOf'
+end 'KeyTrie'
+
 // ScannedFile is a file of the corpus: its path with `/` between its parts on every host, its text, the places of its
 // tokens, from first up to limit.
 export type ScannedFile
@@ -61,6 +101,8 @@ export type Corpus
 	var significantBefore as Words
 	// texts is each token's text as a number, equal for two tokens exactly when they are written alike.
 	var texts as Words
+	// alikeKeys is each token's alikeKey.
+	var alikeKeys as Words
 	// textual is each token's being in a stretch of statements of one shape, which a run holding it seeds by its text.
 	var textual as Flags
 	var scopes as SyntaxTable
@@ -77,7 +119,7 @@ export type Corpus
 	export var skipped as diag.ErrorList
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), alikeKeys: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
 	end 'new'
 
 	export function count() returns Count
@@ -124,6 +166,7 @@ export type Corpus
 		significantBefore = self.significantCounts()
 		order.sortBy(function(a Count, b Count) gives table.countOrder(linkAt(firsts, at: a), b: linkAt(firsts, at: b)))
 		byStart = order
+		alikeKeys = self.alikeKeyNumbers()
 		self.holdBlocks()
 		runEnds = RunEnds.of(self)
 	end 'lay'
@@ -286,20 +329,55 @@ export type Corpus
 		return linkAt(blockLimits, at: block)
 	end 'blockLimit'
 
-	// alike is whether two tokens are of one kind and, where either is a callee's name or a label, written alike: a copy
-	// that renames its values matches, one that calls other functions or passes other labels does not. Every comparison of
-	// the scan asks it or compares alikeKey, and mixKey hashes what it compares.
+	// alike is whether two tokens are of one kind and, where either is a callee's name or a label, written alike, and lie in
+	// statements whose callees' names and labels are written alike, in order. A token's statement is the innermost statement
+	// that holds it, a compound statement's header, each of its other lines outside its blocks and its end each being one:
+	// two statements whose names differ share no alike token, as one inserted and one deleted would. So a copy that renames
+	// its values matches, and one that calls other functions or passes other labels matches only in its other statements.
+	// Every comparison of the scan asks it or compares alikeKey.
 	export function alike(a Count, b Count) returns bool
 		return self.alikeKey(a) == self.alikeKey(b)
 	end 'alike'
 
-	// alikeKey is the token's kind, and for a callee's name or a label its text as well, as one number: two tokens are alike
-	// exactly when their keys are equal, and only a named token's key is kindCount or more.
+	// alikeKey is a number equal for two tokens exactly when they are alike.
 	function alikeKey(at Count) returns Count
-		let kind = self.kindAt(at) as Count
-		if not self.isNamed(at) then return kind
-		return (kind + 1) * textNumberLimit + (wordOf(texts, at: at) as Count)
+		return wordOf(alikeKeys, at: at) as Count
 	end 'alikeKey'
+
+	// alikeKeyNumbers numbers each token's key as a node of a trie, reached from the node of its statement's names. A token
+	// outside every statement, of a callable's header or end or of the top level, is alike by its own key alone.
+	function alikeKeyNumbers() returns Words
+		var owners = Links.create(self.count())
+		// byStart puts a statement before the statements it holds, which take their tokens from it.
+		for s in byStart 'statements'
+			let st = scopes.statementAt(s)
+			for at in st.start upto st.limit 'tokens'
+				setLink(owners, at: at, value: forward(s, by: 1))
+			end 'tokens'
+		end 'statements'
+		var trie = KeyTrie.new()
+		var numbers = Words.create(0)
+		var at = 0 as Count
+		while at < self.count() 'statements'
+			let owner = linkAt(owners, at: at)
+			var until = forward(at, by: 1)
+			while until < self.count() and linkAt(owners, at: until) == owner 'same'
+				until = forward(until, by: 1)
+			end 'same'
+			var names = trieRoot
+			if owner != outsideStatements 'held'
+				for t in at upto until 'names'
+					if self.isNamed(t) then names = trie.step(names, code: self.textOf(t))
+				end 'names'
+			end 'held'
+			for t in at upto until 'keys'
+				let key = trie.keyOf(names, kind: self.kindAt(t), named: self.isNamed(t), text: self.textOf(t))
+				numbers.push(try key as diag.U32 otherwise panic("dupescan: more alike keys than a record numbers"))
+			end 'keys'
+			at = until
+		end 'statements'
+		return numbers
+	end 'alikeKeyNumbers'
 
 	// alikeKeysOf sets keys to the alikeKey of each token of the region, in order.
 	function alikeKeysOf(r Region, mutates keys Links)
@@ -308,15 +386,6 @@ export type Corpus
 			keys.push(self.alikeKey(at))
 		end 'tokens'
 	end 'alikeKeysOf'
-
-	// alikeHash is the hash of the alikeKey of each token of the region that is not layout, in order.
-	function alikeHash(r Region) returns Word64
-		var h = fnvOffset
-		for at in r.start upto r.limit 'tokens'
-			if not self.isLayout(at) then h = (h xor (self.alikeKey(at) as Word64)) * fnvPrime
-		end 'tokens'
-		return h
-	end 'alikeHash'
 
 	// writtenAlike is whether the two regions' tokens that are not layout are alike one for one, and written alike too when
 	// byText.
@@ -338,47 +407,29 @@ export type Corpus
 	// alikeShared is the most pairs of alike tokens that are not layout any alignment of the two regions makes: for each
 	// key, the fewer of the two regions' tokens with it.
 	function alikeShared(a Region, b Region, mutates scratch Scratch) returns Count
-		scratch.namesA.truncate(0)
-		scratch.namesB.truncate(0)
-		for at in a.start upto a.limit 'first'
-			if self.isLayout(at) then continue 'first'
-			let key = self.alikeKey(at)
-			if key >= kindCount 'named'
-				scratch.namesA.push(key)
-				continue 'first'
-			end 'named'
-			try scratch.kinds.set(key, value: forward(linkAt(scratch.kinds, at: key), by: 1)) otherwise panic("dupescan: a kind past its count")
-		end 'first'
+		self.sortedKeysOf(a, keys: scratch.sharedA)
+		self.sortedKeysOf(b, keys: scratch.sharedB)
 		var shared = 0 as Count
-		for at in b.start upto b.limit 'second'
-			if self.isLayout(at) then continue 'second'
-			let key = self.alikeKey(at)
-			if key >= kindCount 'named'
-				scratch.namesB.push(key)
-				continue 'second'
-			end 'named'
-			let left = linkAt(scratch.kinds, at: key)
-			if left == 0 then continue 'second'
-			try scratch.kinds.set(key, value: left - 1) otherwise panic("dupescan: a kind past its count")
-			shared = forward(shared, by: 1)
-		end 'second'
-		for at in a.start upto a.limit 'cleared'
-			let key = self.alikeKey(at)
-			if key < kindCount then try scratch.kinds.set(key, value: 0) otherwise panic("dupescan: a kind past its count")
-		end 'cleared'
-		scratch.namesA.sort()
-		scratch.namesB.sort()
 		var i = 0 as Count
 		var j = 0 as Count
-		while i < scratch.namesA.count() and j < scratch.namesB.count() 'names'
-			let x = linkAt(scratch.namesA, at: i)
-			let y = linkAt(scratch.namesB, at: j)
+		while i < scratch.sharedA.count() and j < scratch.sharedB.count() 'keys'
+			let x = linkAt(scratch.sharedA, at: i)
+			let y = linkAt(scratch.sharedB, at: j)
 			if x <= y then i = forward(i, by: 1)
 			if y <= x then j = forward(j, by: 1)
 			if x == y then shared = forward(shared, by: 1)
-		end 'names'
+		end 'keys'
 		return shared
 	end 'alikeShared'
+
+	// sortedKeysOf sets keys to the alikeKey of each token of the region that is not layout, in ascending order.
+	function sortedKeysOf(r Region, mutates keys Links)
+		keys.truncate(0)
+		for at in r.start upto r.limit 'tokens'
+			if not self.isLayout(at) then keys.push(self.alikeKey(at))
+		end 'tokens'
+		keys.sort()
+	end 'sortedKeysOf'
 
 	function textOf(at Count) returns Count
 		return wordOf(texts, at: at) as Count
@@ -387,12 +438,6 @@ export type Corpus
 	function isNamed(at Count) returns bool
 		return try named.get(at) otherwise panic("dupescan: a token past the corpus")
 	end 'isNamed'
-
-	// mixKeyAt is the hash with the token's key mixed in.
-	function mixKeyAt(at Count, into Word64) returns Word64
-		let file = self.fileOfToken(at)
-		return mixKey(into, kind: self.kindAt(at), named: self.isNamed(at), text: file.text, start: wordOf(starts, at: at) as Count, length: wordOf(lengths, at: at) as Count)
-	end 'mixKeyAt'
 
 	export function sameText(a Count, b Count) returns bool
 		return wordOf(texts, at: a) == wordOf(texts, at: b)

@@ -7,7 +7,8 @@
 // body another module cannot copy, so no summary changes, while what the check infers from that body (a call that never comes
 // back or always throws, a table kept, a key stored, a place lent in self, what a function waits for or sends) does change what
 // a calling module's check or code must be; and the restored cases edit a module whose node positions a generic of the module
-// above it reaches, around edits of main that make that module's checked state kept and then loaded. Then a project and a copy
+// above it reaches, around edits of main that make that module's checked state kept and then loaded, once in builds that
+// verify the IR, which must not verify the functions whose code a loaded state does not hold. Then a project and a copy
 // of it with a module that sorts before the others are built on one cache, the copy with --verify-cache, so that the modules
 // they share, at other places among the compile's modules, are held to the summaries of the first build; and two compiles that
 // differ only in a module's tier (runTiers), or in what its declare does about the program's entry (runEntry), share a cache
@@ -74,16 +75,18 @@ function casePath(name String) returns String
 	return sys.joined(sys.joined("tests", rel: "modules"), rel: name)
 end 'casePath'
 
-// Run is one run of the test: the copy of the project, its cache and the environments of its builds.
+// Run is one run of the test: the copy of the project, its cache, the environments of its builds and the flags every one of
+// them is given.
 type Run
 	var compiler as String
 	var root as String
 	var project as String
 	var env as EnvMap
 	var uncachedEnv as EnvMap
+	var everyBuild as StringArray
 
 	static function make(compiler String, root String, project String, consumes env EnvMap, consumes uncachedEnv EnvMap) returns Run
-		return Run{compiler: compiler.clone(), root: root.clone(), project: project.clone(), env: env, uncachedEnv: uncachedEnv}
+		return Run{compiler: compiler.clone(), root: root.clone(), project: project.clone(), env: env, uncachedEnv: uncachedEnv, everyBuild: StringArray.create(0)}
 	end 'make'
 
 	// exeOf is where the build of the name is: every build is under one file name, each in a directory of its own, since a Mach-O
@@ -95,6 +98,7 @@ type Run
 	function buildArgs(name String, flags StringArray) returns StringArray throws sys.Failure
 		var args = StringArray.create(0)
 		args.push(project.clone())
+		args.append(everyBuild.clone())
 		args.append(flags.clone())
 		return try compilers.buildArgs(compiler, path: exeOf(name), args: args)
 	end 'buildArgs'
@@ -273,15 +277,17 @@ end 'Step'
 
 typealias Steps = Array with Step
 
-// EditCase is a project of tests/modules, the edit that grows a body of it before its first build, and its steps.
+// EditCase is a project of tests/modules, the edit that grows a body of it before its first build, its steps, and the flags
+// each of its builds is given.
 type EditCase
 	var label as String
 	var project as String
 	var grown as Edit
 	var steps as Steps
+	var flags as StringArray
 
 	static function make(label String, project String, consumes grown Edit, consumes steps Steps) returns EditCase
-		return EditCase{label: label.clone(), project: project.clone(), grown: grown, steps: steps}
+		return EditCase{label: label.clone(), project: project.clone(), grown: grown, steps: steps, flags: StringArray.create(0)}
 	end 'make'
 end 'EditCase'
 
@@ -346,6 +352,10 @@ function firstEditOfMain() returns Step
 	return Step.make("the first edit of main", edits: edits)
 end 'firstEditOfMain'
 
+function secondEditOfMain() returns Edit
+	return editOfMain("print(\"one\")", after: "print(\"two\")")
+end 'secondEditOfMain'
+
 function restoredCase(label String, consumes steps Steps) returns EditCase
 	return EditCase.make(label, project: restoredProject, grown: grownLine(moduleFile(leafModule), line: noteLine, copies: uncopiedBodyLines), steps: steps)
 end 'restoredCase'
@@ -368,7 +378,7 @@ function editCases() returns EditCases
 	together.push(firstEditOfMain())
 	var both = Edits.create(0)
 	both.push(leafNodesMoved())
-	both.push(editOfMain("print(\"one\")", after: "print(\"two\")"))
+	both.push(secondEditOfMain())
 	together.push(Step.make("the edit of leaf's body and of main", edits: both))
 	cases.push(restoredCase("restored", steps: together))
 	var apart = Steps.create(0)
@@ -377,9 +387,18 @@ function editCases() returns EditCases
 	leafAlone.push(leafNodesMoved())
 	apart.push(Step.make("the edit of leaf's body", edits: leafAlone))
 	var mainAlone = Edits.create(0)
-	mainAlone.push(editOfMain("print(\"one\")", after: "print(\"two\")"))
+	mainAlone.push(secondEditOfMain())
 	apart.push(Step.make("the edit of main after leaf's", edits: mainAlone))
 	cases.push(restoredCase("restored-after-leaf", steps: apart))
+	// The second edit of main restores leaf, whose grown body the cache keeps no IR of, in a compile that verifies the IR.
+	var twice = Steps.create(0)
+	twice.push(firstEditOfMain())
+	var mainAgain = Edits.create(0)
+	mainAgain.push(secondEditOfMain())
+	twice.push(Step.make("the second edit of main", edits: mainAgain))
+	var verified = restoredCase("restored-verified", steps: twice)
+	verified.flags.push(compilers.verifyIrFlag)
+	cases.push(verified)
 	return cases
 end 'editCases'
 
@@ -566,7 +585,8 @@ function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncac
 	let project = sys.joined(root, rel: projectDirectory)
 	try sys.copyTree(casePath(c.project), to: project)
 	try c.grown.apply(project)
-	let r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	var r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	r.everyBuild = c.flags.clone()
 	_ = try r.cached(cachedName)
 	_ = try r.cached(cachedName)
 	for step in c.steps 'steps'

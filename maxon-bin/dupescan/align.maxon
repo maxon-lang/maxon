@@ -1,10 +1,6 @@
 // Alignment: the tokens two regions have in common, in order, as the longest common subsequence of their alike tokens,
 // which pairs the statements a copy kept and leaves out those it inserted or deleted.
 
-// bandSlack is how far an alignment may stray from the diagonal beyond the difference of the regions' lengths: the most
-// tokens one side may insert before the other inserts as many.
-let bandSlack = 48 as Count
-
 // A pair of alike tokens scores the band's pairScore, which is more than every bonus of a whole alignment, so that
 // the alignment pairs the most tokens; of those that do, it takes the one whose pairs are most often written alike and at
 // the same place in their lines, which pairs equal names and leaves the tokens a copy inserted on lines of their own.
@@ -73,8 +69,33 @@ function mayReach(c Corpus, a Region, b Region, threshold Count, mutates scratch
 	return canReach(c.alikeShared(a, b: b, scratch: scratch), significantA: sa, significantB: sb, threshold: threshold)
 end 'mayReach'
 
+// unpairedLimit is the most tokens an alignment of the two regions as alike as threshold percent leaves unpaired: of those
+// that are not layout, the share the threshold leaves, and every layout token.
+function unpairedLimit(c Corpus, a Region, b Region, threshold Count) returns Count
+	let significant = forward(c.significant(a), by: c.significant(b))
+	let layout = forward(backward(a.tokens(), by: c.significant(a)), by: backward(b.tokens(), by: c.significant(b)))
+	let unpaired = try significant * (percent - threshold) / percent otherwise panic("dupescan: a share past a count")
+	return forward(unpaired, by: layout)
+end 'unpairedLimit'
+
+// reach is how far from the diagonal of row i and column i, toward the columns, an alignment of rows tokens with columns
+// tokens strays when it leaves at most unpaired tokens unpaired: through the cell of row i and column i + k, it leaves k
+// tokens unpaired before that cell and the cell's distance from the diagonal that ends both regions after it. The band
+// reaches at least that diagonal.
+function reach(unpaired Count, rows Count, columns Count) returns Count
+	if columns >= rows 'toward'
+		let difference = columns - rows
+		let half = forward(unpaired, by: difference) / 2
+		return half if half > difference else difference
+	end 'toward'
+	let difference = rows - columns
+	if unpaired <= difference then return 0
+	return (unpaired - difference) / 2
+end 'reach'
+
 // Band is the cells of the alignment's table that it fills: row i, a token of the first region, holds the columns from
-// i - back to i + ahead, which hold the diagonal from the start of both regions to their ends.
+// i - back to i + ahead, which hold the diagonal from the start of both regions to their ends and every alignment that
+// leaves at most its unpaired tokens unpaired.
 type Band
 	var rows as Count
 	var columns as Count
@@ -85,11 +106,9 @@ type Band
 
 	// of is the band of the rows and columns over the scores, whose cells it reads only once the fill wrote them but row 0's
 	// and column 0's, which it sets to 0.
-	static function of(rows Count, columns Count, consumes scores Scores) returns Band
-		var back = bandSlack
-		var ahead = bandSlack
-		if rows > columns then back = try back + (rows - columns) otherwise panic("dupescan: a band past a count")
-		if columns > rows then ahead = try ahead + (columns - rows) otherwise panic("dupescan: a band past a count")
+	static function of(rows Count, columns Count, unpaired Count, consumes scores Scores) returns Band
+		let back = reach(unpaired, rows: columns, columns: rows)
+		let ahead = reach(unpaired, rows: rows, columns: columns)
 		let width = try back + ahead + 1 otherwise panic("dupescan: a band past a count")
 		let cells = try (rows + 1) * width otherwise panic("dupescan: a band past a count")
 		var least = rows
@@ -159,29 +178,28 @@ type Band
 end 'Band'
 
 // Scratch is what align and alikeShared fill, kept from one call to the next so that neither allocates: the band's cells,
-// the regions' keys, the second region's texts and columns, and the tallies of kinds and names.
+// the regions' keys, the second region's texts and columns, and the regions' keys that alikeShared sorts.
 export type Scratch
 	var scores as Scores
 	var keysA as Links
 	var keysB as Links
 	var textsB as Links
 	var columnsB as Links
-	// kinds is 0 for every kind between two calls of alikeShared.
-	var kinds as Links
-	var namesA as Links
-	var namesB as Links
+	var sharedA as Links
+	var sharedB as Links
 
 	export static function new() returns Scratch
-		return Scratch{scores: Scores.create(0), keysA: Links.create(0), keysB: Links.create(0), textsB: Links.create(0), columnsB: Links.create(0), kinds: Links.create(kindCount), namesA: Links.create(0), namesB: Links.create(0)}
+		return Scratch{scores: Scores.create(0), keysA: Links.create(0), keysB: Links.create(0), textsB: Links.create(0), columnsB: Links.create(0), sharedA: Links.create(0), sharedB: Links.create(0)}
 	end 'new'
 end 'Scratch'
 
-// align fills the band a row at a time, carrying the cell to the left and the row above's cell to the upper left from
-// one column to the next: the cell above the row's last column is past the band only when that column is i + ahead.
-export function align(c Corpus, a Region, b Region, mutates scratch Scratch) returns Alignment
+// align is the alignment of the two regions, exactly the longest whenever one is as alike as threshold percent. It fills
+// the band a row at a time, carrying the cell to the left and the row above's cell to the upper left from one column to the
+// next: the cell above the row's last column is past the band only when that column is i + ahead.
+export function align(c Corpus, a Region, b Region, threshold Count, mutates scratch Scratch) returns Alignment
 	let n = a.tokens()
 	let m = b.tokens()
-	var band = Band.of(n, columns: m, scores: exchange(scratch.scores, value: Scores.create(0)))
+	var band = Band.of(n, columns: m, unpaired: unpairedLimit(c, a: a, b: b, threshold: threshold), scores: exchange(scratch.scores, value: Scores.create(0)))
 	c.alikeKeysOf(a, keys: scratch.keysA)
 	c.alikeKeysOf(b, keys: scratch.keysB)
 	scratch.textsB.truncate(0)

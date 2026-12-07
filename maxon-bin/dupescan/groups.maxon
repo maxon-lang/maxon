@@ -140,6 +140,11 @@ type StatementPair
 		return self.sameRuns(other) and a == other.a and b == other.b
 	end 'sameStatements'
 
+	// adjoins is whether the next pair of the same runs leaves no statement between the two pairs unpaired on either side.
+	function adjoins(next StatementPair) returns bool
+		return next.a <= forward(a, by: 1) and next.b <= forward(b, by: 1)
+	end 'adjoins'
+
 	// isAligned is whether the matches make the two whole statements, nested blocks included, as alike as similarity.
 	function isAligned(c Corpus, similarity Count) returns bool
 		return canReach(matched, significantA: c.significant(runRegion(c, run: Run.make(a, last: a))), significantB: c.significant(runRegion(c, run: Run.make(b, last: b))), threshold: similarity)
@@ -405,7 +410,7 @@ function pairVerifies(c Corpus, pair RegionPair, periodic Periodic, options Opti
 		verifyNested(c, cut: cut, periodic: periodic, options: options, v: v)
 		return false
 	end 'one'
-	let alignment = align(c, a: pair.a, b: pair.b, scratch: v.scratch)
+	let alignment = align(c, a: pair.a, b: pair.b, threshold: options.similarity, scratch: v.scratch)
 	let pairs = statementPairsOf(c, matches: alignment.matches, runsA: runsA, runsB: runsB)
 	var every = true
 	var from = 0 as Count
@@ -424,8 +429,9 @@ function pairVerifies(c Corpus, pair RegionPair, periodic Periodic, options Opti
 end 'pairVerifies'
 
 // verifyAligned verifies, of a cut that did not, each longest run of its statement pairs that are each as alike as options
-// ask: statements a copy changed must not take with them the statements beside them that it copied whole. The statements
-// that one statement of a pair not alike is paired with are verified against its nested statements.
+// ask and leave no statement between them unpaired: statements a copy changed, inserted or deleted must not take with them
+// the statements beside them that it copied whole. The statements that one statement of a pair not alike is paired with
+// are verified against its nested statements.
 function verifyAligned(c Corpus, pairs StatementPairs, from Count, until Count, periodic Periodic, options Options, mutates v Verifying)
 	var k = from
 	while k < until 'runs'
@@ -436,13 +442,18 @@ function verifyAligned(c Corpus, pairs StatementPairs, from Count, until Count, 
 			continue 'runs'
 		end 'unaligned'
 		var past = forward(k, by: 1)
-		while past < until and pairAt(pairs, at: past).isAligned(c, similarity: options.similarity) 'aligned'
+		while past < until and extendsRun(c, pairs: pairs, at: past, similarity: options.similarity) 'aligned'
 			past = forward(past, by: 1)
 		end 'aligned'
 		if k > from or past < until then _ = verifyCut(c, cut: spanOf(pairs, from: k, until: past), periodic: periodic, options: options, v: v)
 		k = past
 	end 'runs'
 end 'verifyAligned'
+
+function extendsRun(c Corpus, pairs StatementPairs, at Count, similarity Count) returns bool
+	let pair = pairAt(pairs, at: at)
+	return pair.isAligned(c, similarity: similarity) and pairAt(pairs, at: backward(at, by: 1)).adjoins(pair)
+end 'extendsRun'
 
 // pastShared is past the pairs from from on that share with the pair at from a statement holding nested statements, on
 // one side: past that pair alone when no other does.
@@ -639,12 +650,12 @@ function cutMatches(c Corpus, cut Cut, a Region, b Region, shownA Region, shownB
 	let callableB = c.callableHolding(b.start)
 	if callableA == callableB and not areTiles(c, stretches: stretchesOf(c, periodic: periodic, callable: callableA), cut: cut, a: a, b: b) then return Option.none
 	if not mayReach(c, a: a, b: b, threshold: options.similarity, scratch: scratch) then return Option.none
-	var alignment = align(c, a: a, b: b, scratch: scratch)
+	var alignment = align(c, a: a, b: b, threshold: options.similarity, scratch: scratch)
 	if alignment.similarity() < options.similarity then return Option.none
 	if sizeOf(c, periodic: periodic, region: a, matches: alignment.matches, second: false) < options.minTokens then return Option.none
 	if sizeOf(c, periodic: periodic, region: b, matches: alignment.matches, second: true) < options.minTokens then return Option.none
 	if regionOrder(shownA, y: a) == Ordering.equalTo and regionOrder(shownB, y: b) == Ordering.equalTo then return Option.some(exchange(alignment.matches, value: Matches.create(0)))
-	var shown = align(c, a: shownA, b: shownB, scratch: scratch)
+	var shown = align(c, a: shownA, b: shownB, threshold: options.similarity, scratch: scratch)
 	if shown.similarity() < options.similarity then return Option.none
 	return Option.some(exchange(shown.matches, value: Matches.create(0)))
 end 'cutMatches'
@@ -921,7 +932,7 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 		let first = regionAt(places, at: 0)
 		var alignments = Alignments.create(0)
 		for k in 1 upto places.count() 'members'
-			alignments.push(align(c, a: first, b: places.get(k), scratch: scratch))
+			alignments.push(align(c, a: first, b: places.get(k), threshold: options.similarity, scratch: scratch))
 		end 'members'
 		let group = groupOf(c, periodic: periodic, regions: places, alignments: alignments, family: true)
 		if isReported(group, family: true, options: options) then measured.add(places.clone(), group: group, family: true)
