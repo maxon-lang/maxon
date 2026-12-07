@@ -12,7 +12,9 @@ count formula; there is no C arm because `vendor/` holds no C binary-trees.
 
 ## msort.maxon
 
-A worker sorts its own chunk with `Array.sort`, from inside a service message. What the program writes for itself is
+A worker sorts its own chunk with `Array.sortBy`, from inside a service message. A message may call through an interface
+only one declared `requires service`, and through no function value but a closure written at the call, so `KeyReader`
+is declared so and the comparison is a closure written at the `sortBy`. What the program writes for itself is
 `mergedPair`, because **joining runs that are already ordered is not a sort and the library has no
 call for it**: `mergeChunks` is handed the finished chunks and must consume them pairwise. That is the
 one piece of sorting machinery here, and it is stable for the same reason `sort` is — an equal key

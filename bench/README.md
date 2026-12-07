@@ -168,7 +168,8 @@ request when many come in one write, against maxon's compiler on maxon's codec a
   request>`; `gobench pipeline <rounds> <requests>...` is the same against net/http's server.
 - `bench/http/maxon/codec.maxon` is the codec program in maxon's dialect, over maxon's own library and its parser, built by
   maxon's compiler (its maxon-bin build, `MAXON`); `run.sh` copies it to a directory of its own under `TMPDIR` and builds it
-  there, so nothing runs inside maxon's tree.
+  there, so nothing runs inside maxon's tree. The `.maxonignore` of `bench/http/maxon/` leaves its programs out of the
+  gate's layout and compile steps and of every source walk.
 - `bench/http/gobench` (Go, `go build` only) is the baseline: `http.ReadRequest` on a `bufio.Reader` over the request's bytes,
   the POST's body read by `io.ReadAll`, and `http.Response.Write` into a buffer.
 - `bench/http/run.sh` builds the three and runs each; `ROUNDS` sets the requests a codec lane times (100000 by default) and
@@ -492,7 +493,8 @@ of 16 KiB, HKDF-SHA-256 (32 bytes out), X25519 and P-256 ECDH shared secrets and
 key and the signature are generated test values written into the file). Each line is one measurement, MB/s or ops/s and the
 milliseconds it took; the programs check nothing and have no `//>` lines, so they are not in `tests/bench`.
 
-`bench/crypto/maxon/` holds maxon's source of each, which no step of the gate compiles; the minimaxon files are its conversion
+`bench/crypto/maxon/` holds maxon's source of each, in maxon's own language, which its `.maxonignore` leaves out of the
+gate's layout and compile steps and of every source walk; the minimaxon files are its conversion
 (the converter, `tools/convert/`, then `maxon fix`, which only changes a let to a var and adds the tries of checked arithmetic). Build and run
 each three times on an otherwise idle machine:
 

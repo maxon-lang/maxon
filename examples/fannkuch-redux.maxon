@@ -21,79 +21,68 @@
 // The pancake count is also the process exit code.
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 let defaultN = 11
 
 // n! must fit an i64 and the pancake count must fit an exit code.
 let smallestN = 1
+
 let largestN = 12
+
 let usageExit = 2
 
 // argv[1], or defaultN when there is none. A malformed or out-of-range argument is refused so a
 // typo cannot read as a pancake count.
 function problemSize() returns Integer throws ParseError
 	let n = try CommandLine.readOptionalIntArgument(1, otherwise: defaultN)
-
-	if n < smallestN or n > largestN 'outOfRange'
-		throw ParseError.invalidFormat
-	end 'outOfRange'
-
+	if n < smallestN or n > largestN then throw ParseError.invalidFormat
 	return n
 end 'problemSize'
 
 // The block prologue: the permutation with index firstIndex and its factorial-base counter. With
 // one block the index is 0 and this yields the identity, but it is what the C program runs.
-function initialPermutation(current IntArray, count IntArray, temp IntArray, fact IntArray, n Integer, firstIndex Integer)
+function initialPermutation(mutates current IntArray, mutates count IntArray, mutates temp IntArray, fact IntArray, n Integer, firstIndex Integer)
 	try count.set(0, value: 0) otherwise panic("initialPermutation: n >= 1")
-
 	for i in 0 upto n 'identity'
 		try current.set(i as ElementIndex, value: i) otherwise panic("initialPermutation: i < n = current.count()")
 	end 'identity'
-
 	var remaining = firstIndex
-	var i = n - 1
-
+	var i = try n - 1 otherwise panic("out of range")
 	while i > 0 'digits'
 		let factorialOfI = try fact.get(i as ElementIndex) otherwise panic("initialPermutation: i < n < fact.count()")
 		let d = try (remaining / factorialOfI) otherwise panic("initialPermutation: a factorial is never 0")
 		remaining = try (remaining mod factorialOfI) otherwise panic("initialPermutation: a factorial is never 0")
 		try count.set(i as ElementIndex, value: d) otherwise panic("initialPermutation: i < n = count.count()")
-
-		for j in 0 upto (n as ElementIndex) 'copy'
+		for j in 0 upto (try n as ElementIndex otherwise panic("out of range")) 'copy'
 			let element = try current.get(j) otherwise panic("initialPermutation: j < n = current.count()")
 			try temp.set(j, value: element) otherwise panic("initialPermutation: j < n = temp.count()")
 		end 'copy'
-
 		for j in 0 to i 'rotate'
-			let source = j + d if j + d <= i else j + d - i - 1
+			let source = (try j + d otherwise panic("out of range")) if (try j + d otherwise panic("out of range")) <= i else (try j + d - i - 1 otherwise panic("out of range"))
 			let rotated = try temp.get(source as ElementIndex) otherwise panic("initialPermutation: d <= i and j <= i, so 0 <= source <= i < n")
 			try current.set(j as ElementIndex, value: rotated) otherwise panic("initialPermutation: j <= i < n")
 		end 'rotate'
-
 		i = i - 1
 	end 'digits'
 end 'initialPermutation'
 
 // Flips that sort current. temp is the caller's scratch, so no permutation allocates; its
 // element 0 is never read, exactly as in C.
-function flipCount(current IntArray, temp IntArray, n Integer) returns Integer
-	for i in 1 upto (n as ElementIndex) 'copy'
+function flipCount(current IntArray, mutates temp IntArray, n Integer) returns Integer
+	for i in 1 upto (try n as ElementIndex otherwise panic("out of range")) 'copy'
 		let element = try current.get(i) otherwise panic("flipCount: i < n = current.count()")
 		try temp.set(i, value: element) otherwise panic("flipCount: i < n = temp.count()")
 	end 'copy'
-
 	var flips = 1 as Integer
 	var firstValue = try current.get(0) otherwise panic("flipCount: n >= 1")
-
 	while (try temp.get(firstValue as ElementIndex) otherwise panic("flipCount: firstValue is a permutation element, so it is < n")) > 0 'flip'
 		let newFirstValue = try temp.get(firstValue as ElementIndex) otherwise panic("flipCount: firstValue < n")
 		try temp.set(firstValue as ElementIndex, value: firstValue) otherwise panic("flipCount: firstValue < n")
-
 		if firstValue > 2 'reverseMiddle'
 			var low = 1 as Integer
 			var high = firstValue - 1
-
 			while low < high 'reverse'
 				let atLow = try temp.get(low as ElementIndex) otherwise panic("flipCount: low < high < firstValue < n")
 				let atHigh = try temp.get(high as ElementIndex) otherwise panic("flipCount: high < firstValue < n")
@@ -103,44 +92,36 @@ function flipCount(current IntArray, temp IntArray, n Integer) returns Integer
 				high = high - 1
 			end 'reverse'
 		end 'reverseMiddle'
-
 		firstValue = newFirstValue
-		flips = flips + 1
+		flips = try flips + 1 otherwise panic("out of range")
 	end 'flip'
-
 	return flips
 end 'flipCount'
 
 // The next-permutation step: swap the first two elements, then carry through the factorial-base
 // counter, rotating the first i+1 elements left by one at each carry.
-function advancePermutation(current IntArray, count IntArray)
+function advancePermutation(mutates current IntArray, mutates count IntArray)
 	var firstValue = try current.get(1) otherwise panic("advancePermutation: n >= 2")
 	let atZero = try current.get(0) otherwise panic("advancePermutation: n >= 1")
 	try current.set(1, value: atZero) otherwise panic("advancePermutation: n >= 2")
 	try current.set(0, value: firstValue) otherwise panic("advancePermutation: n >= 1")
-
 	var i = 1 as ElementIndex
 	let firstDigit = try count.get(i) otherwise panic("advancePermutation: 1 < n = count.count()")
-	var carried = firstDigit + 1
+	var carried = try firstDigit + 1 otherwise panic("out of range")
 	try count.set(i, value: carried) otherwise panic("advancePermutation: 1 < n")
-
-	while carried > (i as Integer) 'carry'
+	while carried > (try i as Integer otherwise panic("out of range")) 'carry'
 		try count.set(i, value: 0) otherwise panic("advancePermutation: i < n")
-		i = i + 1
-
+		i = try i + 1 otherwise panic("out of range")
 		let newFirstValue = try current.get(1) otherwise panic("advancePermutation: n >= 2")
 		try current.set(0, value: newFirstValue) otherwise panic("advancePermutation: n >= 1")
-
 		for j in 1 upto i 'rotate'
 			let successor = try current.get(j + 1) otherwise panic("advancePermutation: j + 1 <= i < n")
 			try current.set(j, value: successor) otherwise panic("advancePermutation: j < i < n")
 		end 'rotate'
-
 		try current.set(i, value: firstValue) otherwise panic("advancePermutation: the last permutation is never advanced, so the carry stops below n")
 		firstValue = newFirstValue
-
 		let digit = try count.get(i) otherwise panic("advancePermutation: i < n")
-		carried = digit + 1
+		carried = try digit + 1 otherwise panic("out of range")
 		try count.set(i, value: carried) otherwise panic("advancePermutation: i < n")
 	end 'carry'
 end 'advancePermutation'
@@ -150,54 +131,38 @@ function main() returns ExitCode
 		printError("usage: fannkuch-redux [n]  with {smallestN} <= n <= {largestN}\n")
 		return usageExit
 	end 'badArgument'
-
-	let fact = IntArray.create(0)
-	fact.resize((n + 1) as ElementIndex)
+	var fact = IntArray.create(0)
+	fact.resize(try (n + 1) as ElementIndex otherwise panic("out of range"))
 	try fact.set(0, value: 1) otherwise panic("main: fact holds n + 1 >= 1 slots")
-
 	for i in 1 to n 'factorials'
 		let previous = try fact.get((i - 1) as ElementIndex) otherwise panic("main: i - 1 <= n < fact.count()")
 		try fact.set(i as ElementIndex, value: i * previous) otherwise panic("main: i <= n < fact.count()")
 	end 'factorials'
-
 	let permutationCount = try fact.get(n as ElementIndex) otherwise panic("main: n < fact.count()")
-	let lastIndex = permutationCount - 1
-
+	let lastIndex = try permutationCount - 1 otherwise panic("out of range")
 	// The block body's three working arrays, allocated once for the whole run.
-	let count = IntArray.create(0)
-	count.resize(n as ElementIndex)
-	let current = IntArray.create(0)
-	current.resize(n as ElementIndex)
-	let temp = IntArray.create(0)
-	temp.resize(n as ElementIndex)
-
+	var count = IntArray.create(0)
+	count.resize(try n as ElementIndex otherwise panic("out of range"))
+	var current = IntArray.create(0)
+	current.resize(try n as ElementIndex otherwise panic("out of range"))
+	var temp = IntArray.create(0)
+	temp.resize(try n as ElementIndex otherwise panic("out of range"))
 	initialPermutation(current, count: count, temp: temp, fact: fact, n: n, firstIndex: 0)
-
 	var maxFlips = 0 as Integer
 	var checksum = 0 as Integer
-
 	for index in 0 to lastIndex 'permutations'
 		if (try current.get(0) otherwise panic("main: n >= 1")) > 0 'unsorted'
 			let flips = flipCount(current, temp: temp, n: n)
-
 			if index mod 2 == 0 'even'
-				checksum = checksum + flips
+				checksum = try checksum + flips otherwise panic("out of range")
 			end 'even' else 'odd'
-				checksum = checksum - flips
+				checksum = try checksum - flips otherwise panic("out of range")
 			end 'odd'
-
-			if flips > maxFlips 'newMax'
-				maxFlips = flips
-			end 'newMax'
+			if flips > maxFlips then maxFlips = flips
 		end 'unsorted'
-
-		if index < lastIndex 'more'
-			advancePermutation(current, count: count)
-		end 'more'
+		if index < lastIndex then advancePermutation(current, count: count)
 	end 'permutations'
-
 	print("{checksum}\n")
 	print("Pfannkuchen({n}) = {maxFlips}\n")
-
-	return maxFlips
+	return try maxFlips as ExitCode otherwise panic("out of range")
 end 'main'

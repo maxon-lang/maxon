@@ -1,19 +1,22 @@
 typealias IncrementedPromise = Promise with (Count)
+
 typealias IncrementedPromiseArray = Array with IncrementedPromise
 
 let incrementerCount = 64
+
 let defaultPerIncrementer = 100000
+
 let usageExit = 2
 
-type Counter
+service Counter
 	var count as Count
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function inc()
-		self.count = self.count + 1
+	export function inc(mutates self)
+		self.count = try self.count + 1 otherwise panic("out of range")
 	end 'inc'
 
 	export function read() returns Count
@@ -22,28 +25,25 @@ type Counter
 end 'Counter'
 
 function deliverIncrement(counter Counter.handle)
-	try counter.inc(sendTimeout: ForeverMs) otherwise (e) 'refused'
+	try counter.inc() otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("shared-counter: an incrementer is a coroutine whose promise main awaits, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("shared-counter: the counter stopped while an incrementer was sending")
 		end 'why'
 	end 'refused'
 end 'deliverIncrement'
 
 function readCount(counter Counter.handle) returns Count
-	return try await counter.read(sendTimeout: ForeverMs) otherwise (e) 'refused'
+	return try await counter.read() otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("shared-counter: main's green thread is named by no promise and so nothing cancels it, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("shared-counter: the counter stopped before the final read")
 		end 'why'
 	end 'refused'
 end 'readCount'
 
-function increment(counter Counter.handle, perIncrementer Count) returns Count
+function increment(consumes counter Counter.handle, perIncrementer Count) returns Count
 	for _ in 0 upto perIncrementer 'eachIncrement'
 		deliverIncrement(counter)
 	end 'eachIncrement'
-
 	return perIncrementer
 end 'increment'
 
@@ -52,20 +52,18 @@ function main() returns ExitCode
 		printError("shared-counter: argument 1 is not a non-negative integer\n")
 		return usageExit
 	end 'badArgument'
-
 	let counter = spawn Counter.create()
-	let finished = IncrementedPromiseArray.create(0)
-
+	var finished = IncrementedPromiseArray.create(0)
 	for _ in 0 upto incrementerCount 'startIncrementers'
-		finished.push(async increment(counter, perIncrementer: perIncrementer))
+		finished.push(async increment(counter.handle, perIncrementer: perIncrementer))
 	end 'startIncrementers'
-
 	// An incrementer's promise resolves after its last `inc()` is queued, and the counter's mailbox is
 	// FIFO, so the read below must follow every await or the count comes up short.
-	for completion in finished 'awaitIncrementers'
+	for completion in finished.drain() 'awaitIncrementers'
 		_ = await completion
 	end 'awaitIncrementers'
-
-	print("shared-counter {readCount(counter)}\n")
+	print("shared-counter {readCount(counter.handle)}\n")
+	counter.handle.shutdown()
+	counter.wait()
 	return 0
 end 'main'

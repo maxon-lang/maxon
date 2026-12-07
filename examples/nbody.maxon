@@ -13,6 +13,7 @@
 // -0.169059907
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias PlanetArray = Array with Planet
 
 // Every divisor below is positive by construction: the solar mass is 4*PI*PI, and a
@@ -23,16 +24,20 @@ typealias PlanetArray = Array with Planet
 typealias PositiveDivisor = float(2.2250738585072014e-308 to f64.max) implements FullRangeFloat
 
 let bodyCount = 5
-let solarMass = 39.478417604357432  // 4.0 * PI * PI
+
+let solarMass = 39.478417604357432 // 4.0 * PI * PI
+
 let daysPerYear = 365.24
 
 let defaultSteps = 50000000
+
 let fewestSteps = 0
+
 let usageExit = 2
 
 // argv[1], or defaultSteps when there is none. A malformed or negative argument is refused so a
 // typo cannot read as an energy.
-function requestedSteps() returns Integer throws ParseError
+function requestedSteps() returns Count throws ParseError
 	return try CommandLine.readOptionalIntArgument(1, otherwise: defaultSteps)
 end 'requestedSteps'
 
@@ -50,17 +55,15 @@ type Planet
 	end 'create'
 end 'Planet'
 
-function initBodies(bodies PlanetArray)
+function initBodies(mutates bodies PlanetArray)
 	// The Sun starts at the origin at rest; offsetMomentum then gives it the velocity
 	// that zeroes the system's total momentum.
 	let sun = Planet.create(0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: solarMass)
-
 	// One call per line: an argument list does not continue across a newline.
 	let jupiter = Planet.create(4.84143144246472090e+00, y: -1.16032004402742839e+00, z: -1.03622044471123109e-01, vx: 1.66007664274403694e-03 * daysPerYear, vy: 7.69901118419740425e-03 * daysPerYear, vz: -6.90460016972063023e-05 * daysPerYear, mass: 9.54791938424326609e-04 * solarMass)
 	let saturn = Planet.create(8.34336671824457987e+00, y: 4.12479856412430479e+00, z: -4.03523417114321381e-01, vx: -2.76742510726862411e-03 * daysPerYear, vy: 4.99852801234917238e-03 * daysPerYear, vz: 2.30417297573763929e-05 * daysPerYear, mass: 2.85885980666130812e-04 * solarMass)
 	let uranus = Planet.create(1.28943695621391310e+01, y: -1.51111514016986312e+01, z: -2.23307578892655734e-01, vx: 2.96460137564761618e-03 * daysPerYear, vy: 2.37847173959480950e-03 * daysPerYear, vz: -2.96589568540237556e-05 * daysPerYear, mass: 4.36624404335156298e-05 * solarMass)
 	let neptune = Planet.create(1.53796971148509165e+01, y: -2.59193146099879641e+01, z: 1.79258772950371181e-01, vx: 2.68067772490389322e-03 * daysPerYear, vy: 1.62824170038242295e-03 * daysPerYear, vz: -9.51592254519715870e-05 * daysPerYear, mass: 5.15138902046611451e-05 * solarMass)
-
 	// Appended rather than written into pre-sized slots: `resize` cannot grow an array of structs
 	// (E3106 — a grown slot would hold no element, since Maxon has no default constructor), and
 	// pre-sizing bought nothing here because every slot is filled immediately anyway. Push order
@@ -72,90 +75,71 @@ function initBodies(bodies PlanetArray)
 	bodies.push(neptune)
 end 'initBodies'
 
-function offsetMomentum(bodies PlanetArray, n Count)
+function offsetMomentum(mutates bodies PlanetArray, n Count)
 	var px = 0.0 as FullRangeFloat
 	var py = 0.0 as FullRangeFloat
 	var pz = 0.0 as FullRangeFloat
-
 	for i in 0 upto n 'momentum_loop'
 		let body = try bodies.get(i) otherwise panic("offsetMomentum: i < n and the array is sized n")
 		px = px + body.vx * body.mass
 		py = py + body.vy * body.mass
 		pz = pz + body.vz * body.mass
 	end 'momentum_loop'
-
-	// `get` hands back the element itself, not a copy of it, so assigning a field
-	// updates the body in the array; there is no write-back to make.
-	let sun = try bodies.get(0) otherwise panic("offsetMomentum: the array is sized n >= 1")
-	let sunMassDivisor = solarMass as PositiveDivisor
-	sun.vx = -px / sunMassDivisor
-	sun.vy = -py / sunMassDivisor
-	sun.vz = -pz / sunMassDivisor
+	let sunMassDivisor = try solarMass as PositiveDivisor otherwise panic("offsetMomentum: the solar mass is positive")
+	setVelocity(try bodies.get(0) otherwise panic("offsetMomentum: the array is sized n >= 1"), vx: -px / sunMassDivisor, vy: -py / sunMassDivisor, vz: -pz / sunMassDivisor)
 end 'offsetMomentum'
+
+function setVelocity(mutates body Planet, vx FullRangeFloat, vy FullRangeFloat, vz FullRangeFloat)
+	body.vx = vx
+	body.vy = vy
+	body.vz = vz
+end 'setVelocity'
+
+// The second body of a pair is kicked with the separation negated: a negation is exact, so its velocity gains exactly what
+// `v + dx * by` would give it.
+function kick(mutates body Planet, dx FullRangeFloat, dy FullRangeFloat, dz FullRangeFloat, by FullRangeFloat)
+	body.vx = body.vx - dx * by
+	body.vy = body.vy - dy * by
+	body.vz = body.vz - dz * by
+end 'kick'
 
 function energy(bodies PlanetArray, n Count) returns FullRangeFloat
 	var e = 0.0 as FullRangeFloat
-
 	for i in 0 upto n 'outer_energy'
 		let bi = try bodies.get(i) otherwise panic("energy: i < n and the array is sized n")
-
 		// Kinetic energy: 0.5 * m * v^2
 		e = e + 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz)
-
 		// Potential energy with other bodies
-		var j = i + 1
-
-		while j < n 'inner_energy'
+		for j in i + 1 upto n 'inner_energy'
 			let bj = try bodies.get(j) otherwise panic("energy: j < n and the array is sized n")
 			let dx = bi.x - bj.x
 			let dy = bi.y - bj.y
 			let dz = bi.z - bj.z
-
-			let separation = sqrt(dx * dx + dy * dy + dz * dz) as PositiveDivisor
+			let separation = try sqrt(dx * dx + dy * dy + dz * dz) as PositiveDivisor otherwise panic("energy: two distinct bodies are apart")
 			e = e - (bi.mass * bj.mass) / separation
-
-			j = j + 1
 		end 'inner_energy'
 	end 'outer_energy'
-
 	return e
 end 'energy'
 
-// `get` hands back the element itself, not a copy of it, so every field assignment
-// below updates the body in the array and no write-back is needed.
-function advance(bodies PlanetArray, n Count, dt FullRangeFloat)
+function advance(mutates bodies PlanetArray, n Count, dt FullRangeFloat)
 	for i in 0 upto n 'outer_advance'
-		let bi = try bodies.get(i) otherwise panic("advance: i < n and the array is sized n")
-		var j = i + 1
-
-		while j < n 'inner_advance'
+		for j in i + 1 upto n 'inner_advance'
+			let bi = try bodies.get(i) otherwise panic("advance: i < n and the array is sized n")
 			let bj = try bodies.get(j) otherwise panic("advance: j < n and the array is sized n")
 			let dx = bi.x - bj.x
 			let dy = bi.y - bj.y
 			let dz = bi.z - bj.z
-
 			let separationSquared = dx * dx + dy * dy + dz * dz
-			let separationCubed = (separationSquared * sqrt(separationSquared)) as PositiveDivisor
+			let separationCubed = try (separationSquared * sqrt(separationSquared)) as PositiveDivisor otherwise panic("advance: two distinct bodies are apart")
 			let mag = dt / separationCubed
-
 			let bjMassMag = bj.mass * mag
 			let biMassMag = bi.mass * mag
-
-			bi.vx = bi.vx - dx * bjMassMag
-			bi.vy = bi.vy - dy * bjMassMag
-			bi.vz = bi.vz - dz * bjMassMag
-
-			bj.vx = bj.vx + dx * biMassMag
-			bj.vy = bj.vy + dy * biMassMag
-			bj.vz = bj.vz + dz * biMassMag
-
-			j = j + 1
+			kick(try bodies.get(i) otherwise panic("advance: i < n and the array is sized n"), dx: dx, dy: dy, dz: dz, by: bjMassMag)
+			kick(try bodies.get(j) otherwise panic("advance: j < n and the array is sized n"), dx: -dx, dy: -dy, dz: -dz, by: biMassMag)
 		end 'inner_advance'
 	end 'outer_advance'
-
-	// Update positions
-	for k in 0 upto n 'update_positions'
-		let body = try bodies.get(k) otherwise panic("advance: k < n and the array is sized n")
+	for mutates body in bodies 'update_positions'
 		body.x = body.x + dt * body.vx
 		body.y = body.y + dt * body.vy
 		body.z = body.z + dt * body.vz
@@ -167,28 +151,17 @@ function main() returns ExitCode
 		printError("usage: nbody [n]  with n >= {fewestSteps}\n")
 		return usageExit
 	end 'badArgument'
-
 	let timeStep = 0.01
-
-	let bodies = PlanetArray.create(0)
-
+	var bodies = PlanetArray.create(0)
 	// initBodies pushes all bodyCount bodies; the array starts empty.
-
 	initBodies(bodies)
 	offsetMomentum(bodies, n: bodyCount)
-
 	let e1 = energy(bodies, n: bodyCount)
 	print("{e1:.9}\n")
-
-	var step = 0 as Integer
-
-	while step < steps 'simulation'
+	for _ in 0 upto steps 'simulation'
 		advance(bodies, n: bodyCount, dt: timeStep)
-		step = step + 1
 	end 'simulation'
-
 	let e2 = energy(bodies, n: bodyCount)
 	print("{e2:.9}\n")
-
 	return 0
 end 'main'

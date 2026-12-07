@@ -20,12 +20,10 @@ bench/hash/
                        maxon.dev/bench/common with ../../common/go
   out/                 builds and ref compilers (gitignored)
 bench/common/          the Maxon and Go halves this program shares with bench/aes; see its README.md
-tests/examples/bench-hash.maxtest
-                       builds hash.maxon and checks every line but the time against what the Go program
-                       prints at a small size, on the host's best tier and on `software` (correctness only)
 ```
 
-The Maxon program is guarded by `./maxon-bin/.maxon/maxon test tests/examples --filter=bench-hash`.
+The gate's step `examples and benchmarks` compiles the Maxon program, with `bench/common/BenchProgram.maxon`, for
+every target. The harness checks every line but the time against the Go program's on every run.
 
 ## The workloads
 

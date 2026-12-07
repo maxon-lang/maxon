@@ -12,9 +12,9 @@ bench/common/
 
 ## The Maxon half
 
-`BenchProgram.maxon` is compiled in one program with the benchmark's own file: the harness hands both to one
-`maxon build` (`bench_common.compile_in_arm` stages them side by side in the arm's directory, and the examples
-harness's `companions` argument passes the shared file's checkout path). It declares `Settings`, `filled`,
+`BenchProgram.maxon` is compiled in one program with the benchmark's own file, the two staged side by side in a
+directory of their own: the harness hands it to one `maxon build` (`bench_common.compile_in_arm`), and the gate's
+step `examples and benchmarks` to `maxon check --codegen` for every target. It declares `Settings`, `filled`,
 `digest`, `iterationsOf`, `clockResolution`, `measure` and `main`, and expects the benchmark's file to declare:
 
 | Name | What it is |
@@ -25,10 +25,6 @@ harness's `companions` argument passes the shared file's checkout path). It decl
 | `Fixtures` | the inputs, built once by `Fixtures.create(settings)` before the first row |
 | `runOnce(workload, f, iterations)` | one timed repeat, which answers an `Outcome` |
 | `Outcome` | what a repeat produced; its `answer()` is the row's digest |
-
-Every one of these is `public` and so are the shared declarations the benchmarks call, because the two files sit in
-different directories in the repository (the examples tests build them where they are) and in one directory when
-the harness stages them.
 
 `measure` reads the clock, calls `runOnce`, reads the clock, and only then asks the outcome for its answer. The
 outcome is a `let` of the repeat's loop body, so whatever it holds, a 1000000-entry table included, is released

@@ -1,15 +1,21 @@
 typealias Tally = int(0 to u64.max)
-typealias WorkerCount = int(1 to 64) implements ElementIndex
 
 typealias PathArray = Array with FilePath
+
 typealias FlagArray = Array with Flag
+
 typealias Column = function(Counts) returns Tally
+
 typealias ColumnArray = Array with Column
-typealias CounterArray = Array with Counter.handle
+
+typealias CounterArray = Array with Counter.owner
+
 typealias CountPromise = Promise with (Counts, FileReadError)
+
 typealias CountPromiseArray = Array with CountPromise
 
 let programPathArgument = 0
+
 let mostWorkers = 64
 
 enum Outcome
@@ -65,31 +71,20 @@ type Options
 	export var columns = ColumnArray.create(0)
 
 	static function parse(args StringArray) returns Options throws UsageError
-		let options = Self{}
-		let chosen = FlagArray.create(0)
-
-		for (argument, text) in args.withIterator() 'eachArgument'
-			if argument.index() == programPathArgument 'programPath'
-				continue
-			end 'programPath'
-
+		var options = Self{}
+		var chosen = FlagArray.create(0)
+		for (argument, text) in args.enumerated() 'eachArgument'
+			if argument == programPathArgument then continue
 			if text.startsWith("-") 'aFlag'
 				chosen.push(try Flag.fromRawValue(text) otherwise throw UsageError.unknownFlag)
 			end 'aFlag' else 'aFile'
 				options.paths.push(try FilePath.from(text) otherwise throw UsageError.invalidPath)
 			end 'aFile'
 		end 'eachArgument'
-
-		if options.paths.isEmpty() 'nothingToCount'
-			throw UsageError.noFiles
-		end 'nothingToCount'
-
+		if options.paths.isEmpty() then throw UsageError.noFiles
 		for flag in Flag.allCases 'eachColumn'
-			if chosen.isEmpty() or chosen.contains(flag) 'shown'
-				options.columns.push(flag.column())
-			end 'shown'
+			if chosen.isEmpty() or chosen.contains(flag) then options.columns.push(flag.column())
 		end 'eachColumn'
-
 		return options
 	end 'parse'
 end 'Options'
@@ -110,21 +105,13 @@ type Counts
 	end 'zero'
 
 	static function of(content ByteArray) returns Self
-		let counts = Self{bytes: content.count() as Tally}
+		var counts = Self{bytes: content.count() as Tally}
 		var inWord = false
-
 		for b in content 'eachByte'
-			if b == Whitespace.lineFeed 'lineEnds'
-				counts.lines = counts.lines + 1
-			end 'lineEnds'
-
-			if not b.isWhitespace() and not inWord 'wordStarts'
-				counts.words = counts.words + 1
-			end 'wordStarts'
-
+			if b == Whitespace.lineFeed then counts.lines = try counts.lines + 1 otherwise panic("out of range")
+			if not b.isWhitespace() and not inWord then counts.words = try counts.words + 1 otherwise panic("out of range")
 			inWord = not b.isWhitespace()
 		end 'eachByte'
-
 		return counts
 	end 'of'
 
@@ -133,19 +120,19 @@ type Counts
 		return Self.of(content)
 	end 'ofFile'
 
-	function add(other Counts)
-		self.lines = self.lines + other.lines
-		self.words = self.words + other.words
-		self.bytes = self.bytes + other.bytes
+	function add(mutates self, other Counts)
+		self.lines = try self.lines + other.lines otherwise panic("out of range")
+		self.words = try self.words + other.words otherwise panic("out of range")
+		self.bytes = try self.bytes + other.bytes otherwise panic("out of range")
 	end 'add'
 end 'Counts'
 
-type Counter
+service Counter
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function count(path FilePath) returns isolated Counts throws FileReadError
+	export function count(path FilePath) returns Counts throws FileReadError
 		return try Counts.ofFile(path)
 	end 'count'
 end 'Counter'
@@ -155,28 +142,26 @@ type Report
 	var total = Counts.zero()
 	export var troubled = false
 
-	static function create(columns ColumnArray) returns Self
+	static function create(consumes columns ColumnArray) returns Self
 		return Self{columns: columns}
 	end 'create'
 
-	function addCounts(counts Counts, label String)
+	function addCounts(mutates self, counts Counts, label String)
 		self.total.add(counts)
 		printRow(counts, label: label)
 	end 'addCounts'
 
-	function addFailure(label String)
+	function addFailure(mutates self, label String)
 		printError("wc: {label}: cannot read\n")
 		self.troubled = true
 	end 'addFailure'
 
 	function printRow(counts Counts, label String)
-		let row = StringBuilder.create()
-
+		var row = ""
 		for column in self.columns 'eachColumn'
-			row.append("{column(counts):8}")
+			row = "{row}{column(counts):8}"
 		end 'eachColumn'
-
-		print("{row.build()} {label}\n")
+		print("{row} {label}\n")
 	end 'printRow'
 
 	function printTotal()
@@ -187,46 +172,39 @@ end 'Report'
 function workersFor(files PathArray) returns WorkerCount
 	let processors = Scheduler.processorCount()
 	let wanted = processors if processors < files.count() else files.count()
-	return mostWorkers if wanted > mostWorkers else wanted as WorkerCount
+	return mostWorkers if wanted > mostWorkers else (try wanted as WorkerCount otherwise panic("out of range"))
 end 'workersFor'
 
-function submitCount(replies CountPromiseArray, counter Counter.handle, path FilePath)
-	replies.push(try counter.count(path, sendTimeout: ForeverMs) otherwise (e) 'refused'
+function submitCount(mutates replies CountPromiseArray, counter Counter.handle, path FilePath)
+	let reply = try counter.count(path.clone()) otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("submitCount: runs on main's green thread, which no promise names and so nothing cancels, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("submitCount: a counter stopped before the files were sent")
 		end 'why'
-	end 'refused')
+	end 'refused'
+	replies.push(reply)
 end 'submitCount'
 
-function countFiles(paths PathArray, report Report)
+function countFiles(paths PathArray, mutates report Report)
 	let workerCount = workersFor(paths)
-	let counters = CounterArray.create(0)
-
+	var counters = CounterArray.create(0)
 	for _ in 1 to workerCount 'spawnWorkers'
 		counters.push(spawn Counter.create())
 	end 'spawnWorkers'
-
-	let replies = CountPromiseArray.create(0)
-	var nextWorker = 0 as ElementIndex
-
-	for path in paths 'sendFiles'
-		let counter = try counters.get(nextWorker) otherwise panic("countFiles: nextWorker stays below the worker count")
-		submitCount(replies, counter: counter, path: path)
-		nextWorker = (nextWorker + 1) mod workerCount
+	var replies = CountPromiseArray.create(0)
+	for (file, path) in paths.enumerated() 'sendFiles'
+		submitCount(replies, counter: try counters.get(file mod workerCount) otherwise panic("countFiles: a remainder stays below the worker count"), path: path)
 	end 'sendFiles'
-
-	for (file, reply) in replies.withIterator() 'receiveCounts'
-		let path = try paths.get(file.index()) otherwise panic("countFiles: one reply per file")
+	var file = 0 as ElementIndex
+	for reply in replies.drain() 'receiveCounts'
+		let path = try paths.get(file) otherwise panic("countFiles: one reply per file")
+		file = try file + 1 otherwise panic("countFiles: one reply per file")
 		let counts = try await reply otherwise 'unreadable'
 			report.addFailure("{path}")
 			continue
 		end 'unreadable'
-
 		report.addCounts(counts, label: "{path}")
 	end 'receiveCounts'
-
-	for counter in counters 'shutDown'
+	for counter in counters.drain() 'shutDown'
 		counter.shutdown()
 	end 'shutDown'
 end 'countFiles'
@@ -235,7 +213,6 @@ function printUsage(problem UsageError)
 	printError("wc: {problem.message()}\n\n")
 	printError("usage: wc [flags] FILE...\n")
 	printError("Counts the lines, words and bytes of every FILE, and their total.\n\n")
-
 	for flag in Flag.allCases 'eachFlag'
 		printError("  {flag.rawValue}\t{flag.summary()}\n")
 	end 'eachFlag'
@@ -246,13 +223,8 @@ function main() returns ExitCode
 		printUsage(problem)
 		return Outcome.troubled
 	end 'badUsage'
-
-	let report = Report.create(options.columns)
+	var report = Report.create(options.columns.clone())
 	countFiles(options.paths, report: report)
-
-	if options.paths.count() > 1 'severalFiles'
-		report.printTotal()
-	end 'severalFiles'
-
+	if options.paths.count() > 1 then report.printTotal()
 	return Outcome.troubled if report.troubled else Outcome.counted
 end 'main'

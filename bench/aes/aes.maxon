@@ -1,4 +1,5 @@
 public let benchmarkName = "aes"
+
 let ctrCounter = 2
 
 public type Fixtures
@@ -22,28 +23,18 @@ public type Fixtures
 		let aad = filled(13, seed: 50)
 		let kib16 = filled(16384, seed: 7)
 		let gcm128 = try AesGcm.create(key128) otherwise panic("key")
-
-		return Self{
-			key128: key128,
-			nonce: nonce,
-			block: filled(16, seed: 200),
-			aad: aad,
-			small: filled(64, seed: 7),
-			kib1: filled(1024, seed: 7),
-			kib16: kib16,
-			sealed16k: try gcm128.seal(nonce, plaintext: kib16, additionalData: aad) otherwise panic("seal"),
-			aes128: try Aes.create(key128) otherwise panic("key"),
-			aes256: try Aes.create(key256) otherwise panic("key"),
-			gcm128: gcm128,
-			gcm256: try AesGcm.create(key256) otherwise panic("key")
-		}
+		let sealed16k = try gcm128.seal(nonce, plaintext: kib16, additionalData: aad) otherwise panic("seal")
+		let aes128 = try Aes.create(key128) otherwise panic("key")
+		let aes256 = try Aes.create(key256) otherwise panic("key")
+		let gcm256 = try AesGcm.create(key256) otherwise panic("key")
+		return Self{key128: key128, nonce: nonce, block: filled(16, seed: 200), aad: aad, small: filled(64, seed: 7), kib1: filled(1024, seed: 7), kib16: kib16, sealed16k: sealed16k, aes128: aes128, aes256: aes256, gcm128: gcm128, gcm256: gcm256}
 	end 'create'
 end 'Fixtures'
 
 public type Outcome
 	let bytes as ByteArray
 
-	static function create(bytes ByteArray) returns Outcome
+	static function create(consumes bytes ByteArray) returns Outcome
 		return Self{bytes: bytes}
 	end 'create'
 
@@ -132,55 +123,50 @@ end 'bytesOf'
 
 function keySetup(key ByteArray) returns ByteArray
 	let cipher = try Aes.create(key) otherwise panic("key")
-
 	return try cipher.encryptBlock(key) otherwise panic("block")
 end 'keySetup'
 
-function keySetupInto(key ByteArray, output ByteArray) returns ByteArray
+function keySetupInto(key ByteArray, mutates output ByteArray)
 	let cipher = try Aes.create(key) otherwise panic("key")
 	try cipher.encryptBlockInto(key, output: output, at: 0) otherwise panic("block")
-
-	return output
 end 'keySetupInto'
 
-function encryptInPlace(cipher Aes, block ByteArray) returns ByteArray
-	try cipher.encryptBlockInto(block, output: block, at: 0) otherwise panic("block")
-
-	return block
-end 'encryptInPlace'
-
-function sealReusing(aead AesGcm, f Fixtures, plaintext ByteArray, output ByteArray) returns ByteArray
+function sealReusing(aead AesGcm, f Fixtures, plaintext ByteArray, mutates output ByteArray)
 	try aead.sealInto(output, at: 0, nonce: f.nonce, plaintext: plaintext, additionalData: f.aad) otherwise panic("seal")
-
-	return output
 end 'sealReusing'
 
-function step(workload Workload, f Fixtures, previous ByteArray) returns ByteArray
-	return match workload 'byWorkload'
-		keySetup128 gives keySetup(f.key128)
-		keySetup128Into gives keySetupInto(f.key128, output: previous)
-		block128 gives try f.aes128.encryptBlock(previous) otherwise panic("block")
-		block128Into gives encryptInPlace(f.aes128, block: previous)
-		ctr128 gives try f.aes128.xorKeyStream(f.nonce, counter: ctrCounter, data: f.kib16) otherwise panic("ctr")
-		ctr256 gives try f.aes256.xorKeyStream(f.nonce, counter: ctrCounter, data: f.kib16) otherwise panic("ctr")
-		gcm128Seal64 gives try f.gcm128.seal(f.nonce, plaintext: f.small, additionalData: f.aad) otherwise panic("seal")
-		gcm128Seal64Into gives sealReusing(f.gcm128, f: f, plaintext: f.small, output: previous)
-		gcm128Seal1k gives try f.gcm128.seal(f.nonce, plaintext: f.kib1, additionalData: f.aad) otherwise panic("seal")
-		gcm128Seal1kInto gives sealReusing(f.gcm128, f: f, plaintext: f.kib1, output: previous)
-		gcm128Seal16k gives try f.gcm128.seal(f.nonce, plaintext: f.kib16, additionalData: f.aad) otherwise panic("seal")
-		gcm128Seal16kInto gives sealReusing(f.gcm128, f: f, plaintext: f.kib16, output: previous)
-		gcm128Open16k gives try f.gcm128.open(f.nonce, sealed: f.sealed16k, additionalData: f.aad) otherwise panic("open")
-		gcm256Seal16k gives try f.gcm256.seal(f.nonce, plaintext: f.kib16, additionalData: f.aad) otherwise panic("seal")
-		gcm256Seal16kInto gives sealReusing(f.gcm256, f: f, plaintext: f.kib16, output: previous)
+function step(workload Workload, f Fixtures, from ByteArray, mutates into ByteArray)
+	match workload 'byWorkload'
+		keySetup128 then into = keySetup(f.key128)
+		keySetup128Into then keySetupInto(f.key128, output: into)
+		block128 then into = try f.aes128.encryptBlock(from) otherwise panic("block")
+		block128Into then try f.aes128.encryptBlockInto(from, output: into, at: 0) otherwise panic("block")
+		ctr128 then into = try f.aes128.xorKeyStream(f.nonce, counter: ctrCounter, data: f.kib16) otherwise panic("ctr")
+		ctr256 then into = try f.aes256.xorKeyStream(f.nonce, counter: ctrCounter, data: f.kib16) otherwise panic("ctr")
+		gcm128Seal64 then into = try f.gcm128.seal(f.nonce, plaintext: f.small, additionalData: f.aad) otherwise panic("seal")
+		gcm128Seal64Into then sealReusing(f.gcm128, f: f, plaintext: f.small, output: into)
+		gcm128Seal1k then into = try f.gcm128.seal(f.nonce, plaintext: f.kib1, additionalData: f.aad) otherwise panic("seal")
+		gcm128Seal1kInto then sealReusing(f.gcm128, f: f, plaintext: f.kib1, output: into)
+		gcm128Seal16k then into = try f.gcm128.seal(f.nonce, plaintext: f.kib16, additionalData: f.aad) otherwise panic("seal")
+		gcm128Seal16kInto then sealReusing(f.gcm128, f: f, plaintext: f.kib16, output: into)
+		gcm128Open16k then into = try f.gcm128.open(f.nonce, sealed: f.sealed16k, additionalData: f.aad) otherwise panic("open")
+		gcm256Seal16k then into = try f.gcm256.seal(f.nonce, plaintext: f.kib16, additionalData: f.aad) otherwise panic("seal")
+		gcm256Seal16kInto then sealReusing(f.gcm256, f: f, plaintext: f.kib16, output: into)
 	end 'byWorkload'
 end 'step'
 
+// runOnce alternates two buffers where Go's block-128-into encrypts a block into itself: an argument passed `mutates` may not
+// overlap another, and a copy of the block would add the allocation the -into rows exist to leave out.
 public function runOnce(workload Workload, f Fixtures, iterations Count) returns Outcome
-	var last = f.block.clone()
-
-	for _ in 0 upto iterations 'each'
-		last = step(workload, f: f, previous: last)
+	var even = f.block.clone()
+	var odd = f.block.clone()
+	for i in 0 upto iterations 'each'
+		if i mod 2 == 0 'fromEven'
+			step(workload, f: f, from: even, into: odd)
+		end 'fromEven' else 'fromOdd'
+			step(workload, f: f, from: odd, into: even)
+		end 'fromOdd'
 	end 'each'
-
-	return Outcome.create(last)
+	if iterations mod 2 == 1 then return Outcome.create(odd)
+	return Outcome.create(even)
 end 'runOnce'

@@ -12,7 +12,9 @@
 // 1.274224153
 
 typealias VectorIndex = int(0 to 5500) implements ElementIndex
+
 typealias Iteration = int(0 to 10)
+
 typealias VectorComponent = float(0.0 to f64.max)
 
 // evalA works in floats so that its reciprocal has a float divisor: an int divisor
@@ -37,55 +39,48 @@ let defaultN = 5500
 
 // An empty vector has no norm, and VectorIndex caps n at the benchmark's own size.
 let smallestN = 1
+
 let largestN = 5500
+
 let usageExit = 2
 
 // argv[1], or defaultN when there is none. A malformed or out-of-range argument is refused so a
 // typo cannot read as a norm.
 function requestedSize() returns VectorIndex throws ParseError
 	let n = try CommandLine.readOptionalIntArgument(1, otherwise: defaultN)
-
-	if n < smallestN or n > largestN 'outOfRange'
-		throw ParseError.invalidFormat
-	end 'outOfRange'
-
+	if n < smallestN or n > largestN then throw ParseError.invalidFormat
 	return n
 end 'requestedSize'
 
 function evalA(row MatrixIndex, col MatrixIndex) returns VectorComponent
 	let indexSum = row + col
-	let denominator = (((indexSum * (indexSum + 1.0)) / 2.0) + row + 1.0) as MatrixDenominator
-
-	return 1.0 / denominator
+	let denominator = try (((indexSum * (indexSum + 1.0)) / 2.0) + row + 1.0) as MatrixDenominator otherwise panic("out of range")
+	return try (1.0 / denominator) as VectorComponent otherwise panic("out of range")
 end 'evalA'
 
-function multiplyByMatrix(resultVector ComponentVector, inputVector ComponentVector, dimension VectorIndex)
+function multiplyByMatrix(mutates resultVector ComponentVector, inputVector ComponentVector, dimension VectorIndex)
 	for row in 0 upto dimension 'outer'
-		var accumulator = 0.0 as VectorComponent
-
+		var accumulator = try 0.0 as VectorComponent otherwise panic("out of range")
 		for col in 0 upto dimension 'inner'
 			let inputComponent = try inputVector.get(col) otherwise panic("multiplyByMatrix: col < dimension and inputVector holds dimension components")
-			accumulator = accumulator + (inputComponent * evalA(row as MatrixIndex, col: col as MatrixIndex))
+			accumulator = try (accumulator + (inputComponent * evalA(row as MatrixIndex, col: col as MatrixIndex))) as VectorComponent otherwise panic("out of range")
 		end 'inner'
-
 		try resultVector.set(row, value: accumulator) otherwise panic("multiplyByMatrix: row < dimension and resultVector holds dimension components")
 	end 'outer'
 end 'multiplyByMatrix'
 
-function multiplyByTranspose(resultVector ComponentVector, inputVector ComponentVector, dimension VectorIndex)
+function multiplyByTranspose(mutates resultVector ComponentVector, inputVector ComponentVector, dimension VectorIndex)
 	for row in 0 upto dimension 'outer'
-		var accumulator = 0.0 as VectorComponent
-
+		var accumulator = try 0.0 as VectorComponent otherwise panic("out of range")
 		for col in 0 upto dimension 'inner'
 			let inputComponent = try inputVector.get(col) otherwise panic("multiplyByTranspose: col < dimension and inputVector holds dimension components")
-			accumulator = accumulator + (inputComponent * evalA(col as MatrixIndex, col: row as MatrixIndex))
+			accumulator = try (accumulator + (inputComponent * evalA(col as MatrixIndex, col: row as MatrixIndex))) as VectorComponent otherwise panic("out of range")
 		end 'inner'
-
 		try resultVector.set(row, value: accumulator) otherwise panic("multiplyByTranspose: row < dimension and resultVector holds dimension components")
 	end 'outer'
 end 'multiplyByTranspose'
 
-function applyAtA(resultVector ComponentVector, inputVector ComponentVector, workspace ComponentVector, dimension VectorIndex)
+function applyAtA(mutates resultVector ComponentVector, inputVector ComponentVector, mutates workspace ComponentVector, dimension VectorIndex)
 	multiplyByMatrix(workspace, inputVector: inputVector, dimension: dimension)
 	multiplyByTranspose(resultVector, inputVector: workspace, dimension: dimension)
 end 'applyAtA'
@@ -95,44 +90,35 @@ function main() returns ExitCode
 		printError("usage: spectral-norm [n]  with {smallestN} <= n <= {largestN}\n")
 		return usageExit
 	end 'badArgument'
-
-	let eigenvector = ComponentVector.create(0)
+	var eigenvector = ComponentVector.create(0)
 	eigenvector.resize(problemSize)
-	let previousVector = ComponentVector.create(0)
+	var previousVector = ComponentVector.create(0)
 	previousVector.resize(problemSize)
-	let workspace = ComponentVector.create(0)
+	var workspace = ComponentVector.create(0)
 	workspace.resize(problemSize)
-
 	for index in 0 upto problemSize 'init'
 		try eigenvector.set(index, value: 1.0) otherwise panic("main: index < problemSize and eigenvector holds problemSize components")
 	end 'init'
-
 	var iteration = 0 as Iteration
-
 	while iteration < powerIterations 'iterate'
 		applyAtA(previousVector, inputVector: eigenvector, workspace: workspace, dimension: problemSize)
 		applyAtA(eigenvector, inputVector: previousVector, workspace: workspace, dimension: problemSize)
 		iteration = (iteration + 1) as Iteration
 	end 'iterate'
-
-	var numerator = 0.0 as VectorComponent
-	var denominator = 0.0 as VectorComponent
-
+	var numerator = try 0.0 as VectorComponent otherwise panic("out of range")
+	var denominator = try 0.0 as VectorComponent otherwise panic("out of range")
 	for index in 0 upto problemSize 'rayleigh'
 		let uComponent = try eigenvector.get(index) otherwise panic("main: index < problemSize and eigenvector holds problemSize components")
 		let vComponent = try previousVector.get(index) otherwise panic("main: index < problemSize and previousVector holds problemSize components")
-		numerator = numerator + (uComponent * vComponent)
-		denominator = denominator + (vComponent * vComponent)
+		numerator = try (numerator + (uComponent * vComponent)) as VectorComponent otherwise panic("out of range")
+		denominator = try (denominator + (vComponent * vComponent)) as VectorComponent otherwise panic("out of range")
 	end 'rayleigh'
-
 	// Power iteration from an all-ones start leaves `previousVector` a scaled
 	// eigenvector of a matrix with strictly positive entries, so its squared norm
 	// is strictly positive. Stating that in the type is what lets `/` compile
 	// without a `try`; a degenerate run panics rather than dividing to infinity.
-	let squaredNorm = denominator as RayleighDenominator
+	let squaredNorm = try denominator as RayleighDenominator otherwise panic("out of range")
 	let spectralNorm = sqrt(numerator / squaredNorm)
-
 	print("{spectralNorm:.9}\n")
-
 	return 0
 end 'main'

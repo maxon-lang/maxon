@@ -557,9 +557,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		emit(inner, i: newStoreAt(state, src: held))
 	end 'store' else if cell and not deferred 'reply'
 		let cellReg = paramReg(inner, index: cellIndex, kind: IrKind.kindScalar)
-		let value = boxed(inner, p: p, ms: ms, v: dst, t: resultTy) if dst != noReg else konst(inner, value: 0 as Word)
-		let error = err if err != noReg else konst(inner, value: 0 as Word)
-		entryVoid(inner, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtReplyGive, args: argsOf3(cellReg, b: value, c: error))
+		giveReply(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), cell: cellReg, dst: dst, resultTy: resultTy, err: err)
 	end 'reply' else 'dropped'
 		dropReply(inner, p: p, ms: ms, l: l, dst: dst, resultTy: resultTy, err: err, errTy: fn.errTy)
 	end 'dropped'
@@ -579,6 +577,62 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	l.b.f.usesOs = l.b.f.usesOs or body.usesOs
 	return l.b.body(body)
 end 'lowerServiceBody'
+
+// giveReply finishes the cell of a handler's reply with the value in dst and the error in err, noReg for a handler that
+// cannot fail. A handler that failed wrote no words of a value held in place, so their box is made on the path where it
+// returned, and the reply of the failure holds 0: its await reads the error alone.
+function giveReply(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, cell Reg, dst Reg, resultTy ast.TypeID, err Reg)
+	let zero = konst(l, value: 0 as Word)
+	if dst != noReg and err != noReg and heldInPlace(l, p: p, ms: ms, t: resultTy) 'placed'
+		let paths = FailurePaths.split(l, err: err)
+		entryVoid(l, p: p, site: site, symbol: Rt.rtReplyGive, args: argsOf3(cell, b: zero, c: err))
+		paths.toReturned(l)
+		giveReply(l, p: p, ms: ms, site: site, cell: cell, dst: dst, resultTy: resultTy, err: noReg)
+		paths.toJoin(l)
+		return
+	end 'placed'
+	let value = boxed(l, p: p, ms: ms, v: dst, t: resultTy) if dst != noReg else zero
+	entryVoid(l, p: p, site: site, symbol: Rt.rtReplyGive, args: argsOf3(cell, b: value, c: err if err != noReg else zero))
+end 'giveReply'
+
+// FailurePaths are the two paths after a call that may fail, which join: failed, where its error is not 0, and returned.
+type FailurePaths
+	var returned as BlockID
+	var join as BlockID
+
+	// split ends the current block in a branch on err and continues on the failed path.
+	static function split(mutates l Lowerer, err Reg) returns FailurePaths
+		let failedBlock = l.b.newBlock()
+		let paths = FailurePaths{returned: l.b.newBlock(), join: l.b.newBlock()}
+		let zero = konst(l, value: 0 as Word)
+		let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
+		l.b.terminate(l.cur, t: newBranch(failed, ifTrue: failedBlock, ifFalse: paths.returned))
+		l.cur = failedBlock
+		return paths
+	end 'split'
+
+	function toReturned(mutates l Lowerer)
+		l.b.terminate(l.cur, t: newJump(join))
+		l.cur = returned
+	end 'toReturned'
+
+	function toJoin(mutates l Lowerer)
+		l.b.terminate(l.cur, t: newJump(join))
+		l.cur = join
+	end 'toJoin'
+end 'FailurePaths'
+
+// heldInPlace is whether a value of the type t is held as words of a frame area, which boxed copies into a box of its own.
+function heldInPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	return match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(_) gives true
+		heldWord gives false
+		heldString gives false
+		heldBox gives false
+		heldInline(_) gives panic("ir: a reply that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a reply that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'heldInPlace'
 
 // dropReply drops the reply of a handler that no one keeps: its error where it failed, and else its value. The types are
 // the outer lowerer's, whose type arguments the body's are.
@@ -601,19 +655,11 @@ export function dropOutcome(mutates l Lowerer, dst Reg, valueDrop ast.TypeID, er
 		return
 	end 'plain'
 	if valueDrop == ast.noType and errDrop == ast.noType then return
-	let failedBlock = l.b.newBlock()
-	let returned = l.b.newBlock()
-	let join = l.b.newBlock()
-	let zero = konst(l, value: 0 as Word)
-	let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(failed, ifTrue: failedBlock, ifFalse: returned))
-	l.cur = failedBlock
+	let paths = FailurePaths.split(l, err: err)
 	if errDrop != ast.noType then emitDropReg(l, src: err, ty: errDrop)
-	l.b.terminate(l.cur, t: newJump(join))
-	l.cur = returned
+	paths.toReturned(l)
 	if valueDrop != ast.noType then emitDropReg(l, src: dst, ty: valueDrop)
-	l.b.terminate(l.cur, t: newJump(join))
-	l.cur = join
+	paths.toJoin(l)
 end 'dropOutcome'
 
 // lowerReplyLater is `reply.later()`, a first-level `let` of the body of a message that defers its reply: the Reply of the

@@ -1,28 +1,47 @@
 typealias LineNumber = int(1 to u64.max)
+
 typealias MatchCount = int(0 to u64.max)
+
 typealias FileCount = int(0 to u64.max)
-typealias WorkerCount = int(1 to 256) implements ElementIndex
+
 typealias BufferPos = int(0 to u64.max) implements ElementIndex
+
 typealias PieceIndex = int(0 to u64.max) implements ElementIndex
 
 typealias PathArray = Array with FilePath
+
 typealias NameSet = Set with String
+
 typealias PieceArray = Array with Piece
+
 typealias LineMatchArray = Array with LineMatch
+
 typealias ByteMembership = FixedArray with 256 bool
+
 typealias WalkPromise = Promise with (PathArray, WalkError)
+
 typealias WalkPromiseArray = Array with WalkPromise
-typealias SearcherArray = Array with Searcher.handle
+
+typealias SearcherArray = Array with Searcher.owner
+
 typealias ReportPromise = Promise with (FileReport, SearchError)
+
 typealias ReportPromiseArray = Array with ReportPromise
 
 let programPathArgument = 0
+
 let firstLineNumber = 1
+
 let fewestWorkers = 1
+
 let mostWorkers = 256
+
 let nanosPerMillisecond = 1000000
+
 let jobsOptionPrefix = "--jobs="
+
 let standardInputLabel = "(standard input)"
+
 let skippedDirectoryNames = NameSet from [".git", "node_modules", ".maxon"]
 
 enum ControlByte
@@ -89,25 +108,22 @@ type Options
 	export var stats = false
 
 	static function parse(args StringArray) returns Options throws UsageError
-		let options = Self{jobs: availableWorkers()}
+		var options = Self{jobs: availableWorkers()}
 		var patternSeen = false
 		var flagsEnded = false
-
-		for (argument, text) in args.withIterator() 'eachArgument'
-			if argument.index() == programPathArgument 'programPath'
+		for (argument, text) in args.enumerated() 'eachArgument'
+			if argument == programPathArgument 'programPath'
 				continue
 			end 'programPath'
-
 			if patternSeen 'everyArgumentAfterThePatternIsAPath'
 				options.paths.push(try FilePath.from(text) otherwise throw UsageError.invalidPath)
 			end 'everyArgumentAfterThePatternIsAPath' else if flagsEnded or not text.startsWith("-") 'theFirstArgumentThatIsNotAFlagIsThePattern'
-				options.pattern = text
+				options.pattern = text.clone()
 				patternSeen = true
 			end 'theFirstArgumentThatIsNotAFlagIsThePattern' else if text.startsWith(jobsOptionPrefix) 'jobsOption'
 				options.jobs = try parseJobs(text)
 			end 'jobsOption' else 'namedFlag'
 				let flag = try Flag.fromRawValue(text) otherwise throw UsageError.unknownFlag
-
 				match flag 'apply'
 					ignoreCase then options.ignoreCase = true
 					invertMatch then options.invertMatch = true
@@ -120,25 +136,20 @@ type Options
 				end 'apply'
 			end 'namedFlag'
 		end 'eachArgument'
-
 		if not patternSeen 'noPattern'
 			throw UsageError.missingPattern
 		end 'noPattern'
-
 		return options
 	end 'parse'
 
 	static function parseJobs(argument String) returns WorkerCount throws UsageError
 		var requested = 0 as FullRangeInt
-
 		try 'readNumber'
 			requested = int.fromString(CommandLine.optionValue(argument))
 		end 'readNumber' otherwise throws UsageError.invalidJobs
-
 		if requested < fewestWorkers or requested > mostWorkers 'outOfRange'
 			throw UsageError.invalidJobs
 		end 'outOfRange'
-
 		return requested
 	end 'parseJobs'
 
@@ -149,13 +160,12 @@ type Options
 
 	function workersFor(fileCount FileCount) returns WorkerCount
 		if fileCount < self.jobs as FileCount 'fewerFiles'
-			return fileCount
+			return try fileCount as WorkerCount otherwise panic("out of range")
 		end 'fewerFiles'
-
 		return self.jobs
 	end 'workersFor'
 
-	function searchRequest() returns isolated SearchRequest
+	function searchRequest() returns SearchRequest
 		return SearchRequest.create(self.pattern, ignoreCase: self.ignoreCase, fixedString: self.fixedString, invertMatch: self.invertMatch, keepsLines: not (self.countOnly or self.filesWithMatches), stopsAtFirstSelection: self.filesWithMatches)
 	end 'searchRequest'
 
@@ -167,13 +177,11 @@ type Options
 		if self.paths.count() > 1 'severalPaths'
 			return true
 		end 'severalPaths'
-
 		for path in self.paths 'eachPath'
 			if Directory.isDirectory(path) 'directory'
 				return true
 			end 'directory'
 		end 'eachPath'
-
 		return false
 	end 'namesEachFile'
 end 'Options'
@@ -187,7 +195,7 @@ type SearchRequest
 	export var stopsAtFirstSelection as bool
 
 	static function create(pattern String, ignoreCase bool, fixedString bool, invertMatch bool, keepsLines bool, stopsAtFirstSelection bool) returns Self
-		return Self{pattern: pattern, ignoreCase: ignoreCase, fixedString: fixedString, invertMatch: invertMatch, keepsLines: keepsLines, stopsAtFirstSelection: stopsAtFirstSelection}
+		return Self{pattern: pattern.clone(), ignoreCase: ignoreCase, fixedString: fixedString, invertMatch: invertMatch, keepsLines: keepsLines, stopsAtFirstSelection: stopsAtFirstSelection}
 	end 'create'
 end 'SearchRequest'
 
@@ -237,7 +245,7 @@ type Piece
 	export var atom as Atom
 	export var repeat as Repeat
 
-	static function create(atom Atom, repeat Repeat) returns Self
+	static function create(consumes atom Atom, repeat Repeat) returns Self
 		return Self{atom: atom, repeat: repeat}
 	end 'create'
 end 'Piece'
@@ -267,7 +275,6 @@ function byteFold(ignoreCase bool) returns ByteFold
 	if ignoreCase 'foldCase'
 		return ByteFold.asciiCase
 	end 'foldCase'
-
 	return ByteFold.exact
 end 'byteFold'
 
@@ -277,70 +284,57 @@ end 'byteAt'
 
 function readByte(source ByteArray, at BufferPos) returns (Byte, BufferPos) throws PatternError
 	let symbol = byteAt(source, position: at)
-
 	if symbol != '\\' 'plain'
-		return (symbol, at + 1)
+		return (symbol, try at + 1 otherwise panic("out of range"))
 	end 'plain'
-
-	if at + 1 >= source.count() as BufferPos 'nothingEscaped'
+	if (try at + 1 otherwise panic("out of range")) >= source.count() as BufferPos 'nothingEscaped'
 		throw PatternError.trailingBackslash
 	end 'nothingEscaped'
-
-	return (byteAt(source, position: at + 1), at + 2)
+	return (byteAt(source, position: try at + 1 otherwise panic("out of range")), try at + 2 otherwise panic("out of range"))
 end 'readByte'
 
 function readAtom(source ByteArray, at BufferPos, fold ByteFold) returns (Atom, BufferPos) throws PatternError
 	match byteAt(source, position: at) 'symbol'
-		'.' then return (Atom.anyByte, at + 1)
-		'[' then return try readClass(source, at: at + 1, fold: fold)
+		'.' then return (Atom.anyByte, try at + 1 otherwise panic("out of range"))
+		'[' then return try readClass(source, at: try at + 1 otherwise panic("out of range"), fold: fold)
 		'*' or
 		'+' or
 		'?' then throw PatternError.repeatWithoutAtom
 		default then break
 	end 'symbol'
-
 	let (value, next) = try readByte(source, at: at)
 	return (Atom.literal(fold.apply(value)), next)
 end 'readAtom'
 
 function readClass(source ByteArray, at BufferPos, fold ByteFold) returns (Atom, BufferPos) throws PatternError
-	let members = ByteMembership.create()
+	var members = ByteMembership.create()
 	let negated = at < source.count() as BufferPos and byteAt(source, position: at) == '^'
-	var cursor = at + 1 if negated else at
+	var cursor = (try at + 1 otherwise panic("out of range")) if negated else at
 	var named = false
-
 	while true 'eachMember'
 		if cursor >= source.count() as BufferPos 'unterminated'
 			throw PatternError.unterminatedClass
 		end 'unterminated'
-
 		if byteAt(source, position: cursor) == ']' 'closed'
 			break
 		end 'closed'
-
 		let (first, afterFirst) = try readByte(source, at: cursor)
 		var last = first
 		cursor = afterFirst
-
-		if cursor + 1 < source.count() and byteAt(source, position: cursor) == '-' and byteAt(source, position: cursor + 1) != ']' 'range'
-			(last, cursor) = try readByte(source, at: cursor + 1)
+		if (try cursor + 1 otherwise panic("out of range")) < source.count() and byteAt(source, position: cursor) == '-' and byteAt(source, position: try cursor + 1 otherwise panic("out of range")) != ']' 'range'
+			(last, cursor) = try readByte(source, at: try cursor + 1 otherwise panic("out of range"))
 		end 'range'
-
 		if last < first 'backwards'
 			throw PatternError.backwardsRange
 		end 'backwards'
-
 		for member in first to last 'eachByte'
-			try members.set(fold.apply(member) as ElementIndex, value: true) otherwise panic("readClass: a byte indexes a table of every byte")
+			members.set(fold.apply(member) as ElementIndex, value: true)
 		end 'eachByte'
-
 		named = true
 	end 'eachMember'
-
 	if not named 'empty'
 		throw PatternError.emptyClass
 	end 'empty'
-
 	return (Atom.byteClass(members, negated: negated), cursor + 1)
 end 'readClass'
 
@@ -348,7 +342,6 @@ function readRepeat(source ByteArray, at BufferPos) returns (Repeat, BufferPos)
 	if at >= source.count() as BufferPos 'patternEnd'
 		return (Repeat.once, at)
 	end 'patternEnd'
-
 	return match byteAt(source, position: at) 'symbol'
 		'*' gives (Repeat.zeroOrMore, at + 1)
 		'+' gives (Repeat.oneOrMore, at + 1)
@@ -357,7 +350,8 @@ function readRepeat(source ByteArray, at BufferPos) returns (Repeat, BufferPos)
 	end 'symbol'
 end 'readRepeat'
 
-interface Matcher
+// A searcher matches inside a message, which may call through an interface only what a message may.
+interface Matcher requires service
 	function matchesLine(text ByteArray, lineStart BufferPos, lineEnd BufferPos) returns bool
 end 'Matcher'
 
@@ -366,38 +360,33 @@ type FixedMatcher implements Matcher
 	var fold as ByteFold
 
 	static function create(patternText String, fold ByteFold) returns Self
-		let needle = ByteArray.create(0)
-
+		var needle = ByteArray.create(0)
 		for b in patternText.bytes() 'eachByte'
 			needle.push(fold.apply(b))
 		end 'eachByte'
-
 		return Self{needle: needle, fold: fold}
 	end 'create'
 
 	function matchesLine(text ByteArray, lineStart BufferPos, lineEnd BufferPos) returns bool
 		let needleLength = self.needle.count()
-
-		if lineStart + needleLength as BufferPos > lineEnd 'lineTooShort'
+		if (try lineStart + needleLength as BufferPos otherwise panic("out of range")) > lineEnd 'lineTooShort'
 			return false
 		end 'lineTooShort'
-
-		for start in lineStart to lineEnd - needleLength as BufferPos 'eachStart'
+		for start in lineStart to try lineEnd - needleLength as BufferPos otherwise panic("out of range") 'eachStart'
 			if matchesAt(text, start: start) 'found'
 				return true
 			end 'found'
 		end 'eachStart'
-
 		return false
 	end 'matchesLine'
 
 	function matchesAt(text ByteArray, start BufferPos) returns bool
-		for (position, expected) in self.needle.withIterator() 'eachByte'
-			if self.fold.apply(byteAt(text, position: start + position.index() as BufferPos)) != expected 'differs'
+		for (position, expected) in self.needle.enumerated() 'eachByte'
+			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
+			if self.fold.apply(byteAt(text, position: try start + position as BufferPos otherwise panic("out of range"))) != expected 'differs'
 				return false
 			end 'differs'
 		end 'eachByte'
-
 		return true
 	end 'matchesAt'
 end 'FixedMatcher'
@@ -410,23 +399,20 @@ type RegexMatcher implements Matcher
 
 	static function compile(patternText String, fold ByteFold) returns Self throws PatternError
 		let source = patternText.toByteArray()
-		let pieces = PieceArray.create(0)
+		var pieces = PieceArray.create(0)
 		let anchoredAtStart = not source.isEmpty() and byteAt(source, position: 0) == '^'
 		var anchoredAtEnd = false
 		var cursor = (1 if anchoredAtStart else 0) as BufferPos
-
 		while cursor < source.count() 'eachPiece'
 			if cursor == source.count() - 1 and byteAt(source, position: cursor) == '$' 'endAnchor'
 				anchoredAtEnd = true
 				break
 			end 'endAnchor'
-
 			let (atom, afterAtom) = try readAtom(source, at: cursor, fold: fold)
 			let (repeat, afterRepeat) = readRepeat(source, at: afterAtom)
 			pieces.push(Piece.create(atom, repeat: repeat))
 			cursor = afterRepeat
 		end 'eachPiece'
-
 		return Self{pieces: pieces, anchoredAtStart: anchoredAtStart, anchoredAtEnd: anchoredAtEnd, fold: fold}
 	end 'compile'
 
@@ -434,13 +420,11 @@ type RegexMatcher implements Matcher
 		if self.anchoredAtStart 'anchored'
 			return matchHere(text, at: lineStart, lineEnd: lineEnd, piece: 0)
 		end 'anchored'
-
 		for start in lineStart to lineEnd 'eachStart'
 			if matchHere(text, at: start, lineEnd: lineEnd, piece: 0) 'found'
 				return true
 			end 'found'
 		end 'eachStart'
-
 		return false
 	end 'matchesLine'
 
@@ -448,13 +432,11 @@ type RegexMatcher implements Matcher
 		if piece == self.pieces.count() as PieceIndex 'patternDone'
 			return at == lineEnd or not self.anchoredAtEnd
 		end 'patternDone'
-
 		let current = try self.pieces.get(piece) otherwise panic("matchHere: piece is below the piece count")
-		let next = piece + 1
-
+		let next = try piece + 1 otherwise panic("out of range")
 		return match current.repeat 'repetition'
-			once gives atomMatchesAt(current.atom, text: text, at: at, lineEnd: lineEnd) and matchHere(text, at: at + 1, lineEnd: lineEnd, piece: next)
-			optional gives (atomMatchesAt(current.atom, text: text, at: at, lineEnd: lineEnd) and matchHere(text, at: at + 1, lineEnd: lineEnd, piece: next)) or matchHere(text, at: at, lineEnd: lineEnd, piece: next)
+			once gives atomMatchesAt(current.atom, text: text, at: at, lineEnd: lineEnd) and matchHere(text, at: try at + 1 otherwise panic("out of range"), lineEnd: lineEnd, piece: next)
+			optional gives (atomMatchesAt(current.atom, text: text, at: at, lineEnd: lineEnd) and matchHere(text, at: try at + 1 otherwise panic("out of range"), lineEnd: lineEnd, piece: next)) or matchHere(text, at: at, lineEnd: lineEnd, piece: next)
 			zeroOrMore gives matchStar(current.atom, atLeastOnce: false, text: text, at: at, lineEnd: lineEnd, next: next)
 			oneOrMore gives matchStar(current.atom, atLeastOnce: true, text: text, at: at, lineEnd: lineEnd, next: next)
 		end 'repetition'
@@ -462,22 +444,17 @@ type RegexMatcher implements Matcher
 
 	function matchStar(atom Atom, atLeastOnce bool, text ByteArray, at BufferPos, lineEnd BufferPos, next PieceIndex) returns bool
 		var position = at
-
 		if atLeastOnce 'oneIsRequired'
 			if not atomMatchesAt(atom, text: text, at: position, lineEnd: lineEnd) 'atomMissing'
 				return false
 			end 'atomMissing'
-
-			position = position + 1
+			position = try position + 1 otherwise panic("out of range")
 		end 'oneIsRequired'
-
 		var restMatches = matchHere(text, at: position, lineEnd: lineEnd, piece: next)
-
 		while not restMatches and atomMatchesAt(atom, text: text, at: position, lineEnd: lineEnd) 'takeOneMore'
-			position = position + 1
+			position = try position + 1 otherwise panic("out of range")
 			restMatches = matchHere(text, at: position, lineEnd: lineEnd, piece: next)
 		end 'takeOneMore'
-
 		return restMatches
 	end 'matchStar'
 
@@ -485,13 +462,11 @@ type RegexMatcher implements Matcher
 		if at >= lineEnd 'pastLine'
 			return false
 		end 'pastLine'
-
 		let subject = self.fold.apply(byteAt(text, position: at))
-
 		return match atom 'kind'
 			literal(value) gives subject == value
 			anyByte gives true
-			byteClass(members, negated) gives (try members.get(subject as ElementIndex) otherwise panic("atomMatchesAt: a byte indexes a table of every byte")) != negated
+			byteClass(members, negated) gives members.get(subject as ElementIndex) != negated
 		end 'kind'
 	end 'atomMatchesAt'
 end 'RegexMatcher'
@@ -501,7 +476,7 @@ type LineMatch
 	export var text as String
 
 	static function create(number LineNumber, text String) returns Self
-		return Self{number: number, text: text}
+		return Self{number: number, text: text.clone()}
 	end 'create'
 end 'LineMatch'
 
@@ -519,69 +494,64 @@ enum SearchError implements Error
 	unreadable
 end 'SearchError'
 
-type Searcher
+// Search is what a searcher holds, and what main searches standard input with: a service's factory is called by a spawn alone.
+type Search
 	var matcher as Matcher
-	let request as immutable SearchRequest
+	let request as frozen with SearchRequest
 
-	static function prepare(request immutable SearchRequest) returns Self throws PatternError
+	static function prepare(request frozen with SearchRequest) returns Self throws PatternError
 		let fold = byteFold(request.ignoreCase)
-
 		if request.fixedString 'fixed'
-			return Self{matcher: FixedMatcher.create(request.pattern, fold: fold), request: request}
+			return Self{matcher: FixedMatcher.create(request.pattern, fold: fold), request: request.clone()}
 		end 'fixed'
-
-		return Self{matcher: try RegexMatcher.compile(request.pattern, fold: fold), request: request}
+		return Self{matcher: try RegexMatcher.compile(request.pattern, fold: fold), request: request.clone()}
 	end 'prepare'
 
-	static function create(request immutable SearchRequest) returns Self
-		return try prepare(request) otherwise panic("main prepares this same request before it spawns a Searcher")
-	end 'create'
-
-	export function search(path FilePath) returns isolated FileReport throws SearchError
+	function searchFile(path FilePath) returns FileReport throws SearchError
 		let contents = try File.readBinary(path) otherwise throw SearchError.unreadable
-		return searchBuffer(contents)
-	end 'search'
+		return self.searchBuffer(contents)
+	end 'searchFile'
 
-	function searchBuffer(buffer ByteArray) returns isolated FileReport
+	function searchBuffer(buffer ByteArray) returns FileReport
 		let isBinary = buffer.contains(ControlByte.nul)
-		let report = FileReport.create(isBinary) as isolated FileReport
+		var report = FileReport.create(isBinary)
 		var lineStart = 0 as BufferPos
 		var lineNumber = firstLineNumber as LineNumber
-
 		while lineStart < buffer.count() 'eachLine'
 			let lineEnd = lineEndFrom(buffer, lineStart: lineStart)
 			let selected = self.matcher.matchesLine(buffer, lineStart: lineStart, lineEnd: lineEnd) != self.request.invertMatch
-
 			if selected 'selectLine'
-				modify report 'fill'
-					report.selectedCount = report.selectedCount + 1
-
-					if self.request.keepsLines and not isBinary 'keepText'
-						let text = try buffer.slice(lineStart, endIndex: lineEnd) otherwise panic("searchBuffer: a line lies inside its buffer")
-						report.lines.push(LineMatch.create(lineNumber, text: String.from(text)))
-					end 'keepText'
-				end 'fill'
-
-				if self.request.stopsAtFirstSelection 'enough'
-					break
-				end 'enough'
+				report.selectedCount = try report.selectedCount + 1 otherwise panic("out of range")
+				if self.request.keepsLines and not isBinary 'keepText'
+					let text = try buffer.slice(lineStart, endIndex: lineEnd) otherwise panic("searchBuffer: a line lies inside its buffer")
+					report.lines.push(LineMatch.create(lineNumber, text: String.from(text)))
+				end 'keepText'
+				if self.request.stopsAtFirstSelection then break
 			end 'selectLine'
-
-			lineStart = lineEnd + 1
-			lineNumber = lineNumber + 1
+			lineStart = try lineEnd + 1 otherwise panic("out of range")
+			lineNumber = try lineNumber + 1 otherwise panic("out of range")
 		end 'eachLine'
-
 		return report
 	end 'searchBuffer'
+end 'Search'
+
+service Searcher
+	var prepared as Search
+
+	static function create(request frozen with SearchRequest) returns Self
+		return Self{prepared: try Search.prepare(request) otherwise panic("main prepares this same request before it spawns a Searcher")}
+	end 'create'
+
+	export function search(path FilePath) returns FileReport throws SearchError
+		return try self.prepared.searchFile(path)
+	end 'search'
 end 'Searcher'
 
 function lineEndFrom(buffer ByteArray, lineStart BufferPos) returns BufferPos
 	var position = lineStart
-
 	while position < buffer.count() as BufferPos and byteAt(buffer, position: position) != ControlByte.newline 'scan'
 		position = position + 1
 	end 'scan'
-
 	return position
 end 'lineEndFrom'
 
@@ -589,30 +559,27 @@ enum WalkError implements Error
 	missing
 end 'WalkError'
 
-function walkTree(root FilePath) returns PathArray throws WalkError
-	let files = PathArray.create(0)
-
+function walkTree(consumes root FilePath) returns PathArray throws WalkError
+	var files = PathArray.create(0)
 	if Directory.isDirectory(root) 'directory'
 		collectFiles(root, files: files)
 	end 'directory' else if File.exists(root) 'file'
-		files.push(root)
+		files.push(root.clone())
 	end 'file' else 'neither'
 		throw WalkError.missing
 	end 'neither'
-
 	files.sortBy(function(left FilePath, right FilePath) gives comparePaths(left, right: right))
 	return files
 end 'walkTree'
 
-function collectFiles(directory FilePath, files PathArray)
+function collectFiles(directory FilePath, mutates files PathArray)
 	let entries = try Directory.list(directory) otherwise 'unlistable'
-		files.push(directory)
+		files.push(directory.clone())
 		return
 	end 'unlistable'
-
 	for entry in entries 'eachEntry'
 		if not Directory.isDirectory(entry) 'file'
-			files.push(entry)
+			files.push(entry.clone())
 		end 'file' else if not skippedDirectoryNames.contains(entry.filename()) 'subdirectory'
 			collectFiles(entry, files: files)
 		end 'subdirectory'
@@ -623,17 +590,16 @@ function comparePaths(left FilePath, right FilePath) returns Ordering
 	let leftBytes = left.path.toByteArray()
 	let rightBytes = right.path.toByteArray()
 	let sharedLength = (leftBytes.count() if leftBytes.count() < rightBytes.count() else rightBytes.count()) as BufferPos
-
 	for position in 0 upto sharedLength 'eachByte'
 		let leftByte = byteAt(leftBytes, position: position)
 		let rightByte = byteAt(rightBytes, position: position)
-
 		if leftByte != rightByte 'differs'
 			return leftByte.compare(rightByte)
 		end 'differs'
 	end 'eachByte'
-
-	return leftBytes.count().compare(rightBytes.count())
+	if leftBytes.count() < rightBytes.count() then return Ordering.lessThan
+	if leftBytes.count() > rightBytes.count() then return Ordering.greaterThan
+	return Ordering.equalTo
 end 'comparePaths'
 
 type RunSummary
@@ -646,9 +612,9 @@ type RunSummary
 		return Self{}
 	end 'create'
 
-	function record(report FileReport)
-		self.filesSearched = self.filesSearched + 1
-		self.linesSelected = self.linesSelected + report.selectedCount
+	function record(mutates self, report FileReport)
+		self.filesSearched = try self.filesSearched + 1 otherwise panic("out of range")
+		self.linesSelected = try self.linesSelected + report.selectedCount otherwise panic("out of range")
 	end 'record'
 
 	function outcome() returns Outcome
@@ -657,38 +623,34 @@ type RunSummary
 end 'RunSummary'
 
 function renderReport(report FileReport, label String, style OutputStyle) returns String
-	let out = StringBuilder.create()
+	var out = ""
 	let prefix = "{label}:" if style.namesFiles else ""
-
 	if style.filesWithMatches 'names'
 		if report.selectedCount > 0 'matched'
-			out.append("{label}\n")
+			out = "{out}{label}\n"
 		end 'matched'
 	end 'names' else if style.countOnly 'counts'
-		out.append("{prefix}{report.selectedCount}\n")
+		out = "{out}{prefix}{report.selectedCount}\n"
 	end 'counts' else if report.isBinary 'binary'
 		if report.selectedCount > 0 'matched'
-			out.append("Binary file {label} matches\n")
+			out = "{out}Binary file {label} matches\n"
 		end 'matched'
 	end 'binary' else 'lines'
 		for line in report.lines 'eachLine'
 			let number = "{line.number}:" if style.lineNumbers else ""
-			out.append("{prefix}{number}{line.text}\n")
+			out = "{out}{prefix}{number}{line.text}\n"
 		end 'eachLine'
 	end 'lines'
-
-	return out.build()
+	return out
 end 'renderReport'
 
 function printUsage(problem UsageError)
 	printError("maxgrep: {problem.message()}\n\n")
 	printError("usage: maxgrep [flags] PATTERN [PATH...]\n")
 	printError("Searches each file PATH, every file under each directory PATH, or standard input.\n\n")
-
 	for flag in Flag.allCases 'eachFlag'
 		printError("  {flag.rawValue}\t{flag.summary()}\n")
 	end 'eachFlag'
-
 	printError("  {jobsOptionPrefix}N\tsearch with N parallel workers, {fewestWorkers} to {mostWorkers}\n\n")
 	printError("PATTERN matches bytes:\n")
 	printError("  .\tany byte\n")
@@ -698,129 +660,105 @@ function printUsage(problem UsageError)
 	printError("  \\\tthe next byte, taken literally\n")
 end 'printUsage'
 
-function searchStandardInput(searcher Searcher, style OutputStyle, summary RunSummary)
-	let stdin = Console.stdin()
-	let buffer = ByteArray.create(0)
-
+function searchStandardInput(searcher Search, style OutputStyle, mutates summary RunSummary)
+	var stdin = Console.stdin()
+	var buffer = ByteArray.create(0)
 	while true 'eachLine'
 		let read = try stdin.readLine() otherwise break
-
 		match read 'read'
 			line(text) then buffer.append(text.toByteArray())
 			ended then break
 		end 'read'
-
 		buffer.push(ControlByte.newline)
 	end 'eachLine'
-
-	let report = merge searcher.searchBuffer(buffer)
+	let report = searcher.searchBuffer(buffer)
 	print(renderReport(report, label: standardInputLabel, style: style))
 	summary.record(report)
 end 'searchStandardInput'
 
-function findFiles(options Options, summary RunSummary) returns PathArray
-	let walks = WalkPromiseArray.create(0)
-
+function findFiles(options Options, mutates summary RunSummary) returns PathArray
+	var walks = WalkPromiseArray.create(0)
 	for root in options.paths 'startWalks'
 		walks.push(async walkTree(root.clone()))
 	end 'startWalks'
-
-	let files = PathArray.create(0)
-
-	for (walk, found) in walks.withIterator() 'finishWalks'
+	var files = PathArray.create(0)
+	var walk = 0 as ElementIndex
+	for found in walks.drain() 'finishWalks'
+		let root = try options.paths.get(walk) otherwise panic("findFiles: one walk per path")
+		walk = try walk + 1 otherwise panic("findFiles: one walk per path")
 		let tree = try await found otherwise 'unreadable'
-			let root = try options.paths.get(walk.index()) otherwise panic("findFiles: one walk per path")
 			printError("maxgrep: {root}: cannot read\n")
 			summary.troubled = true
 			continue
 		end 'unreadable'
-
 		files.append(tree)
 	end 'finishWalks'
-
 	return files
 end 'findFiles'
 
-function submitSearch(replies ReportPromiseArray, searcher Searcher.handle, path FilePath)
-	replies.push(try searcher.search(path, sendTimeout: ForeverMs) otherwise (e) 'refused'
+function submitSearch(mutates replies ReportPromiseArray, searcher Searcher.handle, path FilePath)
+	let reply = try searcher.search(path.clone()) otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("submitSearch: runs on main's green thread, which no promise names and so nothing cancels, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("submitSearch: a searcher stopped before the files were sent")
 		end 'why'
-	end 'refused')
+	end 'refused'
+	replies.push(reply)
 end 'submitSearch'
 
-function searchFiles(files PathArray, request immutable SearchRequest, style OutputStyle, workers WorkerCount, summary RunSummary)
-	let searchers = SearcherArray.create(0)
-
+function searchFiles(files PathArray, request frozen with SearchRequest, style OutputStyle, workers WorkerCount, mutates summary RunSummary)
+	var searchers = SearcherArray.create(0)
 	for _ in 1 to workers 'spawnWorkers'
-		searchers.push(spawn Searcher.create(freeze request.clone()))
+		searchers.push(spawn Searcher.create(request.clone()))
 	end 'spawnWorkers'
-
-	let replies = ReportPromiseArray.create(0)
-	var nextWorker = 0 as ElementIndex
-
-	for path in files 'sendFiles'
-		let searcher = try searchers.get(nextWorker) otherwise panic("searchFiles: nextWorker stays below the worker count")
-		submitSearch(replies, searcher: searcher, path: path)
-		nextWorker = (nextWorker + 1) mod workers
+	var replies = ReportPromiseArray.create(0)
+	for (file, path) in files.enumerated() 'sendFiles'
+		submitSearch(replies, searcher: try searchers.get(file mod workers) otherwise panic("searchFiles: a remainder stays below the worker count"), path: path)
 	end 'sendFiles'
-
-	for (received, reply) in replies.withIterator() 'receiveReports'
-		let path = try files.get(received.index()) otherwise panic("searchFiles: one reply per file")
-
+	var received = 0 as ElementIndex
+	for reply in replies.drain() 'receiveReports'
+		let path = try files.get(received) otherwise panic("searchFiles: one reply per file")
+		received = try received + 1 otherwise panic("searchFiles: one reply per file")
 		let report = try await reply otherwise (e) 'failed'
 			match e 'why'
 				unreadable then printError("maxgrep: {path}: cannot read\n")
 			end 'why'
-
 			summary.troubled = true
 			continue
 		end 'failed'
-
-		print(renderReport(report, label: path.toString(), style: style))
+		print(renderReport(report, label: "{path}", style: style))
 		summary.record(report)
 	end 'receiveReports'
-
-	for searcher in searchers 'shutDown'
+	for searcher in searchers.drain() 'shutDown'
 		searcher.shutdown()
 	end 'shutDown'
 end 'searchFiles'
 
 function main() returns ExitCode
 	let startedAt = Clock.nowNanos()
-
 	let options = try Options.parse(CommandLine.args()) otherwise (problem) 'badUsage'
 		printUsage(problem)
 		return Outcome.troubled
 	end 'badUsage'
-
-	let request = freeze options.searchRequest()
+	let request = freeze(options.searchRequest())
 	let style = options.outputStyle()
-
-	let searcher = try Searcher.prepare(request) otherwise (problem) 'badPattern'
+	let searcher = try Search.prepare(request) otherwise (problem) 'badPattern'
 		printError("maxgrep: bad PATTERN: {problem.message()}\n")
 		return Outcome.troubled
 	end 'badPattern'
-
-	let summary = RunSummary.create()
-
+	var summary = RunSummary.create()
 	if options.paths.isEmpty() 'standardInput'
 		searchStandardInput(searcher, style: style, summary: summary)
 	end 'standardInput' else 'paths'
 		let files = findFiles(options, summary: summary)
-
 		if not files.isEmpty() 'anyFiles'
 			let workers = options.workersFor(files.count() as FileCount)
 			summary.workers = workers
 			searchFiles(files, request: request, style: style, workers: workers, summary: summary)
 		end 'anyFiles'
 	end 'paths'
-
 	if options.stats 'stats'
 		let elapsed = Clock.elapsedNanos(startedAt) / nanosPerMillisecond
 		printError("files searched: {summary.filesSearched}\nselected lines: {summary.linesSelected}\nworkers: {summary.workers}\nelapsed ms: {elapsed}\n")
 	end 'stats'
-
 	return summary.outcome()
 end 'main'

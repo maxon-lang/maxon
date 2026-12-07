@@ -1,6 +1,6 @@
 ---
 title: "A tour: building wc"
-description: A guided read of examples/wc.maxon — a parallel word counter in about 260 lines of Maxon, with the code on the left and what it teaches on the right.
+description: A guided read of examples/wc.maxon — a parallel word counter in about 230 lines of Maxon, with the code on the left and what it teaches on the right.
 sidebar:
   order: 4
 ---
@@ -36,23 +36,24 @@ documents. It exits `0` normally and `1` when a flag is wrong or a file cannot b
 
 ## Names first
 
-<TourStep from={1} to={25}>
+<TourStep from={1} to={31}>
 The file opens with nothing but names.
 
-The first two are **[ranged type aliases](/docs/language/ranged-typealiases/)**. A number in a type
-position states the values it may hold: `WorkerCount = int(1 to 64)` cannot hold `0`, so no code that
-receives one has to wonder whether it is about to start no workers at all.
+The first is a **[ranged type alias](/docs/language/ranged-typealiases/)**. A number in a type
+position states the values it may hold: `Tally = int(0 to u64.max)` is a count, which cannot be
+negative. `WorkerCount`, which `workersFor` returns further down, is the library's own: it cannot hold
+`0`, so no code that receives one has to wonder whether it is about to start no workers at all.
 
 The rest are **container aliases**. A generic type is instantiated by naming it — `Array with FilePath`
 — and always through an alias, so every container in the program wears a domain name. `Column` is a
-**function type**: a value that takes some `Counts` and gives a number. `Counter.handle` names a
-service that the program has not started yet. See [Collections](/docs/stdlib/collections/).
+**function type**: a value that takes some `Counts` and gives a number. `Counter.owner` names the owner
+of a service that the program has not started yet. See [Collections](/docs/stdlib/collections/).
 
 **Enums can carry a value.** `Outcome` gives the exit codes names; `Whitespace` names the bytes the
 word scanner treats as gaps, so it never compares against a bare `0x20`.
 </TourStep>
 
-<TourStep from={27} to={61}>
+<TourStep from={33} to={67}>
 Two more enums, and both do work.
 
 `Flag`'s raw values are **the strings a person types**. That is the whole flag table: the spelling,
@@ -72,12 +73,12 @@ enum, cheap to make and exhaustive to handle. See [Error handling](/docs/languag
 
 ## Reading the command line
 
-<TourStep from={63} to={95}>
+<TourStep from={69} to={90}>
 `Options` is a plain record. Its fields carry **defaults**, so `Self{}` builds a complete value.
 `Self` is how a type names itself; a record literal may only be written inside its own type, which
 keeps construction in the type's hands. `export` on a field makes it readable outside the type.
 
-`args.withIterator()` hands back the position and the value together, so the loop can skip the
+`args.enumerated()` hands back the position and the value together, so the loop can skip the
 program's own path. Each branch of the `if`/`else` **names what it decides** — `'aFlag'`, `'aFile'` —
 and repeats that name on its `end`.
 
@@ -91,7 +92,7 @@ so `wc -w -l` prints lines before words, as `wc` does, whatever order the flags 
 
 ## Counting
 
-<TourStep from={97} to={141}>
+<TourStep from={92} to={128}>
 `extension int` adds a method to a **primitive type**: `self` is the byte, and the comparisons read the
 `Whitespace` constants directly, because an enum with raw values compares with the numbers it names.
 
@@ -104,64 +105,62 @@ read can fail.
 the same range are still two types — a count of bytes and a position in an array do not mix by
 accident.
 
-`add` writes the other count into this one. A method that assigns to `self`'s fields needs no marking;
-records are passed by reference, so the caller's `Counts` is the one that changes.
+`add` writes the other count into this one. A method that assigns to `self`'s fields says so with
+`mutates self`, and the caller's `Counts` is the one that changes.
 </TourStep>
 
-<TourStep from={143} to={151}>
-**`Counter` is the type that becomes a service, and it is an ordinary type.** `export` on a method
-marks the **message API**: what another thread may ask this type to do. `count` reads one file and
-answers its counts, or throws `FileReadError` when the file cannot be read.
+<TourStep from={130} to={138}>
+**`Counter` is a service: a type whose every value runs on a green thread of its own.** `export` on a
+method marks the **message API**: what another thread may ask the service to do. `count` reads one file
+and answers its counts, or throws `FileReadError` when the file cannot be read. `create` is its
+factory, which only a `spawn` calls.
 
-**A message says how its data crosses to the other thread.** `path FilePath` is a value, so the sender
-passes a copy and needs no word. `returns isolated Counts` is a value the service
-gives away: the caller owns the counts outright once the reply arrives. A record parameter or reply with
-neither word is refused where the service is spawned. Numbers, strings, paths and service handles need no word.
+**A message's data crosses to the other thread.** `path FilePath` is a value, so the service reads a
+copy of its own, and the `Counts` of the reply belong to the caller once it arrives.
 See [Concurrency](/docs/language/async/).
 </TourStep>
 
 ## Reporting
 
-<TourStep from={153} to={185}>
+<TourStep from={140} to={170}>
 `Report` holds what the run has seen: the columns to print, the running total, and whether anything
-went wrong. `addCounts` folds a file's counts into the total and prints its row; `addFailure` says on
+went wrong. `create` takes its columns `consumes`: the report keeps the array its caller hands over. `addCounts` folds a file's counts into the total and prints its row; `addFailure` says on
 standard error that a file could not be read and records that the run was troubled.
 
 `printRow` is where the closures are spent: `column(counts)` calls whichever function the flag chose.
 `{column(counts):8}` is **string interpolation** with a format specifier — the value, right-aligned in
-eight places. A `StringBuilder` collects the row so it is printed once.
+eight places. Each column is interpolated onto the row, so the row is printed once.
 </TourStep>
 
 ## Using the processors
 
-<TourStep from={187} to={232}>
-**`spawn` turns a type into a service running on its own green thread**, scheduled across the
-machine's processors. `spawn Counter.create()` runs the factory over there and hands back a
-`Counter.handle`. `workersFor` starts one per processor, or one per file when there are fewer files —
-the `as WorkerCount` at the end is checked at run time, and `Options.parse` has already guaranteed at
-least one file.
+<TourStep from={172} to={210}>
+**`spawn` starts a service on its own green thread**, scheduled across the machine's processors.
+`spawn Counter.create()` runs the factory over there and hands back a `Counter.owner`, which
+`counters` keeps. `workersFor` starts one per processor, or one per file when there are fewer files,
+and never more than `mostWorkers` — the `as WorkerCount` at the end is checked at run time, and
+`Options.parse` has already guaranteed at least one file.
 
-`try counter.count(path, sendTimeout: ForeverMs)` **returns once the message is queued**. It
-hands back a promise, so every file is in flight before the first answer is read. `path` is a value, so
-the service gets a copy of its own. See the [memory model](/docs/language/memory-model/).
+`try counter.count(path.clone())` **returns once the message is queued**. It hands back a promise, so
+every file is in flight before the first answer is read. The files go round the workers by
+`file mod workerCount`, and the service reads its own copy of the path. See the
+[memory model](/docs/language/memory-model/).
 
-A send is a `try` because it can fail on the spot: a service's mailbox holds at most 1024 messages, and
-a stopped service takes none. `sendTimeout: ForeverMs` makes a send to a full mailbox wait its turn
-until a worker takes a message, so `mailboxFull` reaches only a cancelled coroutine. `submitCount` runs
-on `main`'s own green thread, and the `panic` in that arm says why it is unreachable.
+A send is a `try` because it can fail on the spot: a stopped service takes no message. Every counter
+runs until `countFiles` ends it, so the `panic` in that arm says why it is unreachable.
 
-`try await reply otherwise 'unreadable'` takes each answer back, **in the order the files were named**,
-not the order the workers finished — so the output is the same at one worker or sixty-four. A message
-that was queued always runs, so its reply carries what the handler returns or throws: a file that
-could not be read reaches the `'unreadable'` block, which reports it and moves on to the next reply.
+`for reply in replies.drain()` takes each answer back, **in the order the files were named**, not the
+order the workers finished — so the output is the same at one worker or sixty-four. A message that was
+queued always runs, so its reply carries what the handler returns or throws: a file that could not be
+read reaches the `'unreadable'` block, which reports it and moves on to the next reply.
 
-A service outlives the function that spawned it until someone says otherwise, so every worker is shut
-down explicitly. See [Concurrency](/docs/language/async/).
+A service runs until its owner ends it, so `countFiles` ends by draining `counters` and shutting each
+one down. See [Concurrency](/docs/language/async/).
 </TourStep>
 
 ## Finishing
 
-<TourStep from={234} to={258}>
+<TourStep from={212} to={230}>
 `printUsage` walks `Flag.allCases` again, so the help text cannot fall behind the enum.
 
 `try Options.parse(…) otherwise (problem) 'badUsage'` binds the error that was thrown, and the handler

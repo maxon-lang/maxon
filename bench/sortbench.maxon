@@ -8,7 +8,9 @@
 // slice::sort (also driftsort) so the two are directly comparable on this host.
 
 typealias I64 = int(i64.min to i64.max)
+
 typealias I64Array = Array with I64
+
 typealias StrArray = Array with String
 
 function ascI64(x I64, y I64) returns Ordering
@@ -25,124 +27,96 @@ function ascStr(x String, y String) returns Ordering
 	let yn = yb.count()
 	let lim = xn if xn < yn else yn
 	var i = 0 as ElementIndex
-
 	while i < lim 'scan'
-		let a = try xb.get(i) otherwise panic("ascStr: xb.get OOB")
-		let b = try yb.get(i) otherwise panic("ascStr: yb.get OOB")
-
-		if a < b 'less'
-			return Ordering.lessThan
-		end 'less'
-
-		if a > b 'greater'
-			return Ordering.greaterThan
-		end 'greater'
-
+		let a = xb.get(i)
+		let b = yb.get(i)
+		if a < b then return Ordering.lessThan
+		if a > b then return Ordering.greaterThan
 		i = i + 1
 	end 'scan'
-
-	return xn.compare(yn)
+	return xn.compare(yn as FullRangeInt)
 end 'ascStr'
 
 function lcg(state I64) returns I64
-	let next = (state * 1103515245 + 12345) and 0x7FFFFFFF
+	let next = (try state * 1103515245 + 12345 otherwise panic("out of range")) and 0x7FFFFFFF
 	return next
 end 'lcg'
 
 // pattern: 0=random, 1=ascending, 2=descending.
 function buildI64(n Count, pattern I64) returns I64Array
-	let a = I64Array.create(0)
+	var a = I64Array.create(0)
 	var r = 2463534242 as I64
-
 	for i in 0 upto n 'fill'
 		if pattern == 1 'asc'
-			a.push(i as I64)
+			a.push(try i as I64 otherwise panic("out of range"))
 		end 'asc' else 'notAsc'
 			if pattern == 2 'desc'
-				a.push((n - i) as I64)
+				a.push(try (n - i) as I64 otherwise panic("out of range"))
 			end 'desc' else 'rand'
 				r = lcg(r)
 				a.push(r and 0xFFFF)
 			end 'rand'
 		end 'notAsc'
 	end 'fill'
-
 	return a
 end 'buildI64'
 
 function cloneI64(src I64Array) returns I64Array
-	let c = I64Array.create(0)
-
+	var c = I64Array.create(0)
 	for x in src 'cp'
 		c.push(x)
 	end 'cp'
-
 	return c
 end 'cloneI64'
 
 function buildStr(n Count, pattern I64) returns StrArray
-	let a = StrArray.create(0)
+	var a = StrArray.create(0)
 	var r = 2463534242 as I64
-
 	for i in 0 upto n 'fill'
 		var v = 0 as I64
-
 		if pattern == 1 'asc'
-			v = i as I64
+			v = try i as I64 otherwise panic("out of range")
 		end 'asc' else 'notAsc'
 			if pattern == 2 'desc'
-				v = (n - i) as I64
+				v = try (n - i) as I64 otherwise panic("out of range")
 			end 'desc' else 'rand'
 				r = lcg(r)
 				v = r and 0xFFFF
 			end 'rand'
 		end 'notAsc'
-
 		a.push("{v}")
 	end 'fill'
-
 	return a
 end 'buildStr'
 
 function cloneStr(src StrArray) returns StrArray
-	let c = StrArray.create(0)
-
+	var c = StrArray.create(0)
 	for x in src 'cp'
-		c.push(x)
+		c.push(x.clone())
 	end 'cp'
-
 	return c
 end 'cloneStr'
 
 function benchI64(pattern I64, patName String, n Count, iters I64)
 	let master = buildI64(n, pattern: pattern)
-
 	// Clone-only baseline, subtracted so we report sort time alone.
 	var sink = 0 as Count
 	let cloneStart = Clock.nowMs()
 	var ci = 0 as I64
-
 	while ci < iters 'cloneLoop'
 		let c = cloneI64(master)
-		sink = sink + c.count()
+		sink = try sink + c.count() otherwise panic("out of range")
 		ci = ci + 1
 	end 'cloneLoop'
-
 	let cloneMs = Clock.elapsedMs(cloneStart)
-
-	if sink == 0 'guard'
-		print("")
-	end 'guard'
-
+	if sink == 0 then print("")
 	let start = Clock.nowMs()
 	var it = 0 as I64
-
 	while it < iters 'loop'
-		let work = cloneI64(master)
+		var work = cloneI64(master)
 		work.sortBy(ascI64)
 		it = it + 1
 	end 'loop'
-
 	let ms = Clock.elapsedMs(start)
 	let sortMs = ms - cloneMs if ms > cloneMs else 0
 	print("maxon,i64,{patName},{n},{iters},{sortMs}\n")
@@ -153,28 +127,20 @@ function benchStr(pattern I64, patName String, n Count, iters I64)
 	var sink = 0 as Count
 	let cloneStart = Clock.nowMs()
 	var ci = 0 as I64
-
 	while ci < iters 'cloneLoop'
 		let c = cloneStr(master)
-		sink = sink + c.count()
+		sink = try sink + c.count() otherwise panic("out of range")
 		ci = ci + 1
 	end 'cloneLoop'
-
 	let cloneMs = Clock.elapsedMs(cloneStart)
-
-	if sink == 0 'guard'
-		print("")
-	end 'guard'
-
+	if sink == 0 then print("")
 	let start = Clock.nowMs()
 	var it = 0 as I64
-
 	while it < iters 'loop'
-		let work = cloneStr(master)
+		var work = cloneStr(master)
 		work.sortBy(ascStr)
 		it = it + 1
 	end 'loop'
-
 	let ms = Clock.elapsedMs(start)
 	let sortMs = ms - cloneMs if ms > cloneMs else 0
 	print("maxon,str,{patName},{n},{iters},{sortMs}\n")

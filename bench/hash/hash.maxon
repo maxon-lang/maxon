@@ -1,34 +1,63 @@
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
+
 typealias WordArrays = Array with WordArray
+
 typealias CountArray = Array with Count
+
 public typealias CountSet = Set with Count
+
 public typealias KeyedCounts = Map with String, Count
 
 public let benchmarkName = "hash"
+
 let tableSize = 1000000
+
 let poolSize = 8
+
 let poolMask = poolSize - 1
+
 let flipSites = poolSize - 1
+
 let flipGaps = flipSites - 1
+
 let accountIdSite = 0
+
 let accountScoreSite = 1
+
 let accountNameFirstSite = 2
+
 let nameFlipGaps = flipSites - accountNameFirstSite - 1
+
 let letterCount = 26
+
 let firstLetter = 97
+
 let byteFlipMask = 1
+
 let wordFlipMask = 0x0101010101010101
+
 let keyPrefix = "key"
+
 let scatter = 2654435761
+
 let accountNameBytes = 24
+
 let accountBaseId = 1000
+
 let accountBaseScore = 77
+
 let arrayElementStride = 7919
+
 let shaBufferBytes = 1048576
+
 let shaCarryBytes = 32
+
 let shaBufferSeed = 7
+
 let shaCarrySeed = 200
+
 let benchSeedBytes = b"benchsed"
 
 function flipPosition(site Count, length Count, gaps Count) returns Count
@@ -36,61 +65,49 @@ function flipPosition(site Count, length Count, gaps Count) returns Count
 end 'flipPosition'
 
 function letters(count Count) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for i in 0 upto count 'eachByte'
 		bytes.push((firstLetter + i mod letterCount) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'letters'
 
-function flipByte(bytes ByteArray, position Count)
+function flipByte(mutates bytes ByteArray, position Count)
 	let byte = try bytes.get(position) otherwise panic("hash: a flip site lies inside its bytes")
 	try bytes.set(position, value: (byte xor byteFlipMask) as Byte) otherwise panic("hash: a flip site lies inside its bytes")
 end 'flipByte'
 
-function flipWord(words WordArray, position Count)
+function flipWord(mutates words WordArray, position Count)
 	let word = try words.get(position) otherwise panic("hash: a flip site lies inside its words")
 	try words.set(position, value: word xor wordFlipMask) otherwise panic("hash: a flip site lies inside its words")
 end 'flipWord'
 
 function stringPool(bytes Count) returns StringArray
 	let base = letters(bytes)
-	let pool = StringArray.create(0)
-
+	var pool = StringArray.create(0)
 	for member in 0 upto poolSize 'eachMember'
-		let flipped = base.clone()
-
+		var flipped = base.clone()
 		for site in 0 upto member 'eachSite'
 			flipByte(flipped, position: flipPosition(site, length: bytes, gaps: flipGaps))
 		end 'eachSite'
-
 		pool.push(String.from(flipped))
 	end 'eachMember'
-
 	return pool
 end 'stringPool'
 
 function wordPool(elements Count) returns WordArrays
-	let base = WordArray.create(0)
-
+	var base = WordArray.create(0)
 	for j in 0 upto elements 'eachElement'
-		base.push((j * arrayElementStride) as Word)
+		base.push(try (j * arrayElementStride) as Word otherwise panic("out of range"))
 	end 'eachElement'
-
-	let pool = WordArrays.create(0)
-
+	var pool = WordArrays.create(0)
 	for member in 0 upto poolSize 'eachMember'
-		let flipped = base.clone()
-
+		var flipped = base.clone()
 		for site in 0 upto member 'eachSite'
 			flipWord(flipped, position: flipPosition(site, length: elements, gaps: flipGaps))
 		end 'eachSite'
-
 		pool.push(flipped)
 	end 'eachMember'
-
 	return pool
 end 'wordPool'
 
@@ -102,8 +119,7 @@ type Account
 	static function create(member Count) returns Account
 		var id = accountBaseId as Count
 		var score = accountBaseScore as Count
-		let name = letters(accountNameBytes)
-
+		var name = letters(accountNameBytes)
 		for site in 0 upto member 'eachSite'
 			if site == accountIdSite 'identifier'
 				id = id xor wordFlipMask
@@ -113,7 +129,6 @@ type Account
 				flipByte(name, position: flipPosition(site - accountNameFirstSite, length: accountNameBytes, gaps: nameFlipGaps))
 			end 'letter'
 		end 'eachSite'
-
 		return Self{id: id, name: name, score: score}
 	end 'create'
 end 'Account'
@@ -121,52 +136,42 @@ end 'Account'
 typealias Accounts = Array with Account
 
 function accountPool() returns Accounts
-	let pool = Accounts.create(0)
-
+	var pool = Accounts.create(0)
 	for member in 0 upto poolSize 'eachMember'
 		pool.push(Account.create(member))
 	end 'eachMember'
-
 	return pool
 end 'accountPool'
 
 function keyStrings(count Count) returns StringArray
-	let keys = StringArray.create(0)
-
+	var keys = StringArray.create(0)
 	for i in 0 upto count 'eachKey'
 		keys.push("{keyPrefix}{i}")
 	end 'eachKey'
-
 	return keys
 end 'keyStrings'
 
 function scrambledInts(count Count) returns CountArray
-	let values = CountArray.create(0)
-
+	var values = CountArray.create(0)
 	for i in 0 upto count 'eachValue'
-		values.push(i * scatter)
+		values.push(try i * scatter otherwise panic("out of range"))
 	end 'eachValue'
-
 	return values
 end 'scrambledInts'
 
 function insertedKeys(keys StringArray) returns KeyedCounts
-	let map = KeyedCounts.create()
-
-	for (iter, key) in keys.withIterator() 'eachKey'
-		map.upsert(key, value: iter.index() as Count)
+	var map = KeyedCounts.create()
+	for (iter, key) in keys.enumerated() 'eachKey'
+		map.upsert(key.clone(), value: iter as Count)
 	end 'eachKey'
-
 	return map
 end 'insertedKeys'
 
 function insertedInts(values CountArray) returns CountSet
-	let set = CountSet.create()
-
+	var set = CountSet.create()
 	for value in values 'eachValue'
 		set.insert(value)
 	end 'eachValue'
-
 	return set
 end 'insertedInts'
 
@@ -251,13 +256,12 @@ end 'HashSource'
 type StringSource implements HashSource
 	let pool as StringArray
 
-	static function create(pool StringArray) returns StringSource
+	static function create(consumes pool StringArray) returns StringSource
 		return Self{pool: pool}
 	end 'create'
 
 	function hashAt(op Count) returns HashDigest
 		let member = try pool.get(op and poolMask) otherwise panic("hash: the pool holds {poolSize} members")
-
 		return member.hash() as HashDigest
 	end 'hashAt'
 end 'StringSource'
@@ -265,13 +269,12 @@ end 'StringSource'
 type WordSource implements HashSource
 	let pool as WordArrays
 
-	static function create(pool WordArrays) returns WordSource
+	static function create(consumes pool WordArrays) returns WordSource
 		return Self{pool: pool}
 	end 'create'
 
 	function hashAt(op Count) returns HashDigest
 		let member = try pool.get(op and poolMask) otherwise panic("hash: the pool holds {poolSize} members")
-
 		return member.hash() as HashDigest
 	end 'hashAt'
 end 'WordSource'
@@ -280,8 +283,8 @@ type StaticAccountSource implements HashSource
 	let pool as Accounts
 	let seed as HashSeed
 
-	static function create(pool Accounts, seed HashSeed) returns StaticAccountSource
-		return Self{pool: pool, seed: seed}
+	static function create(consumes pool Accounts, seed HashSeed) returns StaticAccountSource
+		return Self{pool: pool, seed: seed.clone()}
 	end 'create'
 
 	function hashAt(op Count) returns HashDigest
@@ -289,7 +292,6 @@ type StaticAccountSource implements HashSource
 		var state = KeyedHasher.empty(seed)
 		state = KeyedHasher.combined(state, value: account.id as HashDigest)
 		state = KeyedHasher.combinedBytes(state, bytes: account.name)
-
 		return KeyedHasher.combined(state, value: account.score as HashDigest)
 	end 'hashAt'
 end 'StaticAccountSource'
@@ -298,17 +300,16 @@ type ObjectAccountSource implements HashSource
 	let pool as Accounts
 	let seed as HashSeed
 
-	static function create(pool Accounts, seed HashSeed) returns ObjectAccountSource
-		return Self{pool: pool, seed: seed}
+	static function create(consumes pool Accounts, seed HashSeed) returns ObjectAccountSource
+		return Self{pool: pool, seed: seed.clone()}
 	end 'create'
 
 	function hashAt(op Count) returns HashDigest
 		let account = try pool.get(op and poolMask) otherwise panic("hash: the pool holds {poolSize} members")
-		let hasher = KeyedHasher.create(seed)
+		var hasher = KeyedHasher.create(seed)
 		hasher.combine(account.id as HashDigest)
 		hasher.combineBytes(account.name)
 		hasher.combine(account.score as HashDigest)
-
 		return hasher.finalize()
 	end 'hashAt'
 end 'ObjectAccountSource'
@@ -327,7 +328,7 @@ public type Fixtures
 	let array1024 as WordSource
 	let staticAccounts as StaticAccountSource
 	let objectAccounts as ObjectAccountSource
-	let shaBuffer as ByteArray
+	var shaBuffer as ByteArray
 	let shaCarry as ByteArray
 
 	public static function create(settings Settings) returns Fixtures
@@ -335,24 +336,10 @@ public type Fixtures
 		let ints = scrambledInts(iterationsOf(Workload.setIntInsert, divisor: settings.divisor))
 		let seed = try HashSeed.fromBytes(benchSeedBytes) otherwise panic("hash: benchSeedBytes is not a hash seed")
 		let accounts = accountPool()
-
-		return Self{
-			string8: StringSource.create(stringPool(8)),
-			string16: StringSource.create(stringPool(16)),
-			string64: StringSource.create(stringPool(64)),
-			string1k: StringSource.create(stringPool(1024)),
-			string64k: StringSource.create(stringPool(65536)),
-			keys: keys,
-			keyed: insertedKeys(keys),
-			ints: ints,
-			intSet: insertedInts(ints),
-			array16: WordSource.create(wordPool(16)),
-			array1024: WordSource.create(wordPool(1024)),
-			staticAccounts: StaticAccountSource.create(accounts, seed: seed),
-			objectAccounts: ObjectAccountSource.create(accounts, seed: seed),
-			shaBuffer: filled(shaBufferBytes, seed: shaBufferSeed),
-			shaCarry: filled(shaCarryBytes, seed: shaCarrySeed)
-		}
+		let keyed = insertedKeys(keys)
+		let intSet = insertedInts(ints)
+		let staticAccounts = StaticAccountSource.create(accounts.clone(), seed: seed)
+		return Self{string8: StringSource.create(stringPool(8)), string16: StringSource.create(stringPool(16)), string64: StringSource.create(stringPool(64)), string1k: StringSource.create(stringPool(1024)), string64k: StringSource.create(stringPool(65536)), keys: keys, keyed: keyed, ints: ints, intSet: intSet, array16: WordSource.create(wordPool(16)), array1024: WordSource.create(wordPool(1024)), staticAccounts: staticAccounts, objectAccounts: ObjectAccountSource.create(accounts, seed: seed), shaBuffer: filled(shaBufferBytes, seed: shaBufferSeed), shaCarry: filled(shaCarryBytes, seed: shaCarrySeed)}
 	end 'create'
 end 'Fixtures'
 
@@ -376,82 +363,61 @@ function requireRows(rows Count, iterations Count)
 	end 'mismatch'
 end 'requireRows'
 
-function countChanges(source S, iterations Count) uses S returns Outcome where S is HashSource
+function countChanges(source S, iterations Count) uses S returns Outcome where S implements HashSource
 	var previous = 0 as HashDigest
 	var changed = 0 as Count
-
 	for i in 0 upto iterations 'eachOp'
 		let hash = source.hashAt(i)
-
-		if hash != previous 'differs'
-			changed = changed + 1
-		end 'differs'
-
+		if hash != previous then changed = changed + 1
 		previous = hash
 	end 'eachOp'
-
 	return Outcome.plain(changed)
 end 'countChanges'
 
 function insertKeys(keys StringArray, iterations Count) returns Outcome
 	requireRows(keys.count(), iterations: iterations)
-
 	let map = insertedKeys(keys)
 	let last = try keys.get(keys.count() - 1) otherwise panic("hash: the keys are never empty")
-	let value = map.count() + (try map.get(last) otherwise panic("hash: the last key was inserted"))
-
+	let value = try map.count() + (try map.get(last) otherwise panic("hash: the last key was inserted")) otherwise panic("out of range")
 	return Outcome.keyed(value, table: map)
 end 'insertKeys'
 
 function lookUpKeys(map KeyedCounts, keys StringArray, iterations Count) returns Outcome
 	requireRows(keys.count(), iterations: iterations)
-
 	var sum = 0 as Count
-
 	for key in keys 'eachKey'
-		sum = sum + (try map.get(key) otherwise panic("hash: every key was inserted"))
+		sum = try sum + (try map.get(key) otherwise panic("hash: every key was inserted")) otherwise panic("out of range")
 	end 'eachKey'
-
 	return Outcome.plain(sum)
 end 'lookUpKeys'
 
 function insertInts(values CountArray, iterations Count) returns Outcome
 	requireRows(values.count(), iterations: iterations)
-
 	let set = insertedInts(values)
-
 	return Outcome.set(set.count(), table: set)
 end 'insertInts'
 
 function probeInts(set CountSet, values CountArray, iterations Count) returns Outcome
 	requireRows(values.count(), iterations: iterations)
-
 	var hits = 0 as Count
-
 	for value in values 'eachValue'
-		if set.contains(value) 'present'
-			hits = hits + 1
-		end 'present'
+		if set.contains(value) then hits = try hits + 1 otherwise panic("out of range")
 	end 'eachValue'
-
 	return Outcome.plain(hits)
 end 'probeInts'
 
-function chainSha256(buffer ByteArray, carry ByteArray, iterations Count) returns Outcome
-	var carried = carry
-
+function chainSha256(mutates buffer ByteArray, carry ByteArray, iterations Count) returns Outcome
+	var carried = carry.clone()
 	for _ in 0 upto iterations 'eachOp'
-		for (iter, byte) in carried.withIterator() 'eachByte'
-			try buffer.set(iter.index(), value: byte) otherwise panic("hash: the buffer is longer than the carried digest")
+		for (iter, byte) in carried.enumerated() 'eachByte'
+			try buffer.set(iter, value: byte) otherwise panic("hash: the buffer is longer than the carried digest")
 		end 'eachByte'
-
 		carried = sha256(buffer)
 	end 'eachOp'
-
 	return Outcome.plain(digest(carried))
 end 'chainSha256'
 
-public function runOnce(workload Workload, f Fixtures, iterations Count) returns Outcome
+public function runOnce(workload Workload, mutates f Fixtures, iterations Count) returns Outcome
 	return match workload 'byWorkload'
 		string8 gives countChanges(f.string8, iterations: iterations)
 		string16 gives countChanges(f.string16, iterations: iterations)

@@ -18,12 +18,10 @@ bench/aes/
   go/go.mod            the Go module (maxon.dev/bench/aes), which needs Go 1.27 or newer, and replaces
                        maxon.dev/bench/common with ../../common/go
   out/                 builds, ref compilers and profiles (gitignored)
-tests/examples/bench-aes.maxtest
-                       builds aes.maxon and checks every line but the time against Go crypto/aes's
-                       output at a small size (correctness only)
 ```
 
-The Maxon program is guarded by `./maxon-bin/.maxon/maxon test tests/examples --filter=bench-aes`.
+The gate's step `examples and benchmarks` compiles the Maxon program, with `bench/common/BenchProgram.maxon`, for
+every target. The harness checks every line but the time against the Go program's on every run.
 
 ## The workloads
 

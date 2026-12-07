@@ -1,20 +1,24 @@
 typealias ProducerIndex = int(0 to 63)
+
 typealias SentPromise = Promise with (Count)
+
 typealias SentPromiseArray = Array with SentPromise
 
 let producerCount = 64
+
 let defaultPerProducer = 100000
+
 let usageExit = 2
 
-type Sink
+service Sink
 	var total as Count
 
 	static function create() returns Self
 		return Self{total: 0}
 	end 'create'
 
-	export function receive(value Count)
-		self.total = self.total + value
+	export function receive(mutates self, value Count)
+		self.total = try self.total + value otherwise panic("out of range")
 	end 'receive'
 
 	export function received() returns Count
@@ -23,30 +27,26 @@ type Sink
 end 'Sink'
 
 function deliver(sink Sink.handle, value Count)
-	try sink.receive(value, sendTimeout: ForeverMs) otherwise (e) 'refused'
+	try sink.receive(value) otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("fan-in: a producer is a coroutine whose promise main awaits, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("fan-in: the sink stopped while a producer was sending")
 		end 'why'
 	end 'refused'
 end 'deliver'
 
 function readTotal(sink Sink.handle) returns Count
-	return try await sink.received(sendTimeout: ForeverMs) otherwise (e) 'refused'
+	return try await sink.received() otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull then panic("fan-in: main's green thread is named by no promise and so nothing cancels it, and a send given ForeverMs waits for room — mailboxFull cannot occur")
 			serviceStopped then panic("fan-in: the sink stopped before the final read")
 		end 'why'
 	end 'refused'
 end 'readTotal'
 
-function produce(sink Sink.handle, index ProducerIndex, perProducer Count) returns Count
-	let base = (index as Count) * perProducer
-
+function produce(consumes sink Sink.handle, index ProducerIndex, perProducer Count) returns Count
+	let base = try (index as Count) * perProducer otherwise panic("out of range")
 	for offset in 0 upto perProducer 'eachValue'
-		deliver(sink, value: base + offset)
+		deliver(sink, value: try base + offset otherwise panic("out of range"))
 	end 'eachValue'
-
 	return perProducer
 end 'produce'
 
@@ -55,20 +55,18 @@ function main() returns ExitCode
 		printError("fan-in: argument 1 is not a non-negative integer\n")
 		return usageExit
 	end 'badArgument'
-
 	let sink = spawn Sink.create()
-	let sent = SentPromiseArray.create(0)
-
+	var sent = SentPromiseArray.create(0)
 	for index in 0 upto producerCount 'startProducers'
-		sent.push(async produce(sink, index: index as ProducerIndex, perProducer: perProducer))
+		sent.push(async produce(sink.handle, index: index as ProducerIndex, perProducer: perProducer))
 	end 'startProducers'
-
 	// A producer's promise resolves after its last send is queued, and the sink's mailbox is FIFO, so
 	// the read below must follow every await or the total comes up short.
-	for completion in sent 'awaitProducers'
+	for completion in sent.drain() 'awaitProducers'
 		_ = await completion
 	end 'awaitProducers'
-
-	print("fan-in {readTotal(sink)}\n")
+	print("fan-in {readTotal(sink.handle)}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'

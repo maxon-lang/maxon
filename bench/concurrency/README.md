@@ -19,13 +19,10 @@ bench/concurrency/
   internal/argv/argv.go     the Go programs' shared argument reader
   go.mod                    the Go module (maxon.dev/bench/concurrency)
   out/                      builds and the last run (gitignored)
-tests/examples/bench-concurrency-<workload>.maxtest
-                            builds the Maxon program and runs it at MAXON_MAX_PROCS=1 and 4 against the
-                            value the Go program prints at a small size (correctness only, never time)
 ```
 
-The Maxon programs are guarded by `./maxon-bin/.maxon/maxon test tests/examples --filter=bench-concurrency`.
-The harness is not a test: a timing cannot be a spec case, because `specs/sched-preempt.md` rules out
+The gate's step `examples and benchmarks` compiles the Maxon programs for every target, and the harness checks
+their output against the Go programs' on every run. The harness is not a test: a timing cannot be a spec case, because `specs/sched-preempt.md` rules out
 wall-clock budgets and the suite has no Go arm.
 
 Every program reads its sizes from `argv` and falls back to the same defaults in both languages. None
@@ -38,11 +35,11 @@ definition.
 |---|---|---|---|---|---|
 | thread-ring | `N` (1000) | the 1-based label of the thread holding the token when it reaches 0, with 503 threads | 503 goroutines, each blocked on its own `sync.Mutex`; the token is handed on by unlocking the next | 503 services; `pass(ring, remaining)` is a reply-less message to the successor, which the node reads out of the frozen ring array the message carries; the holder at 0 reports to a `Reporter` service | send, park, wake |
 | ping-pong | `N` (1000000) | the sum of `i+1` over the rounds | two goroutines on unbuffered channels | `main` and one `Partner` service; `try await partner.ping(i)` each round | the reply path: cell, await, completion |
-| fan-in | `M` (100000) | the total of `p*M+j` over 64 producers | 64 producer goroutines send to one consumer on a channel of capacity 1024 | 64 `async` producer coroutines of `main` send reply-less messages to one `Sink` (capacity 1024) with `sendTimeout: ForeverMs`, waiting on its sender queue when it is full; each coroutine's promise resolves with its count; then one awaited total | one mailbox under contention, the global lock |
+| fan-in | `M` (100000) | the total of `p*M+j` over 64 producers | 64 producer goroutines send to one consumer on a channel of capacity 1024 | 64 `async` producer coroutines of `main` send reply-less messages to one `Sink`, whose mailbox takes every send; each coroutine's promise resolves with its count; then one awaited total | one mailbox under contention, the global lock |
 | worker-pool | `T K` (4096 250000) | the sum of the xorshift kernel's results over `T` tasks | `GOMAXPROCS` workers range over a buffered job channel and write a buffered result channel | `Scheduler.processorCount()` `Worker` services; task `t` goes to worker `t mod count`; every reply is awaited and summed | parallel scaling |
 | spawn-many | `S` (100000) | the sum of `i*2` over `S` threads | `S` goroutines write into a slice behind a `WaitGroup` | `S` `Doubler` services, one reply method each, all awaited and summed | spawn cost, the stack pool, peak memory |
 | coroutine-churn | `N` (100000) | the sum of `i` over `N` coroutines that each yield once | `N` goroutines, each `runtime.Gosched()` once, at `GOMAXPROCS=1` | `N` `async` calls, each `Scheduler.yield()` once; all awaited | `async` spawn, park, await, with no parallelism |
-| shared-counter | `M` (100000) | the number of increments, `64*M` | 64 incrementer goroutines send `M` increments each to one counter goroutine that owns the count, on a channel of capacity 1024; each incrementer signals its own `done` channel; then one read request carrying a reply channel | 64 `async` incrementer coroutines of `main` send `M` reply-less `inc()` to one `Counter` service (capacity 1024) with `sendTimeout: ForeverMs`, waiting on its sender queue when it is full; each coroutine's promise resolves with its count; then one awaited `read()` | state owned by one thread, one mailbox under contention |
+| shared-counter | `M` (100000) | the number of increments, `64*M` | 64 incrementer goroutines send `M` increments each to one counter goroutine that owns the count, on a channel of capacity 1024; each incrementer signals its own `done` channel; then one read request carrying a reply channel | 64 `async` incrementer coroutines of `main` send `M` reply-less `inc()` to one `Counter` service, whose mailbox takes every send; each coroutine's promise resolves with its count; then one awaited `read()` | state owned by one thread, one mailbox under contention |
 
 The worker-pool kernel, identical in both languages:
 
@@ -59,16 +56,13 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
 
 - **A service is not a goroutine, and a message is not a channel send.** Maxon's tool for a thread of
   its own is a service, and the only way to talk to it is a message handled one at a time from a FIFO
-  mailbox. A mailbox holds at most its capacity, `DefaultMailboxCapacity` (1024) unless the `spawn`
-  names one, as Go's channels in fan-in and shared-counter hold 1024.
-- **A full send parks in both.** fan-in's producers and shared-counter's incrementers send with
-  `sendTimeout: ForeverMs`: a sender that finds the mailbox full parks on the mailbox's FIFO sender queue,
-  and the receive that frees a slot moves the first waiting sender's message into it and wakes that
-  sender, as a Go sender parks on the full channel's `sendq` until the receiver makes room. Both bound the
-  backlog at 1024 messages, so peak memory compares directly.
-- **The senders are coroutines of `main`.** A message that sends with a positive `sendTimeout:` waits while
-  holding its service, which is E3221, so the 64 senders are `async` calls that hold no service. They
-  share `main`'s strand, where Go's 64 sender goroutines spread over every processor.
+  mailbox.
+- **A send never parks in Maxon.** A mailbox has no capacity and takes every send, where Go's channels in
+  fan-in and shared-counter hold 1024 and park a sender on the full channel's `sendq` until the receiver
+  makes room. The Maxon backlog is bounded only by how far the senders run ahead of the receiver, so peak
+  memory measures that backlog, which Go's bound hides.
+- **The senders are coroutines of `main`.** They share `main`'s strand, where Go's 64 sender goroutines
+  spread over every processor.
 - **spawn-many** pays a message and a reply round trip per Maxon service, where each goroutine writes
   one slice slot, so its ratio is skewed against Maxon by the messaging on top of the spawn.
 - **thread-ring** cannot await its successor: a message that awaits a reply waits while holding its
@@ -79,9 +73,8 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
   up in it. The Go program reports over a channel.
 - **worker-pool** distributes tasks round-robin by `t mod count` at the send. Go's workers pull tasks
   from a channel as they finish; Maxon has no multi-consumer queue, so the load balance is static. The
-  tasks are uniform, so the balance is equal. Each worker is spawned with `spawn(capacity: n)` for `n` its
-  share of the tasks, so every task is queued at once, as Go's job channel is sized to hold them all. The
-  Maxon/Go ratio is mostly single-thread kernel
+  tasks are uniform, so the balance is equal. Every task is queued at once, as Go's job channel is sized
+  to hold them all. The Maxon/Go ratio is mostly single-thread kernel
   codegen; the scaling signal is `P = N` over `P = 1` within each language.
 - **coroutine-churn** compares against Go at `GOMAXPROCS=1` at every processor count. Maxon coroutines
   share one strand and never run in parallel; a Go arm free to use every processor would not be the same
@@ -176,7 +169,8 @@ The script runs on Python 3.9 or newer and needs only the standard library.
 - **Processor counts.** Every workload runs at `P` in {1, the CPU count}, with `MAXON_MAX_PROCS=P`
   matched by `GOMAXPROCS=P`; coroutine-churn's Go arm stays at 1.
 - **Verification.** The first Go run of a workload fixes the expected output. Every run of every arm,
-  warm-ups included, must print it byte for byte and exit 0. Exit 101 is reported as a LEAK. Any other
+  warm-ups included, must print it byte for byte and exit 0. Every arm is built with `--count-allocations`, and
+  its leak exit (`leakExitCode` of `maxon-bin/backend/abi.tsv`) is reported as a LEAK. Any other
   mismatch, crash or timeout is a verification failure (exit 1).
 - **Timing.** Each arm runs `--warmup` untimed runs, then `--runs` timed runs interleaved, alternating
   order each round. It reports wall time, CPU time (user + kernel) and peak working set per arm as a

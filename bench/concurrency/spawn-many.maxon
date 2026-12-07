@@ -1,10 +1,12 @@
 typealias DoubledPromise = Promise with (Count)
+
 typealias DoubledPromiseArray = Array with DoubledPromise
 
 let defaultThreadCount = 100000
+
 let usageExit = 2
 
-type Doubler
+service Doubler
 	var index as Count
 
 	static function create(index Count) returns Self
@@ -12,7 +14,7 @@ type Doubler
 	end 'create'
 
 	export function doubled() returns Count
-		return self.index * 2
+		return try self.index * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Doubler'
 
@@ -21,21 +23,18 @@ function main() returns ExitCode
 		printError("spawn-many: argument 1 is not a non-negative integer\n")
 		return usageExit
 	end 'badArgument'
-
-	let replies = DoubledPromiseArray.create(0)
+	var replies = DoubledPromiseArray.create(0)
 	replies.reserve(threadCount)
-
 	for index in 0 upto threadCount 'spawnDoublers'
 		let doubler = spawn Doubler.create(index)
 		replies.push(try doubler.doubled() otherwise panic("spawn-many: a fresh doubler refused its only message"))
+		doubler.handle.shutdown()
+		doubler.wait()
 	end 'spawnDoublers'
-
 	var sum = 0 as Count
-
-	for reply in replies 'awaitDoublers'
-		sum = sum + (await reply)
+	for reply in replies.drain() 'awaitDoublers'
+		sum = try sum + (await reply) otherwise panic("out of range")
 	end 'awaitDoublers'
-
 	print("spawn-many {sum}\n")
 	return 0
 end 'main'

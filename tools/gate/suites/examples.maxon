@@ -1,0 +1,140 @@
+// The programs of examples/ and bench/, which no other step compiles: the examples are what a reader of the site copies, and
+// the benchmarks are built only when somebody measures, so a change of the language or the library that breaks one would
+// otherwise show there.
+
+export let examplesStep = "examples and benchmarks"
+
+// exampleTrees are the directories whose programs the step compiles.
+export let exampleTrees = "examples bench"
+
+// ignoreMarker is the file that leaves the directory holding it out of a source walk, as it does the compiler's own.
+let ignoreMarker = ".maxonignore"
+
+// projectEntry is the file that makes a directory one program, whose subdirectories are its modules.
+let projectEntry = "main.maxon"
+
+let sourceExtension = ".maxon"
+
+// companionDirectory holds what the benchmarks compared with Go compile beside them, and no program.
+let companionDirectory = "bench/common"
+
+let benchProgramSource = "bench/common/BenchProgram.maxon"
+
+// Companion is a source compiled beside every program below a directory, as tools/scripts/bench_common.py stages it for them.
+type Companion
+	var below as String
+	var source as String
+
+	static function make(below String, source String) returns Companion
+		return Companion{below: below.clone(), source: source.clone()}
+	end 'make'
+end 'Companion'
+
+typealias Companions = Array with Companion
+
+function companions() returns Companions
+	var all = Companions.create(0)
+	all.push(Companion.make("bench/aes/", source: benchProgramSource))
+	all.push(Companion.make("bench/hash/", source: benchProgramSource))
+	return all
+end 'companions'
+
+// ExampleProgram is a program of the trees: a file or a directory compiled as it is, or a file staged with its companion in
+// a directory of their own, since a program is compiled from one path.
+export union ExampleProgram
+	alone(file String)
+	staged(file String, companion String)
+
+	export function path() returns String
+		return match self 'program'
+			alone(file) gives file.clone()
+			staged(file, _) gives file.clone()
+		end 'program'
+	end 'path'
+end 'ExampleProgram'
+
+export typealias ExamplePrograms = Array with ExampleProgram
+
+// examplePrograms are the programs of the trees, in the order of their paths.
+export function examplePrograms() returns ExamplePrograms throws sys.Failure
+	var all = ExamplePrograms.create(0)
+	for tree in words(exampleTrees) 'trees'
+		try addExamplePrograms(tree, programs: all)
+	end 'trees'
+	return all
+end 'examplePrograms'
+
+// addExamplePrograms adds the programs below the directory: the directory itself where it holds a projectEntry, and else
+// each source file of it and the programs of each directory below it, but a directory that a source walk leaves out.
+function addExamplePrograms(dir String, mutates programs ExamplePrograms) throws sys.Failure
+	if dir == companionDirectory or File.exists(try sys.pathOf("{dir}/{ignoreMarker}")) then return
+	if File.exists(try sys.pathOf("{dir}/{projectEntry}")) 'project'
+		programs.push(ExampleProgram.alone(dir.clone()))
+		return
+	end 'project'
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise throw sys.fail("cannot list {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		let path = "{dir}/{name}"
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if not sys.isLeftOutDirectoryName(name) then try addExamplePrograms(path, programs: programs)
+		end 'directory' else if name.endsWith(sourceExtension) 'source'
+			programs.push(programAt(path))
+		end 'source'
+	end 'names'
+end 'addExamplePrograms'
+
+// programAt is the program of the source file at path, staged with the companion of a directory above it.
+function programAt(path String) returns ExampleProgram
+	for c in companions() 'companions'
+		if path.startsWith(c.below) then return ExampleProgram.staged(path.clone(), companion: c.source.clone())
+	end 'companions'
+	return ExampleProgram.alone(path.clone())
+end 'programAt'
+
+// compileExamples carries every program of the trees through code generation for every target, and runs none.
+function compileExamples(suite Suite) throws sys.Failure
+	for program in try examplePrograms() 'programs'
+		match program 'program'
+			alone(file) then try compileForEveryTarget(suite, path: file)
+			staged(file, companion) then try compileStaged(suite, file: file, companion: companion)
+		end 'program'
+	end 'programs'
+end 'compileExamples'
+
+function compileForEveryTarget(suite Suite, path String) throws sys.Failure
+	for t in targets() 'targets'
+		try suite.compile(checkArgs(path, t: t))
+	end 'targets'
+end 'compileForEveryTarget'
+
+// compileStaged compiles the file and its companion as one program, from a directory that holds the two alone.
+function compileStaged(suite Suite, file String, companion String) throws sys.Failure
+	let dir = try sys.scratchDirectory("minimaxon-example-")
+	try stageAndCompile(suite, dir: dir, file: file, companion: companion) otherwise (failure) 'failed'
+		sys.removeTree(dir)
+		throw sys.fail("{file}, staged with {companion}: {failure.text()}")
+	end 'failed'
+	sys.removeTree(dir)
+end 'compileStaged'
+
+function stageAndCompile(suite Suite, dir String, file String, companion String) throws sys.Failure
+	for source in [file.clone(), companion.clone()] 'sources'
+		try sys.copyFile(source, to: sys.joined(dir, rel: try sys.baseName(source)))
+	end 'sources'
+	try compileForEveryTarget(suite, path: dir)
+end 'stageAndCompile'
+
+// checkArgs are the compiler's arguments that carry the program at path through code generation for the target, and run
+// nothing.
+function checkArgs(path String, t String) returns StringArray
+	var args = StringArray.create(0)
+	args.push("check")
+	args.push(path.clone())
+	args.append(words("--codegen {compilers.verifyIrFlag} --target={t}"))
+	return args
+end 'checkArgs'

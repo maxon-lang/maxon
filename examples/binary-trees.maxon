@@ -32,9 +32,13 @@
 
 // The stretch tree is one deeper than the largest n, and a tree of depth d holds 2^(d+1) - 1 nodes.
 typealias Depth = int(0 to 22)
+
 typealias NodeIndex = int(0 to 8388606) implements ElementIndex
+
 typealias NodeCount = int(0 to i64.max)
+
 typealias TreeCount = int(1 to 2097152)
+
 typealias Arena = Array with Node
 
 // A node is a leaf or a branch naming two earlier nodes of the same arena. bottomUp pushes a
@@ -49,51 +53,44 @@ let defaultN = 16
 // The benchmark's smallest depth is where the per-depth batches start; the largest is the
 // benchmark's own size, and NodeIndex spans its stretch tree.
 let smallestDepth = 4
+
 let largestN = 21
+
 let usageExit = 2
 
 // argv[1], or defaultN when there is none. A malformed or out-of-range argument is refused so a
 // typo cannot read as a check.
 function problemSize() returns Depth throws ParseError
 	let n = try CommandLine.readOptionalIntArgument(1, otherwise: defaultN)
-
-	if n < smallestDepth or n > largestN 'outOfRange'
-		throw ParseError.invalidFormat
-	end 'outOfRange'
-
+	if n < smallestDepth or n > largestN then throw ParseError.invalidFormat
 	return n
 end 'problemSize'
 
 // Builds a complete tree of the given depth into the arena and returns its root's index.
-function bottomUp(arena Arena, depth Depth) returns NodeIndex
+function bottomUp(mutates arena Arena, depth Depth) returns NodeIndex
 	if depth == 0 'leaf'
 		arena.push(Node.leaf)
-		return arena.count() - 1
+		return try arena.count() - 1 otherwise panic("out of range")
 	end 'leaf'
-
 	let left = bottomUp(arena, depth: depth - 1)
 	let right = bottomUp(arena, depth: depth - 1)
 	arena.push(Node.branch(left, right: right))
-
-	return arena.count() - 1
+	return try arena.count() - 1 otherwise panic("out of range")
 end 'bottomUp'
 
 function check(arena Arena, index NodeIndex) returns NodeCount
 	let node = try arena.get(index) otherwise panic("check: every index is one bottomUp returned")
-
 	let total = match node 'kind'
 		leaf gives 1
-		branch(left, right) gives 1 + check(arena, index: left) + check(arena, index: right)
+		branch(left, right) gives try 1 + check(arena, index: left) + check(arena, index: right) otherwise panic("out of range")
 	end 'kind'
-
 	return total
 end 'check'
 
 // One tree, built and checked, freed when the arena goes out of scope here.
 function checkTree(depth Depth) returns NodeCount
-	let arena = Arena.create(0)
+	var arena = Arena.create(0)
 	let root = bottomUp(arena, depth: depth)
-
 	return check(arena, index: root)
 end 'checkTree'
 
@@ -102,30 +99,22 @@ function main() returns ExitCode
 		printError("usage: binary-trees [n]  with {smallestDepth} <= n <= {largestN}\n")
 		return usageExit
 	end 'badArgument'
-
 	let stretchDepth = maxDepth + 1
-	print("stretch tree of depth {stretchDepth}\t check: {checkTree(stretchDepth)}\n")
-
+	print("stretch tree of depth {stretchDepth}\t check: {checkTree(try stretchDepth as Depth otherwise panic("out of range"))}\n")
 	// The long-lived tree is held across every batch below, exactly as the benchmark prescribes.
-	let longLived = Arena.create(0)
+	var longLived = Arena.create(0)
 	let longLivedRoot = bottomUp(longLived, depth: maxDepth)
-
 	var depth = smallestDepth as Depth
-
 	while depth <= maxDepth 'batches'
 		// Shallower trees are built more often: the count halves as the depth grows by one.
-		let iterations = (1 shl (maxDepth - depth + smallestDepth)) as TreeCount
+		let iterations = try (1 shl (maxDepth - depth + smallestDepth)) as TreeCount otherwise panic("out of range")
 		var checksum = 0 as NodeCount
-
 		for _ in 1 to iterations 'trees'
-			checksum = checksum + checkTree(depth)
+			checksum = try checksum + checkTree(depth) otherwise panic("out of range")
 		end 'trees'
-
 		print("{iterations}\t trees of depth {depth}\t check: {checksum}\n")
-		depth = depth + 2
+		depth = try depth + 2 otherwise panic("out of range")
 	end 'batches'
-
 	print("long lived tree of depth {maxDepth}\t check: {check(longLived, index: longLivedRoot)}\n")
-
 	return 0
 end 'main'
