@@ -671,6 +671,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 41f06818 | The back end's repeated decisions are one function each | 229061 | 2900 | 3042 | 2857 | 10445173 | 982.8 | 1022.0 | desky x64-windows |  | 1941 |
 | 2026-12-07 | ddd4ddd7 | Async calls pass a FixedArray static its count, and float words are one decision | 229065 | 3000 | 2955 | 3015 | 10444405 | 973.5 | 1015.1 | desky x64-windows | C2 +3.9%, ms per 1000 lines +3.9%, Cached +6.1% | 2055 |
 | 2026-12-07 | 9f120d63 | An async call is held to the words a coroutine holds, counted once for the checker and the back end | 229080 | 2976 | 2924 | 3016 | 10444533 | 982.2 | 1022.3 | desky x64-windows | C2 +3.9%, ms per 1000 lines +4.0% | 1987 |
+| 2026-12-07 | 0309a6de | One ir.Csr holds every compressed row list, and one ir.Graph every flow graph | 228838 | 3096 | 3037 | 2966 | 10433461 | 986.8 | 1026.7 | desky x64-windows | Cached +3.4% | 2011 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
