@@ -122,11 +122,13 @@ type ModuleWork
 	var mispredicted as bool
 	// checkedState is what the module's stages after its constants made, as its lower left them, which its emit keeps under
 	// checkedKey; checkedFound is the state the order found there for a module it restores, and restored what that state gives
-	// the module's verify and lower once its bodies loaded it.
+	// the module's verify and lower once its bodies loaded it. basis is the digest of the basis that state is made on or held
+	// to (ast.ModuleHome.basisDigest).
 	var checkedState as ByteArray
 	var checkedKey as table.Digest
 	var checkedFound as FoundChecked
 	var restored as Restored
+	var basis as table.Digest
 	// named are, for a module of the standard library that the compile parsed, the modules of the library its source may name
 	// (the library's names index, which the scan of its text made), and namesRead whether they were read.
 	var named as project.CountList
@@ -150,12 +152,12 @@ type ModuleWork
 	// claims are the top-level constants of a module of the program that the compile's defines name, which its parse bound
 	// (bindDefines) and the task `parsed` judges (reportDefines).
 	var claims as DefineClaims
-	// nameIds are the ids the order gave the names of the module's calls of __DebugStream.nameId, which its key holds.
-	var nameIds as ast.NameIds
+	// order are the module's order inputs, which its keys hold.
+	var order as OrderInputs
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), nameIds: ast.NameIds.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -163,7 +165,7 @@ type ModuleWork
 		var held = start
 		home.setShapeReads(exchange(held.reads, value: ast.SlotList.create(0)))
 		let typing = home.startTyping()
-		checkState = check.startModule(home.module, typing: typing, role: held.inputs.role)
+		checkState = check.startModule(home.module, typing: typing, role: held.inputs.order.role())
 		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
 		reach = held.inputs.reach
 		key = held.key
@@ -173,8 +175,8 @@ type ModuleWork
 		if speculated then digests.summary = held.summary.clone()
 		checkedKey = held.checkedKey
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
-		nameIds = exchange(held.inputs.nameIds, value: ast.NameIds.none())
-		checkState.checker.nameIds = nameIds.clone()
+		order = exchange(held.inputs.order, value: OrderInputs.none())
+		checkState.checker.nameIds = order.nameIds.clone()
 		checkState.checker.tables = held.inputs.tables
 	end 'startCheck'
 
@@ -215,47 +217,33 @@ function runs(reach Reach, stage Stage) returns bool
 	end 'r'
 end 'runs'
 
-// CheckInputs are what the order decides of the whole project for the check of one module: what its declare does about the
-// program's entry function, how far its stages run, the ids of the names of its calls of __DebugStream.nameId, whether it may
-// hold a table (tablesReached), which its check skips the rules of tables without, and whether a task before the order went on
-// past an error (Outcome.recovered), which turns off the passes that follow values. Their digest is the module's order part
-// (orderPart), which a module kept from an earlier compile is held to.
+// CheckInputs are what the order decides of the whole project for the check of one module: its order inputs, which its keys
+// hold too, how far its stages run, and whether it may hold a table (tablesReached), which its check skips the rules of tables
+// without. Their digest is the module's order part (orderPart), which a module kept from an earlier compile is held to.
 type CheckInputs
-	var role as check.EntryRole
+	var order as OrderInputs
 	var reach as Reach
-	var nameIds as ast.NameIds
 	var tables as bool
-	var refused as bool
 
-	static function make(role check.EntryRole, reach Reach, consumes nameIds ast.NameIds, tables bool, refused bool) returns CheckInputs
-		return CheckInputs{role: role, reach: reach, nameIds: nameIds, tables: tables, refused: refused}
+	static function make(consumes order OrderInputs, reach Reach, tables bool) returns CheckInputs
+		return CheckInputs{order: order, reach: reach, tables: tables}
 	end 'make'
 
 	// none are the inputs of a check that the order did not start.
 	static function none() returns CheckInputs
-		return CheckInputs.make(check.EntryRole.none, reach: Reach.whole, nameIds: ast.NameIds.none(), tables: true, refused: false)
+		return CheckInputs.make(OrderInputs.none(), reach: Reach.whole, tables: true)
 	end 'none'
 
 	// orderPart is the digest of every input: a module whose order part is what it was checked under reads from the order what
 	// it read then.
 	function orderPart() returns table.Digest
 		var h = table.Hasher.new()
-		h.addCount(role.ordinal)
+		digestOrderInputs(h, v: order)
 		h.addCount(reach.ordinal)
-		addNameIds(h, nameIds: nameIds)
 		h.addBool(tables)
-		h.addBool(refused)
 		return h.digest()
 	end 'orderPart'
 end 'CheckInputs'
-
-// addNameIds adds to h each name of nameIds and its id.
-function addNameIds(mutates h table.Hasher, nameIds ast.NameIds)
-	for i in 0 upto nameIds.names.count() 'names'
-		h.addText(nameIds.names.get(i))
-		h.addCount(nameIds.idAt(i))
-	end 'names'
-end 'addNameIds'
 
 // CheckStart is what the order decides about the check of one module: the slots whose shapes its stages read besides its own
 // and sharedSlot, its check inputs, and its key in the cache and the entry found under it.
@@ -494,6 +482,8 @@ end 'testsOf'
 // product of the module's stages up to it, which the tasks that wait on it read. memory holds the files that the parse reads
 // from memory rather than disk.
 function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+	// The basis is taken before the bodies replace the resolve's tree, which it holds.
+	if stage == Stage.bodies and (work.reach == Reach.restored or keepsChecked(c, work: work)) then work.basis = work.home.basisDigest()
 	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(work) then work.reach = Reach.whole
 	if not runs(work.reach, stage: stage) 'beyond'
 		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
@@ -502,26 +492,31 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	end 'beyond'
 	var inputs = inputsOf(c, known: known)
 	inputs.reader = "the {stage} of module {m} ({work.home.path()})"
-	match stage 's'
-		scan then return scanTask(c, work: work, m: m, memory: memory)
-		parse then return parseTask(c, work: work, known: known, inputs: inputs, memory: memory, errs: errs)
-		parsed then panic("driver: parsed is a stage of the project")
-		resolve then return resolveTask(c, work: work, known: known, inputs: inputs, errs: errs)
-		order then panic("driver: order is a stage of the project")
-		aliases then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		declare then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		entry then panic("driver: entry is a stage of the project")
-		constantOrder then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		constants then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		bodies then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		verify then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
-		endCheck then panic("driver: endCheck is a stage of the project")
-		lower then return lowerModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
-		inline then return inlineTask(c, work: work, m: m, known: known, inputs: inputs, timing: timing)
-		program then panic("driver: program is a stage of the project")
-		emit then return emitModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
-		link then panic("driver: link is a stage of the project")
+	let mark = errs.count()
+	let product = match stage 's'
+		scan gives scanTask(c, work: work, m: m, memory: memory)
+		parse gives parseTask(c, work: work, known: known, inputs: inputs, memory: memory, errs: errs)
+		parsed panic("driver: parsed is a stage of the project")
+		resolve gives resolveTask(c, work: work, known: known, inputs: inputs, errs: errs)
+		order panic("driver: order is a stage of the project")
+		aliases or
+		declare or
+		constantOrder or
+		constants or
+		bodies or
+		verify gives checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		entry panic("driver: entry is a stage of the project")
+		endCheck panic("driver: endCheck is a stage of the project")
+		lower gives lowerModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
+		inline gives inlineTask(c, work: work, m: m, known: known, inputs: inputs, timing: timing)
+		program panic("driver: program is a stage of the project")
+		emit gives emitModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
+		link panic("driver: link is a stage of the project")
 	end 's'
+	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
+		panic("driver: {fault.text()}")
+	end 'erred'
+	return product
 end 'moduleTask'
 
 // noteEarlySites keeps where the errors of the module's parse or resolve stand (ModuleWork.earlySites): a recovered one lets
@@ -981,7 +976,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, in
 			work.mispredicted = true
 		end 'differs'
 		if not work.found.isSome() 'kept'
-			writeSpeculation(c.cache.dir, key: speculationKey(c, p: view, m: m, own: work.digests, summaries: summariesOf(known), shown: shownOf(known)), summary: summary)
+			writeSpeculation(c.cache.dir, key: keyOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, summaries: summariesOf(known), shown: shownOf(known), order: work.order), summary: summary)
 		end 'kept'
 		work.digests.summary = summary
 	end 'summary'
@@ -1061,7 +1056,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
 	if c.cache.enabled() and not work.found.isSome() 'probe'
-		work.key = keyOf(c, p: view, m: m, own: work.digests, summaries: summariesOf(known), shown: shownOf(known), nameIds: work.nameIds)
+		work.key = keyOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, summaries: summariesOf(known), shown: shownOf(known), order: work.order)
 		work.found = readEntry(c.cache, key: work.key)
 		if work.found.isSome() and not c.cache.verifies 'hit'
 			work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
@@ -1075,6 +1070,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 		if work.found.isSome() 'verify'
 			holdToEntry(work.found, unit: work.unit, path: work.home.path())
 		end 'verify' else 'write'
+			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
 			writeEntry(c.cache.dir, key: work.key, summary: work.digests.summary, unit: work.unit)
 		end 'write'
 		keepChecked(c, work: work)
@@ -1155,8 +1151,17 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 	var starts as Array with CheckStart
 	starts = Array.create(0)
 	var nameIds = nameIdsOf(view)
+	var orders as Array with OrderInputs
+	orders = Array.create(0)
+	for m in 0 upto view.modules.count() 'orders'
+		if not c.hasTasks(m) 'untasked'
+			orders.push(OrderInputs.none())
+			continue 'orders'
+		end 'untasked'
+		orders.push(orderInputsOf(c, p: view, m: m, plan: plan, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), refused: refused))
+	end 'orders'
 	let reached = reachedModules(c, p: view)
-	var plans = planModules(c, p: view, order: order, known: known, reached: reached, nameIds: nameIds)
+	var plans = planModules(c, p: view, order: order, known: known, reached: reached, orders: orders)
 	let tables = tablesReached(view)
 	var parts = OrderParts.create(0)
 	var stale = project.CountList.create(0)
@@ -1165,7 +1170,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		if not c.hasTasks(m) then continue 'modules'
 		var reach = reachOf(reached, m: m)
 		if c.compiled.compiles(m) then reach = (try plans.get(c.compiled.slotOf(m)) otherwise panic("plans: index out of range")).reach
-		let checkInputs = CheckInputs.make(check.entryRoleOf(plan, p: view, modIdx: m), reach: reach, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), tables: try tables.get(m) otherwise panic("tables: index out of range"), refused: refused)
+		let checkInputs = CheckInputs.make(exchange(try orders.get(m) otherwise panic("orders: index out of range"), value: OrderInputs.none()), reach: reach, tables: try tables.get(m) otherwise panic("tables: index out of range"))
 		let part = checkInputs.orderPart()
 		if not c.compiled.compiles(m) 'kept'
 			if not part.equals(c.keptOrderPart(m)) then stale.push(m)

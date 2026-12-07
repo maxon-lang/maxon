@@ -129,29 +129,28 @@ function limbOf(limbs EnvMap, name String, printed String) returns String throws
 	return (try limbs.get(name) otherwise panic("gate: a held limb is not there")).clone()
 end 'limbOf'
 
-// generateCombTables writes the file: the stub, then the constants that a program calling the stub prints. The library must
-// be the converted and fixed one but for this file (fix runs between writeCombTablesStub and this).
-function generateCombTables(compiler String) throws sys.Failure
-	let scratch = try sys.scratchDirectory("minimaxon-combtables-")
-	try generateIn(compiler, scratch: scratch) otherwise (error) 'failed'
-		sys.removeTree(scratch)
-		throw error
-	end 'failed'
-	sys.removeTree(scratch)
-end 'generateCombTables'
+type CombTablesGeneration implements sys.DirectoryWork
+	var compiler as String
 
-function generateIn(compiler String, scratch String) throws sys.Failure
-	let program = sys.joined(scratch, rel: "main.maxon")
-	try sys.writeText(program, text: "function main() returns ExitCode\n\tprintCombTables()\n\treturn 0\nend 'main'\n")
-	var args = StringArray.create(0)
-	args.append(["execute", program.clone()])
-	let ran = try sys.ran(scratch, env: sys.noEnvironment(), name: compiler, args: args)
-	if not ran.succeeded then throw sys.fail("{ran.output}{sys.commandText(compiler, args: args)}: {ran.ending}")
-	try sys.writeText(combTablesFile(), text: try combTablesConstants(ran.output))
-	var fmt = StringArray.create(0)
-	fmt.append(["fmt", combTablesFile()])
-	_ = try sys.capture("", env: sys.noEnvironment(), name: compiler, args: fmt)
-end 'generateIn'
+	function runIn(mutates self, root String) throws sys.Failure
+		let program = sys.joined(root, rel: "main.maxon")
+		try sys.writeText(program, text: "function main() returns ExitCode\n\tprintCombTables()\n\treturn 0\nend 'main'\n")
+		var args = StringArray.create(0)
+		args.append(["execute", program.clone()])
+		let printed = try sys.capture(root, env: sys.noEnvironment(), name: compiler, args: args)
+		try sys.writeText(combTablesFile(), text: try combTablesConstants(printed))
+		var fmt = StringArray.create(0)
+		fmt.append(["fmt", combTablesFile()])
+		_ = try sys.capture("", env: sys.noEnvironment(), name: compiler, args: fmt)
+	end 'runIn'
+
+	// generate writes the file: the stub, then the constants that a program calling the stub prints. The library must be the
+	// converted and fixed one but for this file (fix runs between writeCombTablesStub and this).
+	static function generate(compiler String) throws sys.Failure
+		var generation = CombTablesGeneration{compiler: compiler.clone()}
+		try sys.inScratch("minimaxon-combtables-", work: generation)
+	end 'generate'
+end 'CombTablesGeneration'
 
 // writeCombTablesStub writes the stub, which the library's fix and the build of the values compile.
 function writeCombTablesStub() throws sys.Failure

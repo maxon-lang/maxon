@@ -458,86 +458,85 @@ function hexText(n Count) returns String
 	return "0x{digits}"
 end 'hexText'
 
-// checkDebugInfo is the step.
-function checkDebugInfo(suite Suite) throws sys.Failure
-	let root = try sys.scratchDirectory("minimaxon-debug-info-")
-	try debugInfoIn(suite, root: root) otherwise (error) 'failed'
-		sys.removeTree(root)
-		throw error
-	end 'failed'
-	sys.removeTree(root)
-end 'checkDebugInfo'
+type DebugInfoCheck implements sys.DirectoryWork
+	var suite as Suite
 
-function debugInfoIn(suite Suite, root String) throws sys.Failure
-	let checks = sys.joined("tests", rel: "check")
-	var programs = StringArray.create(0)
-	for name in debugPrograms 'programs'
-		let at = sys.joined(root, rel: "{name}.maxon")
-		try sys.writeText(at, text: try sys.readText(sys.joined(checks, rel: "{debugProgramPrefix}{name}.maxon")))
-		programs.push(at)
-	end 'programs'
-	for name in ["arithmetic", "array-methods", "generics"] 'corpus'
-		programs.push(sys.joined(sys.joined("tests", rel: "run"), rel: "{name}.maxon"))
-	end 'corpus'
-	// A Mach-O image is signed under its file's name, so both builds of a program have one.
-	try sys.makeDirectories(sys.joined(root, rel: "plain"))
-	let compiler = suite.compiler.clone()
-	try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
-	let selfExe = sys.joined(root, rel: "self.exe")
-	let functionsDump = sys.joined(root, rel: "self-functions.txt")
-	let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
-	if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
-	let unreadable = unreadableParameters(try sys.readText(functionsDump))
-	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of self are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
-	let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe, "types"]))
-	if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
-	for t in targets() 'targets'
-		for p in programs 'programs'
-			let base = try sys.baseName(p)
-			let name = "{base.sliceBytes(0, endPos: try base.byteLength() - 6 otherwise 0)}-{t}"
-			var flags = StringArray.create(0)
-			flags.push("--target={t}")
-			try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
+	function runIn(mutates self, root String) throws sys.Failure
+		let checks = sys.joined("tests", rel: "check")
+		var programs = StringArray.create(0)
+		for name in debugPrograms 'programs'
+			let at = sys.joined(root, rel: "{name}.maxon")
+			try sys.writeText(at, text: try sys.readText(sys.joined(checks, rel: "{debugProgramPrefix}{name}.maxon")))
+			programs.push(at)
 		end 'programs'
-		let dump = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "locals-{t}.exe"), "functions", "types"]))
-		for expected in localsExpected() 'locals'
-			if not expected.holds(dump.output) then throw sys.fail("debug info: the locals of the program built for {t} do not match {expected.text()}")
-		end 'locals'
-		try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
-		let held = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "holdings-{t}.exe"), "functions", "types"]))
-		for expected in holdingsExpected() 'holdings'
-			if not expected.holds(held.output) then throw sys.fail("debug info: the holdings of the program built for {t} do not match {expected.text()}")
-		end 'holdings'
-	end 'targets'
-	if suite.host.windows() 'session'
-		try debuggerSession(suite, session: sys.joined(root, rel: "locals-x64-windows.exe"))
-		var commands = StringArray.create(0)
-		var events = Expects.create(0)
-		for s in holdingsSteps(try sys.readText(sys.joined(root, rel: "holdings.maxon"))) 'steps'
-			commands.push(s.command.clone())
-			events.push(s.event.clone())
-		end 'steps'
-		try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
-		try outputSessions(suite, root: root)
-		try steppedSession(suite, root: root)
-		try downSessions(suite, root: root)
-		try leafSessions(suite, root: root)
-	end 'session'
-	try refusals(suite, root: root)
-	for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
-		let exe = sys.joined(root, rel: "overflow-{t}.exe")
-		let runner = try faultRunner(suite.host, t: t, exe: exe)
-		if runner.why != "" 'skipped'
-			skip("debug info: the fault line of {t}", why: runner.why)
-			continue 'faults'
-		end 'skipped'
-		let fault = try sys.ran("", env: suite.env, name: runner.name, args: runner.args)
-		let rip = faultAddress(fault.output)
-		if rip == "" then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
-		let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={rip}"]))
-		if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={rip} of {exe} symbolizes to {named.output}, not {overflowLine}")
-	end 'faults'
-end 'debugInfoIn'
+		for name in ["arithmetic", "array-methods", "generics"] 'corpus'
+			programs.push(sys.joined(sys.joined("tests", rel: "run"), rel: "{name}.maxon"))
+		end 'corpus'
+		// A Mach-O image is signed under its file's name, so both builds of a program have one.
+		try sys.makeDirectories(sys.joined(root, rel: "plain"))
+		let compiler = suite.compiler.clone()
+		try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
+		let selfExe = sys.joined(root, rel: "self.exe")
+		let functionsDump = sys.joined(root, rel: "self-functions.txt")
+		let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
+		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
+		let unreadable = unreadableParameters(try sys.readText(functionsDump))
+		if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of self are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
+		let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe, "types"]))
+		if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
+		for t in targets() 'targets'
+			for p in programs 'programs'
+				let base = try sys.baseName(p)
+				let name = "{base.sliceBytes(0, endPos: try base.byteLength() - 6 otherwise 0)}-{t}"
+				var flags = StringArray.create(0)
+				flags.push("--target={t}")
+				try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
+			end 'programs'
+			let dump = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "locals-{t}.exe"), "functions", "types"]))
+			for expected in localsExpected() 'locals'
+				if not expected.holds(dump.output) then throw sys.fail("debug info: the locals of the program built for {t} do not match {expected.text()}")
+			end 'locals'
+			try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
+			let held = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "holdings-{t}.exe"), "functions", "types"]))
+			for expected in holdingsExpected() 'holdings'
+				if not expected.holds(held.output) then throw sys.fail("debug info: the holdings of the program built for {t} do not match {expected.text()}")
+			end 'holdings'
+		end 'targets'
+		if suite.host.windows() 'session'
+			try debuggerSession(suite, session: sys.joined(root, rel: "locals-x64-windows.exe"))
+			var commands = StringArray.create(0)
+			var events = Expects.create(0)
+			for s in holdingsSteps(try sys.readText(sys.joined(root, rel: "holdings.maxon"))) 'steps'
+				commands.push(s.command.clone())
+				events.push(s.event.clone())
+			end 'steps'
+			try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
+			try outputSessions(suite, root: root)
+			try steppedSession(suite, root: root)
+			try downSessions(suite, root: root)
+			try leafSessions(suite, root: root)
+		end 'session'
+		try refusals(suite, root: root)
+		for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
+			let exe = sys.joined(root, rel: "overflow-{t}.exe")
+			let runner = try faultRunner(suite.host, t: t, exe: exe)
+			if runner.why != "" 'skipped'
+				skip("debug info: the fault line of {t}", why: runner.why)
+				continue 'faults'
+			end 'skipped'
+			let fault = try sys.ran("", env: suite.env, name: runner.name, args: runner.args)
+			let rip = faultAddress(fault.output)
+			if rip == "" then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
+			let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={rip}"]))
+			if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={rip} of {exe} symbolizes to {named.output}, not {overflowLine}")
+		end 'faults'
+	end 'runIn'
+
+	static function run(suite Suite) throws sys.Failure
+		var check = DebugInfoCheck{suite: suite.clone()}
+		try sys.inScratch("minimaxon-debug-info-", work: check)
+	end 'run'
+end 'DebugInfoCheck'
 
 function debugArgs(rest Array with String) returns StringArray
 	var args = StringArray.create(0)

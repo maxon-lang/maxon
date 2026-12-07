@@ -123,6 +123,10 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   position other than a function's or a type's, whose link names the digest writes, has no name that is the same at every
   place among a compile's modules, so the generator refuses it; and it cannot tell a handle from a plain word that an alias
   names, so it refuses every such alias but the two.
+- **The basis of a module's checked state** is a record the row `basis <module> <types>` names, whose `basis<Type>` is the
+  digest of what its store writes: every field, every position as the word it is. A digest is an input of a key across
+  compiles, at any place among their modules, so it refuses positions; a basis is compared only at one module's own places, in
+  a compile whose checked key fixed them, so positions are what it must hold.
 
 - **The text generator's classes and categories**, which the Go held as two slice literals, are `runtime/unicode.tsv`, beside
   the text operations of the runtime that read the tables: `class <name> <property>` and `category <name>`, each in the order

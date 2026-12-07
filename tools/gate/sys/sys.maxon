@@ -221,6 +221,25 @@ export function removeTree(path String)
 	_ = Directory.removeTree(at)
 end 'removeTree'
 
+// DirectoryWork is work done in a directory made for it alone, which inDirectory removes after it.
+export interface DirectoryWork
+	function runIn(mutates self, root String) throws Failure
+end 'DirectoryWork'
+
+// inDirectory does the work in root and then removes root, whether the work failed or not.
+export function inDirectory(root String, mutates work W) uses W throws Failure where W implements DirectoryWork
+	try work.runIn(root) otherwise (error) 'failed'
+		removeTree(root)
+		throw error
+	end 'failed'
+	removeTree(root)
+end 'inDirectory'
+
+// inScratch does the work in a new scratch directory whose name starts with prefix, and then removes it.
+export function inScratch(prefix String, mutates work W) uses W throws Failure where W implements DirectoryWork
+	try inDirectory(try scratchDirectory(prefix), work: work)
+end 'inScratch'
+
 // remove removes the file, where it is.
 export function remove(path String)
 	let at = try FilePath.from(path) otherwise return
@@ -234,8 +253,9 @@ export function temporaryDirectory(prefix String) returns String throws Failure
 	return try temporaryDirectoryIn(parent, prefix: prefix)
 end 'temporaryDirectory'
 
-// temporaryDirectoryIn makes a new directory whose name starts with prefix in parent.
-function temporaryDirectoryIn(parent String, prefix String) returns String throws Failure
+// temporaryDirectoryIn makes a new directory whose name starts with prefix in parent, which it makes if it is missing.
+export function temporaryDirectoryIn(parent String, prefix String) returns String throws Failure
+	try makeDirectories(parent)
 	for attempt in 0 upto 10000 'names'
 		let dir = joined(parent, rel: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
 		let at = try pathOf(dir)
@@ -374,7 +394,5 @@ end 'isLeftOutDirectoryName'
 // (ast.temporaryPath), so that what the gate builds is where the compiler's own test executables are.
 export function scratchDirectory(prefix String) returns String throws Failure
 	let base = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
-	let parent = joined(base, rel: "minimaxon")
-	try makeDirectories(parent)
-	return try temporaryDirectoryIn(parent, prefix: prefix)
+	return try temporaryDirectoryIn(joined(base, rel: "minimaxon"), prefix: prefix)
 end 'scratchDirectory'

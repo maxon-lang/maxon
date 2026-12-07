@@ -44,6 +44,144 @@ test 'a use is written down at most once an hour'
 	if needsRefresh(now + hour, now: now) then panic("a file ahead of the clock is written again")
 end 'a use is written down at most once an hour'
 
+// KeyCase is a module's inputs that differ from those of keyedTier and keyedOrder in the one field what names.
+type KeyCase
+	var what as String
+	var tier as ast.ModuleTier
+	var order as OrderInputs
+
+	static function make(consumes what String, consumes tier ast.ModuleTier, consumes order OrderInputs) returns KeyCase
+		return KeyCase{what: what, tier: tier, order: order}
+	end 'make'
+end 'KeyCase'
+
+typealias KeyCases = Array with KeyCase
+
+function keyedTier() returns ast.ModuleTier
+	return ast.ModuleTier.new()
+end 'keyedTier'
+
+function keyedOrder() returns OrderInputs
+	return OrderInputs.make(EntryPart.declares(check.EntryRole.entry, entry: ast.ProgramEntry.main()), nameIds: ast.NameIds.none(), refused: false, keepsTests: false)
+end 'keyedOrder'
+
+function orderWith(consumes entry EntryPart) returns OrderInputs
+	var order = keyedOrder()
+	order.entry = entry
+	return order
+end 'orderWith'
+
+// unitKeyWith is the key of the unit of a module of tier and order, under one base and of one source.
+function unitKeyWith(tier ast.ModuleTier, order OrderInputs) returns table.Digest
+	var m = ast.Module.new(0 as diag.ModuleID, path: "m", text: "", files: ast.FileSpanList.create(0))
+	m.tier = tier.clone()
+	return unitKeyHasher(table.Digest.none(), kind: UnitKeyKind.unit, inputs: UnitKeyInputs.of(m, order: order), text: table.Digest.none()).digest()
+end 'unitKeyWith'
+
+// TierFlag is a flag of a module's tier.
+enum TierFlag
+	isRuntime
+	isLibrary
+	isCompiler
+	stagedInLibrary
+end 'TierFlag'
+
+// flaggedCase is the case whose tier differs from keyedTier in flag alone, which what names.
+function flaggedCase(what String, flag TierFlag) returns KeyCase
+	var tier = keyedTier()
+	match flag 'flag'
+		isRuntime then tier.isRuntime = true
+		isLibrary then tier.isLibrary = true
+		isCompiler then tier.isCompiler = true
+		stagedInLibrary then tier.stagedInLibrary = true
+	end 'flag'
+	return KeyCase.make(what.clone(), tier: tier, order: keyedOrder())
+end 'flaggedCase'
+
+// keyCases are, for each field of a module's tier and of its order inputs, inputs that differ from keyedTier's and keyedOrder's
+// in that field alone.
+function keyCases() returns KeyCases
+	var cases = KeyCases.create(0)
+	cases.push(flaggedCase("isRuntime", flag: TierFlag.isRuntime))
+	cases.push(flaggedCase("isLibrary", flag: TierFlag.isLibrary))
+	cases.push(flaggedCase("isCompiler", flag: TierFlag.isCompiler))
+	cases.push(flaggedCase("stagedInLibrary", flag: TierFlag.stagedInLibrary))
+	var module = keyedTier()
+	module.stagedModule = "stdlib.net.tls"
+	cases.push(KeyCase.make("stagedModule", tier: module, order: keyedOrder()))
+	cases.push(KeyCase.make("an entry role of none", tier: keyedTier(), order: orderWith(EntryPart.unrelated)))
+	cases.push(KeyCase.make("the entry role second", tier: keyedTier(), order: orderWith(EntryPart.declares(check.EntryRole.second, entry: ast.ProgramEntry.main()))))
+	cases.push(KeyCase.make("the entry's name", tier: keyedTier(), order: orderWith(EntryPart.declares(check.EntryRole.entry, entry: ast.ProgramEntry.named("start")))))
+	cases.push(KeyCase.make("the entry's drivesBuild", tier: keyedTier(), order: orderWith(EntryPart.declares(check.EntryRole.entry, entry: ast.ProgramEntry.ofProjectFile("main")))))
+	var named = keyedOrder()
+	named.nameIds.add("probe", id: 1)
+	cases.push(KeyCase.make("nameIds", tier: keyedTier(), order: named))
+	var refused = keyedOrder()
+	refused.refused = true
+	cases.push(KeyCase.make("refused", tier: keyedTier(), order: refused))
+	var tested = keyedOrder()
+	tested.keepsTests = true
+	cases.push(KeyCase.make("keepsTests", tier: keyedTier(), order: tested))
+	return cases
+end 'keyCases'
+
+test 'two modules whose inputs differ in one field of the tier or of the order inputs have two unit keys'
+	let base = unitKeyWith(keyedTier(), order: keyedOrder())
+	let cases = keyCases()
+	for i in 0 upto cases.count() 'cases'
+		let key = unitKeyWith(cases.get(i).tier, order: cases.get(i).order)
+		if key.equals(base) then panic("a module whose {cases.get(i).what} differs has the same unit key")
+		for j in 0 upto i 'earlier'
+			if key.equals(unitKeyWith(cases.get(j).tier, order: cases.get(j).order)) then panic("the modules whose {cases.get(i).what} and whose {cases.get(j).what} differ have one unit key")
+		end 'earlier'
+	end 'cases'
+end 'two modules whose inputs differ in one field of the tier or of the order inputs have two unit keys'
+
+// libraryTierSource is a program that reads standard input through a built-in of the library tiers, which a module compiled in
+// the program's tier may not name (E3185).
+let libraryTierSource = "function main() returns ExitCode\n\tlet arrived = ByteArray.init(__Builtins.readStdin(16))\n\tif arrived.count() > 0 then return 1\n\treturn 0\nend 'main'"
+
+let libraryTierRefusal = "E3185"
+
+test 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
+	let dir = emptyTemporaryDirectory("cache-tiers", of: "spec").toString()
+	let cacheDir = project.joinPath(dir, name: "cache")
+	if not makeDirectories(cacheDir) then panic("cache: cannot create {cacheDir}")
+	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, home: project.findHome())
+	var staged = SpecTest.make("tiers")
+	staged.directives.push("{tierDirective}: {libraryTier}")
+	var errs = diag.ErrorList.create(0)
+	_ = compileSpecSource(shared, exe: project.joinPath(dir, name: "staged{executableExtension(hostTarget())}"), test: staged, source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
+	_ = compileSpecSource(shared, exe: project.joinPath(dir, name: "program{executableExtension(hostTarget())}"), test: SpecTest.make("tiers"), source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	removeTree(dir)
+	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
+		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")
+	end 'refused'
+end 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
+
+let erringModule = 3 as diag.ModuleID
+
+// erredIn are the errors that a task of a module found: one sited in module.
+function erredIn(module diag.ModuleID) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	errs.push(diag.CompileError.atSite("E2004", message: "a mismatch", site: diag.Site.make(module, offset: 0 as diag.U32)))
+	return errs
+end 'erredIn'
+
+test 'an error sited in a module whose key found an entry is a fault of the key, and nothing else is'
+	var work = ModuleWork.make(ast.ModuleHome.empty(erringModule))
+	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise panic("an error of a module that found no entry is a fault of its key")
+	work.found = FoundEntry.some(CachedEntry.make(table.Digest.none(), check: table.Digest.none(), payload: ""))
+	try holdErrorsToEntry(work, errs: erredIn(erringModule + 1), mark: 0) otherwise panic("an error sited in another module is a fault of the key of the module that reported it")
+	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 1) otherwise panic("an error before the task's mark is the task's")
+	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise (fault) 'fault'
+		table.assertEqStr(fault.text(), expected: "module  reports E2004, though the build cache holds an entry under its key, which no compile that finds an error keeps, so its key leaves out something its check reads", label: "the key fault")
+		return
+	end 'fault'
+	panic("an error sited in a module whose key found an entry is no fault of the key")
+end 'an error sited in a module whose key found an entry is a fault of the key, and nothing else is'
+
 // publicOf is the digest of the public text of one file of text, as a module's shown text is made.
 function publicOf(text String) returns table.Digest
 	var files = ast.FileSpanList.create(0)

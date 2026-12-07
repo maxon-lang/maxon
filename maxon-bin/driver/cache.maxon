@@ -180,7 +180,7 @@ type CacheSetup
 	var base as table.Digest
 	var verifies as bool
 	// speculates takes the summary that a module whose source changed made the last time its shown text and the summaries of
-	// the modules it names were what they are (speculationKey) for the one it will make, so that the modules that name it find
+	// the modules it names were what they are (UnitKeyKind.speculation) for the one it will make, so that the modules that name it find
 	// their entries before it is lowered; a compile whose module then makes another is done again without (finishCompile).
 	var speculates as bool
 	// now is the file system's time when the compile began, which an entry's time is held to, or none where it cannot be read.
@@ -199,25 +199,61 @@ type CacheSetup
 	end 'enabled'
 end 'CacheSetup'
 
-// cacheSetupOf is how a compile of the modules of p compiled, with options, uses the cache. A compile that writes the IR
-// needs every module's, so it uses none. One that verifies the IR has entries of its own (the key holds Options.verifyIr), and
-// such an entry is written only after the verifier passed every function of its module: the lower's, the program's (holdProgram,
-// which every emit waits on) and the emit's checks, so a module that a verifying compile takes from the cache was verified as
-// it was made.
+// usesBuildCache is whether a compile with options uses the build cache, which every site that could use it asks: one that
+// names the cache's directory and keeps nothing that a module the cache holds does not make again, since such a module runs no
+// stage after its constants. That is its IR (emitIr, keepsIrText, keepsLowered), its debug info's spans (debugInfo), and every
+// error and every finding of the owner analysis of its check (reportsAll, reportsOwners), which an entry, made by a compile
+// that found no error and reported no finding, never holds.
+function usesBuildCache(options Options) returns bool
+	return options.cacheDir != "" and not (options.emitIr or options.keepsIrText or options.keepsLowered or options.debugInfo or options.reportsAll or options.reportsOwners)
+end 'usesBuildCache'
+
+// takeCache gives options the build cache at dir, whose keys hold the compiler of the digest compiler, for the compile to use
+// where it may (usesBuildCache).
+function takeCache(mutates options Options, dir String, compiler table.Digest)
+	options.cacheDir = dir.clone()
+	options.compiler = compiler.clone()
+	options.speculates = usesBuildCache(options)
+end 'takeCache'
+
+// CompileKeyInputs are what every key of one compile holds: the compiler, the target, the options that change what a module
+// compiles to, and the runtime that a program is linked with. CompileKeyInputs.of, which cacheSetupOf alone calls, is their one
+// maker, and digestCompileKeyInputs,
+// generated from this declaration (cache.tsv), writes every field, so a field added here is in every key.
+export type CompileKeyInputs
+	var compiler as table.Digest
+	var target as ast.Target
+	var countAllocations as bool
+	var countsBoundsTests as bool
+	var preemptsFast as bool
+	var debugStream as bool
+	var verifyIr as bool
+	var runtime as KeyedRuntime
+
+	static function of(p ast.Project, compiled ast.CompiledSet, options Options) returns CompileKeyInputs
+		var runtime = KeyedRuntime.compiled
+		if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then runtime = KeyedRuntime.linked(p.moduleAt(0).sourceDigest.clone())
+		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, runtime: runtime}
+	end 'of'
+end 'CompileKeyInputs'
+
+// KeyedRuntime is what a key holds of the runtime: nothing where the compile compiles it (or has none), whose own key holds its
+// source, and otherwise the source of the runtime whose code the compile's program is linked with.
+union KeyedRuntime
+	compiled
+	linked(source table.Digest)
+end 'KeyedRuntime'
+
+// cacheSetupOf is how a compile of the modules of p compiled, with options, uses the cache (usesBuildCache). One that verifies
+// the IR has entries of its own (the key holds Options.verifyIr), and such an entry is written only after the verifier passed
+// every function of its module: the lower's, the program's (holdProgram, which every emit waits on) and the emit's checks, so a
+// module that a verifying compile takes from the cache was verified as it was made.
 function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) returns CacheSetup
-	if options.cacheDir == "" or options.emitIr then return CacheSetup.off()
+	if not usesBuildCache(options) then return CacheSetup.off()
 	var h = table.Hasher.new()
 	h.addText(entryMagic)
 	h.addCount(entryFormat)
-	h.addDigest(options.compiler)
-	h.addText(p.target.os())
-	h.addText(p.target.archText())
-	h.addBool(options.countAllocations)
-	h.addBool(options.countsBoundsTests)
-	h.addBool(options.preemptsFast)
-	h.addBool(options.debugStream)
-	h.addBool(options.verifyIr)
-	if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then h.addDigest(p.moduleAt(0).sourceDigest)
+	digestCompileKeyInputs(h, v: CompileKeyInputs.of(p, compiled: compiled, options: options))
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
 end 'cacheSetupOf'
 
@@ -439,23 +475,127 @@ function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves 
 	return h.digest()
 end 'summaryOf'
 
-// keyOf is the key of module m of p, whose digests are own, from the summaries of the modules it names and the ids the order gave
-// the names of its calls of __DebugStream.nameId, which other modules' names decide.
-function keyOf(c Compile, p ast.Project, m Count, own ModuleDigests, summaries Summaries, shown Summaries, nameIds ast.NameIds) returns table.Digest
-	var h = unitKeyHasher(c.cache.base, path: p.moduleAt(m).path, source: own.source)
+// keyOf is the key of kind of module m of p, whose digests are own and whose order inputs are order, from the summaries of the
+// modules it names. The speculation key names the summary the module made the last time its shown text and those summaries were
+// what they are: its summary differs from that one only where the IR of a leaf did.
+function keyOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, summaries Summaries, shown Summaries, order OrderInputs) returns table.Digest
+	let text = match kind 'kind'
+		unit gives own.source.clone()
+		speculation gives own.shown.clone()
+	end 'kind'
+	var h = unitKeyHasher(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), text: text)
 	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
-	addNameIds(h, nameIds: nameIds)
 	return h.digest()
 end 'keyOf'
 
-// unitKeyHasher is the key of the unit of the module at path, whose source's digest is source, as far as the modules it names
-// do not enter it: a module that names none has this key (the runtime's, which the cache holds before any stage of its
-// compile has run).
-function unitKeyHasher(base table.Digest, path String, source table.Digest) returns table.Hasher
+// UnitKeyKind is which of a module's keys a hasher begins: its unit's (keyOf), or the one the summary its last lower made is
+// kept under.
+enum UnitKeyKind
+	unit
+	speculation
+end 'UnitKeyKind'
+
+// UnitKeyInputs are what a module's keys hold of the module itself: its path, its tier, which its parse and its check read, and
+// its order inputs. digestUnitKeyInputs, generated from this declaration (cache.tsv), writes every field, so a field added here
+// is in every key of a module.
+export type UnitKeyInputs
+	var path as String
+	var tier as ast.ModuleTier
+	var order as OrderInputs
+
+	static function make(path String, tier ast.ModuleTier, order OrderInputs) returns UnitKeyInputs
+		return UnitKeyInputs{path: path.clone(), tier: tier.clone(), order: order.clone()}
+	end 'make'
+
+	static function of(m ast.Module, order OrderInputs) returns UnitKeyInputs
+		return UnitKeyInputs.make(m.path, tier: m.tier, order: order)
+	end 'of'
+end 'UnitKeyInputs'
+
+// OrderInputs are what the order decides for a module of the whole project that its unit is made from: what its declare does
+// about the program's entry function, the ids the order gave the names of its calls of __DebugStream.nameId, which other
+// modules' names decide, whether a task before the order went on past an error (Outcome.recovered), which turns off the passes
+// that follow values, and whether its tests are kept. Their digest (digestOrderInputs) is written into both the module's keys
+// and its order part (CheckInputs.orderPart), so the two cannot disagree on what the order decided.
+type OrderInputs
+	var entry as EntryPart
+	var nameIds as ast.NameIds
+	var refused as bool
+	var keepsTests as bool
+
+	static function make(consumes entry EntryPart, consumes nameIds ast.NameIds, refused bool, keepsTests bool) returns OrderInputs
+		return OrderInputs{entry: entry, nameIds: nameIds, refused: refused, keepsTests: keepsTests}
+	end 'make'
+
+	// none are the inputs of a module that declares no entry function, numbers no name, holds no tests and follows no error.
+	static function none() returns OrderInputs
+		return OrderInputs.make(EntryPart.unrelated, nameIds: ast.NameIds.none(), refused: false, keepsTests: false)
+	end 'none'
+
+	function role() returns check.EntryRole
+		return match entry 'e'
+			unrelated gives check.EntryRole.none
+			declares(role, _) gives role
+		end 'e'
+	end 'role'
+end 'OrderInputs'
+
+// EntryPart is what a module's declare does about the program's entry function: nothing, or check its declaration of it as
+// the entry or report it as a second one, which reads the entry's name and whether it drives a build.
+union EntryPart
+	unrelated
+	declares(role check.EntryRole, entry ast.ProgramEntry)
+end 'EntryPart'
+
+// orderInputsOf are the order inputs of module m of p, whose entry plan is plan and whose names have the ids nameIds, in compile
+// c, where refused is whether a task before the order went on past an error. A module's tests are kept only where it holds a
+// file of them, so that a compile of tests keys the other modules as a build does.
+function orderInputsOf(c Compile, p ast.Project, m Count, plan check.EntryPlan, consumes nameIds ast.NameIds, refused bool) returns OrderInputs
+	let role = check.entryRoleOf(plan, p: p, modIdx: m)
+	var entry = EntryPart.unrelated
+	if role != check.EntryRole.none then entry = EntryPart.declares(role, entry: p.entry.clone())
+	return OrderInputs.make(entry, nameIds: nameIds, refused: refused, keepsTests: c.options.runsTests and holdsTests(p.moduleAt(m), minted: c.options.minted))
+end 'orderInputsOf'
+
+// runtimeProbeInputs are the inputs of the runtime's module in its own compile (runtimeUnits), which loadedRuntime probes the
+// cache with before any stage of that compile has run: the module discoverRuntime makes, in the runtime's tier alone, and no
+// order inputs, as the runtime declares no entry function, numbers no name of the debug stream, holds no tests and is compiled
+// alone, so a compile of it that went past an error keeps no entry. holdToRuntimeProbe holds that compile to them.
+function runtimeProbeInputs() returns UnitKeyInputs
+	var tier = ast.ModuleTier.new()
+	tier.isRuntime = true
+	return UnitKeyInputs.make(ast.runtimeQualifier, tier: tier, order: OrderInputs.none())
+end 'runtimeProbeInputs'
+
+// compilesRuntimeAlone is whether module m of p, in compile c, is the runtime's module of its own compile, which loadedRuntime
+// stands for: the one discoverRuntime makes, compiled with no program.
+function compilesRuntimeAlone(c Compile, p ast.Project, m Count) returns bool
+	return p.moduleAt(m).tier.isRuntime and p.moduleAt(m).path == ast.runtimeQualifier and not c.makesProgram
+end 'compilesRuntimeAlone'
+
+// holdToRuntimeProbe holds the inputs that the runtime's own compile keys its unit's entry with to runtimeProbeInputs: an entry
+// under other inputs is one that loadedRuntime never finds.
+function holdToRuntimeProbe(inputs UnitKeyInputs)
+	if not inputsDigest(inputs).equals(inputsDigest(runtimeProbeInputs())) 'differs'
+		panic("driver: the runtime's own compile keys its unit with other inputs than runtimeProbeInputs, which loadedRuntime probes the cache with")
+	end 'differs'
+end 'holdToRuntimeProbe'
+
+function inputsDigest(inputs UnitKeyInputs) returns table.Digest
+	var h = table.Hasher.new()
+	digestUnitKeyInputs(h, v: inputs)
+	return h.digest()
+end 'inputsDigest'
+
+// unitKeyHasher begins every key of a module's unit: it holds base, the compile's (CompileKeyInputs), kind, the module's inputs
+// and text, the digest of its source for its unit's key and of its shown text for its speculation key. A module that names no
+// other module has the key it gives (the runtime's, which loadedRuntime finds before any stage of its compile has run).
+function unitKeyHasher(base table.Digest, kind UnitKeyKind, inputs UnitKeyInputs, text table.Digest) returns table.Hasher
 	var h = table.Hasher.new()
 	h.addDigest(base)
-	h.addText(path)
-	h.addDigest(source)
+	h.addCount(kind.ordinal)
+	digestUnitKeyInputs(h, v: inputs)
+	h.addDigest(text)
 	return h
 end 'unitKeyHasher'
 
@@ -590,13 +730,34 @@ function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, path 
 	end 'differs'
 end 'holdToEntry'
 
+// holdErrorsToEntry holds the errors from mark on in errs, which a task of the module of work found, to the entry the order
+// found under the module's key: no compile in which any task found an error emits a module, so none keeps an entry, and an
+// error sited in a module whose key finds one is a fault of the key, which leaves out something the module's check reads.
+function holdErrorsToEntry(work ModuleWork, errs diag.ErrorList, mark Count) throws EntryFault
+	if not work.found.isSome() then return
+	for i in mark upto errs.count() 'errors'
+		if errs.get(i).site.module == work.home.module then throw EntryFault.erred(work.home.path(), code: errs.get(i).code.clone())
+	end 'errors'
+end 'holdErrorsToEntry'
+
+// EntryFault is an error sited in a module whose key found an entry (holdErrorsToEntry).
+union EntryFault implements Error
+	erred(module String, code String)
+
+	function text() returns String
+		return match self 'fault'
+			erred(module, code) gives "module {module} reports {code}, though the build cache holds an entry under its key, which no compile that finds an error keeps, so its key leaves out something its check reads"
+		end 'fault'
+	end 'text'
+end 'EntryFault'
+
 // CachePlan is what the order decides for one module from the cache: its key and the entry under it, where it could know
 // them, and how far its stages run.
 type CachePlan
 	var key as table.Digest
 	var found as Option with CachedEntry
 	var reach as Reach
-	// speculated is the summary the module is taken to make, where its key finds no entry and speculationKey a summary.
+	// speculated is the summary the module is taken to make, where its key finds no entry and its speculation key a summary.
 	var speculated as bool
 	var summary as table.Digest
 	// checkedKey is the key of the module's checked state, where its key is known, and checked the state found under it for a
@@ -610,14 +771,14 @@ type CachePlan
 end 'CachePlan'
 
 // planModules is, by place among the modules the compile compiles, what the order decides from the cache, in order, the modules
-// of p sorted each after the modules it names, of which reached are compiled past their resolve; nameIds are by module
-// (nameIdsOf). A module is settled when every module it names is and the cache holds an entry under its key, whose summary it
+// of p sorted each after the modules it names, of which reached are compiled past their resolve; orders are the modules' order
+// inputs, by module (orderInputsOf). A module is settled when every module it names is and the cache holds an entry under its key, whose summary it
 // then has. A module that is not settled, and every module it names, directly or not, read what one another's check and lower
 // made, since it may instantiate a generic or inline a leaf of any of them: a settled one among them whose checked state the
 // cache holds loads it (Reach.restored), and the others are checked and lowered. A settled module that none of them reaches
 // runs nothing after its constants, and its emit links the entry's unit (Reach.loaded). A compile that verifies the cache
 // checks and lowers every module.
-function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Known, reached Placed, nameIds Array with ast.NameIds) returns Array with CachePlan
+function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Known, reached Placed, orders Array with OrderInputs) returns Array with CachePlan
 	var plans as Array with CachePlan
 	plans = Array.create(0)
 	for slot in 0 upto c.compiled.count() 'modules'
@@ -637,7 +798,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if not c.compiled.compiles(m) then continue 'probe'
 		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			let key = keyOf(c, p: p, m: m, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, nameIds: try nameIds.get(m) otherwise panic("nameIds: index out of range"))
+			let key = keyOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, order: try orders.get(m) otherwise panic("orders: index out of range"))
 			(try plans.get(slot) otherwise panic("plans: index out of range")).key = key.clone()
 			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(checkedBase, p: p, m: m, key: key)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, key: key)
@@ -645,7 +806,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
 				try summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
-				match readSpeculation(c.cache, key: speculationKey(c, p: p, m: m, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown)) 'last'
+				match readSpeculation(c.cache, key: keyOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
 					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: summaries, slot: slot, summary: summary)
 					none then break
 				end 'last'
@@ -708,18 +869,19 @@ function namedSettled(c Compile, p ast.Project, m Count, settled Placed, plans A
 end 'namedSettled'
 
 // withCache is options with the build cache that the environment names (cacheRootVariable, off for none), where they use one
-// (Options.usesCache), unless the compile writes the IR, which needs every module's, or writes debug info, whose lines a cached
-// unit does not keep. The options it gives have taken the cache, so a build done again with them keeps what they say of it.
+// (Options.usesCache) and the compile may (usesBuildCache). The options it gives have taken the cache, so a build done again
+// with them keeps what they say of it.
 function withCache(options Options) returns Options
 	var cached = options.clone()
 	if not options.usesCache then return cached
 	cached.usesCache = false
-	if options.emitIr or options.debugInfo then return cached
-	cached.cacheDir = cacheDirectory()
-	if cached.cacheDir != "" 'on'
-		cached.compiler = compilerIdentity()
-		cached.speculates = true
-	end 'on'
+	let dir = cacheDirectory()
+	cached.cacheDir = dir.clone()
+	if not usesBuildCache(cached) 'unused'
+		cached.cacheDir = ""
+		return cached
+	end 'unused'
+	takeCache(cached, dir: dir, compiler: compilerIdentity())
 	return cached
 end 'withCache'
 
@@ -730,18 +892,6 @@ function speculate(mutates plan CachePlan, mutates summaries Summaries, slot Cou
 	plan.summary = summary.clone()
 	try summaries.set(slot, value: summary.clone()) otherwise panic("summaries: index out of range")
 end 'speculate'
-
-// speculationKey is what names the summary that module m of p, whose digests are own, made the last time its shown text and the
-// summaries of the modules it names were what they are: its summary differs from it only where the IR of a leaf did.
-function speculationKey(c Compile, p ast.Project, m Count, own ModuleDigests, summaries Summaries, shown Summaries) returns table.Digest
-	var h = table.Hasher.new()
-	h.addDigest(c.cache.base)
-	h.addText("speculation")
-	h.addText(p.moduleAt(m).path)
-	h.addDigest(own.shown)
-	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
-	return h.digest()
-end 'speculationKey'
 
 let speculationExtension = ".summary"
 
@@ -1040,7 +1190,7 @@ let checkedExtension = ".checked"
 
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 3 as Count
+let checkedFormat = 4 as Count
 
 // CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
 // the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or
@@ -1221,7 +1371,7 @@ end 'writeChecked'
 // its code is kept as the place it holds, since what reads the code of a module it names reads those alone.
 function checkedState(work ModuleWork) returns ByteArray
 	var w = table.CacheWriter.new()
-	work.home.storeChecked(w)
+	work.home.storeChecked(w, basis: work.basis)
 	check.storeModuleChecked(w, v: work.checked)
 	opt.storeLeaves(w, v: work.leaves)
 	w.word64(work.code.count() as Word64)
@@ -1284,7 +1434,9 @@ function restoreChecked(mutates work ModuleWork) returns bool
 		return false
 	end 'changed'
 	var r = table.CacheReader.from(source, start: start)
-	work.home.loadChecked(r)
+	try work.home.loadChecked(r, basis: work.basis, key: work.checkedKey) otherwise (fault) 'otherBasis'
+		panic("driver: {fault.text()}")
+	end 'otherBasis'
 	let checked = check.ModuleChecked.cacheLoad(r)
 	let leaves = opt.Leaves.cacheLoad(r)
 	let n = r.items()

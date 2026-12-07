@@ -4,7 +4,8 @@
 // module's cache_gen.maxon. Its source of truth is the Maxon declarations themselves, so a field added to a stored or digested
 // type is covered without a word here, and a field of a type it cannot store or digest fails generation, naming it. The
 // table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
-// digested types (digest), the one field a digest of a record writes (only) and the keys of a digested map (keys).
+// digested types (digest), the records whose digest is that of what their store writes (basis), the one field a digest of a
+// record writes (only) and the keys of a digested map (keys).
 
 let tablePath = "maxon-bin/driver/cache.tsv"
 
@@ -18,6 +19,8 @@ let rootKind = "root"
 let derivedKind = "derived"
 
 let digestKind = "digest"
+
+let basisKind = "basis"
 
 let onlyKind = "only"
 
@@ -55,6 +58,7 @@ export union Problem implements Error
 	notBound(bound String)
 	badBound(place String, bound String, ty String)
 	unnamable(from String, ty String, host String)
+	basisRecord(ty String)
 
 	export function text() returns String
 		return match self 'problem'
@@ -84,6 +88,7 @@ export union Problem implements Error
 			notBound(bound) gives "the bound {output.quoted(bound)}"
 			badBound(place, bound, ty) gives "{place}: the bound {output.quoted(bound)} in {ty}"
 			unnamable(from, ty, host) gives "module {from} needs the functions of {ty}, which only {host} may name"
+			basisRecord(ty) gives "{tablePath}: the basis {ty} is no record, the one kind of type a basis row names"
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -143,17 +148,18 @@ typealias FieldRowList = Array with FieldRow
 
 typealias FieldRows = Map with String, FieldRow
 
-// Table is what the table says: the stored roots and the digested ones, the only rows and the keys rows, each in its order,
-// and the derived fields.
+// Table is what the table says: the stored roots, the digested ones and the bases, the only rows and the keys rows, each in its
+// order, and the derived fields.
 type Table
 	var roots as Roots
 	var digests as Roots
+	var bases as Roots
 	var only as FieldRowList
 	var keys as FieldRowList
 	var derived as Derived
 
 	static function new() returns Table
-		return Table{roots: Roots.create(0), digests: Roots.create(0), only: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create()}
+		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), only: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create()}
 	end 'new'
 end 'Table'
 
@@ -202,21 +208,23 @@ end 'readText'
 function readTable(src String) returns Table throws Problem
 	var table = Table.new()
 	var named = Keys.create()
-	let shapes = [tsv.Shape.make(rootKind, columns: 3), tsv.Shape.make(derivedKind, columns: 3), tsv.Shape.make(digestKind, columns: 3), tsv.Shape.make(onlyKind, columns: 3), tsv.Shape.make(keysKind, columns: 3)]
+	let shapes = [tsv.Shape.make(rootKind, columns: 3), tsv.Shape.make(derivedKind, columns: 3), tsv.Shape.make(digestKind, columns: 3), tsv.Shape.make(basisKind, columns: 3), tsv.Shape.make(onlyKind, columns: 3), tsv.Shape.make(keysKind, columns: 3)]
 	for row in tsv.rows(src) 'rows'
 		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
 			throw Problem.shape(error)
 		end 'shape'
 		let first = row.column(1)
-		if kind == rootKind or kind == digestKind 'types'
+		if kind == rootKind or kind == digestKind or kind == basisKind 'types'
 			if not isLayer(first) then throw Problem.noLayer(row.line, module: first)
 			for name in tsv.fields(row.column(2)) 'names'
 				let root = Root.make(first.clone(), name: name.clone(), line: row.line)
 				if kind == rootKind 'stored'
 					table.roots.push(root)
-				end 'stored' else 'digested'
+				end 'stored' else if kind == digestKind 'digested'
 					table.digests.push(root)
-				end 'digested'
+				end 'digested' else 'basis'
+					table.bases.push(root)
+				end 'basis'
 			end 'names'
 			continue 'rows'
 		end 'types'
@@ -247,9 +255,11 @@ extension Gen
 		end 'rows'
 		let roots = table.roots.clone()
 		let digests = table.digests.clone()
+		let bases = table.bases.clone()
 		for m in layers() 'layers'
 			try claimRoots(roots, module: m, kind: SpecKind.store)
 			try claimRoots(digests, module: m, kind: SpecKind.digest)
+			try claimRoots(bases, module: m, kind: SpecKind.basis)
 		end 'layers'
 		var next = 0 as Count
 		while next < specs.count() 'queue'
@@ -290,6 +300,7 @@ extension Gen
 		let row = match kind 'kind'
 			store gives rootKind
 			digest gives digestKind
+			basis gives basisKind
 		end 'kind'
 		for r in roots 'roots'
 			if r.module != module then continue 'roots'

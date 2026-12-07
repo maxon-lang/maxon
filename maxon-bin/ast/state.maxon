@@ -111,30 +111,170 @@ export type ModuleHome
 		return thaw(typing)
 	end 'startTyping'
 
-	// storeChecked stores what the module's stages after its constants made of its home, as its lower left it: its slots of
-	// the tables, its tables, its tree and its typing. From them publish gives what each of those stages published, since
-	// the slots keep each segment and each stage's shells apart, so a home that loads them (loadChecked) is read as the
-	// one that made them.
-	export function storeChecked(mutates w table.CacheWriter)
-		storeTypeSlot(w, v: types)
-		storeFuncSlot(w, v: funcs)
-		storeModuleTables(w, v: tables)
-		storeTree(w, v: record.tree)
-		storeTyping(w, v: typing)
+	// basisDigest is the digest of the module's basis, which its stages up to its constants made: taken before its bodies
+	// replace the resolve's tree.
+	export function basisDigest() returns table.Digest
+		return basisModuleBasis(ModuleBasis.of(self))
+	end 'basisDigest'
+
+	// storeChecked stores what the module's stages after its constants made of its home, as its lower left it, and the digest
+	// of the basis they were made on (basisDigest).
+	export function storeChecked(mutates w table.CacheWriter, basis table.Digest)
+		storeModuleLater(w, v: ModuleLater.of(self, basis: basis))
 	end 'storeChecked'
 
-	// loadChecked makes what storeChecked stored the home's, in place of what its stages up to its constants made.
-	export function loadChecked(mutates self, mutates r table.CacheReader)
-		types = TypeSlot.cacheLoad(r)
-		indexOwnShapes(types)
-		funcs = FuncSlot.cacheLoad(r)
-		tables = ModuleTables.cacheLoad(r)
-		var tree = Tree.cacheLoad(r)
+	// loadChecked adds what storeChecked stored to what this compile's stages up to the constants made, which the modules that
+	// name the module took already and which stays as it is. The stored parts were made on a basis whose digest the state
+	// holds: a basis other than this compile's (basis) is a state its key should never have found.
+	export function loadChecked(mutates self, mutates r table.CacheReader, basis table.Digest, key table.Digest) throws BasisFault
+		var later = ModuleLater.cacheLoad(r)
+		if not later.basis.equals(basis) then throw BasisFault.otherBasis(record.path.clone(), key: key.hex())
+		holdToBasisEnd(self)
+		types.sealed.append(exchange(later.typeSealed, value: SealedTypeLists.create(0)))
+		types.lists = exchange(later.typeOpen, value: TypeEntryLists.create(0))
+		types.shells.append(exchange(later.shells, value: ShellList.create(0)))
+		types.phase = later.typePhase
+		indexOwnShapes(types, first: basisEnd.ordinal)
+		funcs.sealed.append(exchange(later.funcSealed, value: SealedFuncLists.create(0)))
+		funcs.lists = exchange(later.funcOpen, value: FuncEntryLists.create(0))
+		for instance in later.instances 'instances'
+			funcs.instCache.insert(instance.key.clone(), value: instance.fid)
+		end 'instances'
+		funcs.phase = later.funcPhase
+		tables.sealed.append(exchange(later.tablesSealed, value: SealedTablesParts.create(0)))
+		tables.open = exchange(later.tablesOpen, value: TablesParts.create(0))
+		tables.phase = later.tablesPhase
+		var tree = exchange(later.tree, value: Tree.new(module, text: ""))
 		tree.text = record.tree.text.clone()
 		record.tree = freeze(tree)
-		typing = freeze(Typing.cacheLoad(r))
+		typing = freeze(exchange(later.typing, value: Typing.new(module)))
 	end 'loadChecked'
 end 'ModuleHome'
+
+// basisEnd is the first stage whose products a module's checked state holds. The stages before it, up to the constants, made
+// the module's basis, which every compile makes itself, and the modules that name it take, by place, and never take again.
+let basisEnd = Phase.bodies
+
+// BasisFault is a module's checked state, found under its key, that was made on another basis than this compile's: a fault of
+// the key, which leaves out something the module's declarations are made from, and never a miss, which would hide it.
+export union BasisFault implements Error
+	otherBasis(module String, key String)
+
+	export function text() returns String
+		return match self 'fault'
+			otherBasis(module, key) gives "the build cache's checked state {key} of module {module} was made on another basis than this compile's declarations of it, so its key leaves out something its declarations are made from"
+		end 'fault'
+	end 'text'
+end 'BasisFault'
+
+// holdToBasisEnd stops the compile where the sealed lists and parts of home are not those of its stages up to its constants,
+// the one boundary at which a checked state is split from its basis.
+function holdToBasisEnd(home ModuleHome)
+	holdSealedCount(home.types.sealed.count(), boundary: segmentList(basisEnd.ordinal, kind: nominalTypes), what: "type lists")
+	holdSealedCount(home.funcs.sealed.count(), boundary: basisEnd.ordinal, what: "function lists")
+	holdSealedCount(home.tables.sealed.count(), boundary: basisEnd.ordinal, what: "parts of the tables")
+end 'holdToBasisEnd'
+
+function holdSealedCount(count Count, boundary Count, what String)
+	if count != boundary then panic("ast: a checked state is split from its basis over {count} sealed {what}, not the {boundary} of the stages up to the constants")
+end 'holdSealedCount'
+
+// FuncInstance is an instance of a generic function that a module's stages made, by its key (FuncSlot.instCache).
+export type FuncInstance
+	var key as String
+	var fid as FuncID
+
+	static function make(key String, fid FuncID) returns FuncInstance
+		return FuncInstance{key: key.clone(), fid: fid}
+	end 'make'
+end 'FuncInstance'
+
+typealias FuncInstances = Array with FuncInstance
+
+typealias SealedTypeLists = Array with frozen with TypeEntryList
+
+typealias SealedFuncLists = Array with frozen with FuncEntryList
+
+typealias SealedTablesParts = Array with frozen with TablesPart
+
+// instancesOf are the instances of funcs whose functions are in its lists from first on, if later, or before it, by their
+// keys in order.
+function instancesOf(funcs FuncSlot, first Count, later bool) returns FuncInstances
+	var keys = StringList.create(0)
+	for i in 0 upto funcs.instCache.capacity() 'slots'
+		if not table.mapSlotOccupied(funcs.instCache.stateAt(i)) then continue 'slots'
+		if (handleList(funcs.instCache.valueAt(i) as Count) >= first) == later then keys.push(funcs.instCache.keyAt(i).clone())
+	end 'slots'
+	keys.sort()
+	var instances = FuncInstances.create(0)
+	for key in keys 'keys'
+		instances.push(FuncInstance.make(key, fid: try funcs.instCache.get(key) otherwise panic("ast: an instance whose key the map holds is not there")))
+	end 'keys'
+	return instances
+end 'instancesOf'
+
+// ModuleBasis is what a module's stages up to its constants made of its home: the lists of those stages' segments of its slots
+// and the shells they left, the instances they made, their parts of its tables and the resolve's tree. Its digest, generated
+// from this declaration (cache.tsv), writes every field, positions included, as it is compared only at the module's own places,
+// which the checked key's reach fixes.
+export type ModuleBasis
+	var typeLists as SealedTypeLists
+	var shells as ShellList
+	var funcLists as SealedFuncLists
+	var instances as FuncInstances
+	var tables as SealedTablesParts
+	var tree as frozen with Tree
+
+	static function of(home ModuleHome) returns ModuleBasis
+		holdToBasisEnd(home)
+		var shells = ShellList.create(0)
+		for shell in home.types.shells 'shells'
+			if shell.stage < basisEnd.ordinal then shells.push(shell.clone())
+		end 'shells'
+		return ModuleBasis{typeLists: home.types.sealed.clone(), shells: shells, funcLists: home.funcs.sealed.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal, later: false), tables: home.tables.sealed.clone(), tree: share(home.record.tree)}
+	end 'of'
+end 'ModuleBasis'
+
+// ModuleLater is what a module's checked state holds of its home: what its stages after its constants made, the lists of
+// their segments of its slots, split as they were sealed, and the shells they left, the instances they made, their parts of
+// its tables, the bodies' tree, the typing, and the digest of the basis they were made on.
+export type ModuleLater
+	var typeSealed as SealedTypeLists
+	var typeOpen as TypeEntryLists
+	var shells as ShellList
+	var typePhase as Count
+	var funcSealed as SealedFuncLists
+	var funcOpen as FuncEntryLists
+	var instances as FuncInstances
+	var funcPhase as Count
+	var tablesSealed as SealedTablesParts
+	var tablesOpen as TablesParts
+	var tablesPhase as Count
+	var tree as Tree
+	var typing as Typing
+	var basis as table.Digest
+
+	static function of(home ModuleHome, basis table.Digest) returns ModuleLater
+		let typeLists = segmentList(basisEnd.ordinal, kind: nominalTypes)
+		var typeSealed = SealedTypeLists.create(0)
+		for l in typeLists upto home.types.sealed.count() 'typeSealed'
+			typeSealed.push(share(home.types.sealed.get(l)))
+		end 'typeSealed'
+		var shells = ShellList.create(0)
+		for shell in home.types.shells 'shells'
+			if shell.stage >= basisEnd.ordinal then shells.push(shell.clone())
+		end 'shells'
+		var funcSealed = SealedFuncLists.create(0)
+		for l in basisEnd.ordinal upto home.funcs.sealed.count() 'funcSealed'
+			funcSealed.push(share(home.funcs.sealed.get(l)))
+		end 'funcSealed'
+		var tablesSealed = SealedTablesParts.create(0)
+		for k in basisEnd.ordinal upto home.tables.sealed.count() 'tablesSealed'
+			tablesSealed.push(share(home.tables.sealed.get(k)))
+		end 'tablesSealed'
+		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal, later: true), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: thaw(home.typing), basis: basis.clone()}
+	end 'of'
+end 'ModuleLater'
 
 // takeHome takes what the tasks of module write out of the project, which keeps empty parts in its place.
 export function takeHome(mutates p Project, module diag.ModuleID) returns ModuleHome

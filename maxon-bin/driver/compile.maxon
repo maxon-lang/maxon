@@ -132,7 +132,6 @@ service BuildWork
 		var errs = diag.ErrorList.create(0)
 		var irOptions = options.clone()
 		irOptions.keepsIrText = true
-		irOptions.cacheDir = ""
 		irOptions.keepsRunning = true
 		let shared = SharedRuntime.prepare(irOptions, errs: errs)
 		if errs.count() > 0 then return IrStep.answered(lsp.IrAnswer.refused(errs))
@@ -515,8 +514,9 @@ end 'compileRuntimeTest'
 function prepareRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns backend.UnitList
 	let first = p.modules.count()
 	project.discoverRuntime(p)
-	if options.cacheDir != "" and not options.emitIr and not options.debugInfo and not options.verifiesCache 'probe'
-		match consumes loadedRuntime(p, options: options) 'cached'
+	let runtimeOptions = runtimeOptionsOf(options)
+	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
+		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
 			some(units) then return units
 			none then break
 		end 'cached'
@@ -526,18 +526,18 @@ end 'prepareRuntime'
 
 // loadedRuntime is the runtime's code from the build cache, or none where the cache holds none for the runtime's source on disk:
 // the runtime's module stays what discoverRuntime made of it, a shell with its files' names, none of their text, and its source's
-// digest, which the program's keys hold. The key is the one the runtime's own compile finds its unit under (unitKeyHasher, as
-// the runtime names no module), and an entry exists only for a compile that passed the check of the compiler's functions
-// (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check, and nothing after the runtime's compile
-// reads its declarations, types or bodies, which are what its stages would make.
-function loadedRuntime(mutates p ast.Project, options Options) returns Option with backend.UnitList
-	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()), options: runtimeOptionsOf(options))
+// digest, which the program's keys hold. The key is the one the runtime's own compile, with runtimeOptions, finds its unit
+// under (unitKeyHasher, as the runtime names no module, with runtimeProbeInputs), and an entry exists only for a compile that
+// passed the check of the compiler's functions (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check,
+// and nothing after the runtime's compile reads its declarations, types or bodies, which are what its stages would make.
+function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with backend.UnitList
+	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()), options: runtimeOptions)
 	var digest = table.Digest.none()
 	match consumes project.moduleSourceDigest(p.moduleAt(0), memory: project.SourceFiles.disk()) 'digested'
 		some(found) then digest = found
 		none then return Option.none
 	end 'digested'
-	var h = unitKeyHasher(setup.base, path: p.moduleAt(0).path, source: digest)
+	var h = unitKeyHasher(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), text: digest)
 	let key = h.digest()
 	let found = readEntry(setup, key: key)
 	if not found.isSome() then return Option.none
@@ -599,7 +599,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
-	let redoes = options.speculates and options.cacheDir != ""
+	let redoes = options.speculates and usesBuildCache(options)
 	var pristine = ast.Project.new("", home: ast.Home.none())
 	if retries or redoes then pristine = copyOfProject(p)
 	var earlier = diag.ErrorList.create(0)

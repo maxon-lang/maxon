@@ -422,7 +422,7 @@ export type Suite
 			sitePages then try checkSitePages(websiteDirectory, node: nodeProgram)
 			selfForArm64 then try self.selfCompilesForArm64()
 			cache then try cachetest.run(compiler)
-			debugInfo then try checkDebugInfo(self)
+			debugInfo then try DebugInfoCheck.run(self)
 			specs then try specs.required(compiler, recording: false, interpret: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
 			corpus then try self.compile(self.withTestArgs(words("corpus {verifyIrFlag}")))
@@ -540,19 +540,7 @@ export type Suite
 	// selfCompilesForArm64 compiles the compiler's own source, the largest program there is, for arm64 as well, uncached, with the
 	// IR and the allocation of every function verified, since only the host's build of it runs in the gate.
 	function selfCompilesForArm64() throws sys.Failure
-		let dir = try sys.scratchDirectory("minimaxon-self-arm64-")
-		let builder = compilers.Builder.make()
-		for t in ["arm64-linux", "arm64-macos"] 'targets'
-			let args = try builder.selfBuildArgs(compiler, path: sys.joined(dir, rel: "maxon"), extra: words("--target={t} --verify-ir")) otherwise (error) 'noArgs'
-				sys.removeTree(dir)
-				throw error
-			end 'noArgs'
-			_ = try sys.capture("", env: self.cacheOffEnvironment(), name: compiler, args: args) otherwise (error) 'failed'
-				sys.removeTree(dir)
-				throw error
-			end 'failed'
-		end 'targets'
-		sys.removeTree(dir)
+		try Arm64SelfBuilds.run(compiler, env: self.cacheOffEnvironment())
 	end 'selfCompilesForArm64'
 
 	// compilesWithoutTmpdir runs a program with TMPDIR taken out of the environment, as a GitHub runner leaves it: the compiler
@@ -615,14 +603,7 @@ export type Suite
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
 		args.push("--only-errors")
-		let dir = try sys.scratchDirectory("minimaxon-specs-")
-		let out = try sys.ran(dir, env: env, name: compiler, args: args) otherwise (error) 'unstarted'
-			sys.removeTree(dir)
-			specs.removeTestOutputs()
-			throw error
-		end 'unstarted'
-		sys.removeTree(dir)
-		specs.removeTestOutputs()
+		let out = try specs.inScratch(compiler, args: args, env: env)
 		let counts = specs.countsOf(out.output)
 		if counts == "" then throw specs.noCount(out)
 		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
@@ -657,32 +638,54 @@ export type Suite
 			skip("selftest on {t}", why: why)
 			return
 		end 'skipped'
-		let dir = sys.joined(compilers.binDirectory, rel: "selftest-{t}")
-		let built = sys.joined(dir, rel: "maxon")
-		try sys.makeDirectories(dir)
-		try self.otherSelftestIn(t, built: built) otherwise (error) 'failed'
-			sys.removeTree(dir)
-			throw error
-		end 'failed'
-		sys.removeTree(dir)
+		try OtherSelftest.run(self, t: t)
 	end 'otherSelftest'
+end 'Suite'
 
-	function otherSelftestIn(t String, built String) throws sys.Failure
-		let args = try compilers.Builder.make().selfBuildArgs(compiler, path: built, extra: words("--target={t}"))
-		try self.compile(args)
-		if host.windows() 'wsl'
+type Arm64SelfBuilds implements sys.DirectoryWork
+	var compiler as String
+	var env as EnvMap
+
+	function runIn(mutates self, root String) throws sys.Failure
+		let builder = compilers.Builder.make()
+		for t in ["arm64-linux", "arm64-macos"] 'targets'
+			let args = try builder.selfBuildArgs(compiler, path: sys.joined(root, rel: "maxon"), extra: words("--target={t} --verify-ir"))
+			_ = try sys.capture("", env: env, name: compiler, args: args)
+		end 'targets'
+	end 'runIn'
+
+	static function run(compiler String, consumes env EnvMap) throws sys.Failure
+		var builds = Arm64SelfBuilds{compiler: compiler.clone(), env: env}
+		try sys.inScratch("minimaxon-self-arm64-", work: builds)
+	end 'run'
+end 'Arm64SelfBuilds'
+
+type OtherSelftest implements sys.DirectoryWork
+	var suite as Suite
+	var t as String
+
+	function runIn(mutates self, root String) throws sys.Failure
+		let built = sys.joined(root, rel: "maxon")
+		let args = try compilers.Builder.make().selfBuildArgs(suite.compiler, path: built, extra: words("--target={t}"))
+		try suite.compile(args)
+		if suite.host.windows() 'wsl'
 			var wsl = StringArray.create(0)
 			wsl.push("--cd")
 			wsl.push(wslPath(try sys.absolute(".")))
 			wsl.push("--exec")
 			wsl.push("./{built.replace("\\", with: "/")}")
 			wsl.push("selftest")
-			try self.quiet("wsl.exe", args: wsl)
+			try suite.quiet("wsl.exe", args: wsl)
 			return
 		end 'wsl'
-		try self.quiet(try sys.absolute(built), args: words("selftest"))
-	end 'otherSelftestIn'
-end 'Suite'
+		try suite.quiet(try sys.absolute(built), args: words("selftest"))
+	end 'runIn'
+
+	static function run(suite Suite, t String) throws sys.Failure
+		var selftest = OtherSelftest{suite: suite.clone(), t: t.clone()}
+		try sys.inDirectory(try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: "selftest-{t}-"), work: selftest)
+	end 'run'
+end 'OtherSelftest'
 
 // otherRunTargets are the targets other than the host's whose lanes the suites have: arm64-linux's executables run only on an
 // arm64 Linux host, whose native lanes they are (armLinuxLanes), and the Mac's lane is the one that runs arm64-macos's.

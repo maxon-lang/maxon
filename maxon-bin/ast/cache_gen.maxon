@@ -385,6 +385,24 @@ function loadArrayOfFuncID(mutates r table.CacheReader) returns Array with FuncI
 	return a
 end 'loadArrayOfFuncID'
 
+function storeArrayOfFuncInstance(mutates w table.CacheWriter, v Array with FuncInstance)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeFuncInstance(w, v: item)
+	end 'items'
+end 'storeArrayOfFuncInstance'
+
+function loadArrayOfFuncInstance(mutates r table.CacheReader) returns Array with FuncInstance
+	let n = r.items()
+	var a as Array with FuncInstance
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(FuncInstance.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfFuncInstance'
+
 function storeArrayOfFuncLocals(mutates w table.CacheWriter, v Array with FuncLocals)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1122,6 +1140,19 @@ extension FuncFacts
 	end 'cacheLoadAt'
 end 'FuncFacts'
 
+function storeFuncInstance(mutates w table.CacheWriter, v FuncInstance)
+	w.text(v.key)
+	w.word64(v.fid as Word64)
+end 'storeFuncInstance'
+
+extension FuncInstance
+	static function cacheLoad(mutates r table.CacheReader) returns FuncInstance
+		let theKey = r.text()
+		let theFid = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return FuncInstance{key: theKey, fid: theFid}
+	end 'cacheLoad'
+end 'FuncInstance'
+
 function storeFuncLocals(mutates w table.CacheWriter, v FuncLocals)
 	w.word32(v.receiver as Word64)
 	storeArrayOfLocalID(w, v: v.params)
@@ -1134,25 +1165,6 @@ extension FuncLocals
 		return FuncLocals{receiver: theReceiver, params: theParams}
 	end 'cacheLoad'
 end 'FuncLocals'
-
-export function storeFuncSlot(mutates w table.CacheWriter, v FuncSlot)
-	w.word64(v.slot as Word64)
-	storeArrayOfFrozenArrayOfFuncEntry(w, v: v.sealed)
-	storeArrayOfArrayOfFuncEntry(w, v: v.lists)
-	w.word64(v.phase as Word64)
-	storeStringMapOfFuncID(w, v: v.instCache)
-end 'storeFuncSlot'
-
-extension FuncSlot
-	export static function cacheLoad(mutates r table.CacheReader) returns FuncSlot
-		let theSlot = r.word64() as Count
-		let theSealed = loadArrayOfFrozenArrayOfFuncEntry(r)
-		let theLists = loadArrayOfArrayOfFuncEntry(r)
-		let thePhase = r.word64() as Count
-		let theInstCache = loadStringMapOfFuncID(r)
-		return FuncSlot{slot: theSlot, sealed: theSealed, lists: theLists, phase: thePhase, instCache: theInstCache}
-	end 'cacheLoad'
-end 'FuncSlot'
 
 function storeI128(mutates w table.CacheWriter, v I128)
 	w.word64(v.lo as Word64)
@@ -2249,22 +2261,42 @@ extension MethodRef
 	end 'cacheLoad'
 end 'MethodRef'
 
-export function storeModuleTables(mutates w table.CacheWriter, v ModuleTables)
-	storeArrayOfFrozenTablesPart(w, v: v.sealed)
-	storeArrayOfTablesPart(w, v: v.open)
-	w.word64(v.phase as Word64)
-	w.flag(v.lent)
-end 'storeModuleTables'
+export function storeModuleLater(mutates w table.CacheWriter, v ModuleLater)
+	storeArrayOfFrozenArrayOfTypeEntry(w, v: v.typeSealed)
+	storeArrayOfArrayOfTypeEntry(w, v: v.typeOpen)
+	storeArrayOfShell(w, v: v.shells)
+	w.word64(v.typePhase as Word64)
+	storeArrayOfFrozenArrayOfFuncEntry(w, v: v.funcSealed)
+	storeArrayOfArrayOfFuncEntry(w, v: v.funcOpen)
+	storeArrayOfFuncInstance(w, v: v.instances)
+	w.word64(v.funcPhase as Word64)
+	storeArrayOfFrozenTablesPart(w, v: v.tablesSealed)
+	storeArrayOfTablesPart(w, v: v.tablesOpen)
+	w.word64(v.tablesPhase as Word64)
+	storeTree(w, v: v.tree)
+	storeTyping(w, v: v.typing)
+	table.storeDigest(w, v: v.basis)
+end 'storeModuleLater'
 
-extension ModuleTables
-	export static function cacheLoad(mutates r table.CacheReader) returns ModuleTables
-		let theSealed = loadArrayOfFrozenTablesPart(r)
-		let theOpen = loadArrayOfTablesPart(r)
-		let thePhase = r.word64() as Count
-		let theLent = r.flag()
-		return ModuleTables{sealed: theSealed, open: theOpen, phase: thePhase, lent: theLent}
+extension ModuleLater
+	export static function cacheLoad(mutates r table.CacheReader) returns ModuleLater
+		let theTypeSealed = loadArrayOfFrozenArrayOfTypeEntry(r)
+		let theTypeOpen = loadArrayOfArrayOfTypeEntry(r)
+		let theShells = loadArrayOfShell(r)
+		let theTypePhase = r.word64() as Count
+		let theFuncSealed = loadArrayOfFrozenArrayOfFuncEntry(r)
+		let theFuncOpen = loadArrayOfArrayOfFuncEntry(r)
+		let theInstances = loadArrayOfFuncInstance(r)
+		let theFuncPhase = r.word64() as Count
+		let theTablesSealed = loadArrayOfFrozenTablesPart(r)
+		let theTablesOpen = loadArrayOfTablesPart(r)
+		let theTablesPhase = r.word64() as Count
+		let theTree = Tree.cacheLoad(r)
+		let theTyping = Typing.cacheLoad(r)
+		let theBasis = table.Digest.cacheLoad(r)
+		return ModuleLater{typeSealed: theTypeSealed, typeOpen: theTypeOpen, shells: theShells, typePhase: theTypePhase, funcSealed: theFuncSealed, funcOpen: theFuncOpen, instances: theInstances, funcPhase: theFuncPhase, tablesSealed: theTablesSealed, tablesOpen: theTablesOpen, tablesPhase: theTablesPhase, tree: theTree, typing: theTyping, basis: theBasis}
 	end 'cacheLoad'
-end 'ModuleTables'
+end 'ModuleLater'
 
 function storeNameInfo(mutates w table.CacheWriter, v NameInfo)
 	w.word8(v.kind.ordinal as Word64)
@@ -2478,44 +2510,6 @@ extension Shell
 	end 'cacheLoad'
 end 'Shell'
 
-function storeStringMapOfFuncID(mutates w table.CacheWriter, v table.StringMap with FuncID)
-	let slots = v.capacity()
-	w.word64(slots as Word64)
-	for i in 0 upto slots 'states'
-		w.word8(v.stateAt(i) as Word64)
-	end 'states'
-	w.word64(v.count() as Word64)
-	w.word64(v.usedSlots() as Word64)
-	for i in 0 upto slots 'entries'
-		if table.mapSlotOccupied(v.stateAt(i)) 'occupied'
-			w.text(v.keyAt(i))
-			w.word64(v.valueAt(i) as Word64)
-		end 'occupied'
-	end 'entries'
-end 'storeStringMapOfFuncID'
-
-function loadStringMapOfFuncID(mutates r table.CacheReader) returns table.StringMap with FuncID
-	let slots = r.items()
-	let states = r.bytes(slots)
-	let length = r.items()
-	let used = r.word64() as Count
-	var keys as Array with String
-	keys = Array.create(0)
-	keys.reserve(slots)
-	var values as Array with FuncID
-	values = Array.create(0)
-	values.reserve(length)
-	for state in states 'entries'
-		if table.mapSlotOccupied(state as Count) 'occupied'
-			keys.push(r.text())
-			values.push(try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range"))
-		end 'occupied' else 'free'
-			keys.push("")
-		end 'free'
-	end 'entries'
-	return table.StringMap.restored(states, keys: keys, values: values, length: length, used: used)
-end 'loadStringMapOfFuncID'
-
 function storeStructLitInfo(mutates w table.CacheWriter, v StructLitInfo)
 	w.word64(v.ty as Word64)
 	storeArrayOfNodeID(w, v: v.ordered)
@@ -2572,7 +2566,7 @@ extension TablesPart
 	end 'cacheLoad'
 end 'TablesPart'
 
-export function storeTree(mutates w table.CacheWriter, v Tree)
+function storeTree(mutates w table.CacheWriter, v Tree)
 	w.word64(v.module as Word64)
 	storeArrayOfRecord(w, v: v.records)
 	storeArrayOfDiagU32(w, v: v.lists)
@@ -2580,7 +2574,7 @@ export function storeTree(mutates w table.CacheWriter, v Tree)
 end 'storeTree'
 
 extension Tree
-	export static function cacheLoad(mutates r table.CacheReader) returns Tree
+	static function cacheLoad(mutates r table.CacheReader) returns Tree
 		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
 		let theText = ""
 		let theRecords = loadArrayOfRecord(r)
@@ -2678,30 +2672,7 @@ extension TypeEntry
 	end 'cacheLoad'
 end 'TypeEntry'
 
-export function storeTypeSlot(mutates w table.CacheWriter, v TypeSlot)
-	w.word64(v.slot as Word64)
-	storeArrayOfFrozenArrayOfTypeEntry(w, v: v.sealed)
-	storeArrayOfArrayOfTypeEntry(w, v: v.lists)
-	w.word64(v.phase as Word64)
-	storeArrayOfCount(w, v: v.reads)
-	storeArrayOfShell(w, v: v.shells)
-end 'storeTypeSlot'
-
-extension TypeSlot
-	export static function cacheLoad(mutates r table.CacheReader) returns TypeSlot
-		let theSlot = r.word64() as Count
-		let theSealed = loadArrayOfFrozenArrayOfTypeEntry(r)
-		let theLists = loadArrayOfArrayOfTypeEntry(r)
-		let thePhase = r.word64() as Count
-		let theShapeIndex = ShapeIndex.new()
-		let theReads = loadArrayOfCount(r)
-		let theImported = SlotList.create(0)
-		let theShells = loadArrayOfShell(r)
-		return TypeSlot{slot: theSlot, sealed: theSealed, lists: theLists, phase: thePhase, shapeIndex: theShapeIndex, reads: theReads, imported: theImported, shells: theShells}
-	end 'cacheLoad'
-end 'TypeSlot'
-
-export function storeTyping(mutates w table.CacheWriter, v Typing)
+function storeTyping(mutates w table.CacheWriter, v Typing)
 	w.word64(v.module as Word64)
 	storeNodeTypes(w, v: v.types)
 	storeIntMapOfArithInfo(w, v: v.arith)
@@ -2738,7 +2709,7 @@ export function storeTyping(mutates w table.CacheWriter, v Typing)
 end 'storeTyping'
 
 extension Typing
-	export static function cacheLoad(mutates r table.CacheReader) returns Typing
+	static function cacheLoad(mutates r table.CacheReader) returns Typing
 		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
 		let theTypes = NodeTypes.cacheLoad(r)
 		let theArith = loadIntMapOfArithInfo(r)
@@ -2798,6 +2769,19 @@ extension Witness
 	end 'cacheLoadAt'
 end 'Witness'
 
+export function basisModuleBasis(v ModuleBasis) returns table.Digest
+	var w = table.CacheWriter.new()
+	storeArrayOfFrozenArrayOfTypeEntry(w, v: v.typeLists)
+	storeArrayOfShell(w, v: v.shells)
+	storeArrayOfFrozenArrayOfFuncEntry(w, v: v.funcLists)
+	storeArrayOfFuncInstance(w, v: v.instances)
+	storeArrayOfFrozenTablesPart(w, v: v.tables)
+	storeTree(w, v: v.tree)
+	var h = table.Hasher.new()
+	h.addBytes(w.finish())
+	return h.digest()
+end 'basisModuleBasis'
+
 function digestArrayOfBoundCall(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Array with BoundCall)
 	h.addCount(v.count())
 	for item in v 'items'
@@ -2811,6 +2795,13 @@ function digestArrayOfCount(mutates h table.Hasher, v Array with Count)
 		h.addCount(item)
 	end 'items'
 end 'digestArrayOfCount'
+
+function digestArrayOfString(mutates h table.Hasher, v Array with String)
+	h.addCount(v.count())
+	for item in v 'items'
+		h.addText(item)
+	end 'items'
+end 'digestArrayOfString'
 
 function digestBoundCall(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v BoundCall)
 	addTypeLinkName(h, p: p, ms: ms, t: v.param)
@@ -2875,6 +2866,29 @@ function digestIntMapByFuncIDOfWaiting(mutates h table.Hasher, mutates names Lin
 	end 'keys'
 end 'digestIntMapByFuncIDOfWaiting'
 
+export function digestModuleTier(mutates h table.Hasher, v ModuleTier)
+	h.addBool(v.isRuntime)
+	h.addBool(v.isLibrary)
+	h.addBool(v.isCompiler)
+	h.addBool(v.stagedInLibrary)
+	h.addText(v.stagedModule)
+end 'digestModuleTier'
+
+export function digestNameIds(mutates h table.Hasher, v NameIds)
+	digestArrayOfString(h, v: v.names)
+	digestArrayOfCount(h, v: v.ids)
+end 'digestNameIds'
+
 export function digestParamSpec(mutates h table.Hasher, v ParamSpec)
 	h.addCount((v.flags and inferredParamFlags) as Count)
 end 'digestParamSpec'
+
+export function digestProgramEntry(mutates h table.Hasher, v ProgramEntry)
+	h.addText(v.name)
+	h.addBool(v.drivesBuild)
+end 'digestProgramEntry'
+
+export function digestTarget(mutates h table.Hasher, v Target)
+	h.addCount(v.arch.ordinal)
+	h.addCount(v.system.ordinal)
+end 'digestTarget'

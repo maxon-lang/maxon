@@ -1933,7 +1933,10 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   in that order, so every compile of the same source makes the same digest at any place among the modules. Two functions of
   one module with one link name stop the compile. Each of those records is written by its generated digest (`digestFuncFacts`,
   `digestParamSpec`, `digestCallFacts`), which `tools/gen/cache` writes from their declarations and the `digest`, `only` and
-  `keys` rows of `maxon-bin/driver/cache.tsv`, so a fact added to one is in the digest, or generation fails naming it.
+  `keys` rows of `maxon-bin/driver/cache.tsv`, so a fact added to one is in the digest, or generation fails naming it. A
+  `digest` row refuses a type that holds a position (a handle or a node), since its digest keys a module at any place among
+  the modules; a `basis` row's digest (`basisModuleBasis`, the basis of a checked state, below) is of what the record's store
+  writes, every position as its word, since it is compared only at one module's own places, which its checked key fixed.
 - **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.findLeaves`; the
   IR printer's text, which names functions and types by link name) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
@@ -1941,13 +1944,23 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
   fold in). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
-- **The key** of a module (`keyOf`) is the digest of the compile's base (the compiler's identity, the target,
-  `--count-allocations`, and for a program the runtime's source), the module's path, its source and the summaries and shown
-  texts the summary holds of other modules. Handles, the project's directory, the schedule and the number of workers are in no key.
+- **The key** of a module (`keyOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
+  target, the options that change what a module compiles to, and for a program the runtime's source), the module's own inputs
+  (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), its
+  source and the summaries and shown texts the summary holds of other modules. Both are records whose digests `tools/gen/cache`
+  generates (`digest` rows), so a field added to one is in every key, and `unitKeyHasher` is the one place a key of a module's
+  unit begins. Handles, the project's directory, the schedule and the number of workers are in no key. Every compile asks one
+  predicate whether it uses the cache (`usesBuildCache`): a compile that keeps what a module taken from the cache does not make
+  again (its IR, debug spans, every error or every finding of the owner analysis) uses none. A module whose key found an entry
+  and that reports an error sited in itself stops the compile with an internal error naming the module and the code: no
+  compile that finds an error keeps an entry, so its key leaves out something its check reads.
 - **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
   (`loadedRuntime`) reads the files of the runtime's directory, makes the digest of their source (`project.sourceDigest`, the one
   the parse makes) and looks for the entry under the key the runtime's own compile finds its unit under (`unitKeyHasher` of the
-  base, `runtime` and that digest; the runtime names no module). On a hit it links that unit and keeps the runtime's module as a
+  base, `runtimeProbeInputs` and that digest; the runtime names no module). `runtimeProbeInputs` are the runtime's module's
+  inputs in its own compile: its path, the runtime's tier alone and no order inputs, and that compile's emit stops with an
+  internal error if it keys the runtime's unit with any others (`holdToRuntimeProbe`), so no entry is written that the probe
+  could not find. On a hit it links that unit and keeps the runtime's module as a
   shell: its flags, directory, the names of its files and the digest, which the program's keys hold, and no text, declaration,
   tree, resolution or type, since nothing after the runtime's compile reads them. The files are read and hashed on every build,
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
@@ -1986,11 +1999,17 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
   check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
 - **The checked state** of a module (`<key'>.checked`) is what its stages after its constants made, as its inline left
-  them: its slots of the type and function tables whole (every segment's lists and the shells each stage left), its
-  `ModuleTables`, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR
-  (a function of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its
-  leaves alone). `publish` cuts a slot by segment and picks shells by stage, so the home as the inline left it gives each of
-  those stages' products exactly: the order only finds the file (`findChecked`, which writes again one that `markUsed` would,
+  them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
+  the bodies and later stages left and the instances of generics they made, the parts of its `ModuleTables` from the bodies'
+  on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR (a function
+  of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its leaves alone),
+  with the digest of its *basis*: what the stages up to its constants published (`ast.ModuleBasis`: those segments, shells,
+  instances and parts before the bodies', and the resolve's tree), taken as its bodies begin. `publish` cuts a slot by
+  segment and picks shells by stage, so the home as the inline left it gives each of those stages' products exactly. A
+  restore never replaces what this compile's stages up to the constants published, which other modules' tasks may already
+  have read: it appends the later segments and parts to them, and replaces the tree. A state whose basis is not the one this
+  compile's stages made stops the compile with an internal error naming the module and the checked key, never a miss: the
+  state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the file (`findChecked`, which writes again one that `markUsed` would,
   so that no trim takes it first), and a restored module's bodies read and load it on the module's own core (`restoreChecked`:
   its head, sizes and digest before any value, a file that fails them being a miss, and each value against its type), its verify gives what its check
   ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. It is written only by a settled module
@@ -2009,21 +2028,22 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   adding or removing a module moves the places after it, and a module whose layout moved, or one of whose reached modules'
   source changed, runs its check again. Two fields are no
   part of the state, as their values are no function of the key: a slot's index of shapes and what it imported, which also
-  hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes its own shapes
-  (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
+  hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes the shapes of the
+  segments it restored (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
   the modules it names have their summaries, and links the entry if there is one, or emits and writes one. A module whose stages
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
 - **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
-  were what they are (`speculationKey`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
+  were what they are (`keyOf` of `UnitKeyKind.speculation`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
   lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
   speculating (`finishCompile`, and `compileFrom` for the compiles of the test and spec runners),
   and its output is that second compile's.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
   `--reverse-modules`. `--verify-cache` checks every module and holds the unit and the summary it makes to the entry under its key,
-  and the checked state it makes to the one under its checked key, byte for byte, an internal error naming the module where
-  they differ.
+  and the checked state it makes, its basis's digest included, to the one under its checked key, byte for byte, an internal
+  error naming the module where they differ. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
+  both tiers (the compiler's and a program's) on one cache to the uncached builds and to `--verify-cache`.
 
 What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the front of every
 module and the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as

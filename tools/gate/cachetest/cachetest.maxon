@@ -7,10 +7,12 @@
 // body another module cannot copy, so no summary changes, while what the check infers from that body (a call that never comes
 // back or always throws, a table kept, a key stored, a place lent in self, what a function waits for or sends) does change what
 // a calling module's check or code must be; and the restored cases edit a module whose node positions a generic of the module
-// above it reaches, around edits of main that make that module's checked state kept and then loaded. Last, a project and a copy
+// above it reaches, around edits of main that make that module's checked state kept and then loaded. Then a project and a copy
 // of it with a module that sorts before the others are built on one cache, the copy with --verify-cache, so that the modules
-// they share, at other places among the compile's modules, are held to the summaries of the first build. All of it runs on the
-// machine's workers and again on one, each with a cache of its own. The gate's step cache runs it.
+// they share, at other places among the compile's modules, are held to the summaries of the first build; and two compiles that
+// differ only in a module's tier (runTiers), or in what its declare does about the program's entry (runEntry), share a cache
+// and are each held to the uncached build. All of it runs on the machine's workers and again on one, each with a cache of its
+// own. The gate's step cache runs it.
 
 let testCase = "a-leaf-of-a-named-module-is-inlined"
 
@@ -60,7 +62,7 @@ let copiedBodyLines = 120
 export function run(compiler String) throws sys.Failure
 	var failures = StringArray.create(0)
 	for procs in ["", "1"] 'procs'
-		try runWith(compiler, testCase: casePath(testCase), procs: procs) otherwise (error) 'failed'
+		try CaseRun.run(compiler, testCase: casePath(testCase), procs: procs) otherwise (error) 'failed'
 			let workers = "all workers" if procs == "" else "{procs} worker"
 			failures.push("cache ({workers}): {error.text()}")
 		end 'failed'
@@ -138,16 +140,20 @@ type Run
 		let exe = exeOf(cachedName)
 		let previous = try sys.readBytes(exe)
 		let previousTime = try modifiedTime(exe)
-		let cached = try self.attempt(env, name: cachedName, flags: noFlags)
-		if cached.ending != uncached.ending or cached.output != uncached.output 'differs'
-			throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
-		end 'differs'
+		try endedAlike(try self.attempt(env, name: cachedName, flags: noFlags), uncached: uncached, what: what)
 		if uncached.succeeded 'succeeded'
 			if (try sys.readBytes(exe)) != (try sys.readBytes(exeOf(uncachedName))) then throw sys.fail("after {what} the cached build's executable differs from the uncached one")
 			return
 		end 'succeeded'
 		if (try sys.readBytes(exe)) != previous or (try modifiedTime(exe)) != previousTime then throw sys.fail("after {what} the cached build failed, as the uncached one does, and still wrote the executable")
 	end 'heldToUncached'
+
+	// tested runs the project's tests with the cache, which must pass.
+	function tested() throws sys.Failure
+		var args = StringArray.create(0)
+		args.append(["test", project.clone()])
+		_ = try sys.capture("", env: env, name: compiler, args: args)
+	end 'tested'
 
 	// runtimeNotCompiled holds a warm build to find the runtime's code in the cache under the key its source's digest makes, with
 	// no stage of the runtime run: its timings report no compile of the runtime, where an uncached build's report one, so that
@@ -162,56 +168,66 @@ type Run
 	end 'runtimeNotCompiled'
 end 'Run'
 
+function endedAlike(cached sys.Ran, uncached sys.Ran, what String) throws sys.Failure
+	if cached.ending != uncached.ending or cached.output != uncached.output 'differs'
+		throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
+	end 'differs'
+end 'endedAlike'
+
 function modifiedTime(path String) returns String throws sys.Failure
 	let info = try File.info(try sys.pathOf(path)) otherwise throw sys.fail("cannot read the times of {path}")
 	return "{info.modifiedTime}"
 end 'modifiedTime'
 
-function runWith(compiler String, testCase String, procs String) throws sys.Failure
-	let root = try sys.temporaryDirectory("minimaxon-cache-test-")
-	try runIn(root, compiler: compiler, testCase: testCase, procs: procs) otherwise (error) 'failed'
-		sys.removeTree(root)
-		throw error
-	end 'failed'
-	sys.removeTree(root)
-end 'runWith'
+type CaseRun implements sys.DirectoryWork
+	var compiler as String
+	var testCase as String
+	var procs as String
 
-function runIn(root String, compiler String, testCase String, procs String) throws sys.Failure
-	let project = sys.joined(root, rel: projectDirectory)
-	try sys.copyTree(testCase, to: project)
-	var env = EnvMap.create()
-	env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
-	if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
-	let uncachedEnv = compilers.cacheOffIn(env)
-	let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
-	let uncached = try r.uncached("uncached")
-	try r.same("cold", want: uncached, what: "the cold build differs from the uncached one")
-	try r.same("warm", want: uncached, what: "the warm build differs from the uncached one")
-	try r.runtimeNotCompiled()
-	let leaf = sys.joined(sys.joined(project, rel: "gauges"), rel: "gauges.maxon")
-	let text = try sys.readText(leaf)
-	let edited = text.replaceFirst(leafBefore, with: leafAfter)
-	if edited == text then throw sys.fail("the leaf to edit is not in the test project")
-	try sys.writeText(leaf, text: edited)
-	let editedUncached = try r.uncached("edited-uncached")
-	try r.same("edited", want: editedUncached, what: "after a misprediction the build differs from the uncached one")
-	try r.same("edited-warm", want: editedUncached, what: "the warm build of the edited source differs from the uncached one")
-	let printed = try sys.capture("", env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
-	if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
-	// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
-	// state instead.
-	let mainPath = sys.joined(project, rel: mainFile)
-	let mainText = try sys.readText(mainPath)
-	for n in 1 upto editsOfMain + 1 'edits'
-		let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
-		try sys.writeText(mainPath, text: mainText.replace("\tprint(", with: probe))
-		let mainUncached = try r.uncached("main{n}-uncached")
-		try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
-	end 'edits'
-	if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: cacheDirectory)))) then throw sys.fail("no checked state was kept")
-	_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
-	try runEditCases(sys.joined(root, rel: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
-end 'runIn'
+	function runIn(mutates self, root String) throws sys.Failure
+		let project = sys.joined(root, rel: projectDirectory)
+		try sys.copyTree(testCase, to: project)
+		var env = EnvMap.create()
+		env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
+		if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
+		let uncachedEnv = compilers.cacheOffIn(env)
+		let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
+		let uncached = try r.uncached("uncached")
+		try r.same("cold", want: uncached, what: "the cold build differs from the uncached one")
+		try r.same("warm", want: uncached, what: "the warm build differs from the uncached one")
+		try r.runtimeNotCompiled()
+		let leaf = sys.joined(sys.joined(project, rel: "gauges"), rel: "gauges.maxon")
+		let text = try sys.readText(leaf)
+		let edited = text.replaceFirst(leafBefore, with: leafAfter)
+		if edited == text then throw sys.fail("the leaf to edit is not in the test project")
+		try sys.writeText(leaf, text: edited)
+		let editedUncached = try r.uncached("edited-uncached")
+		try r.same("edited", want: editedUncached, what: "after a misprediction the build differs from the uncached one")
+		try r.same("edited-warm", want: editedUncached, what: "the warm build of the edited source differs from the uncached one")
+		let printed = try sys.capture("", env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
+		if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
+		// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
+		// state instead.
+		let mainPath = sys.joined(project, rel: mainFile)
+		let mainText = try sys.readText(mainPath)
+		for n in 1 upto editsOfMain + 1 'edits'
+			let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
+			try sys.writeText(mainPath, text: mainText.replace("\tprint(", with: probe))
+			let mainUncached = try r.uncached("main{n}-uncached")
+			try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
+		end 'edits'
+		if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: cacheDirectory)))) then throw sys.fail("no checked state was kept")
+		_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
+		try runEditCases(sys.joined(root, rel: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
+	end 'runIn'
+
+	// run stages the run inside the checkout, as the tiers case's copy of the compiler finds the standard library and the
+	// runtime by walking up from where it is.
+	static function run(compiler String, testCase String, procs String) throws sys.Failure
+		var staged = CaseRun{compiler: compiler.clone(), testCase: testCase.clone(), procs: procs.clone()}
+		try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(stagingParent), prefix: stagingPrefix), work: staged)
+	end 'run'
+end 'CaseRun'
 
 let checkedSuffix = ".checked"
 
@@ -274,6 +290,11 @@ typealias EditCases = Array with EditCase
 function moduleFile(module String) returns String
 	return sys.joined(module, rel: "{module}{sourceSuffix}")
 end 'moduleFile'
+
+function writeModule(project String, module String, text String) throws sys.Failure
+	try sys.makeDirectories(sys.joined(project, rel: module))
+	try sys.writeText(sys.joined(project, rel: moduleFile(module)), text: text)
+end 'writeModule'
 
 // grownLine repeats a line of a body copies times.
 function grownLine(file String, line String, copies Count) returns Edit
@@ -373,6 +394,12 @@ function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvM
 	try runMovedModules(sys.joined(root, rel: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
 		failures.push("{movedLabel} ({movedProject}): {error.text()}")
 	end 'moved'
+	try runTiers(sys.joined(root, rel: tiersLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'tiers'
+		failures.push("{tiersLabel}: {error.text()}")
+	end 'tiers'
+	try runEntry(sys.joined(root, rel: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
+		failures.push("{entryLabel}: {error.text()}")
+	end 'entry'
 	if failures.count() > 0 then throw sys.fail("{failures.count()} cases of edits failed:\n{failures.joined(separator: "\n")}")
 end 'runEditCases'
 
@@ -411,12 +438,129 @@ function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv E
 	let secondRoot = sys.joined(root, rel: "second")
 	let second = Run.make(compiler, root: secondRoot, project: sys.joined(secondRoot, rel: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
 	try sys.copyTree(casePath(movedProject), to: second.project)
-	try sys.makeDirectories(sys.joined(second.project, rel: earlyModule))
-	try sys.writeText(sys.joined(second.project, rel: moduleFile(earlyModule)), text: earlyModuleText)
+	try writeModule(second.project, module: earlyModule, text: earlyModuleText)
 	try editOfMain("\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
 	_ = try second.built(second.env, name: cachedName, flags: verifyCacheFlags())
 	if (try sys.readBytes(second.exeOf(cachedName))) != (try second.uncached(uncachedName)) then throw sys.fail("the build with --verify-cache of the project with a module before the others differs from its uncached build")
 end 'runMovedModules'
+
+let tiersLabel = "tiers"
+
+let stagingParent = "temp"
+
+let stagingPrefix = "cachetest-"
+
+// tiersCompilerDirectory and tiersProjectDirectory are where the tiers case puts its copy of the compiler and its project: the
+// copy takes the project beside its directory for the compiler's own source.
+let tiersCompilerDirectory = "bin"
+
+let tiersProjectDirectory = "maxon-bin"
+
+let readerModule = "reader"
+
+// readerText reads standard input through a built-in of the library tiers, which the compiler's own source may name and a
+// program may not (E3185).
+let readerText = "export function arrived() returns Count\n\tlet bytes = ByteArray.init(__Builtins.readStdin(16))\n\treturn bytes.count()\nend 'arrived'\n"
+
+let libraryTierRefusal = "E3185"
+
+let tiersRootText = "function main() returns ExitCode\n\tif reader.arrived() > 0 then return 1\n\treturn 0\nend 'main'\n"
+
+let draftMark = "// draft "
+
+// lastDraft is the draft of its root that a case builds on a cache that the compiles of the drafts before it filled.
+let lastDraft = 3
+
+// Drafts is a project of one module and a root, which a case writes in drafts: each draft changes the root's source alone, so
+// the module is settled and, in a compile that makes code, checked again and kept.
+type Drafts
+	var project as String
+	var rootText as String
+
+	static function staged(project String, module String, text String, rootText String) returns Drafts throws sys.Failure
+		try writeModule(project, module: module, text: text)
+		return Drafts{project: project.clone(), rootText: rootText.clone()}
+	end 'staged'
+
+	function draft(n Count) throws sys.Failure
+		try sys.writeText(sys.joined(project, rel: mainFile), text: "{draftMark}{n}\n{rootText}")
+	end 'draft'
+end 'Drafts'
+
+// runTiers stages a project as the compiler's own source and builds it on one cache with a copy of the compiler, which compiles
+// it in the compiler's tier, and with compiler, which compiles it in the program's tier and refuses the reader's built-in. The
+// builds in the program's tier must equal the uncached one: after one build in the compiler's tier, whose units the cache holds,
+// and after two more, the second of which keeps the reader's checked state, which a build that finds it restores.
+function runTiers(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let copyDirectory = sys.joined(root, rel: tiersCompilerDirectory)
+	try sys.makeDirectories(copyDirectory)
+	let copy = sys.joined(copyDirectory, rel: try sys.baseName(compiler))
+	try sys.copyFile(compiler, to: copy)
+	let drafts = try Drafts.staged(sys.joined(root, rel: tiersProjectDirectory), module: readerModule, text: readerText, rootText: tiersRootText)
+	let shared = cacheUnder(root, env: env)
+	let compilerTier = Run.make(copy, root: root, project: drafts.project, env: shared.clone(), uncachedEnv: uncachedEnv.clone())
+	let programTier = Run.make(compiler, root: root, project: drafts.project, env: shared, uncachedEnv: uncachedEnv.clone())
+	let noFlags = StringArray.create(0)
+	try drafts.draft(0)
+	_ = try compilerTier.built(compilerTier.env, name: "compiler-tier-0", flags: noFlags)
+	try heldInProgramTier(programTier, what: "a build in the compiler's tier", flags: noFlags)
+	for n in 1 upto lastDraft 'drafts'
+		try drafts.draft(n)
+		_ = try compilerTier.built(compilerTier.env, name: "compiler-tier-{n}", flags: noFlags)
+	end 'drafts'
+	try drafts.draft(lastDraft)
+	try heldInProgramTier(programTier, what: "builds in the compiler's tier that kept the reader's checked state", flags: noFlags)
+	try heldInProgramTier(programTier, what: "those builds, with --verify-cache", flags: verifyCacheFlags())
+end 'runTiers'
+
+// heldInProgramTier builds r's project in the program's tier with the cache and the flags, and holds it to the uncached build,
+// which refuses the reader's built-in.
+function heldInProgramTier(r Run, what String, flags StringArray) throws sys.Failure
+	let uncached = try r.attempt(r.uncachedEnv, name: uncachedName, flags: StringArray.create(0))
+	if uncached.succeeded or not uncached.output.contains(libraryTierRefusal) 'unrefused'
+		throw sys.fail("the uncached build in the program's tier does not refuse the reader with {libraryTierRefusal}: it ended with {uncached.ending}, writing \"{uncached.output}\"")
+	end 'unrefused'
+	try endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: what)
+end 'heldInProgramTier'
+
+let entryLabel = "entry"
+
+let entryModule = "zed"
+
+let entryModuleText = "export function code() returns Count\n\treturn 7\nend 'code'\n\nfunction main() returns ExitCode\n\treturn 3\nend 'main'\n"
+
+let entryExit = 3
+
+let entryTestFile = "main.maxtest"
+
+let entryTestText = "test 'zed answers'\n\tif zed.code() != 7 then panic(\"zed\")\nend 'zed answers'\n"
+
+// countAllocationsFlag gives a build the options of a run of the tests, whose keys it then shares.
+let countAllocationsFlag = "--count-allocations"
+
+// entryRootText declares no main, so the module it names holds the program's entry in a build, and holds none in a run of the
+// tests, whose entry the runner declares.
+let entryRootText = "export function used() returns Count\n\treturn zed.code()\nend 'used'\n"
+
+// runEntry runs the tests of a project on one cache, three drafts of its root, the last of which keeps the checked state of
+// the module whose main is the program's entry in a build and no entry in those runs. A build on that cache must equal the
+// uncached one, and its program end with what that main returns.
+function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let drafts = try Drafts.staged(sys.joined(root, rel: projectDirectory), module: entryModule, text: entryModuleText, rootText: entryRootText)
+	try sys.writeText(sys.joined(drafts.project, rel: entryTestFile), text: entryTestText)
+	let r = Run.make(compiler, root: root, project: drafts.project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	for n in 0 upto lastDraft 'drafts'
+		try drafts.draft(n)
+		try r.tested()
+	end 'drafts'
+	try drafts.draft(lastDraft)
+	var flags = StringArray.create(0)
+	flags.push(countAllocationsFlag)
+	let uncached = try r.attempt(r.uncachedEnv, name: uncachedName, flags: flags)
+	try endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: "runs of the tests")
+	let ran = try sys.ran("", env: sys.noEnvironment(), name: r.exeOf(cachedName), args: StringArray.create(0))
+	if not ran.exitedWith(entryExit) then throw sys.fail("the program of the cached build, whose entry is {entryModule}'s main, ended with {ran.ending}, not exit code {entryExit}")
+end 'runEntry'
 
 function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let project = sys.joined(root, rel: projectDirectory)

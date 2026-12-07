@@ -1,0 +1,65 @@
+let restoredModule = 2 as diag.ModuleID
+
+let restoredPath = "shelves"
+
+// homeWith is a module's home as its constants left it, whose declare made a type, a function and the shapes of words.
+function homeWith(words Array with Count) returns ModuleHome
+	let slot = moduleSlot(restoredModule)
+	var types = TypeSlot.make(slot)
+	types.phase = Phase.declare.ordinal
+	_ = allocType(types, module: restoredModule, e: TypeEntry.make(TypeKind.record, name: "Shelf"))
+	for word in words 'shapes'
+		_ = allocShape(types, e: TypeEntry.make(TypeKind.record, name: "Pair"), word: word)
+	end 'shapes'
+	types.seal(segmentList(Phase.bodies.ordinal, kind: nominalTypes))
+	var funcs = FuncSlot.make(slot)
+	funcs.phase = Phase.declare.ordinal
+	_ = allocFunc(funcs, module: restoredModule, f: FuncEntry.make("stack", visibility: "", module: restoredModule, nodeID: 0 as NodeID))
+	funcs.seal(Phase.bodies.ordinal)
+	var tables = ModuleTables.new()
+	tables.seal(Phase.bodies.ordinal)
+	let record = Module.new(restoredModule, path: restoredPath, text: "", files: FileSpanList.create(0))
+	return ModuleHome.make(restoredModule, types: types, funcs: funcs, tables: tables, record: record, resolution: freeze(Resolution.new(restoredModule)), typing: freeze(Typing.new(restoredModule)))
+end 'homeWith'
+
+// storedOn is the checked state of a module whose declare made the shapes of words and whose bodies made one more type, as
+// storeChecked stores it.
+function storedOn(words Array with Count) returns String
+	var home = homeWith(words)
+	let basis = home.basisDigest()
+	home.types.phase = Phase.bodies.ordinal
+	_ = allocType(home.types, module: restoredModule, e: TypeEntry.make(TypeKind.record, name: "Box"))
+	var w = table.CacheWriter.new()
+	home.storeChecked(w, basis: basis)
+	return String.from(w.finish())
+end 'storedOn'
+
+// listNames are the names of the entries of the list l of tt.
+function listNames(tt TypeSlot, l Count) returns String
+	var names = StringList.create(0)
+	for i in 0 upto tt.listLength(l) 'entries'
+		names.push(tt.entryIn(l, index: i).name.clone())
+	end 'entries'
+	return names.joined(separator: " ")
+end 'listNames'
+
+test 'a checked state restored on its own basis adds what the bodies made, and one made on another is a fault of its key'
+	let declared = Array from [11 as Count]
+	let declareShapes = segmentList(Phase.declare.ordinal, kind: shapeTypes)
+	let bodiesTypes = segmentList(Phase.bodies.ordinal, kind: nominalTypes)
+	var same = homeWith(declared)
+	let made = listNames(same.types, l: declareShapes)
+	var r = table.CacheReader.of(storedOn(declared))
+	try same.loadChecked(r, basis: same.basisDigest(), key: table.Digest.none()) otherwise (fault) 'refused'
+		panic("a state made on this compile's basis is refused: {fault.text()}")
+	end 'refused'
+	table.assertEqStr(listNames(same.types, l: declareShapes), expected: made, label: "the shapes this compile's declare made")
+	table.assertEqStr(listNames(same.types, l: bodiesTypes), expected: "Box", label: "the types the bodies made")
+	var grown = homeWith(Array from [11 as Count, 12 as Count])
+	var other = table.CacheReader.of(storedOn(declared))
+	try grown.loadChecked(other, basis: grown.basisDigest(), key: table.Digest.none()) otherwise (fault) 'fault'
+		if not fault.text().contains("of module {restoredPath} was made on another basis") then panic("the fault does not name the module: {fault.text()}")
+		return
+	end 'fault'
+	panic("a state made on a declare with one shape fewer is restored")
+end 'a checked state restored on its own basis adds what the bodies made, and one made on another is a fault of its key'

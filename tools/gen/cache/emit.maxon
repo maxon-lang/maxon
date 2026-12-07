@@ -1,12 +1,14 @@
 // The store and load functions of every stored type and of every type its values hold, written in the module that hosts them.
 
-// SpecKind is what the functions of a spec do with a value: store it and load it back, or add it to a digest.
+// SpecKind is what the functions of a spec do with a value: store it and load it back, add it to a digest, or digest what its
+// store writes (a basis).
 enum SpecKind
 	store
 	digest
+	basis
 end 'SpecKind'
 
-// Spec is what the generator writes of one type in the module that hosts it: its store and its load, or its digest.
+// Spec is what the generator writes of one type in the module that hosts it: its store and its load, its digest, or its basis.
 type Spec
 	var host as String
 	var t as Count
@@ -18,12 +20,13 @@ type Spec
 end 'Spec'
 
 // specName is how a spec of kind is named among its module's, which orders its file: a store by the type's part of its
-// functions' names, which starts upper case, and a digest by its function's name, which sorts after every store's, so that
-// a digest added leaves the stores where they were.
+// functions' names, which starts upper case, and a digest or a basis by its function's name, which sorts after every store's,
+// so that one added leaves the stores where they were.
 function specName(name String, kind SpecKind) returns String
 	return match kind 'kind'
 		store gives name.clone()
 		digest gives "{digestVerb}{name}"
+		basis gives "{basisVerb}{name}"
 	end 'kind'
 end 'specName'
 
@@ -33,6 +36,8 @@ function specKey(host String, name String, kind SpecKind) returns String
 end 'specKey'
 
 let digestVerb = "digest"
+
+let basisVerb = "basis"
 
 typealias Specs = Array with Spec
 
@@ -132,6 +137,10 @@ export type Gen
 			if name == "Count" then return add(RType.scalar("Count", width: 8, read: ReadMode.wordRead))
 			if name == "FullRangeInt" then return add(RType.scalar("FullRangeInt", width: 8, read: ReadMode.signedRead))
 			if name == "Byte" then return add(RType.scalar("Byte", width: 1, read: ReadMode.checkedRead))
+			match builtinWordPattern(name) 'word'
+				some(pattern) then return add((try rangeType(pattern, place: place)).renamed("", label: name))
+				none then break
+			end 'word'
 			throw Problem.unstorable(place.clone(), ty: t.clone())
 		end 'local'
 		let dot = (try name.findFirst(".") otherwise panic("cache: a qualified name with no dot")).bytePos()
@@ -344,7 +353,7 @@ export type Gen
 		let subst = substOf(rt, d: d)
 		var size = 0 as FullRangeInt
 		for f in d.fields 'fields'
-			if table.derived.contains("{d.module}.{d.name}.{f.name}") then return notFixed
+			if table.derived.contains(derivedKey(d, f: f)) then return notFixed
 			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f)) otherwise return notFixed
 			let fs = fixedSize(ft)
 			if fs == notFixed then return notFixed
@@ -392,6 +401,7 @@ export type Gen
 		let name = mangle(t, home: home)
 		let exp = "export " if exported.contains(specKey(home, name: name, kind: spec.kind)) else ""
 		if spec.kind == SpecKind.digest then return digestBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
+		if spec.kind == SpecKind.basis then return basisBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
 		let writer = "{qual("table", home: home)}CacheWriter"
 		let reader = "{qual("table", home: home)}CacheReader"
 		let store = "store{name}"
@@ -454,35 +464,40 @@ export type Gen
 		return "{b}\treturn {mapType}.restored(states, keys: keys, values: values, length: length, used: used)\nend '{load}'\n"
 	end 'mapBody'
 
-	function recordBody(mutates self, t Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
+	// fieldStores are the statements that store the fields of the record t, in module home, and its fields' types in fields,
+	// notFound for a field a derived row leaves out.
+	function fieldStores(mutates self, t Count, home String, mutates fields TypeIDs) returns String throws Problem
 		let rt = ty(t)
 		let d = w.at(rt.decl)
 		let subst = substOf(rt, d: d)
-		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n"
-		var fields = TypeIDs.create(0)
-		var derivedFields = StringArray.create(0)
+		var b = ""
 		for f in d.fields 'fields'
-			let key = "{d.module}.{d.name}.{f.name}"
-			if table.derived.contains(key) 'derived'
+			if table.derived.contains(derivedKey(d, f: f)) 'derived'
 				fields.push(notFound)
-				derivedFields.push((try table.derived.get(key) otherwise panic("cache: a derived field the map holds has no value")).clone())
 				continue 'fields'
 			end 'derived'
-			derivedFields.push("")
-			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f)) otherwise (problem) 'refused'
-				errs.push(problem.text())
-				return ""
-			end 'refused'
+			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f))
 			fields.push(ft)
 			b = "{b}\t{storeStmt(ft, e: "v.{f.name}", home: home)}\n"
 		end 'fields'
-		b = "{b}end '{store}'\n\n"
+		return b
+	end 'fieldStores'
+
+	function recordBody(mutates self, t Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
+		let rt = ty(t)
+		let d = w.at(rt.decl)
+		var fields = TypeIDs.create(0)
+		let stores = try fieldStores(t, home: home, fields: fields) otherwise (problem) 'refused'
+			errs.push(problem.text())
+			return ""
+		end 'refused'
+		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n{stores}end '{store}'\n\n"
 		b = "{b}extension {rt.name}\n\t{exp}static function {load}(mutates r {reader}) returns {typeText}\n"
 		var inits = StringArray.create(0)
 		for (i, f) in d.fields.enumerated() 'loads'
 			let ft = try fields.get(i) otherwise panic("cache: a field with no type")
 			if ft == notFound 'derived'
-				b = "{b}\t\tlet {localName(f.name)} = {try derivedFields.get(i) otherwise panic("cache: a derived field with no value")}\n"
+				b = "{b}\t\tlet {localName(f.name)} = {try table.derived.get(derivedKey(d, f: f)) otherwise panic("cache: a derived field with no value")}\n"
 			end 'derived' else 'stored'
 				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home)}\n"
 			end 'stored'
@@ -502,6 +517,23 @@ export type Gen
 		end 'fixed'
 		return "{b}end '{rt.name}'\n"
 	end 'recordBody'
+
+	// basisBody writes the basis of the record t, named name: the digest of what its store writes, which writes positions as
+	// the words they are, as a basis is compared only at one module's own places.
+	function basisBody(mutates self, t Count, home String, typeText String, exp String, name String) returns String
+		let tableQual = qual("table", home: home)
+		if ty(t).kind != Kind.recordKind 'unrecorded'
+			errs.push(Problem.basisRecord(typeText.clone()).text())
+			return ""
+		end 'unrecorded'
+		var fields = TypeIDs.create(0)
+		let stores = try fieldStores(t, home: home, fields: fields) otherwise (problem) 'refused'
+			errs.push(problem.text())
+			return ""
+		end 'refused'
+		var b = "{exp}function {name}(v {typeText}) returns {tableQual}Digest\n\tvar w = {tableQual}CacheWriter.new()\n{stores}"
+		return "{b}\tvar h = {tableQual}Hasher.new()\n\th.addBytes(w.finish())\n\treturn h.digest()\nend '{name}'\n"
+	end 'basisBody'
 
 	function unionBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
 		let d = w.at(rt.decl)
@@ -579,6 +611,15 @@ end 'Gen'
 // wordType is the type a scalar is stored as: the built-in Word64, which every module names bare.
 let wordType = "Word64"
 
+// builtinWordPattern is the pattern that a built-in word alias is (docs/SUBSET.md: Word64, Word32 and Word16), or none for any
+// other name.
+function builtinWordPattern(name String) returns Option with String
+	if name == wordType then return Option.some("bits(64)")
+	if name == "Word32" then return Option.some("bits(32)")
+	if name == "Word16" then return Option.some("bits(16)")
+	return Option.none
+end 'builtinWordPattern'
+
 // qual is how module home names a declaration of module.
 function qual(module String, home String) returns String
 	if module == "" or module == home then return ""
@@ -602,6 +643,11 @@ function localName(name String) returns String
 end 'localName'
 
 // fieldWhere names a field of a record at its line, for a message.
+// derivedKey is how a derived row names the field f of the record d (module.Type.field).
+function derivedKey(d Decl, f Field) returns String
+	return "{d.module}.{d.name}.{f.name}"
+end 'derivedKey'
+
 function fieldWhere(d Decl, f Field) returns String
 	return "{d.file}:{f.line}: {d.module}.{d.name}.{f.name}"
 end 'fieldWhere'

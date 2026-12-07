@@ -215,11 +215,7 @@ export function measure(o Options, log Log) returns Record throws sys.Failure
 	// tree.
 	let work = sys.joined(sys.joined(tree, rel: "bin"), rel: "selftime-{Process.id()}")
 	try sys.makeDirectories(work)
-	var record = try timeBuilds(tree, work: work, log: log) otherwise (error) 'failed'
-		sys.removeTree(work)
-		throw error
-	end 'failed'
-	sys.removeTree(work)
+	var record = try Timing.timed(tree, work: work, log: log)
 	record.date = said.get(1).clone()
 	record.commit = said.get(0).clone()
 	record.note = note
@@ -278,55 +274,65 @@ function markBusy(mutates record Record, busy String)
 	if record.busy == "" then record.busy = busy.clone()
 end 'markBusy'
 
-// timeBuilds is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
+// Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
 // cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
 // them, except the seed, whose failure is the repository's. The seed's and C1's builds exist to make C2 and no watch reads their
 // times, so each runs once whatever the machine does beside it; only C2's figures are timed again on a busy machine (watchedBuild),
 // and the record keeps the first busy verdict that stayed.
-function timeBuilds(tree String, work String, log Log) returns Record throws sys.Failure
-	var record = Record.empty()
-	let exe = hosts.executableSuffix()
-	let seed = try compilers.seedFor(tree)
-	let c1 = sys.joined(work, rel: "c1{exe}")
-	let c2 = sys.joined(work, rel: "c2{exe}")
-	let c3 = sys.joined(work, rel: "c3{exe}")
-	let bySeed = try build(tree, compiler: seed, output: c1) otherwise (error) 'seed'
-		throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
-	end 'seed'
-	record.seed = bySeed.elapsed
-	say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
-	let byC1 = try build(tree, compiler: c1, output: c2) otherwise (error) 'c1'
-		say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
-		return record
-	end 'c1'
-	record.c1 = byC1.elapsed
-	say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
-	var best = Build.make(0, busy: "")
-	var runs = Runs.none()
-	while runs.wantsAnother() 'runs'
-		let byC2 = try watchedBuild(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
-			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
-			return record
-		end 'c2'
-		markBusy(record, busy: byC2.busy)
-		let fastest = runs.add(byC2.elapsed)
-		say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {runs.made})")
-		if fastest then best = byC2
-	end 'runs'
-	record.c2 = best.elapsed
-	noteMemory(record, build: best)
-	record.textBytes = try codeSize(c2) otherwise (error) 'size'
-		throw sys.fail("selftime: {error.text()}")
-	end 'size'
-	var rebuildLog = ""
-	let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, log: rebuildLog, said: log) otherwise (error) 'cached'
-		say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
-		return record
-	end 'cached'
-	record.cached = cached.elapsed
-	markBusy(record, busy: cached.busy)
-	return record
-end 'timeBuilds'
+type Timing implements sys.DirectoryWork
+	var tree as String
+	var log as Log
+	var record as Record
+
+	function runIn(mutates self, root String) throws sys.Failure
+		let exe = hosts.executableSuffix()
+		let seed = try compilers.seedFor(tree)
+		let c1 = sys.joined(root, rel: "c1{exe}")
+		let c2 = sys.joined(root, rel: "c2{exe}")
+		let c3 = sys.joined(root, rel: "c3{exe}")
+		let bySeed = try build(tree, compiler: seed, output: c1) otherwise (error) 'seed'
+			throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
+		end 'seed'
+		record.seed = bySeed.elapsed
+		say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
+		let byC1 = try build(tree, compiler: c1, output: c2) otherwise (error) 'c1'
+			say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
+			return
+		end 'c1'
+		record.c1 = byC1.elapsed
+		say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
+		var best = Build.make(0, busy: "")
+		var runs = Runs.none()
+		while runs.wantsAnother() 'runs'
+			let byC2 = try watchedBuild(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
+				say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
+				return
+			end 'c2'
+			markBusy(record, busy: byC2.busy)
+			let fastest = runs.add(byC2.elapsed)
+			say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {runs.made})")
+			if fastest then best = byC2
+		end 'runs'
+		record.c2 = best.elapsed
+		noteMemory(record, build: best)
+		record.textBytes = try codeSize(c2) otherwise (error) 'size'
+			throw sys.fail("selftime: {error.text()}")
+		end 'size'
+		var rebuildLog = ""
+		let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, log: rebuildLog, said: log) otherwise (error) 'cached'
+			say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
+			return
+		end 'cached'
+		record.cached = cached.elapsed
+		markBusy(record, busy: cached.busy)
+	end 'runIn'
+
+	static function timed(tree String, work String, log Log) returns Record throws sys.Failure
+		var timing = Timing{tree: tree.clone(), log: log, record: Record.empty()}
+		try sys.inDirectory(work, work: timing)
+		return timing.record
+	end 'timed'
+end 'Timing'
 
 // build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time and the peak of
 // its memory.
