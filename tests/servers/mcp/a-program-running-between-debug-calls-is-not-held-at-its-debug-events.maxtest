@@ -1,0 +1,17 @@
+let LibraryLoadCaseDirName = "mcp-debug-library-load-between-calls"
+
+test 'a program running between debug calls is not held at the debug events it makes'
+	let caseDir = harness.testScratchDir().join(LibraryLoadCaseDirName)
+	let executable = debuggeeIn(LibraryLoadCaseDirName, source: lateLineSource(LibraryLoadBeforeLine))
+	var session = McpSession.start()
+	let late = try lateLineSession(session, executable: executable, caseDir: caseDir.clone(), cleanupDirs: [caseDir.clone()])
+	if not late.isSome() then return
+	let continued = late.unwrap()
+	let ended = session.call(4, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(debugState(continued), expected: RunningState, message: "the control: the program waits for the case before it loads the socket library, so `{DebugContinueTool}` answers while it runs: {toolCallText(continued)}")
+	try Expect.isTrue(debugOutputLines(ended).contains(LateLine), message: "⛔ A PROGRAM THAT RUNS WHILE THE DEBUGGER WAITS FOR ITS NEXT COMMAND RUNS PAST ITS LIBRARY LOADS AND THREAD STARTS, AND WHAT IT WROTE IS ANSWERED BY THE NEXT CALL: {toolCallText(ended)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a program running between debug calls is not held at the debug events it makes'

@@ -97,24 +97,48 @@ function copiedBytes(source ByteArray, start Count, stop Count) returns ByteArra
 	return (try source.slice(start, endIndex: stop) otherwise panic("debugger: a line past the input read")).toArray()
 end 'copiedBytes'
 
+// StdinLines reads standard input a line a message on a green thread of its own. A read of standard input blocks the thread
+// that makes it, and the session's thread must go on answering the program's debug events while it waits for a command.
+service StdinLines
+	var input as LineInput
+
+	static function create() returns Self
+		return Self{input: LineInput.new()}
+	end 'create'
+
+	export function next(mutates self) returns Option with String
+		return input.next()
+	end 'next'
+end 'StdinLines'
+
 // CommandFeed is where a session's command lines come from: a list, or the lines of standard input.
 type CommandFeed
 	var listed as StringArray
 	var at as Count
 	var fromInput as bool
-	var input as LineInput
 
 	static function make(consumes listed StringArray, fromInput bool) returns CommandFeed
-		return CommandFeed{listed: listed, at: 0, fromInput: fromInput, input: LineInput.new()}
+		return CommandFeed{listed: listed, at: 0, fromInput: fromInput}
 	end 'make'
 
-	function next(mutates self) returns Option with String
-		if fromInput then return input.next()
+	function next(mutates self, lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
+		if fromInput then return awaitLine(lines, engine: engine)
 		if at >= listed.count() then return Option.none
 		at = at + 1
 		return Option.some(listed.get(at - 1).clone())
 	end 'next'
 end 'CommandFeed'
+
+// awaitLine is the next line of standard input. Windows holds a debugged program at each debug event until it is answered, so
+// while the line has not come and the program runs, the host takes its idle turns.
+function awaitLine(lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
+	let asked = try lines.next() otherwise panic("debug: the reader of standard input ended before the session")
+	var idling = engine.state == ProgramState.running
+	while idling and not asked.isComplete() 'idle'
+		idling = engine.host.idle()
+	end 'idle'
+	return await asked
+end 'awaitLine'
 
 // Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
 enum Rendering
@@ -208,9 +232,10 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 	end 'neverStopped'
 	var session = DebugSession.make(engine)
 	var face = front
+	let lines = spawn StdinLines.create()
 	face.prompt(session.engine.state)
 	while true 'commands'
-		let read = face.feed.next()
+		let read = face.feed.next(lines.handle, engine: session.engine)
 		if not read.isSome() then break 'commands'
 		let line = read.unwrap()
 		if table.blankTrimmed(line, fromStart: true, fromEnd: true) == "" 'blank'
@@ -221,6 +246,8 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 		if session.over or session.engine.host.outputFailed then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
+	lines.handle.shutdown()
+	lines.wait()
 	if face.rendering == Rendering.text then print("\n")
 	if face.atEnd == AtEndOfInput.letFinish and not session.engine.host.outputFailed then face.write(session.letItFinish())
 	session.engine.terminate()

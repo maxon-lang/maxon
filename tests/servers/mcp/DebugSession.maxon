@@ -87,40 +87,42 @@ public let GoFileName = "go.txt"
 
 public let DoneFileName = "done.txt"
 
-// ShortStopWaitSeconds ends the stop wait of a `continue` while LateLineSource still waits for its go file, so the answer is
-// `running` and carries none of its output.
+// ShortStopWaitSeconds ends the stop wait of a `continue` while a lateLineSource program still waits for its go file, so the
+// answer is `running` and carries none of its output.
 public let ShortStopWaitSeconds = "0.3"
 
-// LateLineSource waits until the file its first argument names exists, writes LateLine, says so by writing the file its second
-// argument names, and then never stops: its line can reach the server only after the case lets it write.
-public let LateLineSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet goName = try given.get(1) otherwise panic(\"name the go file\")\n\tlet doneName = try given.get(2) otherwise panic(\"name the done file\")\n\tlet go = try FilePath.from(goName) otherwise panic(\"not a path: \{goName\}\")\n\tlet done = try FilePath.from(doneName) otherwise panic(\"not a path: \{doneName\}\")\n\twhile not File.exists(go) 'wait'\n\t\tsleep(10)\n\tend 'wait'\n\tprint(\"the replaced session's last words\\n\")\n\ttry File.writeText(done, content: \"written\") otherwise panic(\"could not write \{doneName\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+// NothingBeforeLine is the lateLineSource program that writes its line as soon as it may.
+public let NothingBeforeLine = ""
 
-let FileWaitMs = 60000
+// LibraryLoadBeforeLine binds a socket on the loopback, whose library the runtime loads at the first bind: a debug event the
+// program makes after the `continue` was answered and before it writes its line.
+public let LibraryLoadBeforeLine = "\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise panic(\"no listener on the loopback\")\n\ttry listener.close() otherwise panic(\"the listener did not close\")\n"
 
-let FilePollPauseMs = 50
+// lateLineSource is a program that writes its process id to the file its first argument names, waits until the file its second
+// argument names exists, runs beforeLine, writes LateLine, says so by writing the file its third argument names, and then never
+// stops: its line can reach the server only after the case lets it write.
+public function lateLineSource(beforeLine String) returns String
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet pidName = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet goName = try given.get(2) otherwise panic(\"name the go file\")\n\tlet doneName = try given.get(3) otherwise panic(\"name the done file\")\n\tlet pid = try FilePath.from(pidName) otherwise panic(\"not a path: \{pidName\}\")\n\tlet go = try FilePath.from(goName) otherwise panic(\"not a path: \{goName\}\")\n\tlet done = try FilePath.from(doneName) otherwise panic(\"not a path: \{doneName\}\")\n\ttry File.writeText(pid, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{pidName\}\")\n\twhile not File.exists(go) 'wait'\n\t\tsleep(10)\n\tend 'wait'\n{beforeLine}\tprint(\"the replaced session's last words\\n\")\n\ttry File.writeText(done, content: \"written\") otherwise panic(\"could not write \{doneName\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+end 'lateLineSource'
 
-// awaitFile waits for the file a program under the debugger writes.
-public function awaitFile(file FilePath)
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < FileWaitMs 'wait'
-		if File.exists(file) then return
-		sleep(FilePollPauseMs)
-	end 'wait'
-	panic("the program wrote no {file} within {FileWaitMs} ms")
-end 'awaitFile'
-
-// lateLineSession starts LateLineSource from the executable built in caseDir as request 2 and runs it with `continue` as
-// request 3, whose answer comes before the program writes; then it lets the program write and waits until it has. It is the
+// lateLineSession starts a lateLineSource program from the executable built in caseDir as request 2 and runs it with `continue`
+// as request 3, whose answer comes before the program writes; then it lets the program write and waits until it has. It is the
 // answer of the `continue`, or none where the case ends at the start (endsAtStart).
 public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath, cleanupDirs FilePaths) returns Option with JsonDoc throws TestFailure
+	let pidFile = caseDir.join(PidFileName)
 	let go = caseDir.join(GoFileName)
 	let done = caseDir.join(DoneFileName)
 	session.handshake()
-	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([go.clone(), done.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone(), go.clone(), done.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: cleanupDirs)) then return Option.none
 	let continued = session.call(3, tool: DebugContinueTool)
+	let pid = try tryRecordedPid(pidFile, launchedBy: Option.some(continued.clone())) otherwise (e) 'noPid'
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: cleanupDirs)
+	end 'noPid'
 	harness.writeStagedFile(go, content: GoFileName)
-	awaitFile(done)
+	_ = try tryWrittenText(done, launchedBy: Option.some(continued.clone()), writer: Option.some(pid)) otherwise (e) 'unwritten'
+		throw abortManagedTest(session.managed, reason: "the program under the debugger did not write its line once the case let it, after `{DebugContinueTool}` answered: {e.message()}", cleanupDirs: cleanupDirs)
+	end 'unwritten'
 	return Option.some(continued)
 end 'lateLineSession'
 

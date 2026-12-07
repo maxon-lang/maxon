@@ -80,6 +80,8 @@ export type WindowsHost
 	var pendingThread as Count
 	var pendingUnhandled as bool
 	var pending as bool
+	// held is a stop or the end that an idle turn took and left unanswered, for the next wait.
+	var held as Option with ByteArray
 	var sawLoader as bool
 	var suspended as Handles
 	export var ended as bool
@@ -105,7 +107,7 @@ export type WindowsHost
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), ended: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false}
+		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false}
 		while host.process == 0 'created'
 			let event = host.waitEvent(budgetMs)
 			if event.count() == 0 'none'
@@ -173,44 +175,79 @@ export type WindowsHost
 		pendingUnhandled = true
 	end 'handOn'
 
-	// wait releases the event that waits and gives the program's next stop or its end, answering the events that are the
-	// host's own bookkeeping.
+	// wait gives the program's next stop or its end: the one an idle turn holds, else the next after the event that waits is
+	// released, answering the events that are the host's own bookkeeping.
 	export function wait(mutates self, budgetMs Count) returns HostEvent
+		match consumes exchange(self.held, value: Option.none as Option with ByteArray) 'held'
+			some(event) then return self.reported(event)
+			none then break
+		end 'held'
 		while true 'pump'
 			self.release()
 			let event = self.waitEvent(budgetMs)
 			if event.count() == 0 then return HostEvent.timedOut
 			self.note(event)
-			let code = word(event, at: eventCodeAt, width: dwordBytes)
-			let thread = word(event, at: eventThreadIdAt, width: dwordBytes)
-			if code == debugEventCreateThread 'thread'
-				self.remember(thread, handle: word(event, at: eventUnionAt, width: wordBytes))
-			end 'thread' else if code == debugEventExitThread 'threadLeft'
-				self.forget(thread)
-			end 'threadLeft' else if code == debugEventLoadDll 'library'
-				Debuggee.closeHandle(word(event, at: eventUnionAt, width: wordBytes))
-			end 'library' else if code == debugEventExitProcess 'exit'
-				ended = true
-				self.release()
-				if endedBySession then _ = child.endTree()
-				self.drainTail()
-				return HostEvent.exited(word(event, at: eventUnionAt, width: dwordBytes))
-			end 'exit' else if code == debugEventException 'exception'
-				let address = word(event, at: eventExceptionAddressAt, width: wordBytes)
-				let exception = word(event, at: eventUnionAt, width: dwordBytes)
-				if exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint 'trap'
-					if not sawLoader 'loader'
-						sawLoader = true
-						return HostEvent.loader(thread, address: address)
-					end 'loader'
-					return HostEvent.breakpoint(thread, address: address)
-				end 'trap'
-				if exception == exceptionSingleStep then return HostEvent.singleStep(thread, address: address)
-				return HostEvent.fault(thread, code: exception, address: address)
-			end 'exception'
+			if not self.bookkept(event) then return self.reported(event)
 		end 'pump'
 		panic("debugger: the event pump ended")
 	end 'wait'
+
+	// idle is one turn of the host while a session waits for its next command with the program running. Windows holds every
+	// thread of a debugged program at each debug event until it is answered, so the turn answers the host's own bookkeeping and
+	// pumps the output, and holds a stop or the end unanswered for the next wait. It gives whether the host still takes events:
+	// false once it holds one, or while an event waits for the engine.
+	export function idle(mutates self) returns bool
+		if held.isSome() or pending or ended then return false
+		let event = self.waitEvent(eventSliceMs)
+		if event.count() == 0 then return true
+		self.note(event)
+		if not self.bookkept(event) 'stop'
+			held = Option.some(event)
+			return false
+		end 'stop'
+		self.release()
+		return true
+	end 'idle'
+
+	// bookkept does the host's own bookkeeping of an event and gives whether it was that: the program's exceptions and its end
+	// are the engine's, and any other event is only answered.
+	function bookkept(mutates self, event ByteArray) returns bool
+		let code = word(event, at: eventCodeAt, width: dwordBytes)
+		if code == debugEventException or code == debugEventExitProcess then return false
+		if code == debugEventCreateThread 'thread'
+			self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventUnionAt, width: wordBytes))
+		end 'thread' else if code == debugEventExitThread 'threadLeft'
+			self.forget(word(event, at: eventThreadIdAt, width: dwordBytes))
+		end 'threadLeft' else if code == debugEventLoadDll 'library'
+			Debuggee.closeHandle(word(event, at: eventUnionAt, width: wordBytes))
+		end 'library'
+		return true
+	end 'bookkept'
+
+	// reported is what an event that is not bookkeeping is to the engine: the program's end, or one of its stops.
+	function reported(mutates self, event ByteArray) returns HostEvent
+		let code = word(event, at: eventCodeAt, width: dwordBytes)
+		if code == debugEventExitProcess 'exit'
+			ended = true
+			self.release()
+			if endedBySession then _ = child.endTree()
+			self.drainTail()
+			return HostEvent.exited(word(event, at: eventUnionAt, width: dwordBytes))
+		end 'exit'
+		if code != debugEventException then panic("debugger: debug event {code} is reported to the engine, and it is neither an exception nor the end")
+		let thread = word(event, at: eventThreadIdAt, width: dwordBytes)
+		let address = word(event, at: eventExceptionAddressAt, width: wordBytes)
+		let exception = word(event, at: eventUnionAt, width: dwordBytes)
+		if exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint 'trap'
+			if not sawLoader 'loader'
+				sawLoader = true
+				return HostEvent.loader(thread, address: address)
+			end 'loader'
+			return HostEvent.breakpoint(thread, address: address)
+		end 'trap'
+		if exception == exceptionSingleStep then return HostEvent.singleStep(thread, address: address)
+		return HostEvent.fault(thread, code: exception, address: address)
+	end 'reported'
 
 	// readMemory is count bytes of the program's memory at an address, or none.
 	export function readMemory(address Count, count Count) returns Option with ByteArray

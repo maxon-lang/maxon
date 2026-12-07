@@ -1,6 +1,6 @@
 public let PidFileName = "pid.txt"
 
-let PidFileWaitMs = 60000
+let WrittenFileWaitMs = 60000
 
 let TreeEndWaitMs = 10000
 
@@ -22,32 +22,122 @@ public function sleeperArguments(program FilePath, pidFile FilePath, extra Strin
 	return argumentsOf(members)
 end 'sleeperArguments'
 
-// tryRecordedPid is the id the sleeper wrote, waiting for it to be written while launchedBy, the answer of the call that starts
-// it once it has come, leaves that possible: an error there ends the wait at once, naming it, unless the id is already written.
+// tryRecordedPid is the id a program wrote to pidFile, waited for as tryWrittenText waits.
 public function tryRecordedPid(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns Pid throws McpClientError
-	let failedLaunch = launchFailure(launchedBy)
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < PidFileWaitMs 'wait'
-		let text = try File.readText(pidFile) otherwise ""
-		if not text.isEmpty() 'written'
-			let number = try int.fromString(text) otherwise throw McpClientError.failed("the sleeper wrote no process id: {text}")
-			return try number as Pid otherwise throw McpClientError.failed("the sleeper wrote no process id: {text}")
-		end 'written'
-		match failedLaunch 'failed'
-			some(why) then throw McpClientError.failed("the sleeper wrote no process id to {pidFile}, and the call that starts it failed first: {why}")
-			none then sleep(PollPauseMs)
-		end 'failed'
-	end 'wait'
-	throw McpClientError.failed("the sleeper wrote no process id to {pidFile} within {PidFileWaitMs} ms")
+	let text = try tryWrittenText(pidFile, launchedBy: launchedBy, writer: Option.none)
+	let number = try int.fromString(text) otherwise throw McpClientError.failed("the program wrote no process id to {pidFile}: {text}")
+	return try number as Pid otherwise throw McpClientError.failed("the program wrote no process id to {pidFile}: {text}")
 end 'tryRecordedPid'
 
-// launchFailure is the error a call that starts a program was answered, when it was answered one.
-function launchFailure(launchedBy Option with JsonDoc) returns Option with String
+// tryWrittenText is the text a program writes to file, waited for while it can still come. launchedBy is the answer of the call
+// that runs the program once it has come, and writer the program's process once its id is known: where the answer is an error or
+// says the program ended, or the process has ended, the wait ends at once, naming why with the program's exit status and its
+// output, unless the file is written by then.
+public function tryWrittenText(file FilePath, launchedBy Option with JsonDoc, writer Option with Pid) returns String throws McpClientError
+	var watch = watchOf(writer)
+	let text = try writtenText(file, launchedBy: launchedBy, watch: watch) otherwise (e) 'unwritten'
+		watch.close()
+		throw e
+	end 'unwritten'
+	watch.close()
+	return text
+end 'tryWrittenText'
+
+function writtenText(file FilePath, launchedBy Option with JsonDoc, mutates watch WriterWatch) returns String throws McpClientError
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < WrittenFileWaitMs 'wait'
+		var cannot = launchRefusal(launchedBy)
+		if not cannot.isSome() then cannot = watch.pause(launchedBy)
+		let text = try File.readText(file) otherwise ""
+		if not text.isEmpty() then return text
+		match cannot 'cannot'
+			some(why) then throw McpClientError.failed("the program wrote nothing to {file}, and it cannot: {why}")
+			none then continue 'wait'
+		end 'cannot'
+	end 'wait'
+	throw McpClientError.failed("the program wrote nothing to {file} within {WrittenFileWaitMs} ms")
+end 'writtenText'
+
+// launchRefusal is why the answer of the call that runs a program says the program writes nothing more: an error, or the end
+// of a program under the debugger. The answer's text carries the exit event and the program's output.
+function launchRefusal(launchedBy Option with JsonDoc) returns Option with String
 	if not launchedBy.isSome() then return Option.none
 	let answer = launchedBy.clone().unwrap()
-	if not toolCallIsError(answer) then return Option.none
-	return Option.some(toolCallText(answer))
-end 'launchFailure'
+	if toolCallIsError(answer) then return Option.some("the call that runs it failed: {toolCallText(answer)}")
+	if structuredHas(answer, key: StateKey) and debugState(answer) == EndedState then return Option.some("the program ended under the debugger: {toolCallText(answer)}")
+	return Option.none
+end 'launchRefusal'
+
+// WriterWatch is what a wait for a written file watches of the program that writes it: nothing, its process opened, or a
+// process that had ended before it could be opened.
+union WriterWatch
+	unwatched
+	opened(pid Pid, handle ProcessHandle)
+	gone(pid Pid)
+
+	// pause waits one poll's pause, and is why the file cannot come where the process has ended, with its exit status and the
+	// answer of the call that runs it.
+	function pause(launchedBy Option with JsonDoc) returns Option with String
+		let status = match self 'watch'
+			unwatched gives pausedUnwatched()
+			opened(pid, handle) gives exitOf(handle, pid: pid)
+			gone(pid) gives Option.some("its process {pid} had ended before the wait opened it")
+		end 'watch'
+		if not status.isSome() then return Option.none
+		return Option.some("{status.unwrap()}; the answer of the call that runs it: {answerText(launchedBy)}")
+	end 'pause'
+
+	function close(consumes self)
+		match consumes self 'watch'
+			opened(pid, handle) then handle.close()
+			unwatched or
+			gone then return
+		end 'watch'
+	end 'close'
+end 'WriterWatch'
+
+// pausedUnwatched is a poll's pause where no process is watched, which tells of no end.
+function pausedUnwatched() returns Option with String
+	sleep(PollPauseMs)
+	return Option.none
+end 'pausedUnwatched'
+
+function watchOf(writer Option with Pid) returns WriterWatch
+	return match writer 'writer'
+		some(pid) gives openedWatch(pid)
+		none gives WriterWatch.unwatched
+	end 'writer'
+end 'watchOf'
+
+function openedWatch(pid Pid) returns WriterWatch
+	let handle = try Process.open(pid) otherwise return WriterWatch.gone(pid)
+	return WriterWatch.opened(pid, handle: handle)
+end 'openedWatch'
+
+// exitOf waits one poll's pause for the end of a process, and is its exit status where it ended.
+function exitOf(handle ProcessHandle, pid Pid) returns Option with String
+	let found = try handle.waitExit(WaitDeadline.within(PollPauseMs)) otherwise (e) 'unwaited'
+		return Option.some("its process {pid} could not be waited for: {e}")
+	end 'unwaited'
+	return match found 'found'
+		ended(code) gives Option.some("its process {pid} ended with {exitStatusText(code)}")
+		stillRunning gives Option.none
+	end 'found'
+end 'exitOf'
+
+function exitStatusText(code Reading with stdlib.ProcessExitCode) returns String
+	return match code 'code'
+		value(figure) gives "exit code {figure}"
+		unsupported gives "an exit code the host does not give"
+		denied gives "an exit code the host keeps from this user"
+		ended gives "an exit code the host no longer gives"
+	end 'code'
+end 'exitStatusText'
+
+function answerText(launchedBy Option with JsonDoc) returns String
+	if not launchedBy.isSome() then return "none came"
+	return toolCallText(launchedBy.clone().unwrap())
+end 'answerText'
 
 // recordedPid is the id the sleeper wrote, waiting for it to be written while the call answered launchedBy may still start it.
 public function recordedPid(pidFile FilePath, launchedBy JsonDoc) returns Pid

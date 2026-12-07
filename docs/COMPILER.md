@@ -2254,8 +2254,12 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   error a duplicate of that pipe (`StreamingErrorOutput.ontoOutput`: one handle, so the order written is the order read); a
   conversation starts it with all three the debugger's own. `WindowsHost` holds the `ChildPump` of the pipe (lines capped at
   64 KiB, a longer one handed out in pieces) and is its one turner: `pumpOutput` runs once after each command, before that
-  command's events are written, and between the 5 ms slices of every wait for a debug event, taking at most 64 KiB a
-  turn so that a program that floods its output cannot hold the debugger out of the wait; each line is written as an
+  command's events are written, between the 5 ms slices of every wait for a debug event, and in every idle turn, taking at
+  most 64 KiB a turn so that a program that floods its output cannot hold the debugger out of the wait. Windows holds every
+  thread of a debugged program at each debug event until it is answered, so a session that waits for its next command from
+  standard input reads it on a green thread of its own (`StdinLines`), and while the program runs the host takes idle turns
+  (`WindowsHost.idle`, one 5 ms slice each): a turn answers the host's own bookkeeping (a thread made or ended, a library
+  loaded) and pumps the output, and holds a stop or the end unanswered, which the next command's wait takes first; each line is written as an
   `output` event (`{"event":"output","text":"..."}`, a byte that starts no well-formed UTF-8 sequence as U+FFFD). When the
   program exits (`EXIT_PROCESS`) the host ends the child's tree if the session ended it, drains the pipe's tail
   (`PumpTail.begin(1000, capMs: 10000)`: until the pipe has been silent for 1 s, or 10 s have passed) and releases the
@@ -2288,7 +2292,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     `gt-backtrace`, `gt`, `gt-park`, `gt-resume`, `trace`) parse and answer `error` that they are not supported yet.
   - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its input, output and
     error the debugger's own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
-    `__Builtins.readStdin`, as the compiler's modules read it), answering each through the same session driver and interpreter in maxon's text (`DebugText`, `textLines`):
+    `__Builtins.readStdin`, on the green thread of `StdinLines`, as a batch reads its own), answering each through the same session driver and interpreter in maxon's text (`DebugText`, `textLines`):
     `breakpoint set at locals.maxon:32 in export::named (1 site(s))`, `stopped (breakpoint) at ...` with the source around
     the line (`->` at the current one), frames as `  #0 export::named at locals.maxon:32`, locals and values as
     `name : Type = display` indented by their depth, `error: <message>` for a command that fails. A blank line only prompts
