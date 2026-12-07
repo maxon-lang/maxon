@@ -668,6 +668,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 4c23dcfe | dupescan: a cut that does not verify keeps its copies across the statements they changed | 229195 | 2982 | 2830 | 2917 | 10452661 | 978.9 | 1018.2 | desky x64-windows |  | 1911 |
 | 2026-12-06 | e852a44d | The backend and opt tests share their repeated setup through helpers | 229195 | 2952 | 2973 | 2903 | 10452661 | 981.7 | 1023.4 | desky x64-windows |  | 1922 |
 | 2026-12-06 | 0a1eb727 | The optimiser's repeated decisions are one function each | 229120 | 3094 | 2900 | 2870 | 10449909 | 1001.8 | 1039.9 | desky x64-windows |  | 1946 |
+| 2026-12-06 | 41f06818 | The back end's repeated decisions are one function each | 229061 | 2900 | 3042 | 2857 | 10445173 | 982.8 | 1022.0 | desky x64-windows |  | 1941 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
