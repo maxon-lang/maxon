@@ -292,6 +292,9 @@ type Verifying
 	end 'holds'
 end 'Verifying'
 
+// everyShare is the similarity every two regions reach, at which align gives the longest alignment.
+let everyShare = 0 as Count
+
 // callablesKey is the key of two callables, whichever comes first.
 function callablesKey(c Corpus, a Count, b Count) returns Count
 	let n = c.scopes.callables.count()
@@ -410,7 +413,9 @@ function pairVerifies(c Corpus, pair RegionPair, periodic Periodic, options Opti
 		verifyNested(c, cut: cut, periodic: periodic, options: options, v: v)
 		return false
 	end 'one'
-	let alignment = align(c, a: pair.a, b: pair.b, threshold: options.similarity, scratch: v.scratch)
+	// The statements this alignment pairs cut the pair and split a cut that does not verify, and a pair that is not as alike
+	// as options ask still holds copies that are: only the longest alignment pairs their statements.
+	let alignment = align(c, a: pair.a, b: pair.b, threshold: everyShare, scratch: v.scratch)
 	let pairs = statementPairsOf(c, matches: alignment.matches, runsA: runsA, runsB: runsB)
 	var every = true
 	var from = 0 as Count
@@ -428,27 +433,68 @@ function pairVerifies(c Corpus, pair RegionPair, periodic Periodic, options Opti
 	return every and pairs.count() > 0
 end 'pairVerifies'
 
-// verifyAligned verifies, of a cut that did not, each longest run of its statement pairs that are each as alike as options
-// ask and leave no statement between them unpaired: statements a copy changed, inserted or deleted must not take with them
-// the statements beside them that it copied whole. The statements that one statement of a pair not alike is paired with
-// are verified against its nested statements.
+// verifyAligned verifies, of a cut that did not, the longest spans of its statement pairs that the cut's alignment makes as
+// alike as options ask. A segment is a longest run of pairs that are each as alike and leave no statement between them
+// unpaired, and a span runs from the first pair of a segment to the last of a segment: statements a copy changed, inserted
+// or deleted must not take with them the statements beside them that it copied whole, nor split the statements it copied
+// around them. A span that a span verified before holds is not verified, since its copy would be held. The statements that
+// one statement of a pair not alike is paired with are verified against its nested statements.
 function verifyAligned(c Corpus, pairs StatementPairs, from Count, until Count, periodic Periodic, options Options, mutates v Verifying)
+	var firsts = Links.create(0)
+	var lasts = Links.create(0)
 	var k = from
-	while k < until 'runs'
+	while k < until 'segments'
 		if not pairAt(pairs, at: k).isAligned(c, similarity: options.similarity) 'unaligned'
 			let shared = pastShared(c, pairs: pairs, from: k, until: until)
 			verifyNested(c, cut: spanOf(pairs, from: k, until: shared), periodic: periodic, options: options, v: v)
 			k = shared
-			continue 'runs'
+			continue 'segments'
 		end 'unaligned'
 		var past = forward(k, by: 1)
 		while past < until and extendsRun(c, pairs: pairs, at: past, similarity: options.similarity) 'aligned'
 			past = forward(past, by: 1)
 		end 'aligned'
-		if k > from or past < until then _ = verifyCut(c, cut: spanOf(pairs, from: k, until: past), periodic: periodic, options: options, v: v)
+		firsts.push(k)
+		lasts.push(backward(past, by: 1))
 		k = past
-	end 'runs'
+	end 'segments'
+	let matchedTo = matchedBefore(pairs, from: from, until: until)
+	var heldUntil = from
+	for i in 0 upto firsts.count() 'starts'
+		let first = linkAt(firsts, at: i)
+		var j = lasts.count()
+		while j > i 'ends'
+			j = backward(j, by: 1)
+			let last = linkAt(lasts, at: j)
+			if last < heldUntil then break 'ends'
+			if not spanReaches(c, pairs: pairs, matchedTo: matchedTo, from: from, first: first, last: last, similarity: options.similarity) then continue 'ends'
+			if verifyCut(c, cut: spanOf(pairs, from: first, until: forward(last, by: 1)), periodic: periodic, options: options, v: v) 'verified'
+				heldUntil = forward(last, by: 1)
+				break 'ends'
+			end 'verified'
+		end 'ends'
+	end 'starts'
 end 'verifyAligned'
+
+// matchedBefore is, for each pair from from up to until and for until, how many tokens the pairs from from up to it match.
+function matchedBefore(pairs StatementPairs, from Count, until Count) returns Links
+	var sums = Links.create(0)
+	var sum = 0 as Count
+	sums.push(sum)
+	for k in from upto until 'pairs'
+		sum = forward(sum, by: pairAt(pairs, at: k).matched)
+		sums.push(sum)
+	end 'pairs'
+	return sums
+end 'matchedBefore'
+
+// spanReaches is whether the pairs from first through last match as many tokens as similarity asks of the statements from
+// the first pair's to the last's on each side. Each segment reaches it alone, its every pair being as alike.
+function spanReaches(c Corpus, pairs StatementPairs, matchedTo Links, from Count, first Count, last Count, similarity Count) returns bool
+	let cut = spanOf(pairs, from: first, until: forward(last, by: 1))
+	let matched = backward(linkAt(matchedTo, at: forward(backward(last, by: from), by: 1)), by: linkAt(matchedTo, at: backward(first, by: from)))
+	return canReach(matched, significantA: c.significant(runRegion(c, run: cut.a)), significantB: c.significant(runRegion(c, run: cut.b)), threshold: similarity)
+end 'spanReaches'
 
 function extendsRun(c Corpus, pairs StatementPairs, at Count, similarity Count) returns bool
 	let pair = pairAt(pairs, at: at)

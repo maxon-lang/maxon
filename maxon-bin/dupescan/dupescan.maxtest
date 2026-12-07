@@ -559,6 +559,29 @@ test 'the statements of a copy before a statement that calls another function ar
 	requirePlace(g, at: 1, file: 0, firstLine: 10, lastLine: 11)
 end 'the statements of a copy before a statement that calls another function are a group'
 
+// loopCalls are the two places' first copied statement, over the size alone.
+let loopCalls = ["let out = loopOwn(o, p: p, ms: ms, target: st, s: start, body: ast.forStmtBodyRef(ms.tree(), id: st), cond: 0 as ast.NodeID, fresh: fresh, owned: false)", "let out = loopOwn(o, p: p, ms: ms, target: st, s: s, body: ast.forStmtBodyRef(ms.tree(), id: st), cond: 0 as ast.NodeID, fresh: element, owned: true)"]
+
+// The pair from the first statement to the pops is not as alike as the options ask, and the first place deletes a
+// statement between the two it copies: the copy is the three statements around it, not the first alone.
+test 'a copy that deletes a statement between two it copies is a group of them in a pair that does not verify'
+	let first = "function first(o Ownership, st NodeID, start OwnState, fresh Count, mark Count) returns OwnState\n\tprepare(o, at: st)\n\t{stringAt(loopCalls, at: 0)}\n\tleaveParallel(o, entered: mark, depth: st * 2)\n\trelease(o, mark: mark)\n\t_ = try o.lenders.pop() otherwise panic(\"ownership: the lender vanished\")\n\treturn out\nend 'first'\n"
+	let second = "function second(o Ownership, st NodeID, s OwnState, element Count, mark Count) returns OwnState\n\tfinish(o, depth: mark)\n\t{stringAt(loopCalls, at: 1)}\n\trelease(o, mark: mark)\n\tlet shifted = mark * 4 - st + mark * st - 3 * mark + st * 9 - mark / 2 + st * 3 - mark\n\t_ = try o.drains.pop() otherwise panic(\"ownership: the drain vanished\")\n\treturn out\nend 'second'\n"
+	let g = onlyGroup(scanned([first, second]))
+	requirePlace(g, at: 0, file: 0, firstLine: 3, lastLine: 5)
+	requirePlace(g, at: 1, file: 1, firstLine: 3, lastLine: 4)
+end 'a copy that deletes a statement between two it copies is a group of them in a pair that does not verify'
+
+// Each place inserts a statement the other does not have, on either side of the copied release, so the pair's longest
+// alignment strays from its diagonal by more than an alignment of the pair as alike as the options ask would.
+test 'a copy in a pair whose alignment strays far from its diagonal is a group'
+	let first = "function first(o Ownership, st NodeID, start OwnState, fresh Count, mark Count) returns OwnState\n\t{stringAt(loopCalls, at: 0)}\n\tleaveParallel(o, entered: mark, scale: mark * 2 - st / 3 + mark * 4 - st * 5)\n\trelease(o, mark: mark)\n\t_ = try o.lenders.pop() otherwise panic(\"ownership: the lender vanished\")\n\treturn out\nend 'first'\n"
+	let second = "function second(o Ownership, st NodeID, s OwnState, element Count, mark Count) returns OwnState\n\t{stringAt(loopCalls, at: 1)}\n\trelease(o, mark: mark)\n\tlet shifted = mark * 4 - st + mark * st - 3 * mark + st * 9 - mark / 2 + st * 3\n\t_ = try o.drains.pop() otherwise panic(\"ownership: the drain vanished\")\n\treturn out\nend 'second'\n"
+	let g = onlyGroup(scanned([first, second]))
+	requirePlace(g, at: 0, file: 0, firstLine: 2, lastLine: 4)
+	requirePlace(g, at: 1, file: 1, firstLine: 2, lastLine: 3)
+end 'a copy in a pair whose alignment strays far from its diagonal is a group'
+
 // guarded is a function whose loop an if of the condition holds.
 function guarded(name String, condition String) returns String
 	return "function {name}(values Array with Count, limit Count) returns Count\n\tvar total = 0 as Count\n\tif {condition} 'ok'\n\t\tfor v in values 'each'\n\t\t\ttotal = try total + v * limit otherwise panic(\"guarded overflows\")\n\t\t\treport(total, value: v, limit: limit)\n\t\tend 'each'\n\tend 'ok'\n\treturn total\nend '{name}'\n"
