@@ -136,23 +136,12 @@ let coldEvery = 4
 
 // loopExpected is what the loop of a shape returns, worked out directly.
 function loopExpected(shape LoopShape) returns ExitCode
-	var a = WordList.create(0)
-	for j in 0 upto shape.accs 'start'
-		a.push(accStart(j))
-	end 'start'
+	var a = accStarts(shape.accs)
 	for i in 0 upto spillIterations 'iterations'
-		for j in 0 upto shape.accs 'accs'
-			halfMix(a, j: j, next: nextAcc(j, accs: shape.accs))
-		end 'accs'
-		if shape.call and (not shape.coldCall or (i / coldEvery) mod 2 == 1) 'call'
-			try a.set(0, value: wrapAdd(try a.get(0) otherwise panic("a: index out of range"), b: (i * 2) as FullRangeInt)) otherwise panic("a: index out of range")
-		end 'call'
+		mixRound(a)
+		if shape.call and (not shape.coldCall or (i / coldEvery) mod 2 == 1) then addToFirst(a, b: (i * 2) as FullRangeInt)
 	end 'iterations'
-	var sum = 0 as FullRangeInt
-	for j in 0 upto shape.accs 'sum'
-		sum = wrapAdd(sum, b: try a.get(j) otherwise panic("a: index out of range"))
-	end 'sum'
-	sum = wrapAdd(sum, b: idleTotal(shape.idle))
+	var sum = sumFrom(idleTotal(shape.idle), a: a)
 	if shape.coldUse then sum = wrapAdd(sum, b: coldUseValue)
 	return exitOf(sum)
 end 'loopExpected'
@@ -185,11 +174,10 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 			fn.emit(newSpill(v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
 		end 'memory'
 	end 'start'
-	let entered = mirEnter(fn, target: header, args: args)
-	let i = mirAt(entered, at: 0)
-	let acc = mirListFrom(MRegList.create(0), rest: entered, start: 1)
+	let head = CountedEntry.enter(fn, target: header, args: args)
+	let i = head.counter
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: body)
-	var current = acc.clone()
+	var current = head.accs.clone()
 	if shape.bracket then fn.emit(newSpill(bound, slot: boundSlot))
 	for j in 0 upto shape.accs 'update'
 		let next = nextAcc(j, accs: shape.accs)
@@ -223,7 +211,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	_ = fn.startBlock()
 	var total = mirConst(fn, value: 0)
 	for j in 0 upto shape.accs 'sum'
-		let value = accRead(fn, current: acc, j: j, registers: registers)
+		let value = accRead(fn, current: head.accs, j: j, registers: registers)
 		total = mirAdd(fn, left: total, right: value)
 	end 'sum'
 	for j in 0 upto idle.count() 'idleSum'
@@ -261,10 +249,35 @@ function nextAcc(j Count, accs Count) returns Count
 	return next
 end 'nextAcc'
 
-// halfMix adds half of accumulator next to accumulator j.
-function halfMix(mutates a WordList, j Count, next Count)
-	try a.set(j, value: wrapAdd(try a.get(j) otherwise panic("a: index out of range"), b: (try a.get(next) otherwise panic("a: index out of range")) / 2)) otherwise panic("a: index out of range")
-end 'halfMix'
+// accStarts is the start of each of count accumulators.
+function accStarts(count Count) returns WordList
+	var a = WordList.create(0)
+	for j in 0 upto count 'start'
+		a.push(accStart(j))
+	end 'start'
+	return a
+end 'accStarts'
+
+// mixRound adds half of the next accumulator to each accumulator in turn, as one iteration of a kernel's update does.
+function mixRound(mutates a WordList)
+	for j in 0 upto a.count() 'accs'
+		let half = (try a.get(nextAcc(j, accs: a.count())) otherwise panic("a: index out of range")) / 2
+		a.set(j, value: wrapAdd(a.get(j), b: half))
+	end 'accs'
+end 'mixRound'
+
+function addToFirst(mutates a WordList, b FullRangeInt)
+	try a.set(0, value: wrapAdd(try a.get(0) otherwise panic("a: index out of range"), b: b)) otherwise panic("a: index out of range")
+end 'addToFirst'
+
+// sumFrom is total plus every accumulator, wrapping as the program's sum does.
+function sumFrom(total FullRangeInt, a WordList) returns FullRangeInt
+	var sum = total
+	for v in a 'sum'
+		sum = wrapAdd(sum, b: v)
+	end 'sum'
+	return sum
+end 'sumFrom'
 
 // accStartArgs is first and then a register holding the start of each of count accumulators.
 function accStartArgs(mutates fn MirFunction, first MRegList, count Count) returns MRegList
@@ -443,21 +456,19 @@ function mirNested(symbol String) returns MirFunction
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
 	let into = mirListFrom(mirArgs1(mirConst(fn, value: 0)), rest: outerAcc, start: 0)
-	let innerParams = mirEnter(fn, target: inner, args: into)
-	let i = mirAt(innerParams, at: 0)
-	let acc = mirListFrom(MRegList.create(0), rest: innerParams, start: 1)
-	mirSplitOnImm(fn, value: i, imm: spillIterations, cond: MCond.greaterEqual, target: latch, other: body)
-	var current = acc.clone()
+	let innerHead = CountedEntry.enter(fn, target: inner, args: into)
+	mirSplitOnImm(fn, value: innerHead.counter, imm: spillIterations, cond: MCond.greaterEqual, target: latch, other: body)
+	var current = innerHead.accs.clone()
 	for k in 0 upto nestedAccs 'update'
 		let half = mirSar(fn, src: try current.get(nextAcc(k, accs: nestedAccs)) otherwise panic("current: index out of range"))
 		try current.set(k, value: mirAdd(fn, left: try current.get(k) otherwise panic("current: index out of range"), right: half)) otherwise panic("current: index out of range")
 	end 'update'
 	try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: j)) otherwise panic("current: index out of range")
-	let back = mirListFrom(mirArgs1(mirAddImm(fn, left: i, imm: 1)), rest: current, start: 0)
+	let back = mirListFrom(mirArgs1(mirAddImm(fn, left: innerHead.counter, imm: 1)), rest: current, start: 0)
 	mirJump(fn, target: inner, args: back)
 	_ = fn.startBlock()
 	let nextW = mirAdd(fn, left: w, right: j)
-	let round = mirListFrom(mirArgs2(mirAddImm(fn, left: j, imm: 1), b: nextW), rest: acc, start: 0)
+	let round = mirListFrom(mirArgs2(mirAddImm(fn, left: j, imm: 1), b: nextW), rest: innerHead.accs, start: 0)
 	mirJump(fn, target: outer, args: round)
 	_ = fn.startBlock()
 	let total = mirSum(fn, first: w, values: outerAcc)
@@ -467,25 +478,16 @@ function mirNested(symbol String) returns MirFunction
 end 'mirNested'
 
 function nestedExpected() returns ExitCode
-	var a = WordList.create(0)
-	for k in 0 upto nestedAccs 'start'
-		a.push(accStart(k))
-	end 'start'
+	var a = accStarts(nestedAccs)
 	var w = 1 as FullRangeInt
 	for j in 0 upto outerIterations 'outer'
-		for i in 0 upto spillIterations 'inner'
-			for k in 0 upto nestedAccs 'update'
-				halfMix(a, j: k, next: nextAcc(k, accs: nestedAccs))
-			end 'update'
-			try a.set(0, value: wrapAdd(try a.get(0) otherwise panic("a: index out of range"), b: j as FullRangeInt)) otherwise panic("a: index out of range")
+		for _ in 0 upto spillIterations 'inner'
+			mixRound(a)
+			addToFirst(a, b: j as FullRangeInt)
 		end 'inner'
 		w = wrapAdd(w, b: j as FullRangeInt)
 	end 'outer'
-	var total = w
-	for k in 0 upto nestedAccs 'sum'
-		total = wrapAdd(total, b: try a.get(k) otherwise panic("a: index out of range"))
-	end 'sum'
-	return exitOf(total)
+	return exitOf(sumFrom(w, a: a))
 end 'nestedExpected'
 
 function testSpillNested(mutates p ast.Project)
@@ -737,21 +739,19 @@ function mirScale(segments Count, straight Count) returns MirFunction
 		for j in 0 upto scaleAccs 'start'
 			args.push(mirAddImm(fn, left: carry, imm: j as Imm32))
 		end 'start'
-		let entered = mirEnter(fn, target: header, args: args)
-		let i = mirAt(entered, at: 0)
-		let acc = mirListFrom(MRegList.create(0), rest: entered, start: 1)
-		mirSplitOnImm(fn, value: i, imm: spillIterations, cond: MCond.greaterEqual, target: after, other: body)
+		let head = CountedEntry.enter(fn, target: header, args: args)
+		mirSplitOnImm(fn, value: head.counter, imm: spillIterations, cond: MCond.greaterEqual, target: after, other: body)
 		var back = MRegList.create(0)
-		back.push(mirAddImm(fn, left: i, imm: 1))
+		back.push(mirAddImm(fn, left: head.counter, imm: 1))
 		for j in 0 upto scaleAccs 'update'
-			let half = mirSar(fn, src: try acc.get(nextAcc(j, accs: scaleAccs)) otherwise panic("acc: index out of range"))
-			back.push(mirAdd(fn, left: try acc.get(j) otherwise panic("acc: index out of range"), right: half))
+			let half = mirSar(fn, src: try head.accs.get(nextAcc(j, accs: scaleAccs)) otherwise panic("acc: index out of range"))
+			back.push(mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: half))
 		end 'update'
 		mirJump(fn, target: header, args: back)
 		_ = fn.startBlock()
-		var sum = try acc.get(0) otherwise panic("acc: index out of range")
+		var sum = try head.accs.get(0) otherwise panic("acc: index out of range")
 		for j in 1 upto scaleAccs 'sum'
-			sum = mirAdd(fn, left: sum, right: try acc.get(j) otherwise panic("acc: index out of range"))
+			sum = mirAdd(fn, left: sum, right: try head.accs.get(j) otherwise panic("acc: index out of range"))
 		end 'sum'
 		var xs = MRegList.create(0)
 		xs.push(sum)

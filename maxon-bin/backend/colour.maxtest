@@ -186,21 +186,19 @@ function mirCallLoop(symbol String, live Count) returns MirFunction
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
 	let zero = mirConst(fn, value: 0)
 	let args = accStartArgs(fn, first: mirArgs1(zero), count: accs)
-	let entered = mirEnter(fn, target: loopHeader, args: args)
-	let i = mirAt(entered, at: 0)
-	let acc = mirListFrom(MRegList.create(0), rest: entered, start: 1)
-	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: loopExit, other: loopBody)
+	let head = CountedEntry.enter(fn, target: loopHeader, args: args)
+	mirSplitOnReg(fn, value: head.counter, bound: bound, cond: MCond.greaterEqual, target: loopExit, other: loopBody)
 	var back = MRegList.create(0)
-	let doubled = mirCallDouble(fn, value: i)
-	back.push(mirAddImm(fn, left: i, imm: 1))
+	let doubled = mirCallDouble(fn, value: head.counter)
+	back.push(mirAddImm(fn, left: head.counter, imm: 1))
 	var last = doubled
 	for j in 0 upto accs 'update'
-		last = mirAdd(fn, left: try acc.get(j) otherwise panic("acc: index out of range"), right: last)
+		last = mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: last)
 		back.push(last)
 	end 'update'
 	mirJump(fn, target: loopHeader, args: back)
 	_ = fn.startBlock()
-	let total = mirSum(fn, first: i, values: acc)
+	let total = mirSum(fn, first: head.counter, values: head.accs)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
 	return fn
@@ -208,10 +206,7 @@ end 'mirCallLoop'
 
 function callLoopExpected(live Count) returns ExitCode
 	let accs = try live - 2 otherwise panic("fewer than two values live across the call")
-	var a = WordList.create(0)
-	for j in 0 upto accs 'start'
-		a.push(accStart(j))
-	end 'start'
+	var a = accStarts(accs)
 	for i in 0 upto colourIterations 'iterations'
 		var last = (i * 2) as FullRangeInt
 		for j in 0 upto accs 'update'
@@ -219,11 +214,7 @@ function callLoopExpected(live Count) returns ExitCode
 			last = try a.get(j) otherwise panic("a: index out of range")
 		end 'update'
 	end 'iterations'
-	var total = colourIterations as FullRangeInt
-	for j in 0 upto accs 'sum'
-		total = wrapAdd(total, b: try a.get(j) otherwise panic("a: index out of range"))
-	end 'sum'
-	return exitOf(total)
+	return exitOf(sumFrom(colourIterations as FullRangeInt, a: a))
 end 'callLoopExpected'
 
 // The blocks of the branchy loop.
